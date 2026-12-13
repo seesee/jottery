@@ -380,7 +380,7 @@ help:
   n_new_desc: Nieuwe notitie aanmaken
   i_enter_open_key: i / Enter
   i_enter_open_desc: Notitie openen in $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Geselecteerde notitie verwijderen
   j_down_key: j / ↓
   j_down_desc: Naar beneden
@@ -444,8 +444,6 @@ help:
   tab_focus_attachment_desc: Bijlagenpaneel focussen (j/k om te navigeren, Enter om te bekijken, d om te verwijderen)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Bijlage toevoegen (bestandspad invoeren)
-  a_view_attachment_key: a + nummer
-  a_view_attachment_desc: Bijlage bekijken (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Bijlagen navigeren
   X_remove_attachment_key: X
@@ -551,6 +549,73 @@ help:
   ctrl_p_history_desc: "Eerdere en latere zoekopdrachten"
   l_link_key: "l, Enter"
   l_link_desc: "Door koppelingen gaan en er een volgen"
+  scroll_hint: "↑↓/j/k: scrollen, PgUp/PgDn, q/?: sluiten"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Wachtwoord onthouden aan- of uitzetten"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Volledige hersynchronisatie vanaf de server afdwingen"
+  t_tags_key: "t"
+  t_tags_desc: "Tags bewerken"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "In het archief: notitie terughalen"
+  x_conflict_key: "x"
+  x_conflict_desc: "Synchronisatieconflict van de geselecteerde notitie oplossen"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Tijdens het typen van een #tag: volgende en vorige suggestie"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Een veld achteruit doorlopen"
+  settings_sync_key: "y"
+  settings_sync_desc: "Nu synchroniseren"
+  settings_register_key: "r"
+  settings_register_desc: "Bij een server registreren of een registratie hervatten"
+  settings_status_key: "R"
+  settings_status_desc: "Controleren of de registratie is goedgekeurd"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Verbinding met de server verbreken of een lopende registratie annuleren"
+  settings_password_key: "P"
+  settings_password_desc: "Wachtwoord wijzigen"
+  a_attachments_key: "a"
+  a_attachments_desc: "Bijlagenlijst openen"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "In de bijlagenlijst: die bijlage bekijken"
+  recycle_bin: "PRULLENBAK"
+  r_restore_key: "r"
+  r_restore_desc: "Geselecteerde notitie herstellen"
+  E_empty_key: "E"
+  E_empty_desc: "Prullenbak legen, na bevestiging"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Terug naar de notitielijst"
+  version_history: "VERSIEGESCHIEDENIS"
+  move_selection_desc: "Selectie verplaatsen"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Geselecteerde versie herstellen"
+  conflict: "SYNCHRONISATIECONFLICT"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Versie van dit apparaat behouden"
+  conflict_server_key: "2"
+  conflict_server_desc: "Versie van de server behouden"
+  conflict_both_key: "3"
+  conflict_both_desc: "Beide behouden"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Wisselen tussen de twee versies"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Scrollen"
+  inbox: "POSTVAK IN"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Geselecteerd item als notitie accepteren"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Alle items accepteren"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Geselecteerd item verwijderen"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Alle items verwijderen"
+  saved_searches: "OPGESLAGEN ZOEKOPDRACHTEN"
+  saved_run_key: "Enter"
+  saved_run_desc: "Geselecteerde zoekopdracht uitvoeren"
+  saved_delete_key: "d"
+  saved_delete_desc: "Geselecteerde zoekopdracht verwijderen"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Overal vandaan afsluiten"
 cli:
   # Basis (op sommige plaatsen gebruikt)
   list: Notities weergeven

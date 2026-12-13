@@ -380,7 +380,7 @@ help:
   n_new_desc: Создать новую заметку
   i_enter_open_key: i / Enter
   i_enter_open_desc: Открыть заметку в $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Удалить выбранную заметку
   j_down_key: j / ↓
   j_down_desc: Переместить вниз
@@ -444,8 +444,6 @@ help:
   tab_focus_attachment_desc: Переключиться на панель вложений (j/k для навигации, Enter для просмотра, d для удаления)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Добавить вложение (введите путь к файлу)
-  a_view_attachment_key: a + номер
-  a_view_attachment_desc: Просмотреть вложение (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Навигация по вложениям
   X_remove_attachment_key: X
@@ -551,6 +549,73 @@ help:
   ctrl_p_history_desc: "Предыдущие и следующие поиски"
   l_link_key: "l, Enter"
   l_link_desc: "Перейти по ссылкам и открыть одну"
+  scroll_hint: "↑↓/j/k: прокрутка, PgUp/PgDn, q/?: закрыть"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Включить или выключить запоминание пароля"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Принудительная полная повторная синхронизация с сервера"
+  t_tags_key: "t"
+  t_tags_desc: "Изменить теги"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "В архиве: вернуть заметку"
+  x_conflict_key: "x"
+  x_conflict_desc: "Разрешить конфликт синхронизации выбранной заметки"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "При вводе #тега: следующая и предыдущая подсказка"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Переключить поле в обратном порядке"
+  settings_sync_key: "y"
+  settings_sync_desc: "Синхронизировать сейчас"
+  settings_register_key: "r"
+  settings_register_desc: "Зарегистрироваться на сервере или продолжить регистрацию"
+  settings_status_key: "R"
+  settings_status_desc: "Проверить, одобрена ли регистрация"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Отключиться от сервера или отменить ожидающую регистрацию"
+  settings_password_key: "P"
+  settings_password_desc: "Изменить пароль"
+  a_attachments_key: "a"
+  a_attachments_desc: "Открыть список вложений"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "В списке вложений: открыть это вложение"
+  recycle_bin: "КОРЗИНА"
+  r_restore_key: "r"
+  r_restore_desc: "Восстановить выбранную заметку"
+  E_empty_key: "E"
+  E_empty_desc: "Очистить корзину (с подтверждением)"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Назад к списку заметок"
+  version_history: "ИСТОРИЯ ВЕРСИЙ"
+  move_selection_desc: "Переместить выделение"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Восстановить выбранную версию"
+  conflict: "КОНФЛИКТ СИНХРОНИЗАЦИИ"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Оставить версию этого устройства"
+  conflict_server_key: "2"
+  conflict_server_desc: "Оставить версию сервера"
+  conflict_both_key: "3"
+  conflict_both_desc: "Оставить обе"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Переключиться между двумя версиями"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Прокрутка"
+  inbox: "ВХОДЯЩИЕ"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Принять выбранный элемент как заметку"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Принять все элементы"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Удалить выбранный элемент"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Удалить все элементы"
+  saved_searches: "СОХРАНЁННЫЕ ПОИСКИ"
+  saved_run_key: "Enter"
+  saved_run_desc: "Выполнить выбранный поиск"
+  saved_delete_key: "d"
+  saved_delete_desc: "Удалить выбранный поиск"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Выйти из любого места"
 cli:
   # Альтернативные (используются в некоторых местах)
   list: Список заметок

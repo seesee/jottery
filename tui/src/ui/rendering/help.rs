@@ -6,6 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use rust_i18n::t;
+use unicode_width::UnicodeWidthStr;
 
 use crate::ui::app::App;
 use crate::ui::state::AppState;
@@ -25,6 +26,220 @@ impl HelpEntry {
     }
 }
 
+/// Every section of the help screen: its title, then each row's key and description,
+/// all as translation keys. Kept as data so that a test can compare it with the key
+/// handlers.
+const SECTIONS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "help.unlock_screen",
+        &[
+            ("help.type_password_key", "help.type_password_desc"),
+            ("help.enter_to_unlock_key", "help.enter_to_unlock_desc"),
+            ("help.tab_to_switch_key", "help.tab_to_switch_desc"),
+            ("help.backspace_key", "help.backspace_desc"),
+            ("help.ctrl_r_remember_key", "help.ctrl_r_remember_desc"),
+            ("help.ctrl_q_esc_key", "help.ctrl_q_esc_desc"),
+        ],
+    ),
+    (
+        "help.note_list",
+        &[
+            ("help.slash_search_key", "help.slash_search_desc"),
+            ("help.y_sync_key", "help.y_sync_desc"),
+            ("help.Y_force_sync_key", "help.Y_force_sync_desc"),
+            ("help.s_settings_key", "help.s_settings_desc"),
+            ("help.n_new_key", "help.n_new_desc"),
+            ("help.i_enter_open_key", "help.i_enter_open_desc"),
+            ("help.d_delete_key", "help.d_delete_desc"),
+            ("help.p_pin_key", "help.p_pin_desc"),
+            ("help.t_tags_key", "help.t_tags_desc"),
+            ("help.r_recycle_key", "help.r_recycle_desc"),
+            ("help.z_archive_key", "help.z_archive_desc"),
+            ("help.shift_a_archive_key", "help.shift_a_archive_desc"),
+            ("help.a_unarchive_key", "help.a_unarchive_desc"),
+            ("help.L_lock_key", "help.L_lock_desc"),
+            ("help.ctrl_l_lock_key", "help.ctrl_l_lock_desc"),
+            ("help.I_info_key", "help.I_info_desc"),
+            ("help.v_versions_key", "help.v_versions_desc"),
+            ("help.x_conflict_key", "help.x_conflict_desc"),
+            ("help.b_inbox_key", "help.b_inbox_desc"),
+            ("help.g_saved_key", "help.g_saved_desc"),
+            ("help.D_duplicate_key", "help.D_duplicate_desc"),
+            ("help.o_copy_key", "help.o_copy_desc"),
+            ("help.w_wrap_key", "help.w_wrap_desc"),
+            ("help.l_link_key", "help.l_link_desc"),
+            ("help.bracket_cycle_key", "help.bracket_cycle_desc"),
+            ("help.color_cycle_key", "help.color_cycle_desc"),
+            ("help.j_down_key", "help.j_down_desc"),
+            ("help.k_up_key", "help.k_up_desc"),
+            ("help.pageup_pagedown_key", "help.pageup_pagedown_desc"),
+            ("help.ctrl_scroll_key", "help.ctrl_scroll_desc"),
+            ("help.mouse_scroll_key", "help.mouse_scroll_desc"),
+            ("help.question_help_key", "help.question_help_desc"),
+            ("help.q_quit_key", "help.q_quit_desc"),
+        ],
+    ),
+    (
+        "help.search_mode",
+        &[
+            ("help.type_search_key", "help.type_search_desc"),
+            ("help.search_tag_key", "help.search_tag_desc"),
+            ("help.search_exclude_key", "help.search_exclude_desc"),
+            ("help.search_and_key", "help.search_and_desc"),
+            ("help.search_or_key", "help.search_or_desc"),
+            ("help.search_phrase_key", "help.search_phrase_desc"),
+            ("help.search_wildcard_key", "help.search_wildcard_desc"),
+            ("help.search_exclude_tag_key", "help.search_exclude_tag_desc"),
+            ("help.search_attachment_key", "help.search_attachment_desc"),
+            ("help.search_archived_key", "help.search_archived_desc"),
+            ("help.search_created_key", "help.search_created_desc"),
+            ("help.search_modified_key", "help.search_modified_desc"),
+            ("help.search_words_key", "help.search_words_desc"),
+            ("help.search_color_key", "help.search_color_desc"),
+            ("help.search_color_note_key", "help.search_color_note_desc"),
+            ("help.search_color_tag_key", "help.search_color_tag_desc"),
+            ("help.search_category_key", "help.search_category_desc"),
+            ("help.enter_open_editor_key", "help.enter_open_editor_desc"),
+            ("help.esc_exit_search_key", "help.esc_exit_search_desc"),
+            ("help.arrows_navigate_key", "help.arrows_navigate_desc"),
+            ("help.tab_search_key", "help.tab_search_desc"),
+            ("help.search_tag_complete_key", "help.search_tag_complete_desc"),
+            ("help.pageup_pagedown_key", "help.pageup_pagedown_desc"),
+            ("help.ctrl_scroll_key", "help.ctrl_scroll_desc"),
+            ("help.ctrl_s_save_search_key", "help.ctrl_s_save_search_desc"),
+            ("help.ctrl_p_history_key", "help.ctrl_p_history_desc"),
+        ],
+    ),
+    (
+        "help.note_preview_view",
+        &[
+            ("help.enter_e_edit_key", "help.enter_e_edit_desc"),
+            ("help.t_tag_mode_key", "help.t_tag_mode_desc"),
+            ("help.question_help_key", "help.question_help_desc"),
+            ("help.q_esc_save_key", "help.q_esc_save_desc"),
+        ],
+    ),
+    (
+        "help.note_preview_tag",
+        &[
+            ("help.type_tag_key", "help.type_tag_desc"),
+            ("help.enter_add_tag_key", "help.enter_add_tag_desc"),
+            ("help.backspace_remove_key", "help.backspace_remove_desc"),
+            ("help.backspace_delete_key", "help.backspace_delete_desc"),
+            ("help.esc_normal_key", "help.esc_normal_desc"),
+        ],
+    ),
+    (
+        "help.settings",
+        &[
+            ("help.jk_navigate_key", "help.jk_navigate_desc"),
+            ("help.enter_edit_key", "help.enter_edit_desc"),
+            ("help.settings_back_key", "help.settings_back_desc"),
+            ("help.enter_save_key", "help.enter_save_desc"),
+            ("help.esc_cancel_key", "help.esc_cancel_desc"),
+            ("help.settings_sync_key", "help.settings_sync_desc"),
+            ("help.settings_register_key", "help.settings_register_desc"),
+            ("help.settings_status_key", "help.settings_status_desc"),
+            ("help.settings_disconnect_key", "help.settings_disconnect_desc"),
+            ("help.settings_password_key", "help.settings_password_desc"),
+            ("help.s_q_close_key", "help.s_q_close_desc"),
+        ],
+    ),
+    (
+        "help.attachments",
+        &[
+            ("help.tab_focus_attachment_key", "help.tab_focus_attachment_desc"),
+            ("help.plus_add_attachment_key", "help.plus_add_attachment_desc"),
+            ("help.S_save_attachment_key", "help.S_save_attachment_desc"),
+            ("help.a_attachments_key", "help.a_attachments_desc"),
+            ("help.number_attachment_key", "help.number_attachment_desc"),
+            ("help.shift_jk_attachment_key", "help.shift_jk_attachment_desc"),
+            ("help.X_remove_attachment_key", "help.X_remove_attachment_desc"),
+            ("help.note_images_key", "help.note_images_desc"),
+        ],
+    ),
+    (
+        "help.multi_select",
+        &[
+            ("help.space_select_key", "help.space_select_desc"),
+            ("help.shift_v_range_key", "help.shift_v_range_desc"),
+            ("help.ctrl_a_all_key", "help.ctrl_a_all_desc"),
+            ("help.multi_t_tags_key", "help.multi_t_tags_desc"),
+            ("help.multi_remove_tags_key", "help.multi_remove_tags_desc"),
+            ("help.multi_colour_key", "help.multi_colour_desc"),
+            ("help.multi_d_delete_key", "help.multi_d_delete_desc"),
+            ("help.multi_z_archive_key", "help.multi_z_archive_desc"),
+            ("help.multi_c_combine_key", "help.multi_c_combine_desc"),
+            ("help.multi_e_export_key", "help.multi_e_export_desc"),
+            ("help.esc_clear_key", "help.esc_clear_desc"),
+        ],
+    ),
+    (
+        "help.recycle_bin",
+        &[
+            ("help.r_restore_key", "help.r_restore_desc"),
+            ("help.E_empty_key", "help.E_empty_desc"),
+            ("help.esc_q_back_key", "help.esc_q_back_desc"),
+        ],
+    ),
+    (
+        "help.version_history",
+        &[
+            ("help.jk_navigate_key", "help.move_selection_desc"),
+            ("help.shift_jk_attachment_key", "help.conflict_scroll_desc"),
+            ("help.enter_restore_version_key", "help.enter_restore_version_desc"),
+            ("help.esc_q_back_key", "help.esc_q_back_desc"),
+        ],
+    ),
+    (
+        "help.conflict",
+        &[
+            ("help.conflict_mine_key", "help.conflict_mine_desc"),
+            ("help.conflict_server_key", "help.conflict_server_desc"),
+            ("help.conflict_both_key", "help.conflict_both_desc"),
+            ("help.conflict_tab_key", "help.conflict_tab_desc"),
+            ("help.conflict_scroll_key", "help.conflict_scroll_desc"),
+            ("help.esc_q_back_key", "help.esc_q_back_desc"),
+        ],
+    ),
+    (
+        "help.inbox",
+        &[
+            ("help.jk_navigate_key", "help.move_selection_desc"),
+            ("help.inbox_accept_key", "help.inbox_accept_desc"),
+            ("help.inbox_accept_all_key", "help.inbox_accept_all_desc"),
+            ("help.inbox_delete_key", "help.inbox_delete_desc"),
+            ("help.inbox_delete_all_key", "help.inbox_delete_all_desc"),
+            ("help.esc_q_back_key", "help.esc_q_back_desc"),
+        ],
+    ),
+    (
+        "help.saved_searches",
+        &[
+            ("help.jk_navigate_key", "help.move_selection_desc"),
+            ("help.saved_run_key", "help.saved_run_desc"),
+            ("help.saved_delete_key", "help.saved_delete_desc"),
+            ("help.esc_q_back_key", "help.esc_q_back_desc"),
+        ],
+    ),
+    (
+        "help.mouse",
+        &[
+            ("help.click_note_key", "help.click_note_desc"),
+            ("help.click_tag_key", "help.click_tag_desc"),
+            ("help.click_tags_key", "help.click_tags_desc"),
+            ("help.scroll_key", "help.scroll_desc"),
+        ],
+    ),
+    (
+        "help.global",
+        &[
+            ("help.question_global_key", "help.question_global_desc"),
+            ("help.ctrl_c_quit_key", "help.ctrl_c_quit_desc"),
+        ],
+    ),
+];
+
 /// Render the help screen showing all keyboard shortcuts
 pub fn render_help(app: &mut App, frame: &mut Frame) {
     let size = frame.area();
@@ -37,157 +252,14 @@ pub fn render_help(app: &mut App, frame: &mut Frame) {
     };
 
     let block = Block::default()
-        .title(format!("{} - {} (↑↓/j/k to scroll, PgUp/PgDown, q/? to close)", t!("help.title"), t!("help.subtitle")))
+        .title(format!("{} - {} ({})", t!("help.title"), t!("help.subtitle"), t!("help.scroll_hint")))
         .borders(Borders::ALL)
         .style(Style::default().fg(app.color_scheme.accent));
 
-    // Build sections with HelpEntry structs
-    let sections: Vec<(&str, Vec<HelpEntry>)> = vec![
-        (
-            "help.unlock_screen",
-            vec![
-                HelpEntry::new("help.type_password_key", "help.type_password_desc"),
-                HelpEntry::new("help.enter_to_unlock_key", "help.enter_to_unlock_desc"),
-                HelpEntry::new("help.tab_to_switch_key", "help.tab_to_switch_desc"),
-                HelpEntry::new("help.backspace_key", "help.backspace_desc"),
-                HelpEntry::new("help.ctrl_q_esc_key", "help.ctrl_q_esc_desc"),
-            ],
-        ),
-        (
-            "help.note_list",
-            vec![
-                HelpEntry::new("help.slash_search_key", "help.slash_search_desc"),
-                HelpEntry::new("help.y_sync_key", "help.y_sync_desc"),
-                HelpEntry::new("help.s_settings_key", "help.s_settings_desc"),
-                HelpEntry::new("help.n_new_key", "help.n_new_desc"),
-                HelpEntry::new("help.i_enter_open_key", "help.i_enter_open_desc"),
-                HelpEntry::new("help.d_delete_key", "help.d_delete_desc"),
-                HelpEntry::new("help.p_pin_key", "help.p_pin_desc"),
-                HelpEntry::new("help.r_recycle_key", "help.r_recycle_desc"),
-                HelpEntry::new("help.z_archive_key", "help.z_archive_desc"),
-                HelpEntry::new("help.shift_a_archive_key", "help.shift_a_archive_desc"),
-                HelpEntry::new("help.L_lock_key", "help.L_lock_desc"),
-                HelpEntry::new("help.ctrl_l_lock_key", "help.ctrl_l_lock_desc"),
-                HelpEntry::new("help.I_info_key", "help.I_info_desc"),
-                HelpEntry::new("help.v_versions_key", "help.v_versions_desc"),
-                HelpEntry::new("help.b_inbox_key", "help.b_inbox_desc"),
-                HelpEntry::new("help.g_saved_key", "help.g_saved_desc"),
-                HelpEntry::new("help.D_duplicate_key", "help.D_duplicate_desc"),
-                HelpEntry::new("help.o_copy_key", "help.o_copy_desc"),
-                HelpEntry::new("help.w_wrap_key", "help.w_wrap_desc"),
-                HelpEntry::new("help.l_link_key", "help.l_link_desc"),
-                HelpEntry::new("help.bracket_cycle_key", "help.bracket_cycle_desc"),
-                HelpEntry::new("help.color_cycle_key", "help.color_cycle_desc"),
-                HelpEntry::new("help.j_down_key", "help.j_down_desc"),
-                HelpEntry::new("help.k_up_key", "help.k_up_desc"),
-                HelpEntry::new("help.pageup_pagedown_key", "help.pageup_pagedown_desc"),
-                HelpEntry::new("help.ctrl_scroll_key", "help.ctrl_scroll_desc"),
-                HelpEntry::new("help.mouse_scroll_key", "help.mouse_scroll_desc"),
-                HelpEntry::new("help.question_help_key", "help.question_help_desc"),
-                HelpEntry::new("help.q_quit_key", "help.q_quit_desc"),
-            ],
-        ),
-        (
-            "help.search_mode",
-            vec![
-                HelpEntry::new("help.type_search_key", "help.type_search_desc"),
-                HelpEntry::new("help.search_tag_key", "help.search_tag_desc"),
-                HelpEntry::new("help.search_exclude_key", "help.search_exclude_desc"),
-                HelpEntry::new("help.search_and_key", "help.search_and_desc"),
-                HelpEntry::new("help.search_or_key", "help.search_or_desc"),
-                HelpEntry::new("help.search_phrase_key", "help.search_phrase_desc"),
-                HelpEntry::new("help.search_wildcard_key", "help.search_wildcard_desc"),
-                HelpEntry::new("help.search_exclude_tag_key", "help.search_exclude_tag_desc"),
-                HelpEntry::new("help.search_attachment_key", "help.search_attachment_desc"),
-                HelpEntry::new("help.search_archived_key", "help.search_archived_desc"),
-                HelpEntry::new("help.search_created_key", "help.search_created_desc"),
-                HelpEntry::new("help.search_modified_key", "help.search_modified_desc"),
-                HelpEntry::new("help.search_words_key", "help.search_words_desc"),
-                HelpEntry::new("help.search_color_key", "help.search_color_desc"),
-                HelpEntry::new("help.search_color_note_key", "help.search_color_note_desc"),
-                HelpEntry::new("help.search_color_tag_key", "help.search_color_tag_desc"),
-                HelpEntry::new("help.search_category_key", "help.search_category_desc"),
-                HelpEntry::new("help.enter_open_editor_key", "help.enter_open_editor_desc"),
-                HelpEntry::new("help.esc_exit_search_key", "help.esc_exit_search_desc"),
-                HelpEntry::new("help.arrows_navigate_key", "help.arrows_navigate_desc"),
-                HelpEntry::new("help.tab_search_key", "help.tab_search_desc"),
-                HelpEntry::new("help.ctrl_s_save_search_key", "help.ctrl_s_save_search_desc"),
-                HelpEntry::new("help.ctrl_p_history_key", "help.ctrl_p_history_desc"),
-            ],
-        ),
-        (
-            "help.note_preview_view",
-            vec![
-                HelpEntry::new("help.enter_e_edit_key", "help.enter_e_edit_desc"),
-                HelpEntry::new("help.t_tag_mode_key", "help.t_tag_mode_desc"),
-                HelpEntry::new("help.question_help_key", "help.question_help_desc"),
-                HelpEntry::new("help.q_esc_save_key", "help.q_esc_save_desc"),
-            ],
-        ),
-        (
-            "help.note_preview_tag",
-            vec![
-                HelpEntry::new("help.type_tag_key", "help.type_tag_desc"),
-                HelpEntry::new("help.enter_add_tag_key", "help.enter_add_tag_desc"),
-                HelpEntry::new("help.backspace_remove_key", "help.backspace_remove_desc"),
-                HelpEntry::new("help.backspace_delete_key", "help.backspace_delete_desc"),
-                HelpEntry::new("help.esc_normal_key", "help.esc_normal_desc"),
-            ],
-        ),
-        (
-            "help.settings",
-            vec![
-                HelpEntry::new("help.jk_navigate_key", "help.jk_navigate_desc"),
-                HelpEntry::new("help.enter_edit_key", "help.enter_edit_desc"),
-                HelpEntry::new("help.enter_save_key", "help.enter_save_desc"),
-                HelpEntry::new("help.esc_cancel_key", "help.esc_cancel_desc"),
-                HelpEntry::new("help.s_q_close_key", "help.s_q_close_desc"),
-            ],
-        ),
-        (
-            "help.attachments",
-            vec![
-                HelpEntry::new("help.tab_focus_attachment_key", "help.tab_focus_attachment_desc"),
-                HelpEntry::new("help.plus_add_attachment_key", "help.plus_add_attachment_desc"),
-                HelpEntry::new("help.S_save_attachment_key", "help.S_save_attachment_desc"),
-                HelpEntry::new("help.a_view_attachment_key", "help.a_view_attachment_desc"),
-                HelpEntry::new("help.shift_jk_attachment_key", "help.shift_jk_attachment_desc"),
-                HelpEntry::new("help.X_remove_attachment_key", "help.X_remove_attachment_desc"),
-                HelpEntry::new("help.note_images_key", "help.note_images_desc"),
-            ],
-        ),
-        (
-            "help.multi_select",
-            vec![
-                HelpEntry::new("help.space_select_key", "help.space_select_desc"),
-                HelpEntry::new("help.shift_v_range_key", "help.shift_v_range_desc"),
-                HelpEntry::new("help.ctrl_a_all_key", "help.ctrl_a_all_desc"),
-                HelpEntry::new("help.multi_t_tags_key", "help.multi_t_tags_desc"),
-                HelpEntry::new("help.multi_remove_tags_key", "help.multi_remove_tags_desc"),
-                HelpEntry::new("help.multi_colour_key", "help.multi_colour_desc"),
-                HelpEntry::new("help.multi_d_delete_key", "help.multi_d_delete_desc"),
-                HelpEntry::new("help.multi_z_archive_key", "help.multi_z_archive_desc"),
-                HelpEntry::new("help.multi_c_combine_key", "help.multi_c_combine_desc"),
-                HelpEntry::new("help.multi_e_export_key", "help.multi_e_export_desc"),
-                HelpEntry::new("help.esc_clear_key", "help.esc_clear_desc"),
-            ],
-        ),
-        (
-            "help.mouse",
-            vec![
-                HelpEntry::new("help.click_note_key", "help.click_note_desc"),
-                HelpEntry::new("help.click_tag_key", "help.click_tag_desc"),
-                HelpEntry::new("help.click_tags_key", "help.click_tags_desc"),
-                HelpEntry::new("help.scroll_key", "help.scroll_desc"),
-            ],
-        ),
-        (
-            "help.global",
-            vec![
-                HelpEntry::new("help.question_global_key", "help.question_global_desc"),
-            ],
-        ),
-    ];
+    let sections: Vec<(&str, Vec<HelpEntry>)> = SECTIONS
+        .iter()
+        .map(|(title, entries)| (*title, entries.iter().map(|(key, desc)| HelpEntry::new(key, desc)).collect()))
+        .collect();
 
     // Determine if we should use 2-column layout (terminal width > 100)
     let use_two_columns = size.width > 100;
@@ -196,7 +268,7 @@ pub fn render_help(app: &mut App, frame: &mut Frame) {
     let max_key_width = sections
         .iter()
         .flat_map(|(_, entries)| entries)
-        .map(|entry| entry.key_binding.len())
+        .map(|entry| entry.key_binding.width())
         .max()
         .unwrap_or(0);
 
@@ -283,7 +355,7 @@ fn build_column_text(
 
         // Add entries with dynamic spacing (already owned via format!)
         for entry in entries {
-            let spacing = " ".repeat(max_key_width - entry.key_binding.len() + 2);
+            let spacing = " ".repeat(max_key_width.saturating_sub(entry.key_binding.width()) + 2);
             all_lines.push(Line::from(format!(
                 "  {}{}{}",
                 entry.key_binding,
@@ -327,6 +399,124 @@ mod tests {
             AppState::Help { scroll_offset, .. } => scroll_offset,
             _ => panic!("not on the help screen"),
         }
+    }
+
+    /// The keys a row of the help screen names, from its label: `Ctrl+d/u`, `j / ↓`,
+    /// `Shift+V`, `Space`. A letter after `Shift+` counts as its capital.
+    fn keys_named(label: &str) -> Vec<char> {
+        let mut keys = Vec::new();
+        // A label that is one character is that key, `/` included
+        let mut whole = label.trim().chars();
+        if let (Some(key), None) = (whole.next(), whole.next()) {
+            return vec![key];
+        }
+        for word in label.split([' ', '/', ',']).filter(|word| !word.is_empty()) {
+            let shifted = word.starts_with("Shift+");
+            let name = match word.rsplit_once('+') {
+                Some((_, name)) if !name.is_empty() => name,
+                _ => word,
+            };
+            match name {
+                "Space" => keys.push(' '),
+                "1-9" => keys.extend('1'..='9'),
+                _ => {
+                    let mut letters = name.chars();
+                    if let (Some(key), None) = (letters.next(), letters.next()) {
+                        keys.push(if shifted { key.to_ascii_uppercase() } else { key });
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    /// The character keys a handler acts on: every `KeyCode::Char('x')` outside its tests.
+    fn keys_handled(source: &str) -> Vec<char> {
+        let code = source.split("#[cfg(test)]").next().unwrap();
+        let mut keys = Vec::new();
+        for (index, _) in code.match_indices("KeyCode::Char('") {
+            let mut rest = code[index + "KeyCode::Char('".len()..].chars();
+            if let (Some(key), Some('\'')) = (rest.next(), rest.next()) {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
+        if code.contains("'1'..='9'") {
+            keys.extend('1'..='9');
+        }
+        keys
+    }
+
+    fn keys_in_sections(titles: &[&str]) -> Vec<char> {
+        SECTIONS
+            .iter()
+            .filter(|(title, _)| titles.contains(title))
+            .flat_map(|(_, rows)| rows.iter())
+            .flat_map(|(key, _)| keys_named(&t!(*key, locale = "en-GB")))
+            .collect()
+    }
+
+    /// A key that does something and isn't on the help screen is one nobody finds. Each
+    /// handler is read for the keys it matches, and each must be named in a section that
+    /// covers that screen.
+    #[test]
+    fn every_key_a_handler_takes_is_on_the_help_screen() {
+        let screens: &[(&str, &str, &[&str])] = &[
+            ("note_list.rs", include_str!("../input/note_list.rs"), &[
+                "help.note_list", "help.attachments", "help.multi_select", "help.recycle_bin",
+                "help.version_history", "help.global",
+            ]),
+            ("settings.rs", include_str!("../input/settings.rs"), &["help.settings"]),
+            ("locked.rs", include_str!("../input/locked.rs"), &["help.unlock_screen"]),
+            ("search.rs", include_str!("../input/search.rs"), &["help.search_mode", "help.note_list"]),
+            ("note_view.rs", include_str!("../input/note_view.rs"), &["help.note_preview_view", "help.note_preview_tag"]),
+            ("conflict.rs", include_str!("../input/conflict.rs"), &["help.conflict"]),
+            ("inbox.rs", include_str!("../input/inbox.rs"), &["help.inbox"]),
+            ("saved_searches.rs", include_str!("../input/saved_searches.rs"), &["help.saved_searches"]),
+        ];
+
+        let mut missing = Vec::new();
+        for (file, source, sections) in screens {
+            let documented = keys_in_sections(sections);
+            for key in keys_handled(source) {
+                // Answers to a question asked on screen, which shows them itself. In the
+                // note list the same letters are keys in their own right
+                let an_answer = matches!(key, 'y' | 'Y' | 'n' | 'N') && *file != "note_list.rs";
+                if !documented.contains(&key) && !an_answer {
+                    missing.push(format!("{file}: '{key}'"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "keys with no row on the help screen:\n{}", missing.join("\n"));
+    }
+
+    #[test]
+    fn every_help_row_has_text_in_the_base_locale() {
+        for (title, rows) in SECTIONS {
+            assert_ne!(t!(*title, locale = "en-GB"), *title, "{title} has no translation");
+            for (key, desc) in *rows {
+                assert_ne!(t!(*key, locale = "en-GB"), *key, "{key} has no translation");
+                assert_ne!(t!(*desc, locale = "en-GB"), *desc, "{desc} has no translation");
+            }
+        }
+    }
+
+    /// Arrows and non-Latin labels are wider or narrower than their bytes.
+    #[test]
+    fn descriptions_line_up_whatever_the_key_label_is_made_of() {
+        let sections = vec![("help.note_list", vec![
+            HelpEntry { key_binding: "k / ↑".to_string(), description: "up".to_string() },
+            HelpEntry { key_binding: "Enter".to_string(), description: "open".to_string() },
+        ])];
+        let app = app_on_help(0);
+        let lines = build_column_text(&sections, 5, &app);
+        let column = |line: &Line| {
+            let text: String = line.spans.iter().map(|span| span.content.as_ref()).collect();
+            let at = text.find("up").or_else(|| text.find("open")).unwrap();
+            text[..at].width()
+        };
+        assert_eq!(column(&lines[1]), column(&lines[2]));
     }
 
     /// End asks for the very bottom by asking for everything.

@@ -380,7 +380,7 @@ help:
   n_new_desc: 创建新笔记
   i_enter_open_key: i / Enter
   i_enter_open_desc: 在 $EDITOR 中打开笔记
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: 删除选定的笔记
   j_down_key: j / ↓
   j_down_desc: 向下移动
@@ -444,8 +444,6 @@ help:
   tab_focus_attachment_desc: 聚焦附件面板 (j/k 导航，Enter 查看，d 删除)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: 添加附件 (输入文件路径)
-  a_view_attachment_key: a + 数字
-  a_view_attachment_desc: 查看附件 (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: 浏览附件
   X_remove_attachment_key: X
@@ -551,6 +549,73 @@ help:
   ctrl_p_history_desc: "上一个和下一个搜索"
   l_link_key: "l, Enter"
   l_link_desc: "在链接间移动并打开"
+  scroll_hint: "↑↓/j/k：滚动，PgUp/PgDn，q/?：关闭"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "开启或关闭记住密码"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "强制从服务器完整重新同步"
+  t_tags_key: "t"
+  t_tags_desc: "编辑标签"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "在归档中：恢复笔记"
+  x_conflict_key: "x"
+  x_conflict_desc: "解决所选笔记的同步冲突"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "输入 #标签 时：下一个和上一个建议"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "反向切换字段"
+  settings_sync_key: "y"
+  settings_sync_desc: "立即同步"
+  settings_register_key: "r"
+  settings_register_desc: "在服务器上注册，或继续注册"
+  settings_status_key: "R"
+  settings_status_desc: "检查注册是否已获批准"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "断开与服务器的连接，或取消待处理的注册"
+  settings_password_key: "P"
+  settings_password_desc: "更改密码"
+  a_attachments_key: "a"
+  a_attachments_desc: "打开附件列表"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "在附件列表中：查看该附件"
+  recycle_bin: "回收站"
+  r_restore_key: "r"
+  r_restore_desc: "恢复所选笔记"
+  E_empty_key: "E"
+  E_empty_desc: "确认后清空回收站"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "返回笔记列表"
+  version_history: "版本历史"
+  move_selection_desc: "移动选择"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "恢复所选版本"
+  conflict: "同步冲突"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "保留此设备的版本"
+  conflict_server_key: "2"
+  conflict_server_desc: "保留服务器的版本"
+  conflict_both_key: "3"
+  conflict_both_desc: "两者都保留"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "在两个版本之间切换"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "滚动"
+  inbox: "收件箱"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "将所选项目接受为笔记"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "接受所有项目"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "删除所选项目"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "删除所有项目"
+  saved_searches: "已保存的搜索"
+  saved_run_key: "Enter"
+  saved_run_desc: "运行所选搜索"
+  saved_delete_key: "d"
+  saved_delete_desc: "删除所选搜索"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "从任意位置退出"
 cli:
   # 简短命令描述（用于旧版/备用）
   list: 列出笔记

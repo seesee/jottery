@@ -380,7 +380,7 @@ help:
   n_new_desc: 新しいノートを作成
   i_enter_open_key: i / Enter
   i_enter_open_desc: $EDITORでノートを開く
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: 選択したノートを削除
   j_down_key: j / ↓
   j_down_desc: 下に移動
@@ -444,8 +444,6 @@ help:
   tab_focus_attachment_desc: 添付ファイルパネルにフォーカス (j/kで移動、Enterで表示、dで削除)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: 添付ファイルを追加 (ファイルパスを入力)
-  a_view_attachment_key: a + 番号
-  a_view_attachment_desc: 添付ファイルを表示 (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: 添付ファイルを移動
   X_remove_attachment_key: X
@@ -551,6 +549,73 @@ help:
   ctrl_p_history_desc: "前後の検索"
   l_link_key: "l, Enter"
   l_link_desc: "リンクを移動し、開く"
+  scroll_hint: "↑↓/j/k: スクロール、PgUp/PgDn、q/?: 閉じる"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "パスワードを記憶のオン/オフ"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "サーバーから完全に再同期する"
+  t_tags_key: "t"
+  t_tags_desc: "タグを編集"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "アーカイブ内: ノートを元に戻す"
+  x_conflict_key: "x"
+  x_conflict_desc: "選択したノートの同期の競合を解決"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "#タグの入力中: 次/前の候補"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "項目を逆順に切り替え"
+  settings_sync_key: "y"
+  settings_sync_desc: "今すぐ同期"
+  settings_register_key: "r"
+  settings_register_desc: "サーバーに登録、または登録を再開"
+  settings_status_key: "R"
+  settings_status_desc: "登録が承認されたか確認"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "サーバーから切断、または保留中の登録を取り消す"
+  settings_password_key: "P"
+  settings_password_desc: "パスワードを変更"
+  a_attachments_key: "a"
+  a_attachments_desc: "添付ファイル一覧を開く"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "添付ファイル一覧内: その添付ファイルを表示"
+  recycle_bin: "ごみ箱"
+  r_restore_key: "r"
+  r_restore_desc: "選択したノートを復元"
+  E_empty_key: "E"
+  E_empty_desc: "確認のうえ、ごみ箱を空にする"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "ノート一覧に戻る"
+  version_history: "バージョン履歴"
+  move_selection_desc: "選択を移動"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "選択したバージョンを復元"
+  conflict: "同期の競合"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "このデバイスのバージョンを残す"
+  conflict_server_key: "2"
+  conflict_server_desc: "サーバーのバージョンを残す"
+  conflict_both_key: "3"
+  conflict_both_desc: "両方を残す"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "2 つのバージョンを切り替え"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "スクロール"
+  inbox: "受信トレイ"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "選択した項目をノートとして受け入れる"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "すべての項目を受け入れる"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "選択した項目を削除"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "すべての項目を削除"
+  saved_searches: "保存した検索"
+  saved_run_key: "Enter"
+  saved_run_desc: "選択した検索を実行"
+  saved_delete_key: "d"
+  saved_delete_desc: "選択した検索を削除"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "どの画面からでも終了"
 cli:
   # 代替 (一部で使用)
   list: ノートを一覧表示

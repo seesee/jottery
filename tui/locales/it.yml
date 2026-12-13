@@ -380,7 +380,7 @@ help:
   n_new_desc: Crea nuova nota
   i_enter_open_key: i / Invio
   i_enter_open_desc: Apri nota in $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Elimina nota selezionata
   j_down_key: j / ↓
   j_down_desc: Sposta giù
@@ -444,8 +444,6 @@ help:
   tab_focus_attachment_desc: Sposta focus sul pannello allegati (j/k per navigare, Invio per visualizzare, d per eliminare)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Aggiungi allegato (inserisci percorso file)
-  a_view_attachment_key: a + numero
-  a_view_attachment_desc: Visualizza allegato (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Naviga allegati
   X_remove_attachment_key: X
@@ -551,6 +549,73 @@ help:
   ctrl_p_history_desc: "Ricerche precedenti e successive"
   l_link_key: "l, Invio"
   l_link_desc: "Scorri i link e seguine uno"
+  scroll_hint: "↑↓/j/k: scorri, PgUp/PgDn, q/?: chiudi"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Attiva o disattiva Ricorda password"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Forza una risincronizzazione completa dal server"
+  t_tags_key: "t"
+  t_tags_desc: "Modifica i tag"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "Nell'archivio: ripristina la nota"
+  x_conflict_key: "x"
+  x_conflict_desc: "Risolvi un conflitto di sincronizzazione nella nota selezionata"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Mentre scrivi un #tag: suggerimento successivo e precedente"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Scorri un campo all'indietro"
+  settings_sync_key: "y"
+  settings_sync_desc: "Sincronizza ora"
+  settings_register_key: "r"
+  settings_register_desc: "Registrati su un server o riprendi una registrazione"
+  settings_status_key: "R"
+  settings_status_desc: "Controlla se la registrazione è stata approvata"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Disconnetti dal server o annulla una registrazione in sospeso"
+  settings_password_key: "P"
+  settings_password_desc: "Cambia password"
+  a_attachments_key: "a"
+  a_attachments_desc: "Apri l'elenco degli allegati"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "Nell'elenco degli allegati: visualizza quell'allegato"
+  recycle_bin: "CESTINO"
+  r_restore_key: "r"
+  r_restore_desc: "Ripristina la nota selezionata"
+  E_empty_key: "E"
+  E_empty_desc: "Svuota il cestino, dopo conferma"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Torna all'elenco delle note"
+  version_history: "CRONOLOGIA DELLE VERSIONI"
+  move_selection_desc: "Sposta la selezione"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Ripristina la versione selezionata"
+  conflict: "CONFLITTO DI SINCRONIZZAZIONE"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Mantieni la versione di questo dispositivo"
+  conflict_server_key: "2"
+  conflict_server_desc: "Mantieni la versione del server"
+  conflict_both_key: "3"
+  conflict_both_desc: "Mantieni entrambe"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Passa da una versione all'altra"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Scorri"
+  inbox: "POSTA IN ARRIVO"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Accetta l'elemento selezionato come nota"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Accetta tutti gli elementi"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Elimina l'elemento selezionato"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Elimina tutti gli elementi"
+  saved_searches: "RICERCHE SALVATE"
+  saved_run_key: "Enter"
+  saved_run_desc: "Esegui la ricerca selezionata"
+  saved_delete_key: "d"
+  saved_delete_desc: "Elimina la ricerca selezionata"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Esci da qualsiasi schermata"
 cli:
   # Alt (usato in alcuni contesti)
   list: Elenca note

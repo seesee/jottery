@@ -380,7 +380,7 @@ help:
   n_new_desc: Utwórz nową notatkę
   i_enter_open_key: i / Enter
   i_enter_open_desc: Otwórz notatkę w $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Usuń wybraną notatkę
   j_down_key: j / ↓
   j_down_desc: Przesuń w dół
@@ -444,8 +444,6 @@ help:
   tab_focus_attachment_desc: Fokus na panelu załączników (j/k do nawigacji, Enter do podglądu, d do usunięcia)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Dodaj załącznik (wprowadź ścieżkę pliku)
-  a_view_attachment_key: a + numer
-  a_view_attachment_desc: Wyświetl załącznik (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Nawiguj załączniki
   X_remove_attachment_key: X
@@ -551,6 +549,73 @@ help:
   ctrl_p_history_desc: "Wcześniejsze i późniejsze wyszukiwania"
   l_link_key: "l, Enter"
   l_link_desc: "Przechodź przez linki i otwórz jeden"
+  scroll_hint: "↑↓/j/k: przewijanie, PgUp/PgDn, q/?: zamknij"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Włącz lub wyłącz zapamiętywanie hasła"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Wymuś pełną ponowną synchronizację z serwera"
+  t_tags_key: "t"
+  t_tags_desc: "Edytuj tagi"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "W archiwum: przywróć notatkę"
+  x_conflict_key: "x"
+  x_conflict_desc: "Rozwiąż konflikt synchronizacji wybranej notatki"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Podczas wpisywania #tagu: następna i poprzednia podpowiedź"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Przełącz pole wstecz"
+  settings_sync_key: "y"
+  settings_sync_desc: "Synchronizuj teraz"
+  settings_register_key: "r"
+  settings_register_desc: "Zarejestruj się na serwerze lub wznów rejestrację"
+  settings_status_key: "R"
+  settings_status_desc: "Sprawdź, czy rejestracja została zatwierdzona"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Rozłącz z serwerem lub anuluj oczekującą rejestrację"
+  settings_password_key: "P"
+  settings_password_desc: "Zmień hasło"
+  a_attachments_key: "a"
+  a_attachments_desc: "Otwórz listę załączników"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "Na liście załączników: pokaż ten załącznik"
+  recycle_bin: "KOSZ"
+  r_restore_key: "r"
+  r_restore_desc: "Przywróć wybraną notatkę"
+  E_empty_key: "E"
+  E_empty_desc: "Opróżnij kosz, po potwierdzeniu"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Wróć do listy notatek"
+  version_history: "HISTORIA WERSJI"
+  move_selection_desc: "Przesuń zaznaczenie"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Przywróć wybraną wersję"
+  conflict: "KONFLIKT SYNCHRONIZACJI"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Zachowaj wersję z tego urządzenia"
+  conflict_server_key: "2"
+  conflict_server_desc: "Zachowaj wersję z serwera"
+  conflict_both_key: "3"
+  conflict_both_desc: "Zachowaj obie"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Przełącz między dwiema wersjami"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Przewijanie"
+  inbox: "SKRZYNKA ODBIORCZA"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Przyjmij wybrany element jako notatkę"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Przyjmij wszystkie elementy"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Usuń wybrany element"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Usuń wszystkie elementy"
+  saved_searches: "ZAPISANE WYSZUKIWANIA"
+  saved_run_key: "Enter"
+  saved_run_desc: "Uruchom wybrane wyszukiwanie"
+  saved_delete_key: "d"
+  saved_delete_desc: "Usuń wybrane wyszukiwanie"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Zakończ z dowolnego miejsca"
 cli:
   # Alternatywne (używane w niektórych miejscach)
   list: Wyświetl notatki
