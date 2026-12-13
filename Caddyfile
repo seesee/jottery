@@ -3,6 +3,11 @@
 	# limit, one stalled download keeps it running after the server has died, which
 	# keeps the container up, and outlasts docker stop's 10 seconds.
 	grace_period 5s
+
+	# Caddy's configuration API, on localhost:2019 inside the container. Nothing here
+	# uses it: the entrypoint starts Caddy with this file and stops it with a signal.
+	# Left on, any process in the container could rewrite the routes below.
+	admin off
 }
 
 :8088 {
@@ -25,6 +30,13 @@
 		not remote_ip {$ADMIN_ALLOWED_IPS:0.0.0.0/0 ::/0}
 	}
 	respond @adminDenied 403
+
+	# On every response, the server's included. Permissions-Policy is a default:
+	# it is set only where the server hasn't sent its own.
+	header {
+		-Server
+		?Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+	}
 
 	# Turn away an oversized request here rather than stream it to the server. The server
 	# has its own limits, far smaller on most routes. This matches the largest of them,
@@ -55,13 +67,11 @@
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy no-referrer
-		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
 		# Revalidate on every load, or a browser's own guess at freshness can hold on
 		# to an old build after a deploy. An unchanged file still costs only a 304.
 		# This covers every path, not just index.html: headers are set before the
 		# fallback below rewrites a deep link to it.
 		Cache-Control no-cache
-		-Server
 	}
 
 	# The server sends HSTS for its own routes when ENABLE_HSTS=true. This covers the

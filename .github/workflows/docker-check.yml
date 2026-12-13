@@ -92,6 +92,15 @@ jobs:
             --request POST --data-binary @- http://localhost:8088/api/v1/sync/push)" = 413
           # The server's own answer, not index.html from the fallback route
           test "$(curl --fail --silent --show-error http://localhost:8088/health)" = OK
+          # Caddy's configuration API is off: nothing listens on its port
+          docker exec jottery-check bash -c '! (exec 3<>/dev/tcp/127.0.0.1/2019) 2>/dev/null'
+          # Neither Caddy nor the server names itself, on a served file or a proxied route
+          for path in / /health; do
+            if curl --silent --show-error --head "http://localhost:8088$path" | grep --ignore-case '^server:'; then
+              echo "::error::$path answered with a Server header"
+              exit 1
+            fi
+          done
           for attempt in $(seq 1 30); do
             test "$(docker inspect --format '{{.State.Health.Status}}' jottery-check)" = healthy && break
             sleep 3
