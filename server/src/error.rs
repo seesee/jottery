@@ -149,3 +149,49 @@ impl IntoResponse for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// The longest framework message that is passed on to the client.
+const MAX_PLAIN_ERROR_BYTES: usize = 8 * 1024;
+
+/// Middleware that gives every API error the one shape, `{ "error": "..." }`.
+///
+/// Handlers answer through `AppError`, which already has it. What doesn't is the
+/// framework: a body it can't parse, a missing query parameter, a wrong method, a
+/// body over the limit, or a bare status from a layer. Those keep their status
+/// and their message, and gain the shape.
+pub async fn json_error_bodies(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
+
+    let is_api = request.uri().path().starts_with("/api/");
+    let response = next.run(request).await;
+
+    let status = response.status();
+    if !is_api || !(status.is_client_error() || status.is_server_error()) {
+        return response;
+    }
+
+    let is_json = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if is_json {
+        return response;
+    }
+
+    let (mut parts, body) = response.into_parts();
+    let message = axum::body::to_bytes(body, MAX_PLAIN_ERROR_BYTES)
+        .await
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok())
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or("Error").to_string());
+
+    parts.headers.remove(CONTENT_LENGTH);
+    parts.headers.remove(CONTENT_TYPE);
+    (parts, Json(json!({ "error": message }))).into_response()
+}

@@ -238,6 +238,8 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             RequestLimits::default(),
             request_limits::enforce,
         ))
+        // One shape for every API error, whoever produced it
+        .layer(axum::middleware::from_fn(crate::error::json_error_bodies))
         .layer(CompressionLayer::new())
         .layer(build_cors_layer(config))
         // Security headers (OWASP recommended)

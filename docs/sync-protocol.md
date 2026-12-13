@@ -22,6 +22,8 @@ This is the reference for how the sync API behaves today. It covers push, pull, 
 
 An error response has the shape `{ "error": "message" }`. Some carry a stable `code` as well.
 
+That includes requests the server couldn't read (400 for a body that isn't JSON or a missing query parameter, 415 for the wrong content type, 422 for a missing or mistyped field, 405 for the wrong method) and a 401 or 403 from an authentication check. Servers up to 1.3.1 answered those with plain text or an empty body, so a client must still cope with an error body that isn't JSON.
+
 | Status | Meaning on a device endpoint |
 |---|---|
 | 400 | The request is malformed |
