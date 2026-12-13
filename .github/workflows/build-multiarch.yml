@@ -42,6 +42,9 @@ jobs:
   android-tests:
     uses: ./.github/workflows/android-tests.yml
 
+  webview-bundles:
+    uses: ./.github/workflows/webview-bundles.yml
+
   # A tag builds the image in docker-build. A rehearsal doesn't reach that job, so
   # it builds the image here instead, without pushing.
   docker-check:
@@ -295,6 +298,7 @@ jobs:
       - tui-tests
       - ios-tests
       - android-tests
+      - webview-bundles
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:

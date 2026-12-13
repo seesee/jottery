@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'ios-native/**'
+      - 'webview-bundles/**'  # The app ships webview-bundles/dist, and tests load it
       - '.github/workflows/ios-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger

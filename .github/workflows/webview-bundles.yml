@@ -1,0 +1,79 @@
+name: Webview Bundles
+
+# iOS and Android ship the built files in webview-bundles/dist, which are committed.
+# This rebuilds them from the lock file and fails if the result differs, so that a
+# dependency update can't merge while the apps still carry the old code.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'webview-bundles/**'
+      - 'android-native/app/src/main/assets/*.html'
+      - '.nvmrc'
+      - '.github/workflows/webview-bundles.yml'
+  workflow_call:  # Run before publishing, from build-multiarch.yml
+  workflow_dispatch:  # Manual trigger
+
+permissions:
+  contents: read
+
+jobs:
+  webview-bundles:
+    name: Webview Bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: webview-bundles/package-lock.json
+
+      - name: Install dependencies
+        working-directory: webview-bundles
+        run: npm ci --ignore-scripts
+
+      - name: Run type check
+        working-directory: webview-bundles
+        run: npx tsc --noEmit
+
+      - name: Build
+        working-directory: webview-bundles
+        run: npm run build
+
+      # git status as well as git diff, so that a new or missing file counts
+      - name: Check the committed bundles are what the lock file builds
+        run: |
+          if ! git diff --quiet -- webview-bundles/dist || [[ -n "$(git status --porcelain -- webview-bundles/dist)" ]]; then
+            git status --short -- webview-bundles/dist
+            echo "::error::webview-bundles/dist is out of date. Run 'npm ci --ignore-scripts && npm run build' in webview-bundles and commit dist, or take the files from this run's webview-bundles-dist artifact."
+            exit 1
+          fi
+
+      - name: Upload the built bundles
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: webview-bundles-dist
+          path: webview-bundles/dist/
+          retention-days: 7
+
+      # Android has its own copies of the same three files. Compared with what is
+      # committed, not with what was just built, so the two checks fail separately.
+      - name: Check Android's copies match
+        if: always()
+        run: |
+          failed=0
+          while IFS= read -r file; do
+            copy="android-native/app/src/main/assets/$(basename "$file")"
+            if ! git show "HEAD:$file" | cmp --silent - "$copy"; then
+              echo "::error file=$copy::$copy differs from the committed $file. Copy that file over it."
+              failed=1
+            fi
+          done < <(git ls-files -- webview-bundles/dist)
+          exit "$failed"
