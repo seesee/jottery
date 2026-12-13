@@ -10,7 +10,8 @@ on:
   workflow_dispatch:
 
 # Read-only by default. Every job here runs third-party build code (npm packages,
-# crate build scripts, proc macros), and only make-release needs to write.
+# crate build scripts, proc macros). Only docker-build and make-release can write,
+# and only they can sign an attestation.
 permissions:
   contents: read
 
@@ -304,6 +305,12 @@ jobs:
     permissions:
       contents: read
       packages: write
+      # For the build provenance attestation: a signing certificate from the job's
+      # identity token, and somewhere to store the result
+      id-token: write
+      attestations: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     env:
       SQLX_OFFLINE: "true"
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
@@ -330,12 +337,16 @@ jobs:
           password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Build and push multi-arch image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
           push: true
           platforms: linux/amd64,linux/arm64,linux/arm/v7
+          # Stored with the image: how it was built, and what is in it
+          provenance: mode=max
+          sbom: true
           cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
           cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max
           # Release candidates (vX.Y.Z-rc.N) must not move :latest, because compose
@@ -344,6 +355,29 @@ jobs:
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ${{ !contains(github.ref_name, '-') && format('ghcr.io/{0}:latest', github.repository) || '' }}
 
+      # Signed by this workflow run and recorded by GitHub, so anyone can check that
+      # an image came from this repository's release build:
+      #   gh attestation verify oci://ghcr.io/seesee/jottery:<tag> -R seesee/jottery
+      # No storage record: those exist only for repositories owned by an organisation.
+      - name: Attest the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Record the image digest
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### Docker image"
+            echo
+            echo "\`${IMAGE}:${VERSION}@${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   make-release:
     name: Publish GitHub Release
     needs: [collect-tui, docker-build, web-app]
@@ -351,8 +385,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # For the build provenance attestation, as in docker-build
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
+      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE_DIGEST: ${{ needs.docker-build.outputs.digest }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -391,13 +430,52 @@ jobs:
           done | sort -k2 > release-assets/SHA256SUMS
           cat release-assets/SHA256SUMS
 
+      # One attestation covering every file named in SHA256SUMS. To check a download:
+      #   gh attestation verify <file> -R seesee/jottery
+      - name: Attest the release files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release-assets/SHA256SUMS
+
+      # The release names the exact image, since a tag in the registry can be moved
+      - name: Write the release notes
+        run: |
+          {
+            echo "### Docker image"
+            echo
+            echo '```'
+            echo "${IMAGE}:${VERSION}@${IMAGE_DIGEST}"
+            echo '```'
+            echo
+            echo "### Verifying a download"
+            echo
+            echo "\`SHA256SUMS\` lists the checksum of every file here: \`sha256sum --check --ignore-missing SHA256SUMS\`."
+            echo "Each file and the image also carry a signed record of the build that produced them:"
+            echo
+            echo '```'
+            echo "gh attestation verify <file> -R ${GITHUB_REPOSITORY}"
+            echo "gh attestation verify oci://${IMAGE}:${VERSION} -R ${GITHUB_REPOSITORY}"
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+
+      # A candidate is created as a draft and published by the next step. The action
+      # uploads a full release's files before publishing it, but publishes a
+      # prerelease first, and once the repository's releases are immutable a
+      # published release can't take files.
       - name: Create Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        id: release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_name }}
           name: Jottery ${{ github.ref_name }}
+          body_path: release-notes.md
+          # Added to notes already written for this tag, not put in their place
+          append_body: true
           # Keeps candidates off /releases/latest, which Settings download links use
           prerelease: ${{ contains(github.ref_name, '-') }}
+          draft: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
           files: |
             release-assets/tui-release-zip/*
             release-assets/all-tui/*
@@ -405,3 +483,12 @@ jobs:
             release-assets/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the candidate
+        if: contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            --field draft=false --field prerelease=true --silent
