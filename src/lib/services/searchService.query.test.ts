@@ -3,16 +3,34 @@
  * each client can run the same ones: a saved search has to mean the same thing
  * everywhere, and the web client is the reference.
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import { indexNotes, parseSearchQuery, removeNote, searchNotes, updateNote } from './searchService';
+import { get } from 'svelte/store';
+import { settings } from '../stores/appStore';
+import { DEFAULT_COLOR_PALETTE } from '../types';
 import type { DecryptedNote } from '../types';
+
+interface FixtureNote {
+  id: string;
+  content: string;
+  tags: string[];
+  createdAt: string;
+  modifiedAt: string;
+  color?: string;
+  attachmentCount?: number;
+  archived?: boolean;
+}
 
 const fixture = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../../../docs/search-query-fixture.json'), 'utf-8')
 ) as {
-  notes: Array<{ id: string; content: string; tags: string[] }>;
+  settings: {
+    colorPalette: Record<string, { displayName: string }>;
+    tagColors: Record<string, string>;
+  };
+  notes: FixtureNote[];
   cases: Array<{ query: string; expected: string[] }>;
 };
 
@@ -31,14 +49,44 @@ function note(overrides: Partial<DecryptedNote> & { id: string }): DecryptedNote
   } as DecryptedNote;
 }
 
-const notes = fixture.notes.map(note);
+function fromFixture({ attachmentCount = 0, archived = false, ...rest }: FixtureNote): DecryptedNote {
+  return note({
+    ...rest,
+    archived,
+    attachments: Array.from({ length: attachmentCount }, () => ({})) as DecryptedNote['attachments'],
+  });
+}
+
+const notes = fixture.notes.map(fromFixture);
+const activeNotes = notes.filter(n => !n.archived);
+
+/** Category names and tag colours are settings, which the fixture gives too. */
+function useFixtureSettings(): void {
+  const colorPalette = { ...DEFAULT_COLOR_PALETTE };
+  for (const [key, { displayName }] of Object.entries(fixture.settings.colorPalette)) {
+    colorPalette[key] = { ...colorPalette[key], displayName };
+  }
+  settings.set({ ...get(settings), colorPalette, tagColors: fixture.settings.tagColors });
+}
 
 async function ids(query: string, from: DecryptedNote[] = notes): Promise<string[]> {
   return (await searchNotes(query, from)).map(n => n.id).sort();
 }
 
 describe('search query syntax', () => {
-  beforeEach(() => indexNotes(notes));
+  const settingsBefore = get(settings);
+
+  beforeEach(() => {
+    indexNotes(notes);
+    useFixtureSettings();
+  });
+
+  afterEach(() => settings.set(settingsBefore));
+
+  it('has the modifier cases as well as the text ones', () => {
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(100);
+    expect(fixture.cases.some(c => c.query.includes('category:"'))).toBe(true);
+  });
 
   for (const { query, expected } of fixture.cases) {
     it(`${JSON.stringify(query)} finds ${expected.length} note(s)`, async () => {
@@ -47,8 +95,8 @@ describe('search query syntax', () => {
   }
 
   it('returns everything for an empty query', async () => {
-    expect(await ids('')).toHaveLength(notes.length);
-    expect(await ids('   ')).toHaveLength(notes.length);
+    expect(await ids('')).toHaveLength(activeNotes.length);
+    expect(await ids('   ')).toHaveLength(activeNotes.length);
   });
 
   it('combines with modifiers', async () => {

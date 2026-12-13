@@ -1,5 +1,5 @@
 {
-  "description": "Expected results for the search query syntax documented in CLAUDE.md. The web client runs this from src/lib/services/searchService.query.test.ts. Each client should run the same cases, so that a saved search means the same thing everywhere.",
+  "description": "Expected results for the search query syntax documented in CLAUDE.md. The web client runs this from src/lib/services/searchService.query.test.ts. Each client should run the same cases, so that a saved search means the same thing everywhere. Every case is a search of the main note list (not the archive view) over all of `notes`, with `settings` in force; `expected` is the ids found, in any order. Fields: a note has `id`, `content`, `tags`, `createdAt` and `modifiedAt` (ISO 8601, UTC), and may have `color` (a colour key; absent means no colour), `attachmentCount` (absent means 0) and `archived` (absent means false). `settings.colorPalette` maps a colour key to the `displayName` of its category; a key not listed has no name, and its category is the key itself. `settings.tagColors` maps a tag to the colour key given to it.",
   "rules": [
     "Matching ignores case. A plain word or *word* matches anywhere in the note's content or tags, including inside a longer word.",
     "word* and *word match the start and end of a word. Words are split on whitespace and punctuation.",
@@ -7,15 +7,43 @@
     "#tag matches any tag containing that text. Terms next to each other are ANDed.",
     "| joins the terms on either side into a group where any one may match, with or without spaces around it. A group can mix tags and text. Groups are ANDed with everything else.",
     "-word and -\"a phrase\" exclude notes whose content contains that text. -#tag excludes notes with a matching tag. An exclusion is always ANDed, and ends a | group.",
-    "A lone -, # or * is an ordinary search for that character. A | with nothing on one side is ignored."
+    "A lone -, # or * is an ordinary search for that character. A | with nothing on one side is ignored.",
+    "A modifier filters the notes and is not searched for as text. It is ANDed with everything else, wherever it is in the query, and takes no part in a | group.",
+    "has:attachment keeps notes with at least one attachment.",
+    "created: and modified: take >DATE, <DATE or DATE..DATE, with dates as YYYY-MM-DD. The bounds include the day named, and a note's day is the date part of its UTC timestamp.",
+    "words: takes >N, <N or MIN..MAX. The bounds include the number named. Words are counted by splitting the content on whitespace.",
+    "color:KEY (or colour:KEY) keeps notes of that colour, or with a tag given that colour. Followed by the word note it means the note's own colour only; followed by the word tag, a tag's colour only. Two or more color: terms are ORed.",
+    "category:NAME is color: by a category's name, ignoring case. NAME is one word (letters, digits, _ and -), or a quoted name for one with spaces: category:\"Work Stuff\". What follows an unquoted name is a separate term. A name that is no category filters nothing.",
+    "Archived notes are left out unless the query asks for them. The modifier is only the whole words archived, archived:true and archived:false, in any case, outside quotes: the first two find archived notes only, the third notes that aren't archived. The word archive, #archive, -archive, archived:yes and anything in quotes are ordinary terms."
   ],
+  "settings": {
+    "colorPalette": {
+      "red": {
+        "displayName": "Urgent"
+      },
+      "blue": {
+        "displayName": "Work Stuff"
+      },
+      "green": {
+        "displayName": "Work"
+      },
+      "yellow": {
+        "displayName": "Café"
+      }
+    },
+    "tagColors": {
+      "finance": "orange"
+    }
+  },
   "notes": [
     {
       "id": "fox-ordered",
       "content": "The quick brown fox jumps",
       "tags": [
         "animals"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "fox-shuffled",
@@ -23,21 +51,27 @@
       "tags": [
         "animals",
         "foxes"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "doghouse",
       "content": "doghouse plans",
       "tags": [
         "work"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "hotdog",
       "content": "a hotdog stand",
       "tags": [
         "food"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "dog-and-cat",
@@ -45,28 +79,36 @@
       "tags": [
         "animals",
         "work"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "cat-only",
       "content": "only a cat here",
       "tags": [
         "home"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "tag-alpha",
       "content": "first plain note",
       "tags": [
         "alpha"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "tag-beta",
       "content": "second plain note",
       "tags": [
         "beta"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "tag-both",
@@ -74,19 +116,95 @@
       "tags": [
         "alpha",
         "beta"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "accents",
       "content": "Un Café à ÉCLAIR",
       "tags": [
         "Pâtisserie"
-      ]
+      ],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
     },
     {
       "id": "punctuation",
       "content": "well-known (dogma), end. 100% * # -",
-      "tags": []
+      "tags": [],
+      "createdAt": "2023-06-01T12:00:00Z",
+      "modifiedAt": "2023-06-01T12:00:00Z"
+    },
+    {
+      "id": "ledger-red",
+      "content": "ledger of receipts for the tax return, to keep for seven whole years",
+      "tags": [
+        "finance"
+      ],
+      "createdAt": "2024-02-10T12:00:00Z",
+      "modifiedAt": "2024-03-15T12:00:00Z",
+      "color": "red",
+      "attachmentCount": 2
+    },
+    {
+      "id": "ledger-blue",
+      "content": "ledger summary",
+      "tags": [
+        "finance"
+      ],
+      "createdAt": "2025-03-10T12:00:00Z",
+      "modifiedAt": "2025-03-12T12:00:00Z",
+      "color": "blue"
+    },
+    {
+      "id": "stuff-green",
+      "content": "stuff for the shed",
+      "tags": [
+        "garden"
+      ],
+      "createdAt": "2025-03-10T12:00:00Z",
+      "modifiedAt": "2025-08-01T12:00:00Z",
+      "color": "green",
+      "attachmentCount": 1
+    },
+    {
+      "id": "stuff-orange",
+      "content": "more stuff",
+      "tags": [],
+      "createdAt": "2025-07-20T12:00:00Z",
+      "modifiedAt": "2025-07-21T12:00:00Z",
+      "color": "orange"
+    },
+    {
+      "id": "archive-word",
+      "content": "papers archived in the archive room",
+      "tags": [],
+      "createdAt": "2025-01-05T12:00:00Z",
+      "modifiedAt": "2025-01-05T12:00:00Z"
+    },
+    {
+      "id": "archive-tag",
+      "content": "boxes to label",
+      "tags": [
+        "archive"
+      ],
+      "createdAt": "2025-01-06T12:00:00Z",
+      "modifiedAt": "2025-01-06T12:00:00Z",
+      "color": "yellow"
+    },
+    {
+      "id": "stored",
+      "content": "ledger kept in the archive",
+      "tags": [
+        "archive",
+        "finance"
+      ],
+      "createdAt": "2024-02-11T12:00:00Z",
+      "modifiedAt": "2024-02-12T12:00:00Z",
+      "color": "red",
+      "attachmentCount": 1,
+      "archived": true
     }
   ],
   "cases": [
@@ -412,6 +530,499 @@
     },
     {
       "query": "nothing-matches-this",
+      "expected": []
+    },
+    {
+      "query": "has:attachment",
+      "expected": [
+        "ledger-red",
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "has:attachment ledger",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "ledger has:attachment",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "has:attachment #garden | #finance",
+      "expected": [
+        "ledger-red",
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "created:>2025-03-10",
+      "expected": [
+        "ledger-blue",
+        "stuff-green",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "created:<2025-03-10",
+      "expected": [
+        "accents",
+        "archive-tag",
+        "archive-word",
+        "cat-only",
+        "dog-and-cat",
+        "doghouse",
+        "fox-ordered",
+        "fox-shuffled",
+        "hotdog",
+        "ledger-blue",
+        "ledger-red",
+        "punctuation",
+        "stuff-green",
+        "tag-alpha",
+        "tag-beta",
+        "tag-both"
+      ]
+    },
+    {
+      "query": "created:2025-03-10..2025-03-10",
+      "expected": [
+        "ledger-blue",
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "created:2024-01-01..2024-12-31",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "created:>2025-01-01 stuff",
+      "expected": [
+        "stuff-green",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "created:<2024-12-31 ledger",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "modified:>2025-08-01",
+      "expected": [
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "modified:<2024-03-15",
+      "expected": [
+        "accents",
+        "cat-only",
+        "dog-and-cat",
+        "doghouse",
+        "fox-ordered",
+        "fox-shuffled",
+        "hotdog",
+        "ledger-red",
+        "punctuation",
+        "tag-alpha",
+        "tag-beta",
+        "tag-both"
+      ]
+    },
+    {
+      "query": "modified:2025-03-01..2025-07-31",
+      "expected": [
+        "ledger-blue",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "modified:<2025-12-31 ledger",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "created:>2025-01-01 modified:<2025-03-31",
+      "expected": [
+        "archive-tag",
+        "archive-word",
+        "ledger-blue"
+      ]
+    },
+    {
+      "query": "words:>10",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "words:>13",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "words:>14",
+      "expected": []
+    },
+    {
+      "query": "words:<2",
+      "expected": [
+        "doghouse",
+        "ledger-blue",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "words:2..2",
+      "expected": [
+        "doghouse",
+        "ledger-blue",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "words:<3 ledger",
+      "expected": [
+        "ledger-blue"
+      ]
+    },
+    {
+      "query": "words:>4 dog",
+      "expected": [
+        "dog-and-cat",
+        "punctuation"
+      ]
+    },
+    {
+      "query": "color:red",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "colour:red",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "COLOR:RED",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "color:red ledger",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "color:red color:blue",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "color:blue color:red ledger",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "color:green stuff",
+      "expected": [
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "color:purple",
+      "expected": []
+    },
+    {
+      "query": "color:red note",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "color:orange",
+      "expected": [
+        "ledger-blue",
+        "ledger-red",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "color:orange note",
+      "expected": [
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "color:orange tag",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "color:orange tag ledger",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "category:Urgent",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "category:urgent",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "category:Urgent ledger",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "category:Urgent note",
+      "expected": [
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "category:Work",
+      "expected": [
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "category:Work Stuff",
+      "expected": [
+        "stuff-green"
+      ]
+    },
+    {
+      "query": "category:\"Work Stuff\"",
+      "expected": [
+        "ledger-blue"
+      ]
+    },
+    {
+      "query": "category:\"work stuff\" ledger",
+      "expected": [
+        "ledger-blue"
+      ]
+    },
+    {
+      "query": "category:\"Work Stuff\" note",
+      "expected": [
+        "ledger-blue"
+      ]
+    },
+    {
+      "query": "category:orange",
+      "expected": [
+        "ledger-blue",
+        "ledger-red",
+        "stuff-orange"
+      ]
+    },
+    {
+      "query": "category:Café",
+      "expected": [
+        "archive-tag"
+      ]
+    },
+    {
+      "query": "category:café boxes",
+      "expected": [
+        "archive-tag"
+      ]
+    },
+    {
+      "query": "category:Nowhere ledger",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "archived",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archived:true",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archived:false",
+      "expected": [
+        "accents",
+        "archive-tag",
+        "archive-word",
+        "cat-only",
+        "dog-and-cat",
+        "doghouse",
+        "fox-ordered",
+        "fox-shuffled",
+        "hotdog",
+        "ledger-blue",
+        "ledger-red",
+        "punctuation",
+        "stuff-green",
+        "stuff-orange",
+        "tag-alpha",
+        "tag-beta",
+        "tag-both"
+      ]
+    },
+    {
+      "query": "ARCHIVED",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archived ledger",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "ledger archived",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archived:true #finance",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archived:false ledger",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "archived has:attachment",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archived color:red",
+      "expected": [
+        "stored"
+      ]
+    },
+    {
+      "query": "archive",
+      "expected": [
+        "archive-tag",
+        "archive-word"
+      ]
+    },
+    {
+      "query": "#archive",
+      "expected": [
+        "archive-tag"
+      ]
+    },
+    {
+      "query": "-archive",
+      "expected": [
+        "accents",
+        "archive-tag",
+        "cat-only",
+        "dog-and-cat",
+        "doghouse",
+        "fox-ordered",
+        "fox-shuffled",
+        "hotdog",
+        "ledger-blue",
+        "ledger-red",
+        "punctuation",
+        "stuff-green",
+        "stuff-orange",
+        "tag-alpha",
+        "tag-beta",
+        "tag-both"
+      ]
+    },
+    {
+      "query": "ledger -archive",
+      "expected": [
+        "ledger-blue",
+        "ledger-red"
+      ]
+    },
+    {
+      "query": "\"the archive\"",
+      "expected": [
+        "archive-word"
+      ]
+    },
+    {
+      "query": "\"archived\"",
+      "expected": [
+        "archive-word"
+      ]
+    },
+    {
+      "query": "-archived",
+      "expected": [
+        "accents",
+        "archive-tag",
+        "cat-only",
+        "dog-and-cat",
+        "doghouse",
+        "fox-ordered",
+        "fox-shuffled",
+        "hotdog",
+        "ledger-blue",
+        "ledger-red",
+        "punctuation",
+        "stuff-green",
+        "stuff-orange",
+        "tag-alpha",
+        "tag-beta",
+        "tag-both"
+      ]
+    },
+    {
+      "query": "archived:yes",
+      "expected": []
+    },
+    {
+      "query": "archive:true",
       "expected": []
     }
   ]
