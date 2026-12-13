@@ -9,6 +9,27 @@
   let error = $state<string | null>(null);
   let loading = $state(false);
 
+  function describeRefusal(err: unknown): string {
+    if (err instanceof ApiError && err.status === 401) {
+      return $_('login.errors.invalidCredentials');
+    }
+    if (err instanceof ApiError && err.status === 403) {
+      // The server says which rule refused the sign-in. A 403 with no text comes
+      // from in front of the server, such as the proxy's list of allowed addresses.
+      if (err.message === 'Admin access required') {
+        return $_('login.errors.adminRequired');
+      }
+      if (err.message === 'Account pending admin approval') {
+        return $_('userPortal.login.errors.accountPending');
+      }
+      if (err.message === 'Account deactivated') {
+        return $_('userPortal.login.errors.accountInactive');
+      }
+      return $_('errors.forbidden');
+    }
+    return describeError(err, $_, 'login.errors.unexpected');
+  }
+
   async function handleSubmit(e: Event) {
     e.preventDefault();
     error = null;
@@ -18,17 +39,7 @@
       await auth.login(email, password);
       // Navigation will be handled by App.svelte watching auth state
     } catch (err) {
-      if (err instanceof ApiError) {
-        if (err.status === 401) {
-          error = $_('login.errors.invalidCredentials');
-        } else if (err.status === 403) {
-          error = $_('login.errors.adminRequired');
-        } else {
-          error = describeError(err, $_, 'login.errors.unexpected');
-        }
-      } else {
-        error = describeError(err, $_, 'login.errors.unexpected');
-      }
+      error = describeRefusal(err);
     } finally {
       loading = false;
     }

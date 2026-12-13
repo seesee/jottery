@@ -124,7 +124,9 @@ describe('DashboardClient', () => {
   });
 
   describe('a forbidden request', () => {
-    it('keeps the session, because 403 is not expiry', async () => {
+    // The session middleware answers an account that was deactivated, or lost its
+    // admin role, with 403 and no body. Nothing will work until someone signs in again.
+    it('ends the session when the middleware refuses the account itself', async () => {
       const client = signedInClient();
       const expired = vi.fn();
       client.onSessionExpired(expired);
@@ -132,8 +134,45 @@ describe('DashboardClient', () => {
 
       await expect(client.request('GET', '/api/v1/admin/stats')).rejects.toMatchObject({ status: 403 });
 
+      expect(expired).toHaveBeenCalledOnce();
+      expect(client.session.isActive).toBe(false);
+    });
+
+    for (const code of ['account_inactive', 'not_admin']) {
+      it(`ends the session when the server says why: ${code}`, async () => {
+        const client = signedInClient();
+        const expired = vi.fn();
+        client.onSessionExpired(expired);
+        mockFetch.mockResolvedValue(jsonResponse(403, { error: 'Forbidden', code }));
+
+        await expect(client.request('GET', '/api/v1/admin/stats')).rejects.toMatchObject({ status: 403, code });
+
+        expect(expired).toHaveBeenCalledOnce();
+        expect(client.session.isActive).toBe(false);
+      });
+    }
+
+    it('keeps the session when a route refuses one request', async () => {
+      const client = signedInClient();
+      const expired = vi.fn();
+      client.onSessionExpired(expired);
+      mockFetch.mockResolvedValue(jsonResponse(403, { error: "Cannot revoke another user's device" }));
+
+      await expect(client.request('DELETE', '/api/v1/user/devices/d1')).rejects.toMatchObject({ status: 403 });
+
       expect(expired).not.toHaveBeenCalled();
       expect(client.session.isActive).toBe(true);
+    });
+
+    it('does not report a refused sign-in as the end of a session', async () => {
+      const client = new DashboardClient('test_token');
+      const expired = vi.fn();
+      client.onSessionExpired(expired);
+      mockFetch.mockResolvedValue(emptyResponse(403));
+
+      await expect(client.request('POST', '/api/v1/auth/login', {})).rejects.toMatchObject({ status: 403 });
+
+      expect(expired).not.toHaveBeenCalled();
     });
 
     it('reports a required password change', async () => {

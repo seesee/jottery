@@ -7,6 +7,9 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
 
+// What a server may send with a 403 when it is the account that's refused, not the request
+const ACCOUNT_REFUSED = ['account_inactive', 'not_admin'];
+
 /**
  * A request the server refused. `message` is the server's own English text, or empty
  * if it sent none. Pages show `describeError` from apiErrors.ts rather than this.
@@ -98,7 +101,19 @@ export class DashboardClient {
       this.expireSession();
     } else if (status === 403 && body?.code === PASSWORD_CHANGE_REQUIRED) {
       this.passwordChangeRequired?.();
+    } else if (status === 403 && this.refusesAccount(body)) {
+      this.expireSession();
     }
+  }
+
+  /**
+   * Whether a 403 means the session's account can no longer be used here: it was
+   * deactivated, or is no longer an admin. The session middleware sends that with no
+   * body, while a route that refuses one request always says why. Every later request
+   * would fail the same way, so the session is over.
+   */
+  private refusesAccount(body: ErrorBody | null): boolean {
+    return body === null || (typeof body.code === 'string' && ACCOUNT_REFUSED.includes(body.code));
   }
 
   private expireSession(): void {
