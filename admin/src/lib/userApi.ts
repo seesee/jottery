@@ -2,19 +2,7 @@
 
 import { ApiError, DashboardClient } from './dashboardClient';
 import type { RequestOptions } from './dashboardClient';
-
-interface LoginResponse {
-  // Absent when the server keeps the session in an HttpOnly cookie
-  sessionId?: string;
-  cookieSession?: boolean;
-  expiresAt: string;
-  user: {
-    id: string;
-    email: string;
-    isAdmin: boolean;
-  };
-  mustChangePassword?: boolean;
-}
+import type { Device, LoginResponse } from './types';
 
 interface InboxAccountInfo {
   itemCount: number;
@@ -37,15 +25,6 @@ interface UserAccountInfo {
 
 interface InboxTokenResponse {
   token: string;
-}
-
-interface Device {
-  id: string;
-  name: string;
-  type: string;
-  createdAt: string;
-  lastSeenAt: string | null;
-  isActive: boolean;
 }
 
 interface UserStatusResponse {

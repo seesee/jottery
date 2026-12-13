@@ -3,6 +3,7 @@
   import { describeError } from '../../lib/apiErrors';
   import { copyText } from '../../lib/clipboard';
   import { toast } from '../../lib/toast.svelte';
+  import { formatBytes } from '../../lib/format';
   import { _, locale } from 'svelte-i18n';
   import ConfirmModal from '../../components/ConfirmModal.svelte';
   import DevicesSection from '../../components/user/DevicesSection.svelte';
@@ -82,14 +83,6 @@
     } else {
       toast.info($_('userPortal.account.inbox.copyUnavailable'));
     }
-  }
-
-  function formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   }
 
   function formatDate(dateStr: string): string {
