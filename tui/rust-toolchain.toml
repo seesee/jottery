@@ -1,3 +1,5 @@
 # Release binaries are built with this, on every platform.
+# scripts/check-rust-toolchain.sh fails if this, server/rust-toolchain.toml and the
+# Dockerfile disagree.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"
