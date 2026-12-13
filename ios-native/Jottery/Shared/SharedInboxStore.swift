@@ -47,8 +47,8 @@ enum SharedInboxStore {
     struct Staging: Sendable {
         let directory: URL
 
-        /// Copy a file in. Throws if it can't be copied, and the caller decides
-        /// what to do with the rest.
+        /// Copy a file in. Throws if it can't be copied or is over the attachment
+        /// limit, and the caller decides what to do with the rest.
         /// - Parameter protect: replaces the attribute being set. Only used by
         ///   tests, because the simulator doesn't keep it.
         func add(
@@ -57,6 +57,9 @@ enum SharedInboxStore {
                 try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: $0.path)
             }
         ) throws -> Manifest.File {
+            // Measured, not read. The app refuses anything bigger on import, so
+            // copying it would only leave it here unencrypted until then.
+            if AttachmentLimits.isTooLarge(source) { throw StagingError.tooLarge }
             let name = storedName(index: index, filename: filename)
             let destination = directory.appendingPathComponent(name)
             try FileManager.default.copyItem(at: source, to: destination)
@@ -95,6 +98,8 @@ enum SharedInboxStore {
     enum StagingError: Error {
         /// The app group's container isn't available.
         case noContainer
+        /// Over the attachment limit, so the app would not keep it.
+        case tooLarge
     }
 
     /// Start staging an item. `root` is injectable for tests.
