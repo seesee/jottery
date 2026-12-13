@@ -59,7 +59,7 @@
     "@tiptap/pm": "^3.35.2",
     "@tiptap/starter-kit": "^3.35.2",
     "@tsconfig/svelte": "^5.0.9",
-    "@types/node": "^25.6.0",
+    "@types/node": "^24.19.5",
     "@types/pako": "^2.0.4",
     "@uiw/codemirror-theme-github": "^4.25.14",
     "@vitejs/plugin-basic-ssl": "^2.3.0",
@@ -93,5 +93,8 @@
   "dependencies": {
     "dompurify": "^3.5.1",
     "pako": "^2.2.0"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
