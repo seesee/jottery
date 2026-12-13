@@ -102,7 +102,7 @@ RUN cargo build --release --locked --bin jottery-server --bin jottery-admin
 # -----------------------------
 # Taken from the official image because Debian's package is frozen at 2.6.2 from
 # 2022. The binary is static, so it runs on bookworm-slim on all three platforms.
-FROM caddy:2.11.9-alpine@sha256:0bbb055bda6793c999bde78b1b5ce3e89f829fb031af2cf50056ea1246559fee AS caddy
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS caddy
 # Copying the contents leaves behind the official binary's file capability, which
 # it only needs to bind low ports. This image listens on 8088.
 RUN cat /usr/bin/caddy > /tmp/caddy && chmod 0755 /tmp/caddy
@@ -110,7 +110,7 @@ RUN cat /usr/bin/caddy > /tmp/caddy && chmod 0755 /tmp/caddy
 # -----------------------------
 # Stage 5: Final unified runtime image (Caddy + Server)
 # -----------------------------
-FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
