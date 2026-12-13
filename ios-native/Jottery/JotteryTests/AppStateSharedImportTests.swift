@@ -174,4 +174,30 @@ struct AppStateSharedImportTests {
         #expect(state.notes.first?.attachments.count == 2, "the second has the same name, and is another file")
         #expect(SharedInboxStore.pendingItems(in: root).isEmpty)
     }
+
+    // MARK: - Files too big to attach
+
+    /// Reading it whole could get the app stopped for memory, on every unlock.
+    @Test func aFileTooBigToAttachIsLeftOutAndSaidSo() throws {
+        let state = try makeUnlockedState()
+        let root = try makeRoot()
+        try SharedInboxStore.write(
+            text: "With a film",
+            urls: [],
+            files: [
+                (data: Data(count: AttachmentLimits.maxBytes + 1), filename: "film.mov", mimeType: "video/quicktime"),
+                (data: Data([1, 2, 3]), filename: "small.bin", mimeType: "application/octet-stream"),
+            ],
+            in: root
+        )
+
+        state.importSharedInboxItems(from: root)
+
+        let note = try #require(state.notes.first)
+        #expect(note.content.contains("With a film"))
+        #expect(note.attachments.map(\.filename) == ["small.bin"])
+        #expect(state.userErrorMessage == L.attachmentsTooLarge("film.mov"))
+        // Dealt with: it isn't tried again on the next unlock.
+        #expect(SharedInboxStore.pendingItems(in: root).isEmpty)
+    }
 }
