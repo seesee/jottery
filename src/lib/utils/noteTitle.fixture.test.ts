@@ -20,7 +20,7 @@ const fixture = JSON.parse(
 const ID = '11111111-1111-4111-8111-111111111111';
 
 function linksTo(markdown: string, notes: Array<{ id: string; content: string; tags: string[] }>): boolean {
-  return renderMarkdown(markdown, { attachments: [], loadingText: '', notes }).includes(`note:${ID}`);
+  return renderMarkdown(markdown, { attachments: [], openLinksInNewTab: true, notes }).includes(`note:${ID}`);
 }
 
 function note(id: string, content: string, tags: string[] = []): DecryptedNote {
@@ -35,7 +35,7 @@ function note(id: string, content: string, tags: string[] = []): DecryptedNote {
     archived: false,
     deleted: false,
     version: 1,
-  } as DecryptedNote;
+  } as unknown as DecryptedNote;
 }
 
 describe('note title fixture', () => {
