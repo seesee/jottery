@@ -8,7 +8,7 @@ Terminal User Interface for Jottery - A privacy-focused, encrypted note-taking a
 - 📝 **Full Note Management**: Create, edit, delete, search, and tag notes
 - 🔄 **Bidirectional Sync**: Full sync with Jottery server including auto-sync
 - 💾 **Local Storage**: SQLite database. Note content and tags are always encrypted, and the whole file is too when built with SQLCipher
-- ⌨️ **Keyboard-Driven**: Efficient Vim-style keyboard shortcuts for all operations
+- ⌨️ **Keyboard-Driven**: Vim-style keys (`j`/`k`, `Ctrl+d`/`Ctrl+u`) for all operations
 - 🎨 **Syntax Highlighting**: Support for JavaScript, Python, Markdown, JSON, HTML, CSS, SQL, Bash, Perl
 - 📋 **Markdown Rendering**: Beautiful markdown preview with tables, lists, code blocks, and inline formatting
 - 🗑️ **Recycle Bin**: Recover accidentally deleted notes
@@ -19,7 +19,7 @@ Terminal User Interface for Jottery - A privacy-focused, encrypted note-taking a
 - 📜 **Version History**: Browse and restore previous versions of any note
 - ✅ **Multi-Select**: Bulk operations on multiple notes (tag, delete, export)
 - 📌 **Note Pinning**: Pin important notes to the top of the list
-- 🌍 **15 Languages**: Full i18n support with locale-aware date formatting
+- 🌍 **14 Languages**: Full i18n support with locale-aware date formatting
 
 ## Installation
 
@@ -57,15 +57,19 @@ sudo cp target/release/jottery /usr/local/bin/
 ### Interactive Mode
 
 ```bash
-# Start the TUI (creates database in ~/.config/jottery/)
+# Start the TUI (creates the database in Jottery's own folder, see Configuration)
 jottery
 
 # Use custom database location
 jottery --database /path/to/notes.db
 
-# Enable debug logging
+# Enable debug logging, to stderr or to a file that only you can read
 jottery --debug
+jottery --debug-log /path/to/jottery.log
 ```
+
+Commands that need a password ask for it. The examples below leave it at that; for
+scripts, see [Passwords on the Command Line](#passwords-on-the-command-line).
 
 ### CLI Commands
 
@@ -74,8 +78,6 @@ jottery --debug
 ```bash
 # Register a new user account on the server
 jottery register-user --server https://your-server.com --email your@email.com
-# Optional: provide password via flag (or will prompt)
-jottery register-user -s https://your-server.com -e your@email.com -p yourpassword
 
 # Register this device with an approved user account
 jottery register-device --server https://your-server.com --email your@email.com
@@ -87,30 +89,48 @@ jottery register-device -s https://your-server.com -e your@email.com -n "My Lapt
 
 ```bash
 # Manually trigger sync (if already configured)
-jottery sync --password yourpassword
+jottery sync
 ```
 
 #### Export/Import
 
 ```bash
-# Export notes to JSON (decrypted for backup)
-jottery export --output backup.json --password yourpassword
+# Export notes to JSON (decrypted, so keep it somewhere safe)
+jottery export --output notes.json
 
 # Import notes from JSON
-jottery import --input backup.json --password yourpassword
+jottery import --input notes.json
 ```
+
+#### Backup and Restore
+
+A backup is the whole vault, still encrypted: notes, attachments, versions and saved
+searches. It's the same format the web app writes and restores.
+
+```bash
+# Write an encrypted backup
+jottery backup --output vault.jottery-backup
+
+# Restore one into this database (it merges with what's there)
+jottery restore-backup --input vault.jottery-backup
+# If the backup's password isn't this database's, give this database's in JOTTERY_KEY_PASSWORD
+JOTTERY_KEY_PASSWORD="$(cat ~/.jottery-password)" jottery restore-backup --input vault.jottery-backup
+```
+
+Like an export, a backup is readable by you alone, and `backup` won't replace a file
+that's already there unless you add `--force`.
 
 #### Note Management via CLI
 
 ```bash
-# Create a note via pipe
-echo "Note content here" | jottery note --password yourpassword
+# Create a note via pipe (the password comes first on stdin, then the note)
+{ cat ~/.jottery-password; echo "Note content here"; } | jottery --password-stdin note
 
 # Create a note with tags
-echo "Task item" | jottery note -p yourpassword --tags todo,work
+{ cat ~/.jottery-password; echo "Task item"; } | jottery --password-stdin note --tags todo,work
 
 # Open editor for new note
-jottery note --password yourpassword
+jottery note
 ```
 
 #### Attachments and the Archive via CLI
@@ -133,15 +153,12 @@ These sync afterwards if this device is connected. `$EDITOR` and `$PAGER` can in
 
 ```bash
 # List all notes
-jottery list --password yourpassword
-# Show note content
-jottery list --password yourpassword --show-content
+jottery list
+# Only those with a tag, or only the first few
+jottery list --tag work --limit 20
 
-# Show a specific note
-jottery show <note-id> --password yourpassword
-
-# Delete a note
-jottery delete <note-id> --password yourpassword
+# Show a specific note (the start of its id is enough)
+jottery show <note-id>
 
 # Reset database (deletes all data)
 jottery --reset        # asks first; --yes skips that
@@ -166,7 +183,21 @@ jottery colours list
 # Check the vault. Exits non-zero if something's wrong
 jottery doctor
 jottery doctor --repair     # also fetches missing attachments from the server
+
+# The inbox token lets something else (a script, a share sheet) drop notes into your
+# inbox. These sign in to the server with your account password
+jottery inbox-token generate -e you@example.com
+jottery inbox-token status -e you@example.com
+jottery inbox-token revoke -e you@example.com
+
+# Remember the notes password in a file beside the database, so that commands and the
+# TUI stop asking. Meant for demos and automation: see Password Storage for what
+# that file is worth
+jottery store-password
 ```
+
+`--allow-insecure-http` goes with any command that sends a password to a server. Without
+it, Jottery refuses to send one over plain `http://` to a host on the internet.
 
 Exports are decrypted, so they're readable by you alone, and `export` won't replace a
 file unless you add `--force`.
@@ -198,12 +229,15 @@ Use `Enter`/`i`/`Space` to cycle forward, `I`/`Shift+Enter` to cycle backward.
 
 ## Configuration
 
-Configuration is stored in:
-- **Linux**: `~/.config/jottery/config.toml`
-- **macOS**: `~/Library/Application Support/jottery/config.toml`
-- **Windows**: `%APPDATA%\jottery\config.toml`
+There is no configuration file. Settings are kept in the database, `jottery.db`, which
+lives in Jottery's own folder:
+- **Linux**: `~/.config/jottery/`
+- **macOS**: `~/Library/Application Support/jottery/`
+- **Windows**: `%APPDATA%\jottery\`
 
-Database is stored in the same directory as `jottery.db`.
+`--database` with a full path uses that file. With a relative path or a bare name it
+means a file in the folder above, not in the current directory. `JOTTERY_DB_PATH`, if
+set, is used as given and wins over `--database`.
 
 ### Settings
 
@@ -227,6 +261,17 @@ The "Remember Password" feature stores your database password locally for auto-u
 | **Linux** | Secret Service (GNOME Keyring/KDE Wallet) | ✅ Secure |
 | **macOS (signed app)** | Keychain | ✅ Secure |
 | **macOS (unsigned/dev build)** | File-based obfuscation | ⚠️ Obfuscated only |
+| **Any build without the `keychain` feature** | File-based obfuscation | ⚠️ Obfuscated only |
+
+The first three rows need the `keychain` feature, which is on by default. A build made
+with `--no-default-features --features sqlite` leaves it out and uses the file on every
+platform; the Windows release binaries up to 1.3.1 were built that way. If the system's
+store can't be reached (no Secret Service running, for instance), Jottery falls back to
+the file too.
+
+The file is two files beside the database. Anything that can read both can recover the
+password: it's obfuscation, not encryption. `jottery store-password` always writes the
+file, and a password stored there is used in preference to the system's store.
 
 **macOS Note:** The Keychain requires a properly code-signed binary to maintain access across app rebuilds. Development builds use ad-hoc signatures which change on each compile, breaking Keychain access. For development builds, the app falls back to file-based storage with obfuscation (not cryptographically secure).
 
@@ -306,7 +351,9 @@ bundled roots are trusted too.
 
 Commands prompt for a password when they need one. For scripts, pipe it in with
 `--password-stdin` (one password per line, ahead of anything else on stdin), or set
-`JOTTERY_PASSWORD`, `JOTTERY_ACCOUNT_PASSWORD` or `JOTTERY_KEY_PASSWORD`.
+`JOTTERY_PASSWORD`, `JOTTERY_ACCOUNT_PASSWORD` or `JOTTERY_KEY_PASSWORD`. Jottery takes
+those out of its environment as it starts, so the editor, pager or viewer it runs
+doesn't inherit them.
 
 `--password` still works, but it's visible in `ps` and your shell history, so it's
 deprecated and says so.
@@ -418,8 +465,9 @@ The preview pane renders markdown with full formatting support:
 | Type | Enter password |
 | `Enter` | Unlock database |
 | `Backspace` | Delete character |
+| `Tab` | Switch between password and confirmation (new database) |
 | `Ctrl+r` | Toggle remember password checkbox |
-| `q`/`Esc` | Quit |
+| `Esc`/`Ctrl+q` | Quit |
 
 ### Note List (Normal Mode)
 | Key | Action |
@@ -429,7 +477,7 @@ The preview pane renders markdown with full formatting support:
 | `p` | Pin/unpin selected note |
 | `L` | Lock/unlock selected note against changes |
 | `t` | Edit tags |
-| `d` | Delete selected note (moves to recycle bin) |
+| `d`/`Delete` | Delete selected note (moves to recycle bin) |
 | `z` | Archive selected note (or bring it back in archive mode) |
 | `A` | Show or leave the archive |
 | `r` | Open the recycle bin |
@@ -462,6 +510,8 @@ The preview pane renders markdown with full formatting support:
 | `V` | Select a range |
 | `Ctrl+a` | Select all listed notes |
 | `t` | Add tags to selected notes |
+| `T` | Remove tags from selected notes |
+| `C` | Set the colour of selected notes |
 | `d` | Delete selected notes |
 | `z` | Archive selected notes |
 | `c` | Combine selected notes |
@@ -538,17 +588,15 @@ Images, PDFs and plain text open in a viewer. Anything else could run code from 
 - [x] Split-pane view (list + preview)
 - [x] Keyboard shortcuts help screen
 - [x] Multiple color schemes (11 themes)
-- [x] Vim-style navigation (hjkl, gg, G, Ctrl+d/u)
+- [x] Vim-style navigation (j/k, Ctrl+d/u, Ctrl+f/b)
 - [x] Version history with restore functionality
 - [x] Multi-select operations (bulk tag, delete, export)
 - [x] Note pinning
-- [x] Internationalisation (15 languages)
+- [x] Internationalisation (14 languages)
 - [x] Locale-aware date formatting
 
 ### Future Enhancements
-- [ ] Attachment support (view and download)
 - [ ] Nested tags
-- [ ] Note linking
 - [ ] Full-text search indexing
 - [ ] Note templates
 
@@ -557,14 +605,25 @@ Images, PDFs and plain text open in a viewer. Anything else could run code from 
 ```
 tui/
 ├── src/
-│   ├── main.rs           # Entry point
-│   ├── ui/              # TUI components
-│   ├── db/              # Database layer
-│   ├── crypto/          # Encryption/decryption
-│   ├── sync/            # Sync client
-│   ├── models/          # Data models
-│   ├── services/        # Business logic
-│   └── error/           # Error types
+│   ├── main.rs            # Entry point, command-line definitions and commands
+│   ├── ui/                # The interface: input/, operations/ (including sync), rendering/
+│   ├── repository/        # Database access, one repository per table
+│   ├── models/            # Data models and the sync wire types
+│   ├── crypto/            # Encryption and key handling
+│   ├── password_storage/  # Remember Password: system keychain or file
+│   ├── db.rs              # Opening the database, migrations
+│   ├── vault.rs           # Creating and unlocking a vault
+│   ├── api.rs             # Account, device and inbox requests
+│   ├── sse.rs             # The server's event stream
+│   ├── backup.rs          # Encrypted backup and restore
+│   ├── export.rs          # JSON export and import
+│   ├── search.rs          # The search query language
+│   ├── doctor.rs          # Vault check
+│   ├── child.rs           # Starting other programs without handing them passwords
+│   ├── secure_temp.rs     # Temporary files for the editor and viewers
+│   └── terminal_text.rs   # Keeping escape sequences out of the terminal
+├── migrations/            # SQL migrations
+├── locales/               # Translations
 └── Cargo.toml
 ```
 
