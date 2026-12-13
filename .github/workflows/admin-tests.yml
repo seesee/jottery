@@ -41,3 +41,14 @@ jobs:
 
       - name: Run type check
         run: npm run check
+
+      # The image is the only other place this is built, and only on a tag
+      - name: Build
+        run: npm run build
+
+      - name: Check what was built
+        run: |
+          test -s dist/index.html
+          # The server serves this build at /admin and /user, and Caddy's admin
+          # allow-list leaves /admin/assets/ open for the user portal
+          grep --quiet 'src="/admin/assets/' dist/index.html

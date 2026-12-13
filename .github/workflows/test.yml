@@ -13,6 +13,7 @@ jobs:
   unit-tests:
     name: Unit & Integration Tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,6 +35,7 @@ jobs:
   e2e-tests:
     name: E2E Tests (Chromium)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -67,9 +69,14 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
-  smoke-tests:
-    name: Smoke Tests (Quick)
+  # The other jobs run the dev server. This one builds what is released, a single
+  # page with its script inlined and that script's hash in its Content-Security-Policy,
+  # and opens it in a browser. The smoke spec fails on a console error, which is how
+  # a page that breaks its own policy shows up.
+  built-page:
+    name: Production Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,15 +92,36 @@ jobs:
       - name: Install dependencies
         run: npm ci --ignore-scripts
 
+      - name: Build
+        run: npm run build
+
+      - name: Check what was built
+        run: |
+          test -s dist/index.html
+          test -s dist/version.json
+          # The policy has to name the inlined script's hash, or the page is blank
+          grep --quiet --extended-regexp \
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"[^\"]*script-src[^\"]*'sha256-[A-Za-z0-9+/]+=*'" \
+            dist/index.html
+
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
-      - name: Run smoke tests
-        run: npx playwright test e2e/smoke.spec.ts --project=chromium
+      - name: Run smoke tests against the built page
+        run: npx playwright test --config .github/playwright.preview.config.ts e2e/smoke.spec.ts --project=chromium
+
+      - name: Upload Playwright report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: playwright-report-built-page
+          path: playwright-report/
+          retention-days: 7
 
   type-check:
     name: Type Check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
