@@ -504,6 +504,35 @@ fn an_export_is_private_and_does_not_replace_a_file_unasked() {
     assert!(fs::read_to_string(&output).unwrap().contains("Decrypted in the export"));
 }
 
+/// A backup holds every encrypted note and what's needed to try passwords against them.
+#[test]
+fn a_backup_is_private_and_does_not_replace_a_file_unasked() {
+    let (dir, db) = create_test_env();
+    let password = uuid::Uuid::new_v4().to_string();
+    vault_with_note(&db, &password, "Kept in the backup");
+    let output = dir.path().join("vault.jottery-backup");
+    let path = output.to_str().unwrap();
+
+    let (ok, _, stderr) = run_on(&db, &["backup", "-o", path, "-p", &password]);
+    assert!(ok, "{stderr}");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&output).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    fs::write(&output, "kept").unwrap();
+    let (ok, _, stderr) = run_on(&db, &["backup", "-o", path, "-p", &password]);
+    assert!(!ok);
+    assert!(stderr.contains("--force"), "{stderr}");
+    assert_eq!(fs::read_to_string(&output).unwrap(), "kept");
+
+    let (ok, _, stderr) = run_on(&db, &["backup", "-o", path, "-p", &password, "--force"]);
+    assert!(ok, "{stderr}");
+    assert!(fs::read_to_string(&output).unwrap().contains("\"version\""));
+}
+
 /// A request as `account_server` saw it: its first line and its body.
 type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 

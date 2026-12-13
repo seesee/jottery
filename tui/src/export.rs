@@ -115,6 +115,18 @@ pub struct ExportFileExists;
 /// unless `overwrite` says otherwise, and then it's replaced rather than rewritten, or it
 /// would keep whatever permissions it had.
 pub fn write_private(path: &Path, contents: &[u8], overwrite: bool) -> Result<()> {
+    write_private_with(path, overwrite, |file| {
+        file.write_all(contents).context("Failed to write export file")
+    })
+}
+
+/// [`write_private`] for contents that are written a piece at a time, such as a backup,
+/// which can be far larger than is worth holding in memory twice.
+pub fn write_private_with(
+    path: &Path,
+    overwrite: bool,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<()> {
     if !overwrite && path.exists() {
         return Err(ExportFileExists.into());
     }
@@ -126,7 +138,8 @@ pub fn write_private(path: &Path, contents: &[u8], overwrite: bool) -> Result<()
 
     // A temporary file is private from the moment it exists
     let mut file = tempfile::NamedTempFile::new_in(folder).context("Failed to create export file")?;
-    file.write_all(contents).context("Failed to write export file")?;
+    write(file.as_file_mut())?;
+    file.as_file_mut().flush().context("Failed to write export file")?;
 
     let placed = if overwrite { file.persist(path) } else { file.persist_noclobber(path) };
     match placed {

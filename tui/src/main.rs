@@ -162,6 +162,7 @@ fn build_translated_cli() -> clap::Command {
         sub.about(t!("cli.backup_about").to_string())
             .mut_arg("output", |a| a.help(t!("cli.output_help").to_string()))
             .mut_arg("password", |a| a.help(t!("cli.password_help").to_string()))
+            .mut_arg("force", |a| a.help(t!("cli.export_force_help").to_string()))
     });
 
     cmd = cmd.mut_subcommand("inbox-token", |sub| {
@@ -421,6 +422,10 @@ enum Commands {
         /// Password for encryption (will prompt if not provided)
         #[arg(short, long)]
         password: Option<String>,
+
+        /// Replace the file if it's already there
+        #[arg(long)]
+        force: bool,
     },
     /// Manage inbox API token
     InboxToken {
@@ -1693,8 +1698,12 @@ fn run() -> Result<()> {
             }
             return Ok(());
         }
-        Some(Commands::Backup { output, password }) => {
+        Some(Commands::Backup { output, password, force }) => {
             info!("{}: {}", t!("backup.created"), output.display());
+            // Said before the password is asked for and the work is done
+            if !force && output.exists() {
+                return Err(export::ExportFileExists.into());
+            }
             let password = get_password(password, &db_path)?;
             let db = Database::open(&db_path, &password)
                 .context(t!("password.unlock_failed", error = ""))?;
@@ -1713,7 +1722,7 @@ fn run() -> Result<()> {
             outln!();
 
             // Write to file
-            backup::write_backup(&backup, &output)?;
+            backup::write_backup(&backup, &output, force)?;
 
             outln!("✓ {}: {} ({} {})",
                 t!("backup.created"),
