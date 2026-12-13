@@ -5,6 +5,7 @@ mod crypto;
 mod db;
 mod doctor;
 mod export;
+mod http;
 mod models;
 mod password_storage;
 mod repository;

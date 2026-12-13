@@ -48,7 +48,7 @@ const PUSH_BYTES_PER_BATCH: usize = 8 * 1024 * 1024;
 
 /// How long the server may take to accept a connection, and to answer a request. Long
 /// enough for a push of blobs on a slow line, and short enough to give up on a dead one.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+use crate::http::{CappedBody, CONNECT_TIMEOUT, SYNC_BODY_LIMIT};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// More pages than any real vault needs, so a server that always says there's more
@@ -333,14 +333,14 @@ impl Run<'_> {
 
         let status = response.status();
         if status.is_success() {
-            return response.text().context("Failed to read the server's response");
+            return response.text_capped(SYNC_BODY_LIMIT).context("Failed to read the server's response");
         }
 
         let retry_after = response.headers()
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.trim().parse::<u64>().ok());
-        let body = response.text().unwrap_or_default();
+        let body = response.text_capped(crate::http::ACCOUNT_BODY_LIMIT).unwrap_or_default();
         let wait = retry_after.unwrap_or(60).min(MAX_RETRY_AFTER_SECONDS);
 
         Err(match status.as_u16() {
@@ -369,11 +369,7 @@ fn open_run<'a>(
         .map_err(|e| anyhow::anyhow!("Invalid API key format: {}", e))?;
     let api_key = crypto.decrypt_text(&api_key_encrypted, key)?;
 
-    let client = Client::builder()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .context("Failed to set up the HTTP client")?;
+    let client = crate::http::client(&metadata.sync_endpoint, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
 
     Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, log, link })
 }
@@ -1314,7 +1310,7 @@ fn fetch_blob(run: &Run<'_>, id: &str) -> Result<Option<Vec<u8>>> {
         return Ok(None);
     }
 
-    let blob = response.error_for_status()?.json::<SyncAttachment>()?;
+    let blob: SyncAttachment = response.error_for_status()?.json_capped(SYNC_BODY_LIMIT)?;
     if blob.id != id {
         return Ok(None);
     }

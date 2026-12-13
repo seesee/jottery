@@ -95,12 +95,8 @@ pub fn start_sse_thread(config: SseConfig) -> SseHandle {
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An HTTP client with the same trust settings as the rest of sync.
-fn client(connect: Duration, read: Duration) -> Result<reqwest::blocking::Client, SseError> {
-    reqwest::blocking::Client::builder()
-        .connect_timeout(connect)
-        .timeout(read)
-        .build()
-        .map_err(|e| SseError::Unreachable(format!("Failed to set up the HTTP client: {e}")))
+fn client(endpoint: &str, connect: Duration, read: Duration) -> Result<reqwest::blocking::Client, SseError> {
+    crate::http::client(endpoint, connect, read).map_err(|e| SseError::Unreachable(format!("{e:#}")))
 }
 
 /// Why a connection to the event stream ended.
@@ -214,7 +210,7 @@ fn get_sse_token(endpoint: &str, api_key: &str) -> Result<String, SseError> {
 
     debug!("Fetching SSE token from: {}", url);
 
-    let response = client(TOKEN_TIMEOUT, TOKEN_TIMEOUT)?
+    let response = client(endpoint, TOKEN_TIMEOUT, TOKEN_TIMEOUT)?
         .get(&url)
         .header("Authorization", format!("Bearer {}", api_key))
         .send()
@@ -228,9 +224,10 @@ fn get_sse_token(endpoint: &str, api_key: &str) -> Result<String, SseError> {
         return Err(SseError::Unreachable(format!("Failed to get SSE token: HTTP {status}")));
     }
 
+    use crate::http::CappedBody;
     let body: serde_json::Value = response
-        .json()
-        .map_err(|e| SseError::Unreachable(format!("Failed to read SSE token response: {}", e.without_url())))?;
+        .json_capped(crate::http::ACCOUNT_BODY_LIMIT)
+        .map_err(|e| SseError::Unreachable(format!("Failed to read SSE token response: {e}")))?;
 
     body.get("token")
         .and_then(|t| t.as_str())
@@ -266,7 +263,7 @@ fn connect_and_listen(
     // some jitter while still letting the thread check its stop flag. On a timeout the
     // thread reconnects, after checking the flag. The URL holds the token, so it stays
     // out of the error.
-    let response = client(Duration::from_secs(30), Duration::from_secs(45))?
+    let response = client(&config.endpoint, Duration::from_secs(30), Duration::from_secs(45))?
         .get(&url)
         .send()
         .map_err(|e| SseError::Unreachable(format!("Failed to connect: {}", e.without_url())))?;
