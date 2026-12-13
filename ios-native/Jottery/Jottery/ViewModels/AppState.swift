@@ -1736,6 +1736,7 @@ final class AppState {
             return
         }
 
+        KeychainService.tightenAPIKey()
         let apiKey = providedKey ?? KeychainService.retrieveAPIKey()
         guard let apiKey, !apiKey.isEmpty else {
             Log.debug("[Sync] setupSync: no API key in Keychain")
