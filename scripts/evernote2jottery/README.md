@@ -205,30 +205,19 @@ OPENAI_MODEL="anthropic/claude-3-haiku" \
     work-notes.enex
 ```
 
-## Comparison with Old Scripts
+## Earlier scripts
 
-### Old Approach (evernote2jottery.js + fix_attachments.pl + summarise-url.pl)
+An earlier converter (`evernote2jottery.js` with `fix_attachments.pl` and
+`summarise-url.pl`) took three steps, one notebook at a time, and needed Node.js
+packages. `enex2jottery.pl` replaced it and those files have been removed; they
+are in the Git history before December 2026 if ever needed.
 
-- ❌ Multi-step process (convert → fix → summarise)
-- ❌ AI calls for every note (slow, expensive, unreliable)
-- ❌ Generic titles (`--`)
-- ❌ Manual URL resolution in separate script
-- ❌ No GitHub README fetching
-- ❌ Single notebook at a time
-- ❌ Requires Node.js dependencies
-- ❌ Content summaries require separate AI calls
+`merge-jottery-json.mjs` is kept. It joins several Jottery JSON exports into one
+file and needs only Node.js, no packages:
 
-### New Approach (enex2jottery.pl)
-
-- ✅ Single-step process
-- ✅ AI only for tags (optional, reliable)
-- ✅ Smart title extraction
-- ✅ Automatic URL resolution with proper markdown replacement
-- ✅ Intelligent content summary extraction (no AI needed)
-- ✅ GitHub README integration
-- ✅ Multi-notebook support with wildcards
-- ✅ Pure Perl with CPAN modules
-- ✅ 10-50x faster than old approach
+```bash
+node merge-jottery-json.mjs first.json second.json merged.json
+```
 
 ## Troubleshooting
 
