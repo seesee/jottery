@@ -21,7 +21,7 @@ path = "src/bin/gen_password_hash.rs"
 
 [dependencies]
 # Web framework
-axum = "0.7"
+axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures = "0.3"
@@ -48,7 +48,7 @@ clap = { version = "4.5", features = ["derive"] }
 comfy-table = "8.0"
 
 # Rate limiting
-tower_governor = "0.4"
+tower_governor = "0.8"
 
 # Config & logging
 dotenvy = "0.15"

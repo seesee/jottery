@@ -94,8 +94,8 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             "/api/v1/sync/pull",
             post(api::sync::pull).layer(DefaultBodyLimit::max(PULL_BODY_LIMIT)),
         )
-        .route("/api/v1/sync/attachments/:id", get(api::sync::get_attachment))
-        .route("/api/v1/sync/notes/:id", delete(api::sync::delete_note))
+        .route("/api/v1/sync/attachments/{id}", get(api::sync::get_attachment))
+        .route("/api/v1/sync/notes/{id}", delete(api::sync::delete_note))
         .route("/api/v1/sync/device", delete(api::sync::revoke_self))
         .route(
             "/api/v1/auth/wrapped-key",
@@ -121,7 +121,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/wrapped-key", get(api::auth::get_wrapped_key_session).put(api::auth::put_wrapped_key_session))
         .route("/api/v1/user/logout", post(api::user::logout))
         .route("/api/v1/user/devices", get(api::user::list_devices))
-        .route("/api/v1/user/devices/:id", delete(api::user::revoke_device))
+        .route("/api/v1/user/devices/{id}", delete(api::user::revoke_device))
         .route("/api/v1/user/inbox-token",
             post(api::user::generate_inbox_token).delete(api::user::revoke_inbox_token))
         .route("/api/v1/user/inbox-token/status",
@@ -136,16 +136,16 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/admin/me", get(api::admin::users::me))
         .route("/api/v1/admin/logout", post(api::admin::users::logout))
         .route("/api/v1/admin/users", get(api::admin::users::list_users))
-        .route("/api/v1/admin/users/:id", get(api::admin::users::get_user))
-        .route("/api/v1/admin/users/:id/approve", post(api::admin::users::approve_user))
-        .route("/api/v1/admin/users/:id/deactivate", post(api::admin::users::deactivate_user))
-        .route("/api/v1/admin/users/:id/activate", post(api::admin::users::activate_user))
-        .route("/api/v1/admin/users/:id/toggle-admin", post(api::admin::users::toggle_admin))
-        .route("/api/v1/admin/users/:id", delete(api::admin::users::delete_user))
-        .route("/api/v1/admin/users/:id/devices", get(api::admin::users::list_user_devices))
-        .route("/api/v1/admin/users/:id/settings", patch(api::admin::users::update_user_settings))
-        .route("/api/v1/admin/users/:id/reset-password", post(api::admin::users::reset_user_password))
-        .route("/api/v1/admin/devices/:id", delete(api::admin::users::revoke_device).patch(api::admin::users::rename_device))
+        .route("/api/v1/admin/users/{id}", get(api::admin::users::get_user))
+        .route("/api/v1/admin/users/{id}/approve", post(api::admin::users::approve_user))
+        .route("/api/v1/admin/users/{id}/deactivate", post(api::admin::users::deactivate_user))
+        .route("/api/v1/admin/users/{id}/activate", post(api::admin::users::activate_user))
+        .route("/api/v1/admin/users/{id}/toggle-admin", post(api::admin::users::toggle_admin))
+        .route("/api/v1/admin/users/{id}", delete(api::admin::users::delete_user))
+        .route("/api/v1/admin/users/{id}/devices", get(api::admin::users::list_user_devices))
+        .route("/api/v1/admin/users/{id}/settings", patch(api::admin::users::update_user_settings))
+        .route("/api/v1/admin/users/{id}/reset-password", post(api::admin::users::reset_user_password))
+        .route("/api/v1/admin/devices/{id}", delete(api::admin::users::revoke_device).patch(api::admin::users::rename_device))
         .route("/api/v1/admin/stats", get(api::admin::stats::get_stats))
         .route("/api/v1/admin/audit", get(api::admin::stats::get_audit_log))
         .route("/api/v1/admin/notes/metadata", get(api::admin::stats::get_notes_metadata))
@@ -180,7 +180,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     // Inbox management routes (device API key auth — same as sync)
     let inbox_manage_routes = Router::new()
         .route("/api/v1/inbox", get(api::inbox::list_items).delete(api::inbox::delete_all))
-        .route("/api/v1/inbox/:id", delete(api::inbox::delete_item))
+        .route("/api/v1/inbox/{id}", delete(api::inbox::delete_item))
         .route("/api/v1/inbox/status", get(api::inbox::get_status))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

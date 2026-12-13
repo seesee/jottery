@@ -11,7 +11,6 @@
 
 use axum::{
     body::Body,
-    extract::ConnectInfo,
     http::{HeaderMap, Request, Response},
     response::IntoResponse,
     Router,
@@ -212,10 +211,7 @@ impl KeyExtractor for ClientAddress {
     type Key = IpAddr;
 
     fn extract<T>(&self, request: &Request<T>) -> Result<IpAddr, GovernorError> {
-        let peer = request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|info| info.0.ip());
+        let peer = crate::api::extractors::peer_ip(request.extensions());
 
         if self.trusted_proxy_hops == 0
             && request.headers().contains_key("x-forwarded-for")
@@ -266,7 +262,6 @@ where
         })
         .period(period)
         .burst_size(burst.max(1))
-        .error_handler(limit_exceeded)
         .finish()
         .expect("rate limit period and burst are non-zero");
 
@@ -280,9 +275,7 @@ where
         }
     });
 
-    router.layer(GovernorLayer {
-        config: Arc::new(governor_config),
-    })
+    router.layer(GovernorLayer::new(governor_config).error_handler(limit_exceeded))
 }
 
 fn per_minute(count: u32) -> Duration {

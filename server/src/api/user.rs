@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::{
-    api::cookies::{clear_session_cookie, grant_session, CookieScope},
+    api::{
+        cookies::{clear_session_cookie, grant_session, CookieScope},
+        extractors::MaybeJson,
+    },
     db::{SessionRepository, UserRepository},
     error::{AppError, AppResult},
     models::{CreateSessionParams, Session},
@@ -315,9 +318,9 @@ async fn confirm_account_holder(
 pub async fn delete_all_notes(
     State(state): State<Arc<AppState>>,
     axum::Extension(session): axum::Extension<Session>,
-    confirmation: Option<Json<PasswordConfirmation>>,
+    MaybeJson(confirmation): MaybeJson<PasswordConfirmation>,
 ) -> AppResult<StatusCode> {
-    confirm_account_holder(&state, &session, confirmation.map(|Json(c)| c)).await?;
+    confirm_account_holder(&state, &session, confirmation).await?;
 
     let user_id = session.user_id;
 
@@ -462,9 +465,9 @@ pub async fn delete_account(
     State(state): State<Arc<AppState>>,
     axum::Extension(session): axum::Extension<Session>,
     Query(query): Query<DeleteAccountQuery>,
-    confirmation: Option<Json<PasswordConfirmation>>,
+    MaybeJson(confirmation): MaybeJson<PasswordConfirmation>,
 ) -> AppResult<StatusCode> {
-    confirm_account_holder(&state, &session, confirmation.map(|Json(c)| c)).await?;
+    confirm_account_holder(&state, &session, confirmation).await?;
 
     let user_id = &session.user_id;
 

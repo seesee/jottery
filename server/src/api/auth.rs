@@ -1,13 +1,14 @@
 use axum::{
-    extract::{ConnectInfo, State},
+    extract::State,
     http::StatusCode,
     Json,
 };
 use rand::Rng;
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::{
+    api::extractors::PeerAddr,
     api::cookies::{grant_session, CookieScope},
     db::{SessionRepository, UserRepository},
     error::AppResult,
@@ -296,7 +297,7 @@ pub async fn clone_device(
 /// Creates a session for admin dashboard access
 pub async fn login(
     State(state): State<Arc<AppState>>,
-    peer: Option<ConnectInfo<SocketAddr>>,
+    PeerAddr(peer): PeerAddr,
     headers: axum::http::HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<(StatusCode, axum::http::HeaderMap, Json<LoginResponse>)> {
@@ -309,7 +310,7 @@ pub async fn login(
     // Only as far as the trusted proxies allow: anything else is client input
     let ip_address = crate::rate_limit::client_ip(
         &headers,
-        peer.map(|ConnectInfo(address)| address.ip()),
+        peer,
         state.config.rate_limit.trusted_proxy_hops,
     )
     .map(|address| address.to_string());

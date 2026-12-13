@@ -15,15 +15,15 @@ const DEVICE_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/sync/status"),
     ("POST", "/api/v1/sync/push"),
     ("POST", "/api/v1/sync/pull"),
-    ("GET", "/api/v1/sync/attachments/:id"),
-    ("DELETE", "/api/v1/sync/notes/:id"),
+    ("GET", "/api/v1/sync/attachments/{id}"),
+    ("DELETE", "/api/v1/sync/notes/{id}"),
     ("DELETE", "/api/v1/sync/device"),
     ("GET", "/api/v1/sync/events/token"),
     ("GET", "/api/v1/auth/wrapped-key"),
     ("PUT", "/api/v1/auth/wrapped-key"),
     ("GET", "/api/v1/inbox"),
     ("DELETE", "/api/v1/inbox"),
-    ("DELETE", "/api/v1/inbox/:id"),
+    ("DELETE", "/api/v1/inbox/{id}"),
     ("GET", "/api/v1/inbox/status"),
 ];
 
@@ -36,7 +36,7 @@ const USER_ROUTES: &[(&str, &str)] = &[
     ("PUT", "/api/v1/user/wrapped-key"),
     ("POST", "/api/v1/user/logout"),
     ("GET", "/api/v1/user/devices"),
-    ("DELETE", "/api/v1/user/devices/:id"),
+    ("DELETE", "/api/v1/user/devices/{id}"),
     ("POST", "/api/v1/user/inbox-token"),
     ("DELETE", "/api/v1/user/inbox-token"),
     ("GET", "/api/v1/user/inbox-token/status"),
@@ -46,17 +46,17 @@ const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/me"),
     ("POST", "/api/v1/admin/logout"),
     ("GET", "/api/v1/admin/users"),
-    ("GET", "/api/v1/admin/users/:id"),
-    ("DELETE", "/api/v1/admin/users/:id"),
-    ("POST", "/api/v1/admin/users/:id/approve"),
-    ("POST", "/api/v1/admin/users/:id/deactivate"),
-    ("POST", "/api/v1/admin/users/:id/activate"),
-    ("POST", "/api/v1/admin/users/:id/toggle-admin"),
-    ("GET", "/api/v1/admin/users/:id/devices"),
-    ("PATCH", "/api/v1/admin/users/:id/settings"),
-    ("POST", "/api/v1/admin/users/:id/reset-password"),
-    ("DELETE", "/api/v1/admin/devices/:id"),
-    ("PATCH", "/api/v1/admin/devices/:id"),
+    ("GET", "/api/v1/admin/users/{id}"),
+    ("DELETE", "/api/v1/admin/users/{id}"),
+    ("POST", "/api/v1/admin/users/{id}/approve"),
+    ("POST", "/api/v1/admin/users/{id}/deactivate"),
+    ("POST", "/api/v1/admin/users/{id}/activate"),
+    ("POST", "/api/v1/admin/users/{id}/toggle-admin"),
+    ("GET", "/api/v1/admin/users/{id}/devices"),
+    ("PATCH", "/api/v1/admin/users/{id}/settings"),
+    ("POST", "/api/v1/admin/users/{id}/reset-password"),
+    ("DELETE", "/api/v1/admin/devices/{id}"),
+    ("PATCH", "/api/v1/admin/devices/{id}"),
     ("GET", "/api/v1/admin/stats"),
     ("GET", "/api/v1/admin/audit"),
     ("GET", "/api/v1/admin/notes/metadata"),
@@ -113,7 +113,7 @@ async fn credentials() -> Credentials {
 }
 
 async fn status_of(app: &axum::Router, method: &str, path: &str, bearer: Option<&str>) -> StatusCode {
-    let uri = path.replace(":id", ID);
+    let uri = path.replace("{id}", ID);
     call(app, method, &uri, bearer, None).await.0
 }
 
