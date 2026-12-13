@@ -26,7 +26,7 @@ keychain = ["keyring"]                     # OS keychain for secure password sto
 [dependencies]
 # TUI Framework
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
-crossterm = "0.28"
+crossterm = "0.29"
 
 # Database
 rusqlite = { version = "0.44", features = [] }
