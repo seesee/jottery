@@ -1,0 +1,33 @@
+# What `cargo audit` in tui/ is allowed to report without failing.
+#
+# Every entry is an advisory that was looked at and accepted, with why and when. Anything
+# not listed here is new and should fail the audit. Review the list whenever a dependency
+# below moves, and at the latest on the date given.
+
+[advisories]
+ignore = [
+    # chrono: "unmaintained" (no vulnerability). It is in every model here and in the
+    # server; replacing it is one decision for both crates. Accepted 2026-12-13,
+    # review by 2027-06-30.
+    "RUSTSEC-2026-0543",
+
+    # bincode 1 and yaml-rust: unmaintained, pulled in by syntect 5.3 (the current
+    # release) to load its bundled syntax definitions. They only read data compiled
+    # into the binary. Nothing to upgrade to. Accepted 2026-12-13, review when syntect
+    # releases, or by 2027-06-30.
+    "RUSTSEC-2025-0141",
+    "RUSTSEC-2024-0320",
+
+    # unsafe-libyaml: unmaintained, under serde_yaml 0.9 (deprecated). Used by
+    # rust-i18n's macro at build time and by scripts/find-untranslated, on this
+    # repository's own locale files. Goes with serde_yaml (jottery-zwr7).
+    # Accepted 2026-12-13, review by 2027-06-30.
+    "RUSTSEC-2024-0449",
+
+    # zbus_names, zvariant, zvariant_derive: unmaintained 4.x line, under keyring 3's
+    # Secret Service store (Linux only). They go when password storage moves to
+    # keyring-core (review round 3, tui-07). Accepted 2026-12-13, review by 2027-06-30.
+    "RUSTSEC-2026-0371",
+    "RUSTSEC-2026-0370",
+    "RUSTSEC-2026-0372",
+]
