@@ -39,7 +39,8 @@ export default defineConfig({
   plugins: [viteSingleFile(), fixStyleModGlobalReplace()],
   build: {
     target: 'esnext',
-    outDir: 'dist',
+    // OUT_DIR lets scripts/check-dist.mjs build somewhere else and compare.
+    outDir: process.env.OUT_DIR || 'dist',
     emptyOutDir: false,
     sourcemap: false,
     cssCodeSplit: false,
