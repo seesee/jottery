@@ -3,6 +3,11 @@ name: Docker Image Check
 # Builds the image and starts it, without pushing anything. The release only
 # builds the image on a tag, so this is what tests a Dockerfile change beforehand.
 # amd64 only: the arm builds run under emulation and take far longer.
+#
+# The paths are the image's own files and then what the Dockerfile's builds read
+# apart from source code: manifests, lock files, build configuration and compiler
+# versions. The Dockerfile copies files by name, so a build that starts to need a
+# new one passes everywhere else and fails here.
 on:
   pull_request:
     branches: [main]
@@ -13,6 +18,28 @@ on:
       - 'docker-compose.yml'
       - 'scripts/docker-*'
       - '.github/workflows/docker-check.yml'
+      - '.nvmrc'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'svelte.config.js'
+      - 'tailwind.config.js'
+      - 'postcss.config.js'
+      - 'tsconfig*.json'
+      - 'admin/package.json'
+      - 'admin/package-lock.json'
+      - 'admin/index.html'
+      - 'admin/vite.config.ts'
+      - 'admin/svelte.config.js'
+      - 'admin/tailwind.config.js'
+      - 'admin/postcss.config.js'
+      - 'admin/tsconfig*.json'
+      - 'server/Cargo.toml'
+      - 'server/Cargo.lock'
+      - 'server/rust-toolchain.toml'
+      - 'server/.sqlx/**'
+      - 'server/migrations/**'
   workflow_call:  # Run by manual release rehearsals, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger
 

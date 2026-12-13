@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'tui/**'
+      - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
       - '.github/workflows/tui-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger

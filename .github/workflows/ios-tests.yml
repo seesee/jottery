@@ -6,6 +6,7 @@ on:
     paths:
       - 'ios-native/**'
       - 'webview-bundles/**'  # The app ships webview-bundles/dist, and tests load it
+      - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
       - '.github/workflows/ios-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger
