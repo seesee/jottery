@@ -1,7 +1,7 @@
 # Jottery on iPhone Duo
 
-The goal at this stage is that Jottery works on iPhone Duo, not that it is
-optimised for it.
+Jottery is laid out for iPhone Duo as its own kind of device: neither a big phone
+nor a small tablet.
 
 ## The device, in short
 
@@ -27,34 +27,50 @@ a fold down the middle.
 Sources: Apple's [Prepare for iPhone Duo](https://developer.apple.com/iphone-duo/prepare/)
 page and its tech talks, and the iOS 27.2 SDK headers.
 
-## Plan
+## What the device actually does
 
-1. **Build with the latest SDK (27.2).** This gives full-screen layout on both
-   displays and vertical toolbars. ✅ `FoldLayout` uses iOS 27.1 APIs, so the project
-   needs Xcode 27.1 or later to build.
-2. **Audit for screen assumptions.** I checked for `UIScreen.main`, idiom and
-   orientation checks, fixed widths and orientation locks. ✅ None found. The only
-   fixed widths are `maxWidth` caps on the setup and unlock forms, which is correct.
-3. **Outer display (closed).** Every main screen should lay out correctly. ✅ Verified
-   in the simulator (screenshots below).
-4. **Inner display (open).** Use the space, and keep content off the fold. ✅ Done in
-   code (`FoldLayout.swift`, `MainView`). When the display has a fold running top to
-   bottom:
-   - both split-view columns are shown
-   - the divider sits on the fold's centre line, with the note list on the left page
-     and the open note on the right
-   - nothing spans the fold
+Measured on a real iPhone Duo (iOS 27.2.1), December 2026:
 
-   Elsewhere (iPad, other iPhones, a sideways fold) the split view is unchanged. The
-   fold geometry is unit-tested. ⏳ It still needs seeing in the open pose (see below).
-5. **Fold and unfold keep their state.** The selected note lives in `AppState`, so it
-   survives the switch between displays. ⏳ This needs checking with an unsaved edit in
-   progress, in the open pose.
+- The inner display is 951 × 669 pt held like a book and 669 × 951 pt held upright,
+  regular in both directions either way. Held like a book the fold runs top to
+  bottom and the system's bar is a column down the trailing edge (about 84 pt).
+  Held upright the fold runs side to side and the bar runs along the top.
+- The fold is a 40 pt `.division` region. Asked for with `.includeInactive` it is
+  always reported; without, only while the device is partly folded. That is how
+  the app tells flat from partly folded.
+- Ordinary toolbar items are what the system puts in the vertical bar. There is no
+  placement for it. `UITraitCollection.verticalBarEdge` says whether there is one.
+- `NavigationSplitView` shows its sidebar as a drawer over the detail, and sets the
+  visibility to detail-only when a note is picked, whatever style and visibility
+  the app asks for. The list can't be kept open with it.
+- The keyboard is safe area. With it up, an upright screen leaves a space wider
+  than tall, so "which way is it held" has to be judged from the whole size
+  (`PaneLayout.wholeSize`).
+
+## How Jottery lays out
+
+Design: `docs/superpowers/specs/2026-12-13-ios-two-pane-layout-design.md`.
+
+- **Closed (outer display), and any narrow screen:** the list, then the note.
+- **Open, either way round, and iPad:** the list beside the note (`TwoPaneView`),
+  never over it. It stays while notes are switched, and can be hidden and shown.
+  - Flat: the list takes a quarter of the width, between 240 and 360 pt
+    (`PaneLayout`). The divider can be dragged wider.
+  - Partly folded like a book: the divider goes on the fold (`FoldLayout`), so
+    neither pane spans it.
+  - The dragged width and whether the list is hidden are each remembered
+    separately for the screen held like a book and held upright.
+- **The bar:** new note, previous and next are always there beside a note. Down
+  the side (closed, and like a book) the note's menu leads them; along the top it
+  trails. On a phone without a vertical bar, previous and next are in the menu.
+
+All of it was checked on the device, including folding and unfolding with an
+unsaved edit, and moving the hinge with the keyboard up.
 
 ## Screenshots
 
 `screenshots/closed/` holds the outer display. `screenshots/open/` holds the inner
-display, once captured. To recapture both:
+display, once captured (it hasn't been: see below). To recapture both:
 
 ```bash
 ./demo-generation/ios/capture-duo.sh --pose both
@@ -68,10 +84,11 @@ rebooted.
 
 ## Not done yet
 
-- **Landscape on the outer display.** `devicectl device orientation set` didn't
-  rotate the app in the simulator, so this is unverified.
-- **Arrangement views** (`ArrangementView`, split and overlay). These are for richer
-  layouts across the fold, for example a note's preview on one page and its source on
-  the other. They're unnecessary for "works".
+- **Screenshots of the open poses.** They need the device opening by hand in Device
+  Hub while the script waits.
+- **A fold running side to side** (held upright, partly folded like a laptop). The
+  panes ignore it and both span it.
+- **Arrangement views** (`ArrangementView`), for example a note's preview on one
+  page and its source on the other.
 - **Reacting to the occlusion region** (the inner camera), only relevant while it's
   active.

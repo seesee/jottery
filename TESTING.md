@@ -195,6 +195,11 @@ Svelte error: lifecycle_function_unavailable
 - `.github/workflows/android-tests.yml` runs the Android unit tests
 - Each runs on pull requests that touch that client
 
+**iOS on a real device:** build `-configuration Release`. Runestone, the editor
+library, stops the app on purpose in Debug builds when asked about text it hasn't
+laid out yet (`RedBlackTree.node(containingLocation:)`), which pasting and dictation
+both trigger. Release builds return nil there and carry on.
+
 **Repository and image:**
 - `.github/workflows/repo-checks.yml` fails on tracked databases, secrets and large files
 - `.github/workflows/docker-check.yml` builds and starts the image on pull requests that touch it, without pushing

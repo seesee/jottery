@@ -205,65 +205,36 @@ struct MainView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var accountKeyPassword = ""
     @State private var accountKeyPasswordWasWrong = false
-    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
-    /// Where a foldable display's fold is, if it runs top to bottom (see `FoldLayout`).
-    @State private var foldGeometry = FoldGeometry()
-
-    /// The list column width that puts the divider on the fold, when there is one.
-    private var foldListWidth: CGFloat? {
-        foldGeometry.fold.flatMap { FoldLayout.listWidth(fold: $0, containerWidth: foldGeometry.width) }
-    }
+    /// Whether the system's bar runs down the side of the screen (iPhone Duo).
+    @State private var hasVerticalBar = false
 
     var body: some View {
         @Bindable var state = appState
 
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            NoteListView(showsTagsInList: horizontalSizeClass == .regular)
-                .modifier(FoldAlignedColumn(width: foldListWidth))
-        } detail: {
-            if let noteId = appState.selectedNoteId {
-                if let conflict = appState.pendingConflicts.first(where: { $0.id == noteId }) {
-                    ConflictDetailView(conflict: conflict)
-                } else if let note = appState.displayedNote(id: noteId) {
-                    NoteEditorView(note: note)
-                } else {
-                    ContentUnavailableView(
-                        L.editorNoNoteSelected,
-                        systemImage: "doc.text",
-                        description: Text(L.editorNoNoteSelectedDescription)
-                    )
-                }
+        Group {
+            if horizontalSizeClass == .regular {
+                // iPhone Duo opened out, and iPad: the list beside the note.
+                TwoPaneView()
             } else {
-                ContentUnavailableView(
-                    L.editorNoNoteSelected,
-                    systemImage: "doc.text",
-                    description: Text(L.editorNoNoteSelectedDescription)
-                )
+                // A phone: the list, then the note. The split view does this when
+                // it's narrow, and is what an iPad's narrow window has always had.
+                NavigationSplitView {
+                    NoteListView(showsTagsInList: false)
+                } detail: {
+                    NoteDetailView()
+                        .environment(\.noteStepsInMenu, !hasVerticalBar)
+                }
+                .onChange(of: appState.listRevealRequests) { _, _ in
+                    appState.selectedNoteId = nil
+                }
             }
         }
+        .environment(\.hasVerticalBar, hasVerticalBar)
+        .background { VerticalBarReader(hasVerticalBar: $hasVerticalBar) }
         .onChange(of: appState.selectedNoteId) { _, _ in
             appState.keyManager.recordActivity()
         }
-        .onChange(of: appState.listRevealRequests) { _, _ in
-            if horizontalSizeClass == .compact {
-                appState.selectedNoteId = nil
-            } else {
-                columnVisibility = .all
-            }
-        }
         .sheet(item: $state.presentedSheet) { AppSheetView(sheet: $0) }
-        // iPhone Duo: with a fold running top to bottom, show the list and the
-        // note side by side, one either side of the fold, like a book's pages.
-        .onGeometryChange(for: FoldGeometry.self) { proxy in
-            FoldGeometry(fold: FoldLayout.verticalFold(in: proxy), width: proxy.size.width)
-        } action: { geometry in
-            foldGeometry = geometry
-        }
-        .onChange(of: foldListWidth != nil) { _, splitOnFold in
-            // Only when the fold appears or goes, so a sidebar the user hid
-            // elsewhere (iPad) isn't forced back on every resize.
-            columnVisibility = splitOnFold ? .all : .automatic
-        }
         .overlay {
             ToastView()
         }

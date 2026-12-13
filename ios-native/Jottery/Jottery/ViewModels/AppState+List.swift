@@ -21,6 +21,43 @@ extension AppState {
         return saveEditorEdit(NoteEditorFields(note: pending))
     }
 
+    // MARK: - Previous and Next
+
+    /// The note `offset` places from the open one in the list as shown, with its
+    /// search, order and archive. Nil at either end, with nothing open, and when
+    /// the open note isn't in the list (a search has left it out).
+    func adjacentNoteId(_ offset: Int) -> String? {
+        guard let id = selectedNoteId,
+              let index = filteredNotes.firstIndex(where: { $0.id == id }) else { return nil }
+        let target = index + offset
+        guard filteredNotes.indices.contains(target) else { return nil }
+        return filteredNotes[target].id
+    }
+
+    /// Open that note, saving what the editor holds first, as picking it in the
+    /// list would.
+    func openAdjacentNote(_ offset: Int) {
+        guard let current = selectedNoteId, let target = adjacentNoteId(offset) else { return }
+        guard saveEditorEdits(toNotes: [current]) else { return }
+        selectedNoteId = target
+    }
+
+    // MARK: - New Note from the Bar
+
+    /// The bar's new note is there whatever the list shows. From the archive it
+    /// goes back to the notes, where the new one is.
+    func createNoteFromBar() {
+        if showArchive {
+            showArchive = false
+            scheduleSearch()
+        }
+        do {
+            _ = try createNote()
+        } catch {
+            reportError(L.errorCouldntCreateNote)
+        }
+    }
+
     // MARK: - Combining Notes
 
     /// Make one note from these, oldest first, send them to the bin and open the

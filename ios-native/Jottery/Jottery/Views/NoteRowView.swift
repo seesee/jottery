@@ -54,6 +54,7 @@ struct NoteRowView: View {
                     Text(note.modifiedAt.relativeDescription)
                         .font(.caption)
                         .foregroundStyle(.tertiary)
+                        .layoutPriority(1)
 
                     if !note.regularTags.isEmpty {
                         HStack(spacing: 4) {
@@ -74,6 +75,8 @@ struct NoteRowView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                // One line however narrow the list is: beside a note, tags would wrap mid-word.
+                .lineLimit(1)
             }
         }
         .padding(.vertical, 4)

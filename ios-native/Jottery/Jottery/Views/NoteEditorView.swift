@@ -3,6 +3,8 @@ import UniformTypeIdentifiers
 
 struct NoteEditorView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.noteStepsInMenu) private var stepsInMenu
+    @Environment(\.hasVerticalBar) private var menuLeads
     @Environment(\.colorScheme) private var colorScheme
     @State private var content: String
     @State private var tags: [String]
@@ -49,6 +51,215 @@ struct NoteEditorView: View {
     private func fallBackToPlainText() {
         webEditorIsUnusable = true
         appState.reportError(L.editorShownAsPlainText)
+    }
+
+    private var noteMenu: some View {
+        Menu {
+            // Where the bar has no room for them (a phone's, along the top).
+            if stepsInMenu {
+                NoteStepButtons()
+                Divider()
+            }
+
+            // Pin toggle
+            Button {
+                let wasPinned = note.pinned
+                do {
+                    try appState.togglePin(id: note.id)
+                } catch {
+                    appState.reportError(wasPinned ? L.errorCouldntUnpinNote : L.errorCouldntPinNote)
+                }
+            } label: {
+                Label(note.pinned ? L.editorUnpin : L.editorPin, systemImage: note.pinned ? "pin.slash" : "pin")
+            }
+
+            // Word wrap toggle
+            Button {
+                wordWrap.toggle()
+                scheduleSave()
+            } label: {
+                Label(
+                    wordWrap ? L.editorDisableWordWrap : L.editorEnableWordWrap,
+                    systemImage: wordWrap ? "arrow.right.to.line" : "text.word.spacing"
+                )
+            }
+            .disabled(isReadOnly)
+
+            // Reset text size
+            if appState.editorFontScale != 1.0 {
+                Button {
+                    appState.editorFontScale = 1.0
+                    pinchBaseScale = 1.0
+                } label: {
+                    Label(L.editorResetTextSize, systemImage: "textformat.size")
+                }
+            }
+
+            // Preview toggle
+            Button {
+                showPreview.toggle()
+                scheduleSave()
+            } label: {
+                Label(
+                    showPreview ? L.editorHidePreview : L.editorShowPreview,
+                    systemImage: showPreview ? "eye.slash" : "eye"
+                )
+            }
+            .disabled(isReadOnly)
+
+            // Language picker
+            Menu {
+                ForEach(syntaxLanguages, id: \.self) { lang in
+                    Button {
+                        syntaxLanguage = lang
+                        scheduleSave()
+                    } label: {
+                        if lang == syntaxLanguage {
+                            Label(lang.capitalized, systemImage: "checkmark")
+                        } else {
+                            Text(lang.capitalized)
+                        }
+                    }
+                }
+            } label: {
+                Label(L.editorLanguage(syntaxLanguage.capitalized), systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+            .disabled(isReadOnly)
+
+            // Colour picker
+            Menu {
+                ForEach(Color.noteColorNames, id: \.self) { name in
+                    Button {
+                        color = name
+                        scheduleSave()
+                    } label: {
+                        Label(appState.noteColours.displayName(for: name), systemImage: color == name ? "checkmark.circle.fill" : "circle.fill")
+                    }
+                }
+                Divider()
+                Button {
+                    color = nil
+                    scheduleSave()
+                } label: {
+                    Label(L.editorCategoryNone, systemImage: color == nil ? "checkmark.circle" : "circle.slash")
+                }
+            } label: {
+                Label(L.editorCategory, systemImage: "paintbrush")
+            }
+            .disabled(isReadOnly)
+
+            // Add attachment
+            if !isReadOnly {
+                Button {
+                    showAttachmentPicker = true
+                } label: {
+                    Label(L.editorAddAttachment, systemImage: "paperclip")
+                }
+
+                Button {
+                    showPhotoPicker = true
+                } label: {
+                    Label(L.editorAddPhoto, systemImage: "photo")
+                }
+
+                // Runestone only pastes text, so images/PDFs on the
+                // clipboard are attached from here too.
+                if PasteboardService.hasAttachableContent {
+                    Button(action: pasteFromClipboard) {
+                        Label(L.editorPasteFromClipboard, systemImage: "doc.on.clipboard")
+                    }
+                }
+            }
+
+            Divider()
+
+            // What's on screen, which may be newer than what's saved.
+            NoteShareActions(note: currentNote, shareFile: $shareFile)
+
+            Divider()
+
+            // Lock toggle
+            Button {
+                let wasLocked = note.locked
+                do {
+                    try appState.toggleLock(id: note.id)
+                } catch {
+                    appState.reportError(wasLocked ? L.errorCouldntUnlockNote : L.errorCouldntLockNote)
+                }
+            } label: {
+                Label(
+                    note.locked ? L.editorUnlock : L.editorLock,
+                    systemImage: note.locked ? "lock.open" : "lock"
+                )
+            }
+
+            // Archive toggle
+            if note.archived {
+                Button {
+                    Task {
+                        do {
+                            try await appState.unarchiveNote(id: note.id)
+                        } catch {
+                            appState.reportError(L.errorCouldntUnarchiveNote)
+                        }
+                    }
+                } label: {
+                    Label(L.editorUnarchive, systemImage: "tray.and.arrow.up")
+                }
+            } else {
+                Button {
+                    do {
+                        try appState.archiveNote(id: note.id)
+                    } catch {
+                        appState.reportError(L.errorCouldntArchiveNote)
+                    }
+                } label: {
+                    Label(L.editorArchive, systemImage: "archivebox")
+                }
+            }
+
+            // Version history
+            if note.version > 0 {
+                Button {
+                    showVersionHistory = true
+                } label: {
+                    Label(L.editorVersionHistory, systemImage: "clock.arrow.circlepath")
+                }
+            }
+
+            // Note info
+            Button {
+                showNoteInfo = true
+            } label: {
+                Label(L.noteInfoTitle, systemImage: "info.circle")
+            }
+
+            // Duplicate
+            Button {
+                do {
+                    try appState.duplicateNote(id: note.id)
+                } catch {
+                    appState.reportError(L.errorCouldntDuplicateNote)
+                }
+            } label: {
+                Label(L.editorDuplicate, systemImage: "doc.on.doc")
+            }
+
+            Divider()
+
+            // Delete
+            Button(role: .destructive) {
+                do {
+                    try appState.deleteNote(id: note.id)
+                } catch {
+                    appState.reportError(L.errorCouldntDeleteNote)
+                }
+            } label: {
+                Label(L.editorDelete, systemImage: "trash")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
     }
 
     var body: some View {
@@ -158,207 +369,14 @@ struct NoteEditorView: View {
         .navigationTitle(note.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    // Pin toggle
-                    Button {
-                        let wasPinned = note.pinned
-                        do {
-                            try appState.togglePin(id: note.id)
-                        } catch {
-                            appState.reportError(wasPinned ? L.errorCouldntUnpinNote : L.errorCouldntPinNote)
-                        }
-                    } label: {
-                        Label(note.pinned ? L.editorUnpin : L.editorPin, systemImage: note.pinned ? "pin.slash" : "pin")
-                    }
-
-                    // Word wrap toggle
-                    Button {
-                        wordWrap.toggle()
-                        scheduleSave()
-                    } label: {
-                        Label(
-                            wordWrap ? L.editorDisableWordWrap : L.editorEnableWordWrap,
-                            systemImage: wordWrap ? "arrow.right.to.line" : "text.word.spacing"
-                        )
-                    }
-                    .disabled(isReadOnly)
-
-                    // Reset text size
-                    if appState.editorFontScale != 1.0 {
-                        Button {
-                            appState.editorFontScale = 1.0
-                            pinchBaseScale = 1.0
-                        } label: {
-                            Label(L.editorResetTextSize, systemImage: "textformat.size")
-                        }
-                    }
-
-                    // Preview toggle
-                    Button {
-                        showPreview.toggle()
-                        scheduleSave()
-                    } label: {
-                        Label(
-                            showPreview ? L.editorHidePreview : L.editorShowPreview,
-                            systemImage: showPreview ? "eye.slash" : "eye"
-                        )
-                    }
-                    .disabled(isReadOnly)
-
-                    // Language picker
-                    Menu {
-                        ForEach(syntaxLanguages, id: \.self) { lang in
-                            Button {
-                                syntaxLanguage = lang
-                                scheduleSave()
-                            } label: {
-                                if lang == syntaxLanguage {
-                                    Label(lang.capitalized, systemImage: "checkmark")
-                                } else {
-                                    Text(lang.capitalized)
-                                }
-                            }
-                        }
-                    } label: {
-                        Label(L.editorLanguage(syntaxLanguage.capitalized), systemImage: "chevron.left.forwardslash.chevron.right")
-                    }
-                    .disabled(isReadOnly)
-
-                    // Colour picker
-                    Menu {
-                        ForEach(Color.noteColorNames, id: \.self) { name in
-                            Button {
-                                color = name
-                                scheduleSave()
-                            } label: {
-                                Label(appState.noteColours.displayName(for: name), systemImage: color == name ? "checkmark.circle.fill" : "circle.fill")
-                            }
-                        }
-                        Divider()
-                        Button {
-                            color = nil
-                            scheduleSave()
-                        } label: {
-                            Label(L.editorCategoryNone, systemImage: color == nil ? "checkmark.circle" : "circle.slash")
-                        }
-                    } label: {
-                        Label(L.editorCategory, systemImage: "paintbrush")
-                    }
-                    .disabled(isReadOnly)
-
-                    // Add attachment
-                    if !isReadOnly {
-                        Button {
-                            showAttachmentPicker = true
-                        } label: {
-                            Label(L.editorAddAttachment, systemImage: "paperclip")
-                        }
-
-                        Button {
-                            showPhotoPicker = true
-                        } label: {
-                            Label(L.editorAddPhoto, systemImage: "photo")
-                        }
-
-                        // Runestone only pastes text, so images/PDFs on the
-                        // clipboard are attached from here too.
-                        if PasteboardService.hasAttachableContent {
-                            Button(action: pasteFromClipboard) {
-                                Label(L.editorPasteFromClipboard, systemImage: "doc.on.clipboard")
-                            }
-                        }
-                    }
-
-                    Divider()
-
-                    // What's on screen, which may be newer than what's saved.
-                    NoteShareActions(note: currentNote, shareFile: $shareFile)
-
-                    Divider()
-
-                    // Lock toggle
-                    Button {
-                        let wasLocked = note.locked
-                        do {
-                            try appState.toggleLock(id: note.id)
-                        } catch {
-                            appState.reportError(wasLocked ? L.errorCouldntUnlockNote : L.errorCouldntLockNote)
-                        }
-                    } label: {
-                        Label(
-                            note.locked ? L.editorUnlock : L.editorLock,
-                            systemImage: note.locked ? "lock.open" : "lock"
-                        )
-                    }
-
-                    // Archive toggle
-                    if note.archived {
-                        Button {
-                            Task {
-                                do {
-                                    try await appState.unarchiveNote(id: note.id)
-                                } catch {
-                                    appState.reportError(L.errorCouldntUnarchiveNote)
-                                }
-                            }
-                        } label: {
-                            Label(L.editorUnarchive, systemImage: "tray.and.arrow.up")
-                        }
-                    } else {
-                        Button {
-                            do {
-                                try appState.archiveNote(id: note.id)
-                            } catch {
-                                appState.reportError(L.errorCouldntArchiveNote)
-                            }
-                        } label: {
-                            Label(L.editorArchive, systemImage: "archivebox")
-                        }
-                    }
-
-                    // Version history
-                    if note.version > 0 {
-                        Button {
-                            showVersionHistory = true
-                        } label: {
-                            Label(L.editorVersionHistory, systemImage: "clock.arrow.circlepath")
-                        }
-                    }
-
-                    // Note info
-                    Button {
-                        showNoteInfo = true
-                    } label: {
-                        Label(L.noteInfoTitle, systemImage: "info.circle")
-                    }
-
-                    // Duplicate
-                    Button {
-                        do {
-                            try appState.duplicateNote(id: note.id)
-                        } catch {
-                            appState.reportError(L.errorCouldntDuplicateNote)
-                        }
-                    } label: {
-                        Label(L.editorDuplicate, systemImage: "doc.on.doc")
-                    }
-
-                    Divider()
-
-                    // Delete
-                    Button(role: .destructive) {
-                        do {
-                            try appState.deleteNote(id: note.id)
-                        } catch {
-                            appState.reportError(L.errorCouldntDeleteNote)
-                        }
-                    } label: {
-                        Label(L.editorDelete, systemImage: "trash")
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                }
+            // iPhone Duo's bar runs down the side, and the menu goes at its top.
+            // Along the top of a screen, it keeps its usual place at the end.
+            if menuLeads {
+                ToolbarItem(placement: .primaryAction) { noteMenu }
+                NoteBarItems()
+            } else {
+                NoteBarItems()
+                ToolbarItem(placement: .primaryAction) { noteMenu }
             }
         }
         .onChange(of: NoteEditorFields(note: note)) { previous, incoming in
