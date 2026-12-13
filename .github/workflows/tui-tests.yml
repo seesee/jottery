@@ -6,6 +6,7 @@ on:
     paths:
       - 'tui/**'
       - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
+      - 'scripts/smoke-test-tui.sh'
       - '.github/workflows/tui-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger
@@ -14,10 +15,64 @@ permissions:
   contents: read
 
 jobs:
+  # One leg for each set of features a release is built with, so that none of them is
+  # compiled for the first time while cutting a release:
+  #   Linux    default features (jottery-tui-build.sh)
+  #   macOS    sqlcipher-vendored, the only build with an encrypted database file
+  #   Windows  no default features, plain SQLite (see windows-tui below)
+  # The Windows set is tested on Linux, where it is cheap, and built and run on
+  # Windows itself.
   tui-tests:
-    name: TUI Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    name: TUI Tests (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux, default features
+            os: ubuntu-latest
+            flags: ''
+            cache: default
+          - name: Linux, the Windows release's features
+            os: ubuntu-latest
+            flags: --no-default-features --features sqlite
+            cache: sqlite-only
+          - name: macOS, SQLCipher
+            os: macos-latest
+            flags: --features sqlcipher-vendored
+            cache: sqlcipher
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tui
+          key: ${{ matrix.cache }}
+
+      # --no-fail-fast because cargo otherwise stops at the first failing
+      # target, and the locale tests run after the unit tests.
+      - name: Run tests
+        working-directory: tui
+        env:
+          FLAGS: ${{ matrix.flags }}
+        shell: bash
+        run: |
+          # Unquoted on purpose: the flags are separate arguments
+          # shellcheck disable=SC2086
+          cargo test --locked --no-fail-fast $FLAGS
+
+  # The Windows code paths (file permissions, temporary files, the editor command)
+  # are behind cfg(windows), so only a Windows build compiles them. Built the way
+  # the release is, then run.
+  windows-tui:
+    name: TUI Build and Smoke Test (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,8 +83,38 @@ jobs:
         with:
           workspaces: tui
 
-      # --no-fail-fast because cargo otherwise stops at the first failing
-      # target, and the locale tests run after the unit tests.
-      - name: Run tests
+      - name: Build
         working-directory: tui
-        run: cargo test --locked --no-fail-fast
+        shell: bash
+        run: cargo build --locked --bin jottery --no-default-features --features sqlite
+
+      - name: Smoke test
+        shell: bash
+        run: scripts/smoke-test-tui.sh tui/target/debug/jottery.exe
+
+  # A report to start with: it doesn't fail the workflow. Both crates have findings
+  # today, so making it required comes after a pass to clear them.
+  clippy:
+    name: Clippy (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tui
+          key: clippy
+
+      # For the compiler rust-toolchain.toml names, which running rustup here installs
+      - name: Install clippy
+        working-directory: tui
+        run: rustup component add clippy
+
+      - name: Run clippy
+        working-directory: tui
+        run: cargo clippy --locked --all-targets -- -D warnings
