@@ -2088,6 +2088,14 @@ final class AppState {
 
     // MARK: - Password Change
 
+    /// Whether changing the password leaves the notes under the key they have.
+    /// It does for every vault but one in the old format: the password wraps
+    /// the master key, and a change re-wraps it. Nothing is re-encrypted, so an
+    /// old copy of the vault and the old password still give that key.
+    var passwordChangeKeepsKey: Bool {
+        (try? encryptionRepo?.get())?.envelopeVersion != nil
+    }
+
     /// Change the vault password. With envelope encryption, only re-wraps the master key (fast).
     /// For legacy vaults, re-encrypts all notes, attachments, versions, and the verification token.
     func changePassword(currentPassword: String, newPassword: String) async throws {

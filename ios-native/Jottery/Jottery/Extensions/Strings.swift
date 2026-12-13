@@ -414,6 +414,9 @@ enum L {
     static var changePasswordWarning: String { String(localized: "changePassword.warning") }
     static var changePasswordSuccessTitle: String { String(localized: "changePassword.successTitle") }
     static var changePasswordSuccessMessage: String { String(localized: "changePassword.successMessage") }
+    /// For a vault whose password wraps the key: the notes are not re-encrypted.
+    static var changePasswordWarningSameKey: String { String(localized: "changePassword.warningSameKey") }
+    static var changePasswordSuccessSameKey: String { String(localized: "changePassword.successSameKey") }
 
     // MARK: - Note Info
 

@@ -10,6 +10,9 @@ struct ChangePasswordView: View {
     @State private var errorMessage: String?
     @State private var isProcessing = false
     @State private var showSuccess = false
+    /// What kind of vault this was when the screen opened, which is what the
+    /// change that follows does to it.
+    @State private var keepsKey = true
 
     var body: some View {
         NavigationStack {
@@ -27,7 +30,7 @@ struct ChangePasswordView: View {
                             Text(L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength))
                                 .foregroundStyle(.red)
                         }
-                        Text(L.changePasswordWarning)
+                        Text(Self.warning(keepsKey: keepsKey))
                             .foregroundStyle(.secondary)
                         Text(L.changePasswordOldBackups)
                             .foregroundStyle(.secondary)
@@ -57,6 +60,7 @@ struct ChangePasswordView: View {
                     .disabled(!isValid || isProcessing)
                 }
             }
+            .onAppear { keepsKey = appState.passwordChangeKeepsKey }
             .navigationTitle(L.changePasswordTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -67,9 +71,19 @@ struct ChangePasswordView: View {
             .alert(L.changePasswordSuccessTitle, isPresented: $showSuccess) {
                 Button(L.settingsDone) { dismiss() }
             } message: {
-                Text(L.changePasswordSuccessMessage)
+                Text(Self.success(keepsKey: keepsKey))
             }
         }
+    }
+
+    /// What a change of password does. Only an old-format vault is re-encrypted;
+    /// every other keeps its key, so the text must not promise a new one.
+    static func warning(keepsKey: Bool) -> String {
+        keepsKey ? L.changePasswordWarningSameKey : L.changePasswordWarning
+    }
+
+    static func success(keepsKey: Bool) -> String {
+        keepsKey ? L.changePasswordSuccessSameKey : L.changePasswordSuccessMessage
     }
 
     private var newPasswordIsTooShort: Bool {
