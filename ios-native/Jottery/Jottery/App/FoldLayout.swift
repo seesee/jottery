@@ -26,6 +26,14 @@ enum FoldLayout {
         return verticalFold(among: frames, containerWidth: proxy.size.width)
     }
 
+    /// The same, but only while the device is partly folded. Opened flat, the
+    /// fold is still there but isn't in the way.
+    static func activeVerticalFold(in proxy: GeometryProxy) -> CGRect? {
+        guard #available(iOS 27.1, *) else { return nil }
+        let frames = proxy.reservedRegions(kind: .division).map(\.frame)
+        return verticalFold(among: frames, containerWidth: proxy.size.width)
+    }
+
     /// The fold among `frames` that runs top to bottom and lies inside the
     /// container. Taller than wide means vertical; a fold running side to side
     /// cannot be honoured by a side-by-side split, so it is ignored.

@@ -475,6 +475,7 @@ enum L {
 
     static var errorCouldntAddAttachment: String { String(localized: "error.couldntAddAttachment") }
     static var errorCouldntSaveNote: String { String(localized: "error.couldntSaveNote") }
+    static var errorCouldntCreateNote: String { String(localized: "error.couldntCreateNote") }
     static var vaultReKeying: String { String(localized: "vault.reKeying") }
     static var vaultBusy: String { String(localized: "vault.busy") }
     static var editorCopy: String { String(localized: "editor.copy") }
