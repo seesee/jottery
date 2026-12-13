@@ -9,12 +9,24 @@
 	<key>NSPrivacyCollectedDataTypes</key>
 	<array/>
 	<!--
-		The share extension stages shared items into the app group container and
-		uses no required-reason APIs — no UserDefaults, no file timestamps, no
-		disk-space or system-boot queries. This array is deliberately empty; add
-		an entry here if that ever changes, or the upload draws ITMS-91053.
+		The share extension stages shared items into the app group container.
+		The shared inbox code it is built with (Shared/SharedInboxStore.swift)
+		reads the creation date of the staged directories, inside that
+		container, to put them in order: the file-timestamp API, reason C617.1.
+		It uses no other required-reason API: no UserDefaults, no disk-space or
+		system-boot queries. Add an entry here if that ever changes, or the
+		upload draws ITMS-91053.
 	-->
 	<key>NSPrivacyAccessedAPITypes</key>
-	<array/>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
