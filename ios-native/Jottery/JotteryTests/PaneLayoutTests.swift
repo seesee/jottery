@@ -36,4 +36,33 @@ struct PaneLayoutTests {
         let fold = CGRect(x: 180, y: 0, width: 40, height: 600)
         #expect(PaneLayout.listWidth(containerWidth: 400, activeFold: fold) == 240)
     }
+
+    // MARK: - A width the user has dragged to
+
+    @Test func aDraggedWidthIsKept() {
+        #expect(PaneLayout.listWidth(containerWidth: 867, activeFold: nil, preferred: 400) == 400)
+    }
+
+    @Test func itCantGoNarrowerThanTheUsualWidth() {
+        #expect(PaneLayout.listWidth(containerWidth: 867, activeFold: nil, preferred: 100) == 240)
+        #expect(PaneLayout.listWidth(containerWidth: 1194, activeFold: nil, preferred: 280) == 298.5)
+    }
+
+    @Test func itLeavesTheNoteRoom() {
+        #expect(PaneLayout.listWidth(containerWidth: 867, activeFold: nil, preferred: 800) == 547)
+    }
+
+    /// A width dragged to on a wider screen, met again where it can't fit.
+    @Test func whereTheNoteCantHaveItsRoomTheUsualWidthStands() {
+        #expect(PaneLayout.listWidth(containerWidth: 500, activeFold: nil, preferred: 450) == 240)
+    }
+
+    @Test func partlyFoldedTheFoldStillWins() {
+        #expect(PaneLayout.listWidth(containerWidth: 867, activeFold: duoFold, preferred: 300) == 476)
+    }
+
+    @Test func thereIsOneRememberedWidthForEachWayOfHoldingTheScreen() {
+        #expect(PaneLayout.widthKey(for: CGSize(width: 867, height: 635)) == "listPaneWidth.wide")
+        #expect(PaneLayout.widthKey(for: CGSize(width: 669, height: 835)) == "listPaneWidth.tall")
+    }
 }

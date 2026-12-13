@@ -14,12 +14,27 @@ enum PaneLayout {
     static let maximumListWidth: CGFloat = 360
     static let listShare: CGFloat = 0.25
 
+    /// The least the note is left with, however far the divider is dragged.
+    static let minimumNoteWidth: CGFloat = 320
+
     /// `activeFold` is a fold running top to bottom while the device is partly
-    /// folded, in the container's coordinates.
-    static func listWidth(containerWidth: CGFloat, activeFold: CGRect?) -> CGFloat {
+    /// folded, in the container's coordinates. `preferred` is a width the user
+    /// dragged the divider to: never narrower than the usual width, and never so
+    /// wide that the note is squeezed.
+    static func listWidth(containerWidth: CGFloat, activeFold: CGRect?, preferred: CGFloat? = nil) -> CGFloat {
         if let activeFold, let onFold = FoldLayout.listWidth(fold: activeFold, containerWidth: containerWidth) {
             return onFold
         }
-        return min(max(containerWidth * listShare, minimumListWidth), maximumListWidth)
+        let usual = min(max(containerWidth * listShare, minimumListWidth), maximumListWidth)
+        guard let preferred else { return usual }
+        let widest = max(containerWidth - minimumNoteWidth, usual)
+        return min(max(preferred, usual), widest)
+    }
+
+    /// Where the dragged width is remembered. A screen held upright and one held
+    /// on its side each keep their own, going by the shape of the space, which is
+    /// what the width has to fit.
+    static func widthKey(for size: CGSize) -> String {
+        size.width > size.height ? "listPaneWidth.wide" : "listPaneWidth.tall"
     }
 }

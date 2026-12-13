@@ -13,27 +13,47 @@ struct TwoPaneView: View {
     /// Remembered on this device: a note given the whole screen stays that way.
     @AppStorage("listPaneHidden") private var listHidden = false
 
+    /// The widths the divider was dragged to, one for each way of holding the
+    /// screen (`PaneLayout.widthKey`). Zero until it has been.
+    @AppStorage("listPaneWidth.wide") private var wideWidth = 0.0
+    @AppStorage("listPaneWidth.tall") private var tallWidth = 0.0
+    /// Where a drag in progress has the divider.
+    @State private var draggedWidth: CGFloat?
+    @State private var widthAtDragStart: CGFloat?
+
     var body: some View {
         GeometryReader { proxy in
+            let fold = FoldLayout.activeVerticalFold(in: proxy)
+            let listWidth = PaneLayout.listWidth(
+                containerWidth: proxy.size.width,
+                activeFold: fold,
+                preferred: draggedWidth ?? rememberedWidth(for: proxy.size)
+            )
+
             HStack(spacing: 0) {
                 if !listHidden {
                     NavigationStack {
                         NoteListView(showsTagsInList: true, hideList: { setListHidden(true) })
                     }
-                    .frame(width: PaneLayout.listWidth(
-                        containerWidth: proxy.size.width,
-                        activeFold: FoldLayout.activeVerticalFold(in: proxy)
-                    ))
+                    .frame(width: listWidth)
                     .transition(.move(edge: .leading))
 
-                    Divider().ignoresSafeArea()
+                    PaneDivider()
+                        // Partly folded, the divider belongs on the fold.
+                        .gesture(fold == nil ? resize(from: listWidth, in: proxy.size) : nil)
                 }
 
                 NavigationStack {
                     NoteDetailView()
                         .toolbar {
                             // With the list showing, its own bar holds the button that hides it.
-                            NoteBarItems(showList: listHidden ? { setListHidden(false) } : nil, showsSteps: true)
+                            if listHidden {
+                                ToolbarItem(placement: .primaryAction) {
+                                    Button { setListHidden(false) } label: {
+                                        Label(L.noteListShowList, systemImage: "sidebar.leading")
+                                    }
+                                }
+                            }
                         }
                 }
             }
@@ -44,8 +64,52 @@ struct TwoPaneView: View {
         }
     }
 
+    private func rememberedWidth(for size: CGSize) -> CGFloat? {
+        let stored = PaneLayout.widthKey(for: size) == "listPaneWidth.wide" ? wideWidth : tallWidth
+        return stored > 0 ? stored : nil
+    }
+
+    private func resize(from current: CGFloat, in size: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .onChanged { drag in
+                let start = widthAtDragStart ?? current
+                widthAtDragStart = start
+                draggedWidth = PaneLayout.listWidth(
+                    containerWidth: size.width, activeFold: nil, preferred: start + drag.translation.width
+                )
+            }
+            .onEnded { _ in
+                if let draggedWidth {
+                    if PaneLayout.widthKey(for: size) == "listPaneWidth.wide" {
+                        wideWidth = draggedWidth
+                    } else {
+                        tallWidth = draggedWidth
+                    }
+                }
+                draggedWidth = nil
+                widthAtDragStart = nil
+            }
+    }
+
     private func setListHidden(_ hidden: Bool) {
         withAnimation(.snappy) { listHidden = hidden }
+    }
+}
+
+/// The line between the panes, with room either side of it for a finger to take
+/// hold and drag.
+private struct PaneDivider: View {
+    var body: some View {
+        Divider()
+            .ignoresSafeArea()
+            .overlay {
+                Color.clear
+                    .frame(width: 24)
+                    .contentShape(Rectangle())
+                    .ignoresSafeArea()
+            }
+            .zIndex(1)
+            .accessibilityHidden(true)
     }
 }
 
@@ -57,7 +121,9 @@ struct NoteDetailView: View {
         if let noteId = appState.selectedNoteId,
            let conflict = appState.pendingConflicts.first(where: { $0.id == noteId }) {
             ConflictDetailView(conflict: conflict)
+                .toolbar { NoteBarItems() }
         } else if let noteId = appState.selectedNoteId, let note = appState.displayedNote(id: noteId) {
+            // The editor places them itself, either side of its own menu.
             NoteEditorView(note: note)
         } else {
             ContentUnavailableView(
@@ -65,6 +131,7 @@ struct NoteDetailView: View {
                 systemImage: "doc.text",
                 description: Text(L.editorNoNoteSelectedDescription)
             )
+            .toolbar { NoteBarItems() }
         }
     }
 }
@@ -74,19 +141,11 @@ struct NoteDetailView: View {
 /// the screen, and these are ordinary toolbar items, so they go there with it.
 struct NoteBarItems: ToolbarContent {
     @Environment(AppState.self) private var appState
-    /// Brings the list back, when it's hidden. Nil when there's nothing to bring back.
-    let showList: (() -> Void)?
-    /// False where the bar has no room for them. They're in the note's menu instead.
-    let showsSteps: Bool
+    /// True where the bar has no room for previous and next. They're in the note's menu.
+    @Environment(\.noteStepsInMenu) private var stepsInMenu
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
-            if let showList {
-                Button(action: showList) {
-                    Label(L.noteListShowList, systemImage: "sidebar.leading")
-                }
-            }
-
             Button {
                 appState.createNoteFromBar()
             } label: {
@@ -94,7 +153,7 @@ struct NoteBarItems: ToolbarContent {
             }
             .disabled(appState.isSelectingNotes)
 
-            if showsSteps {
+            if !stepsInMenu {
                 NoteStepButtons()
             }
         }
@@ -125,6 +184,9 @@ struct NoteStepButtons: View {
 extension EnvironmentValues {
     /// Whether previous and next go in the note's menu, for want of room in the bar.
     @Entry var noteStepsInMenu = false
+    /// Whether the system's bar runs down the side of the screen, as on iPhone Duo.
+    /// The note's menu then leads it, at the top, not trails it.
+    @Entry var hasVerticalBar = false
 }
 
 /// Tells whether the system has put its bar down the side of the screen, as

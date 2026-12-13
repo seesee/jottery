@@ -222,7 +222,6 @@ struct MainView: View {
                     NoteListView(showsTagsInList: false)
                 } detail: {
                     NoteDetailView()
-                        .toolbar { NoteBarItems(showList: nil, showsSteps: hasVerticalBar) }
                         .environment(\.noteStepsInMenu, !hasVerticalBar)
                 }
                 .onChange(of: appState.listRevealRequests) { _, _ in
@@ -230,6 +229,7 @@ struct MainView: View {
                 }
             }
         }
+        .environment(\.hasVerticalBar, hasVerticalBar)
         .background { VerticalBarReader(hasVerticalBar: $hasVerticalBar) }
         .onChange(of: appState.selectedNoteId) { _, _ in
             appState.keyManager.recordActivity()
