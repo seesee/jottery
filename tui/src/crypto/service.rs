@@ -394,6 +394,78 @@ mod tests {
         }
     }
 
+    // Known answers. Everything below is stored or sent: a vault's key comes from
+    // `derive_key`, a note is whatever `decrypt_text` makes of its ciphertext, and other
+    // devices compare the hashes. A change of library must leave every one of these as it
+    // is. The inputs are fixed on purpose and protect nothing.
+    const KNOWN_KEY: [u8; KEY_LENGTH] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+    ];
+    const KNOWN_PHRASE: &str = "known-answer input, not a secret";
+
+    #[test]
+    fn a_derived_key_is_the_one_it_always_was() {
+        let key = CryptoService::new().derive_key(KNOWN_PHRASE, &KNOWN_KEY, 100_000).unwrap();
+        assert_eq!(hex::encode(key), "1514759906f2bcbe8431cd3142a614507397948ee30fea2df014ce57a8f769a7");
+    }
+
+    #[test]
+    fn a_wrapping_key_is_the_one_it_always_was() {
+        let key = CryptoService::new()
+            .derive_wrapping_key(KNOWN_PHRASE, "550e8400-e29b-41d4-a716-446655440000")
+            .unwrap();
+        assert_eq!(hex::encode(key), "7e9b0fc5b22b71c3ecfe2b0a3b296dc8e46ee26135521dd6c50dd9988e1521d4");
+    }
+
+    #[test]
+    fn stored_ciphertext_still_opens() {
+        let service = CryptoService::new();
+        let text = EncryptedData {
+            ciphertext: "BiK4dLGA7jvuIPFIGMVYixRzYahck/XiSIHauqwnF0GUTAfDoy15yA==".to_string(),
+            nonce: "AAECAwQFBgcICQoL".to_string(),
+            tag: String::new(),
+        };
+        assert_eq!(service.decrypt_text(&text, &KNOWN_KEY).unwrap(), "A note, café, 日本語");
+        assert_eq!(service.decrypt_binary(&text, &KNOWN_KEY).unwrap(), "A note, café, 日本語".as_bytes());
+
+        let with_aad = EncryptedData {
+            ciphertext: "JnaieqaNr37jNbfpyJ0dHkclYwEjL+42WmB7jG8tcbU=".to_string(),
+            nonce: "AAECAwQFBgcICQoL".to_string(),
+            tag: String::new(),
+        };
+        assert_eq!(
+            service.decrypt_binary_with_aad(&with_aad, b"attachment-id", &KNOWN_KEY).unwrap(),
+            b"attachment bytes",
+        );
+        assert!(service.decrypt_binary_with_aad(&with_aad, b"another-id", &KNOWN_KEY).is_err());
+    }
+
+    /// What this build encrypts, the same fixed-nonce cipher opens: the two directions agree
+    /// on where the tag goes.
+    #[test]
+    fn new_ciphertext_has_the_stored_shape() {
+        let service = CryptoService::new();
+        let encrypted = service.encrypt_text("A note, café, 日本語", &KNOWN_KEY).unwrap();
+        let ciphertext = general_purpose::STANDARD.decode(&encrypted.ciphertext).unwrap();
+        let nonce = general_purpose::STANDARD.decode(&encrypted.nonce).unwrap();
+
+        assert_eq!(nonce.len(), NONCE_LENGTH);
+        // The text, then a 16-byte tag
+        assert_eq!(ciphertext.len(), "A note, café, 日本語".len() + 16);
+        assert!(encrypted.tag.is_empty());
+    }
+
+    #[test]
+    fn hashes_are_the_ones_they_always_were() {
+        let service = CryptoService::new();
+        // SHA-256("abc"), from FIPS 180-2
+        assert_eq!(service.hash("abc"), "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=");
+
+        let note = crate::models::Note::new("Known content".to_string());
+        assert_eq!(service.compute_content_hash(&note, &KNOWN_KEY), "tjCyyphzLF6SWccfKXbjzBmYBfNI9S7/nX3Bu9yX6eg=");
+    }
+
     #[test]
     fn test_key_derivation() {
         let service = CryptoService::new();
