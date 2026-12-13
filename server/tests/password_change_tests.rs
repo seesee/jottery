@@ -351,3 +351,105 @@ async fn a_key_sent_with_a_password_change_is_stored_with_it() {
         .unwrap();
     assert_eq!(blob, "blob");
 }
+
+// A session is not the password. Someone holding only the session must not be
+// able to guess the password here faster than they could at the sign-in form.
+
+#[tokio::test]
+async fn guessing_the_current_password_is_throttled_for_a_user() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let user = account(&db.pool).await;
+    let current = portal_session(&app, &user).await;
+
+    // Five misses are free; after that the address has to wait.
+    for _ in 0..5 {
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/v1/user/change-password",
+            Some(&current),
+            Some(json!({ "currentPassword": random_password(), "newPassword": random_password() })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    let before = stored_hash(&db.pool, &user.id).await;
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/user/change-password",
+        Some(&current),
+        Some(json!({ "currentPassword": user.password, "newPassword": random_password() })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], json!("rate_limited"));
+    assert_eq!(stored_hash(&db.pool, &user.id).await, before);
+}
+
+#[tokio::test]
+async fn guessing_the_current_password_is_throttled_for_an_admin() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let admin = admin(&db.pool).await;
+    let current = admin_session(&app, &admin).await;
+
+    // Five misses are free; after that the address has to wait.
+    for _ in 0..5 {
+        let (status, _) = call(
+            &app,
+            "POST",
+            "/api/v1/admin/change-password",
+            Some(&current),
+            Some(json!({ "current_password": random_password(), "new_password": random_password() })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    let before = stored_hash(&db.pool, &admin.id).await;
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/admin/change-password",
+        Some(&current),
+        Some(json!({ "current_password": admin.password, "new_password": random_password() })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(body["code"], json!("rate_limited"));
+    assert_eq!(stored_hash(&db.pool, &admin.id).await, before);
+}
+
+#[tokio::test]
+async fn a_correct_current_password_clears_earlier_misses() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let user = account(&db.pool).await;
+    let current = portal_session(&app, &user).await;
+    let change = |current_password: String, new_password: String| {
+        json!({ "currentPassword": current_password, "newPassword": new_password })
+    };
+
+    // Four misses, a success, then four more: nine in all, never five in a row.
+    for _ in 0..4 {
+        call(&app, "POST", "/api/v1/user/change-password", Some(&current),
+            Some(change(random_password(), random_password()))).await;
+    }
+    let next = random_password();
+    let (status, _) = call(&app, "POST", "/api/v1/user/change-password", Some(&current),
+        Some(change(user.password.clone(), next.clone()))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for _ in 0..4 {
+        call(&app, "POST", "/api/v1/user/change-password", Some(&current),
+            Some(change(random_password(), random_password()))).await;
+    }
+
+    let (status, body) = call(&app, "POST", "/api/v1/user/change-password", Some(&current),
+        Some(change(next, random_password()))).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}

@@ -308,23 +308,7 @@ async fn confirm_account_holder(
     };
 
     let user = UserRepository::get_by_id(&state.pool, &session.user_id).await?;
-    state.login_throttle.check(&user.email)?;
-
-    let password_valid = verify_stored(&password, &user.password_hash)
-        .await
-        .map_err(|e| {
-            tracing::error!("Password verification failed: {}", e);
-            AppError::InternalServerError
-        })?;
-
-    if !password_valid {
-        tracing::warn!("Wrong password for a destructive action: user {}", user.id);
-        state.login_throttle.record_failure(&user.email);
-        return Err(AppError::Unauthorized);
-    }
-
-    state.login_throttle.record_success(&user.email);
-    Ok(())
+    super::verify_account_password(state, &user, &password, "a destructive action").await
 }
 
 /// Delete all user's notes from server
@@ -400,18 +384,7 @@ pub async fn change_password(
             AppError::Unauthorized
         })?;
 
-    // Verify current password
-    let password_valid = verify_stored(&req.current_password, &user.password_hash)
-        .await
-        .map_err(|e| {
-            tracing::error!("Password verification failed: {}", e);
-            AppError::InternalServerError
-        })?;
-
-    if !password_valid {
-        tracing::warn!("Password change failed: invalid current password for user {}", user_id);
-        return Err(AppError::Unauthorized);
-    }
+    super::verify_account_password(&state, &user, &req.current_password, "a password change").await?;
 
     let kdf_version = req.kdf_version.unwrap_or(1);
     let kdf_iterations = req.kdf_iterations.unwrap_or(1_000_000);

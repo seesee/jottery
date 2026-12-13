@@ -243,3 +243,33 @@ pub mod middleware {
         }
     }
 }
+
+/// Check the password of an account that is already signed in, counting misses
+/// against the same per-address throttle as the sign-in forms. A session is not
+/// the password: whoever holds one must not be able to guess here any faster.
+pub(crate) async fn verify_account_password(
+    state: &crate::AppState,
+    user: &crate::models::User,
+    password: &str,
+    purpose: &str,
+) -> crate::error::AppResult<()> {
+    use crate::error::AppError;
+
+    state.login_throttle.check(&user.email)?;
+
+    let password_valid = crate::utils::password::verify_stored(password, &user.password_hash)
+        .await
+        .map_err(|e| {
+            tracing::error!("Password verification failed: {}", e);
+            AppError::InternalServerError
+        })?;
+
+    if !password_valid {
+        tracing::warn!("Wrong password for {}: user {}", purpose, user.id);
+        state.login_throttle.record_failure(&user.email);
+        return Err(AppError::Unauthorized);
+    }
+
+    state.login_throttle.record_success(&user.email);
+    Ok(())
+}

@@ -576,18 +576,7 @@ pub async fn change_password(
         .await
         .map_err(|_| crate::error::AppError::Unauthorized)?;
 
-    // Verify current password
-    let password_valid = verify_stored(&req.current_password, &user.password_hash)
-        .await
-        .map_err(|e| {
-            tracing::error!("Password verification failed: {}", e);
-            crate::error::AppError::InternalServerError
-        })?;
-
-    if !password_valid {
-        tracing::warn!("Password change failed: invalid current password for user {}", user_id);
-        return Err(crate::error::AppError::Unauthorized);
-    }
+    crate::api::verify_account_password(&state, &user, &req.current_password, "a password change").await?;
 
     // Validate new password strength based on configured complexity
     validate_password_strength(&req.new_password, &state.config.password_complexity)
