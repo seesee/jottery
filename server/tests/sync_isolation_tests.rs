@@ -520,7 +520,7 @@ async fn deleting_a_user_through_the_admin_api_removes_their_blobs() {
     assert_eq!(status, StatusCode::NO_CONTENT);
 
     for table in ["attachments_meta", "attachments_data", "note_attachments"] {
-        let rows: i64 = sqlx::query(&format!("SELECT COUNT(*) FROM {table}"))
+        let rows: i64 = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
             .fetch_one(&db.pool)
             .await
             .unwrap()

@@ -279,7 +279,7 @@ async fn deleting_a_user_from_the_command_line_takes_all_their_data() {
 
     assert!(!user_exists(&db.pool, &id).await);
     for table in ["notes", "clients", "attachments_meta", "attachments_data"] {
-        let rows: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {table}"))
+        let rows: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
             .fetch_one(&db.pool)
             .await
             .unwrap();

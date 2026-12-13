@@ -55,8 +55,10 @@ pub fn activity_is_stale(last_active: Option<&str>) -> bool {
 /// A migration that rebuilds a table has to drop the old one, and DROP TABLE
 /// performs an implicit DELETE that fires `ON DELETE CASCADE`, emptying every
 /// child table. The pragma must be set here because it is a no-op inside a
-/// transaction, and sqlx's SQLite driver runs every migration in one: it ignores
-/// the `-- no-transaction` marker.
+/// transaction, and sqlx runs each migration in one. (Since sqlx 0.9 a file can
+/// opt out with a leading `-- no-transaction` line. None here does, and the
+/// comment in migration 016 that says the marker is ignored was written for 0.8;
+/// an applied migration's text can't be edited, because its checksum is stored.)
 ///
 /// This also makes upgrades from before migration 004 safe. Those migrations
 /// predate this and would otherwise lose data the same way.

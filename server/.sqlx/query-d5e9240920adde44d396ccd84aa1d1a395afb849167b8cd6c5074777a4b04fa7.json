@@ -6,12 +6,24 @@
       {
         "name": "inbox_max_items",
         "ordinal": 0,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "inbox_max_items"
+          }
+        }
       },
       {
         "name": "inbox_max_size_mb",
         "ordinal": 1,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "inbox_max_size_mb"
+          }
+        }
       }
     ],
     "parameters": {

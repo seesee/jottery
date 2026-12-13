@@ -6,7 +6,13 @@
       {
         "name": "is_active",
         "ordinal": 0,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "clients",
+            "name": "is_active"
+          }
+        }
       }
     ],
     "parameters": {

@@ -26,7 +26,7 @@ async fn migrate_to(pool: &SqlitePool, version: i64) {
     migrator.run(pool).await.expect("migrate to old version");
 }
 
-async fn exec(pool: &SqlitePool, sql: &str, binds: &[&str]) {
+async fn exec(pool: &SqlitePool, sql: &'static str, binds: &[&str]) {
     let mut query = sqlx::query(sql);
     for bind in binds {
         query = query.bind(*bind);
@@ -35,7 +35,7 @@ async fn exec(pool: &SqlitePool, sql: &str, binds: &[&str]) {
 }
 
 async fn count(pool: &SqlitePool, table: &str) -> i64 {
-    sqlx::query(&format!("SELECT COUNT(*) AS c FROM {table}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) AS c FROM {table}")))
         .fetch_one(pool)
         .await
         .unwrap()

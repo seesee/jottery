@@ -84,7 +84,7 @@ async fn assert_device_refused(f: &Fixture, expected: StatusCode) {
 }
 
 async fn set_flag(pool: &SqlitePool, column: &str, user_id: &str, value: i64) {
-    sqlx::query(&format!("UPDATE users SET {column} = ? WHERE id = ?"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE users SET {column} = ? WHERE id = ?")))
         .bind(value)
         .bind(user_id)
         .execute(pool)
