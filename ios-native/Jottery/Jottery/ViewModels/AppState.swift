@@ -1554,6 +1554,16 @@ final class AppState {
         let previousSelection = selectedNoteId
         defer { selectedNoteId = previousSelection }
 
+        // Files left out for their size, to say so once at the end.
+        var tooLarge: [String] = []
+        defer {
+            if tooLarge.count > 1 {
+                reportError(L.attachmentsTooLargeCount(tooLarge.count))
+            } else if let filename = tooLarge.first {
+                reportError(L.attachmentsTooLarge(filename))
+            }
+        }
+
         for item in SharedInboxStore.pendingItems(in: root) {
             do {
                 let note: DecryptedNote
@@ -1592,6 +1602,14 @@ final class AppState {
                         continue
                     }
                     let fileURL = item.directory.appendingPathComponent(file.storedName)
+                    // Asked of the file system before reading: read whole, a
+                    // film could get the app stopped for memory, and would
+                    // again on every unlock. The rest of the item still arrives.
+                    if let size = try fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                       size > AttachmentLimits.maxBytes {
+                        tooLarge.append(name)
+                        continue
+                    }
                     let data = try Data(contentsOf: fileURL)
                     try addAttachment(to: note.id, data: data, filename: file.filename, mimeType: file.mimeType)
                 }

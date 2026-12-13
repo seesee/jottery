@@ -111,8 +111,8 @@ struct ImportView: View {
 
                     if !result.errors.isEmpty {
                         Section(L.importErrors) {
-                            ForEach(result.errors, id: \.self) { error in
-                                Text(error)
+                            ForEach(ImportErrorRow.rows(result.errors)) { row in
+                                Text(row.message)
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
@@ -245,5 +245,17 @@ struct ImportView: View {
         fmt.dateStyle = .medium
         fmt.timeStyle = .short
         return fmt.string(from: date)
+    }
+}
+
+/// One line of the list of what an import couldn't take. Known by its place,
+/// not its wording: the same message for two notes is two rows, and a list
+/// given two rows with one identity can stop the app.
+struct ImportErrorRow: Identifiable {
+    let id: Int
+    let message: String
+
+    static func rows(_ messages: [String]) -> [ImportErrorRow] {
+        messages.enumerated().map { ImportErrorRow(id: $0.offset, message: $0.element) }
     }
 }
