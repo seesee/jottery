@@ -111,6 +111,14 @@ RUN cat /usr/bin/caddy > /tmp/caddy && chmod 0755 /tmp/caddy
 # Stage 5: Final unified runtime image (Caddy + Server)
 # -----------------------------
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+# source ties the package on ghcr.io to this repository, which shows the
+# repository's README and visibility there.
+LABEL org.opencontainers.image.source="https://github.com/seesee/jottery" \
+      org.opencontainers.image.title="Jottery" \
+      org.opencontainers.image.description="Privacy-focused, self-hosted notes: the sync server, web client and dashboards" \
+      org.opencontainers.image.licenses="MIT"
+
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
