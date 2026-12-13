@@ -23,10 +23,7 @@
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
-    "test:e2e:ui": "playwright test --ui",
-    "test:report": "node scripts/test-report.cjs",
-    "test:report:quick": "node scripts/test-report.cjs --quick",
-    "test:report:history": "node scripts/test-report.cjs --history"
+    "test:e2e:ui": "playwright test --ui"
   },
   "devDependencies": {
     "@codemirror/lang-css": "^6.3.1",
@@ -68,10 +65,7 @@
     "@vitejs/plugin-basic-ssl": "^2.3.0",
     "@vitest/coverage-v8": "^4.1.12",
     "@vitest/ui": "^4.1.12",
-    "asciichart": "^1.5.25",
     "autoprefixer": "^10.7.1",
-    "better-sqlite3": "^13.2.0",
-    "chalk": "^4.1.2",
     "codemirror": "^6.0.2",
     "fake-indexeddb": "^6.2.9",
     "happy-dom": "^21.0.4",
