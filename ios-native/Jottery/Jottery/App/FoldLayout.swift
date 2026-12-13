@@ -2,15 +2,13 @@ import SwiftUI
 
 /// Layout around the fold of a foldable display (iPhone Duo's inner display).
 ///
-/// When the display has a fold running top to bottom, the note list and the
-/// open note sit either side of it, like the two pages of a book: the column
-/// divider goes on the fold's centre line, so neither the list nor the note's
-/// text spans it. When the device is partly folded, content across the fold is
-/// hard to read and controls on it are hard to reach.
+/// With the device partly folded, like a book, the note list and the open note
+/// sit either side of the fold: the divider between them goes on its centre
+/// line, so neither the list nor the note's text spans it. Content across a
+/// fold at an angle is hard to read, and controls on it are hard to reach.
 ///
-/// Everywhere else (the outer display, other iPhones, iPad, or the inner
-/// display held so that the fold runs side to side) the split view keeps its
-/// default behaviour.
+/// Opened flat, or held so that the fold runs side to side, the fold is ignored
+/// and `PaneLayout` sets the widths.
 enum FoldLayout {
 
     /// The narrowest list column worth showing beside the fold.
@@ -49,25 +47,5 @@ enum FoldLayout {
         let width = fold.midX.rounded()
         guard width >= minimumListWidth, containerWidth - width >= minimumListWidth else { return nil }
         return width
-    }
-}
-
-/// The fold (if any) and the width of the view it was measured in.
-struct FoldGeometry: Equatable {
-    var fold: CGRect?
-    var width: CGFloat = 0
-}
-
-/// Fixes the list column's width so the split view's divider sits on the fold.
-/// Without a fold the column keeps the split view's default width.
-struct FoldAlignedColumn: ViewModifier {
-    let width: CGFloat?
-
-    func body(content: Content) -> some View {
-        if let width {
-            content.navigationSplitViewColumnWidth(width)
-        } else {
-            content
-        }
     }
 }

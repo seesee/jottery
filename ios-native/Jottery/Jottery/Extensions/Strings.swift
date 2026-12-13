@@ -130,6 +130,8 @@ enum L {
     static var noteListTitle: String { String(localized: "noteList.title") }
     static var noteListSearch: String { String(localized: "noteList.search") }
     static var noteListNewNote: String { String(localized: "noteList.newNote") }
+    static var noteListHideList: String { String(localized: "noteList.hideList") }
+    static var noteListShowList: String { String(localized: "noteList.showList") }
     static var noteListSort: String { String(localized: "noteList.sort") }
     static var noteListRecycleBin: String { String(localized: "noteList.recycleBin") }
     static var noteListSettings: String { String(localized: "noteList.settings") }
@@ -177,6 +179,8 @@ enum L {
     static var editorHidePreview: String { String(localized: "editor.hidePreview") }
     static var editorDuplicate: String { String(localized: "editor.duplicate") }
     static var editorDelete: String { String(localized: "editor.delete") }
+    static var editorPreviousNote: String { String(localized: "editor.previousNote") }
+    static var editorNextNote: String { String(localized: "editor.nextNote") }
     static var editorNoNoteSelected: String { String(localized: "editor.noNoteSelected") }
     static var editorNoNoteSelectedDescription: String { String(localized: "editor.noNoteSelectedDescription") }
 

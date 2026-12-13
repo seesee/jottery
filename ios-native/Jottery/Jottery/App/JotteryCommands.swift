@@ -20,8 +20,12 @@ enum CommandShortcut {
     /// Not ⌘⌫, which deletes to the start of the line in a text view.
     static let moveToBin = KeyboardShortcut(.delete, modifiers: [.command, .shift])
 
+    /// Not ⌘↑ and ⌘↓, which go to the start and end of the text.
+    static let previousNote = KeyboardShortcut(.upArrow, modifiers: [.command, .option])
+    static let nextNote = KeyboardShortcut(.downArrow, modifiers: [.command, .option])
+
     static let all = [
-        newNote, lock, settings, search, togglePin, duplicate, toggleArchive, copyNote, noteInfo,
+        previousNote, nextNote, newNote, lock, settings, search, togglePin, duplicate, toggleArchive, copyNote, noteInfo,
         versionHistory, togglePreview, toggleWordWrap, recycleBin, moveToBin,
     ]
 }
@@ -66,10 +70,22 @@ private struct FileCommandItems: View {
 
     var body: some View {
         Button(L.noteListNewNote) {
-            let _ = try? appState.createNote()
+            appState.createNoteFromBar()
         }
         .keyboardShortcut(CommandShortcut.newNote)
-        .disabled(!appState.acceptsCommands)
+        .disabled(!appState.acceptsCommands || appState.isSelectingNotes)
+
+        Button(L.editorPreviousNote) {
+            appState.openAdjacentNote(-1)
+        }
+        .keyboardShortcut(CommandShortcut.previousNote)
+        .disabled(!appState.acceptsCommands || appState.adjacentNoteId(-1) == nil)
+
+        Button(L.editorNextNote) {
+            appState.openAdjacentNote(1)
+        }
+        .keyboardShortcut(CommandShortcut.nextNote)
+        .disabled(!appState.acceptsCommands || appState.adjacentNoteId(1) == nil)
 
         Button(L.noteListLock) {
             appState.lock()

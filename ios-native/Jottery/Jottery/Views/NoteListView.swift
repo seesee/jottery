@@ -4,6 +4,8 @@ struct NoteListView: View {
     /// Whether the tags go at the top of this list. Otherwise they're a sheet.
     /// Decided by `MainView`, as a split view's column can be told it's compact.
     let showsTagsInList: Bool
+    /// Hides the list, where it sits beside the note. Nil where it's a screen of its own.
+    var hideList: (() -> Void)?
 
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
@@ -49,6 +51,14 @@ struct NoteListView: View {
         .onSubmit(of: .search) { appState.recordRecentSearch() }
         .navigationTitle(appState.showArchive ? L.noteListArchiveTitle : L.noteListTitle)
         .toolbar {
+            if let hideList {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button(action: hideList) {
+                        Label(L.noteListHideList, systemImage: "sidebar.leading")
+                    }
+                }
+            }
+
             ToolbarItemGroup(placement: .primaryAction) {
                 if isSelectMode {
                     Button(L.bulkDone) {
@@ -56,6 +66,15 @@ struct NoteListView: View {
                         selectedIds.removeAll()
                     }
                 } else {
+                    // Beside the note, new note is in the note's bar.
+                    if hideList == nil {
+                        Button {
+                            appState.createNoteFromBar()
+                        } label: {
+                            Label(L.noteListNewNote, systemImage: "square.and.pencil")
+                        }
+                    }
+
                     Button {
                         showSavedSearches = true
                     } label: {
@@ -233,23 +252,10 @@ struct NoteListView: View {
         .onChange(of: appState.showArchive) { _, _ in appState.scheduleSearch() }
         .onChange(of: appState.notes.count) { _, _ in appState.scheduleSearch() }
         .onChange(of: appState.archivedNotes.count) { _, _ in appState.scheduleSearch() }
-        .overlay(alignment: .bottomTrailing) {
-            if !appState.showArchive && !isSelectMode {
-                Button {
-                    let _ = try? appState.createNote()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 56, height: 56)
-                        .background(Color.accentColor, in: Circle())
-                        .shadow(color: .black.opacity(0.2), radius: 4, y: 2)
-                }
-                .padding(.trailing, 20)
-                .padding(.bottom, 20)
-                .accessibilityLabel(L.noteListNewNote)
-            }
+        .onChange(of: isSelectMode, initial: true) { _, selecting in
+            appState.isSelectingNotes = selecting
         }
+        .onDisappear { appState.isSelectingNotes = false }
         .overlay {
             if appState.filteredNotes.isEmpty && !appState.searchQuery.isEmpty {
                 noSearchResults

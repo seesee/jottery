@@ -24,6 +24,16 @@ struct KeyboardCommandTests {
         #expect(Set(shortcuts).count == shortcuts.count)
     }
 
+    @Test func previousAndNextNoteHaveShortcuts() {
+        #expect(CommandShortcut.all.contains(CommandShortcut.previousNote))
+        #expect(CommandShortcut.all.contains(CommandShortcut.nextNote))
+        // ⌘↑ and ⌘↓ go to the start and end of the text, and ⌥↑ and ⌥↓ by paragraph.
+        for arrow in [KeyEquivalent.upArrow, .downArrow] {
+            #expect(!CommandShortcut.all.contains(KeyboardShortcut(arrow, modifiers: .command)))
+            #expect(!CommandShortcut.all.contains(KeyboardShortcut(arrow, modifiers: .option)))
+        }
+    }
+
     /// What a text view already does with these has to keep working while typing.
     /// ⌘F belongs to find in the note, and is handled in the note list instead.
     @Test func nothingTakesAKeyFromTextEditing() {

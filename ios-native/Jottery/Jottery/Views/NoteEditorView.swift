@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 
 struct NoteEditorView: View {
     @Environment(AppState.self) private var appState
+    @Environment(\.noteStepsInMenu) private var stepsInMenu
     @Environment(\.colorScheme) private var colorScheme
     @State private var content: String
     @State private var tags: [String]
@@ -160,6 +161,12 @@ struct NoteEditorView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
+                    // Where the bar has no room for them (a phone's, along the top).
+                    if stepsInMenu {
+                        NoteStepButtons()
+                        Divider()
+                    }
+
                     // Pin toggle
                     Button {
                         let wasPinned = note.pinned

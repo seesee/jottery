@@ -96,6 +96,8 @@ final class AppState {
     /// Goes up when something needs the list on screen, as it may not be: see
     /// `focusSearch()`.
     var listRevealRequests = 0
+    /// Whether the list is choosing notes for a bulk action. The bar's new note waits.
+    var isSelectingNotes = false
 
     // MARK: - Lifecycle
 
