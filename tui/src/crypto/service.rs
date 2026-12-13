@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use aes_gcm::{
-    aead::{Aead, AeadCore, KeyInit, OsRng, Payload, rand_core::RngCore},
+    aead::{Aead, Generate, KeyInit, Payload},
     Aes256Gcm, Nonce,
 };
 use anyhow::{Context, Result};
@@ -30,13 +30,16 @@ pub const MAX_HASH_CHAIN_LENGTH: usize = 50;
 
 type NonceType = [u8; NONCE_LENGTH];
 
-/// A nonce read back from stored or received data. `Nonce::from_slice` panics on
-/// the wrong length, and that length comes from whoever wrote the ciphertext.
-fn nonce_from(bytes: &[u8]) -> Result<&Nonce<<Aes256Gcm as AeadCore>::NonceSize>> {
-    if bytes.len() != NONCE_LENGTH {
-        anyhow::bail!("Invalid nonce length: {} (expected {})", bytes.len(), NONCE_LENGTH);
-    }
-    Ok(Nonce::from_slice(bytes))
+/// The cipher's own nonce type.
+type GcmNonce = Nonce<<Aes256Gcm as aes_gcm::aead::AeadCore>::NonceSize>;
+
+/// A nonce read back from stored or received data. Its length comes from whoever
+/// wrote the ciphertext, so the wrong one is an error, not a panic.
+fn nonce_from(bytes: &[u8]) -> Result<GcmNonce> {
+    let nonce: NonceType = bytes
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("Invalid nonce length: {} (expected {})", bytes.len(), NONCE_LENGTH))?;
+    Ok(nonce.into())
 }
 
 /// Cryptography service for encryption/decryption operations
@@ -86,10 +89,9 @@ impl CryptoService {
     pub fn encrypt_text(&self, plaintext: &str, key: &[u8; KEY_LENGTH]) -> Result<EncryptedData> {
         let cipher = Aes256Gcm::new(key.into());
         let nonce = self.generate_nonce();
-        let nonce_ref = Nonce::from_slice(&nonce);
 
         let ciphertext = cipher
-            .encrypt(nonce_ref, plaintext.as_bytes())
+            .encrypt(&GcmNonce::from(nonce), plaintext.as_bytes())
             .map_err(|_| anyhow::anyhow!("Encryption failed"))?;
 
         Ok(EncryptedData {
@@ -118,7 +120,7 @@ impl CryptoService {
         let nonce = nonce_from(&nonce_bytes)?;
 
         let plaintext = cipher
-            .decrypt(nonce, ciphertext.as_ref())
+            .decrypt(&nonce, ciphertext.as_ref())
             .map_err(|_| anyhow::anyhow!("Decryption failed. Invalid key or corrupted data."))?;
 
         String::from_utf8(plaintext).context("Decrypted data is not valid UTF-8")
@@ -133,10 +135,9 @@ impl CryptoService {
     pub fn encrypt_binary(&self, data: &[u8], key: &[u8; KEY_LENGTH]) -> Result<EncryptedData> {
         let cipher = Aes256Gcm::new(key.into());
         let nonce = self.generate_nonce();
-        let nonce_ref = Nonce::from_slice(&nonce);
 
         let ciphertext = cipher
-            .encrypt(nonce_ref, data)
+            .encrypt(&GcmNonce::from(nonce), data)
             .map_err(|_| anyhow::anyhow!("Encryption failed"))?;
 
         Ok(EncryptedData {
@@ -165,7 +166,7 @@ impl CryptoService {
         let nonce = nonce_from(&nonce_bytes)?;
 
         let plaintext = cipher
-            .decrypt(nonce, ciphertext.as_ref())
+            .decrypt(&nonce, ciphertext.as_ref())
             .map_err(|_| anyhow::anyhow!("Decryption failed. Invalid key or corrupted data."))?;
 
         Ok(plaintext)
@@ -177,7 +178,7 @@ impl CryptoService {
         let nonce = self.generate_nonce();
 
         let ciphertext = cipher
-            .encrypt(Nonce::from_slice(&nonce), Payload { msg: data, aad })
+            .encrypt(&GcmNonce::from(nonce), Payload { msg: data, aad })
             .map_err(|_| anyhow::anyhow!("Encryption failed"))?;
 
         Ok(EncryptedData {
@@ -200,20 +201,19 @@ impl CryptoService {
             .context("Invalid base64 nonce")?;
 
         cipher
-            .decrypt(nonce_from(&nonce_bytes)?, Payload { msg: &ciphertext, aad })
+            .decrypt(&nonce_from(&nonce_bytes)?, Payload { msg: &ciphertext, aad })
             .map_err(|_| anyhow::anyhow!("Decryption failed. Invalid key or corrupted data."))
     }
 
     /// Generate random salt for key derivation (32 bytes)
     pub fn generate_salt(&self) -> Vec<u8> {
-        let mut salt = vec![0u8; SALT_LENGTH];
-        OsRng.fill_bytes(&mut salt);
-        salt
+        // From the operating system's generator, as every random value here is
+        <[u8; SALT_LENGTH]>::generate().to_vec()
     }
 
     /// Generate initialization vector/nonce for encryption (12 bytes)
     fn generate_nonce(&self) -> NonceType {
-        Aes256Gcm::generate_nonce(&mut OsRng).into()
+        NonceType::generate()
     }
 
     /// Hash data using SHA-256 (for sync conflict detection)
@@ -253,7 +253,7 @@ impl CryptoService {
             "color": note.color,
         });
 
-        let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC takes a key of any length");
+        let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(key).expect("HMAC takes a key of any length");
         mac.update(b"jottery.content-hash\0");
         mac.update(hash_data.to_string().as_bytes());
         general_purpose::STANDARD.encode(mac.finalize().into_bytes())
@@ -263,7 +263,7 @@ impl CryptoService {
 
     /// Generate a random 256-bit master key
     pub fn generate_master_key(&self) -> [u8; KEY_LENGTH] {
-        Aes256Gcm::generate_key(&mut OsRng).into()
+        <[u8; KEY_LENGTH]>::generate()
     }
 
     /// Derive wrapping key from password + userId (used during onboarding/migration only)

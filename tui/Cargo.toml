@@ -54,10 +54,10 @@ uuid = { version = "1.10", features = ["v4", "serde"] }
 tokio = { version = "1.40", features = ["full"] }
 
 # Cryptography
-aes-gcm = "0.10"
-pbkdf2 = { version = "0.12", features = ["simple"] }
-sha2 = "0.10"
-hmac = "0.12"
+aes-gcm = "0.11"
+pbkdf2 = "0.13"
+sha2 = "0.11"
+hmac = "0.13"
 base64 = "0.23"
 rand = "0.8"
 hex = "0.4"
