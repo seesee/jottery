@@ -35,6 +35,15 @@ enum PaneLayout {
     /// on its side each keep their own, going by the shape of the space, which is
     /// what the width has to fit.
     static func widthKey(for size: CGSize) -> String {
-        size.width > size.height ? "listPaneWidth.wide" : "listPaneWidth.tall"
+        isWide(size) ? "listPaneWidth.wide" : "listPaneWidth.tall"
+    }
+
+    /// Where it's remembered that the list was hidden, likewise one for each.
+    static func hiddenKey(for size: CGSize) -> String {
+        isWide(size) ? "listPaneHidden.wide" : "listPaneHidden.tall"
+    }
+
+    static func isWide(_ size: CGSize) -> Bool {
+        size.width > size.height
     }
 }

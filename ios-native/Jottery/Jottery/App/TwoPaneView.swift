@@ -11,7 +11,9 @@ import UIKit
 struct TwoPaneView: View {
     @Environment(AppState.self) private var appState
     /// Remembered on this device: a note given the whole screen stays that way.
-    @AppStorage("listPaneHidden") private var listHidden = false
+    /// One for each way of holding the screen, as the room for a list differs.
+    @AppStorage("listPaneHidden.wide") private var hiddenWhenWide = false
+    @AppStorage("listPaneHidden.tall") private var hiddenWhenTall = false
 
     /// The widths the divider was dragged to, one for each way of holding the
     /// screen (`PaneLayout.widthKey`). Zero until it has been.
@@ -24,6 +26,8 @@ struct TwoPaneView: View {
     var body: some View {
         GeometryReader { proxy in
             let fold = FoldLayout.activeVerticalFold(in: proxy)
+            let wide = PaneLayout.isWide(proxy.size)
+            let listHidden = wide ? hiddenWhenWide : hiddenWhenTall
             let listWidth = PaneLayout.listWidth(
                 containerWidth: proxy.size.width,
                 activeFold: fold,
@@ -33,7 +37,7 @@ struct TwoPaneView: View {
             HStack(spacing: 0) {
                 if !listHidden {
                     NavigationStack {
-                        NoteListView(showsTagsInList: true, hideList: { setListHidden(true) })
+                        NoteListView(showsTagsInList: true, hideList: { setListHidden(true, wide: wide) })
                     }
                     .frame(width: listWidth)
                     .transition(.move(edge: .leading))
@@ -49,7 +53,7 @@ struct TwoPaneView: View {
                             // With the list showing, its own bar holds the button that hides it.
                             if listHidden {
                                 ToolbarItem(placement: .primaryAction) {
-                                    Button { setListHidden(false) } label: {
+                                    Button { setListHidden(false, wide: wide) } label: {
                                         Label(L.noteListShowList, systemImage: "sidebar.leading")
                                     }
                                 }
@@ -57,15 +61,15 @@ struct TwoPaneView: View {
                         }
                 }
             }
-        }
-        // Search, and anything else that needs the list, brings it back.
-        .onChange(of: appState.listRevealRequests) { _, _ in
-            setListHidden(false)
+            // Search, and anything else that needs the list, brings it back.
+            .onChange(of: appState.listRevealRequests) { _, _ in
+                setListHidden(false, wide: wide)
+            }
         }
     }
 
     private func rememberedWidth(for size: CGSize) -> CGFloat? {
-        let stored = PaneLayout.widthKey(for: size) == "listPaneWidth.wide" ? wideWidth : tallWidth
+        let stored = PaneLayout.isWide(size) ? wideWidth : tallWidth
         return stored > 0 ? stored : nil
     }
 
@@ -80,7 +84,7 @@ struct TwoPaneView: View {
             }
             .onEnded { _ in
                 if let draggedWidth {
-                    if PaneLayout.widthKey(for: size) == "listPaneWidth.wide" {
+                    if PaneLayout.isWide(size) {
                         wideWidth = draggedWidth
                     } else {
                         tallWidth = draggedWidth
@@ -91,8 +95,10 @@ struct TwoPaneView: View {
             }
     }
 
-    private func setListHidden(_ hidden: Bool) {
-        withAnimation(.snappy) { listHidden = hidden }
+    private func setListHidden(_ hidden: Bool, wide: Bool) {
+        withAnimation(.snappy) {
+            if wide { hiddenWhenWide = hidden } else { hiddenWhenTall = hidden }
+        }
     }
 }
 

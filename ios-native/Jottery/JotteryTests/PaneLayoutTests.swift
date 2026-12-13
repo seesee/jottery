@@ -65,4 +65,10 @@ struct PaneLayoutTests {
         #expect(PaneLayout.widthKey(for: CGSize(width: 867, height: 635)) == "listPaneWidth.wide")
         #expect(PaneLayout.widthKey(for: CGSize(width: 669, height: 835)) == "listPaneWidth.tall")
     }
+
+    /// Hidden while held one way doesn't mean hidden the other.
+    @Test func whetherTheListIsHiddenIsRememberedForEachWayOfHoldingTheScreenToo() {
+        #expect(PaneLayout.hiddenKey(for: CGSize(width: 867, height: 635)) == "listPaneHidden.wide")
+        #expect(PaneLayout.hiddenKey(for: CGSize(width: 669, height: 835)) == "listPaneHidden.tall")
+    }
 }
