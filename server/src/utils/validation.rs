@@ -152,8 +152,9 @@ pub fn validate_tags(tags: &[String], config: &Config) -> Result<(), AppError> {
     for tag in tags {
         if tag.len() > config.max_tag_length {
             return Err(AppError::BadRequest(format!(
-                "Tag '{}...' exceeds maximum length of {} characters",
-                &tag[..20.min(tag.len())],
+                "Tag '{}...' exceeds maximum length of {} bytes",
+                // By character: a byte slice panics when it cuts one in half.
+                tag.chars().take(20).collect::<String>(),
                 config.max_tag_length
             )));
         }

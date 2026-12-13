@@ -1294,3 +1294,34 @@ mod source_limits {
         assert_eq!(size, 5 + 2 + 16);
     }
 }
+
+/// A tag over the length limit is a validation error whatever it is made of. The
+/// message quotes the start of the tag, and cutting that by bytes used to panic
+/// when the cut fell inside a multi-byte character.
+#[tokio::test]
+async fn a_long_tag_of_multi_byte_characters_is_refused_with_400() {
+    let (app, pool) = create_test_app().await;
+    let user_id = create_test_user(&pool).await;
+    let inbox_token = set_inbox_token(&pool, &user_id).await;
+
+    // 40 three-byte characters: 120 bytes, and byte 20 is the middle of one.
+    let tag = "€".repeat(40);
+    assert_eq!(tag.len(), 120);
+    assert!(!tag.is_char_boundary(20));
+
+    let request = Request::builder()
+        .uri("/api/v1/inbox")
+        .method("POST")
+        .header("content-type", "application/json")
+        .header("Authorization", format!("Bearer {}", inbox_token))
+        .body(Body::from(json!({ "content": "hello", "tags": [tag] }).to_string()))
+        .unwrap();
+
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let body = parse_json_response(response.into_body()).await;
+    let message = body["error"].as_str().unwrap();
+    assert!(message.contains(&"€".repeat(20)), "{message}");
+    assert!(message.contains("100 bytes"), "{message}");
+}
