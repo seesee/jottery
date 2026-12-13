@@ -16,13 +16,14 @@ export interface NoteTitleData {
 }
 
 /**
- * Extract the title from a note.
- * Checks for a t: or title: tag first, then falls back to the first non-empty line.
+ * The title of a note, by the one rule every client follows: the cases are in
+ * docs/note-title-fixture.json. A t: or title: tag gives it; otherwise it is the
+ * first non-empty line without its markdown. Wiki links, the alphabetical sort and
+ * the note list all use this, so a note has one name everywhere.
  *
- * @param note The note data (content and tags)
- * @returns The note title
+ * @returns The title, or '' for a note that has none
  */
-export function getNoteTitle(note: NoteTitleData): string {
+export function noteTitle(note: NoteTitleData): string {
   // Check for title tag first (supports t: and title: prefixes)
   const titleTag = note.tags.find((tag) => isTitleTag(tag));
   if (titleTag) {
@@ -33,7 +34,23 @@ export function getNoteTitle(note: NoteTitleData): string {
   // Fall back to first non-empty line, without splitting a body that can be megabytes
   const text = note.content.trimStart();
   const lineEnd = text.indexOf('\n');
-  return (lineEnd === -1 ? text : text.slice(0, lineEnd)).trim() || 'Untitled';
+  return (lineEnd === -1 ? text : text.slice(0, lineEnd))
+    .trim()
+    .replace(/^#+\s*/, '')      // Heading markers
+    .replace(/\*\*|__/g, '')    // Bold
+    .replace(/\*|_/g, '')       // Italic
+    .replace(/`/g, '')          // Code
+    .trim();
+}
+
+/**
+ * The title to show for a note: noteTitle, or a placeholder for a note without one.
+ *
+ * @param note The note data (content and tags)
+ * @returns The note title
+ */
+export function getNoteTitle(note: NoteTitleData): string {
+  return noteTitle(note) || 'Untitled';
 }
 
 /**

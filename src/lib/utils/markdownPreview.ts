@@ -5,7 +5,7 @@
 
 import { marked } from 'marked';
 import type { Attachment, HighlightJsInstance } from '../types';
-import { getNoteTitle, getTitleTagValue } from './noteTitle';
+import { getNoteTitle, noteTitle } from './noteTitle';
 import { escapeAttribute, escapeHtml, sanitiseHtml } from './htmlSanitiser';
 
 export interface MarkdownPreviewOptions {
@@ -25,20 +25,6 @@ interface NoteLinks {
   byTitle: Map<string, { id: string; title: string }>;
 }
 
-/** The title a wiki link names a note by: as in the note list, without markdown */
-function linkTitle(note: LinkableNote): string {
-  const tags = note.tags ?? [];
-  const customTitle = getTitleTagValue(tags)?.trim();
-  if (customTitle) return customTitle;
-
-  return getNoteTitle({ content: note.content, tags: [] })
-    .replace(/^#+\s*/, '')      // Remove heading markers
-    .replace(/\*\*|__/g, '')    // Remove bold
-    .replace(/\*|_/g, '')       // Remove italic
-    .replace(/`/g, '')          // Remove code
-    .trim();
-}
-
 // A change to any note makes a new list, so a list only needs reading once, however
 // many links a note has and however often the preview renders
 const noteLinksByList = new WeakMap<object, NoteLinks>();
@@ -49,11 +35,14 @@ function noteLinksFor(notes: LinkableNote[]): NoteLinks {
 
   const links: NoteLinks = { byId: new Map(), byTitle: new Map() };
   for (const note of notes) {
-    const link = { id: note.id, title: linkTitle(note) };
+    // The same title as the note list and the sort use (docs/note-title-fixture.json)
+    const titled = { content: note.content, tags: note.tags ?? [] };
+    const link = { id: note.id, title: getNoteTitle(titled) };
     links.byId.set(note.id, link);
 
-    const title = link.title.toLowerCase();
-    if (!links.byTitle.has(title)) {
+    // A note with no title can't be named, not even by the placeholder shown for it
+    const title = noteTitle(titled).toLowerCase();
+    if (title && !links.byTitle.has(title)) {
       links.byTitle.set(title, link);
     }
   }
