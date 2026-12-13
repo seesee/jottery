@@ -30,13 +30,23 @@ actor SSEClient {
     ) {
         self.syncClient = syncClient
         self.pause = pause
-        self.sseSession = URLSession(configuration: configuration ?? {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 45   // Must receive data within 45 s (heartbeat is 30 s)
-            config.timeoutIntervalForResource = 0   // No overall resource timeout
-            config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
-            return config
-        }())
+        self.sseSession = URLSession(configuration: configuration ?? Self.defaultConfiguration)
+    }
+
+    /// What the app's own event stream uses.
+    static var defaultConfiguration: URLSessionConfiguration {
+        // Nothing a server sends is written to disk, whatever its headers say,
+        // and no cookie is kept: the API key is the only credential.
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.timeoutIntervalForRequest = 45   // Must receive data within 45 s (heartbeat is 30 s)
+        config.timeoutIntervalForResource = 0   // No overall resource timeout
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        return config
     }
 
     /// Start listening for SSE events.

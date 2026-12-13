@@ -20,12 +20,22 @@ actor SyncClient {
     ) {
         self.endpoint = endpoint.hasSuffix("/") ? String(endpoint.dropLast()) : endpoint
         self.apiKey = apiKey
-        self.session = URLSession(configuration: configuration ?? {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest = 30
-            config.timeoutIntervalForResource = 60
-            return config
-        }())
+        self.session = URLSession(configuration: configuration ?? Self.defaultConfiguration)
+    }
+
+    /// What the app's own requests use.
+    static var defaultConfiguration: URLSessionConfiguration {
+        // Nothing a server sends is written to disk, whatever its headers say,
+        // and no cookie is kept: the API key is the only credential.
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.httpCookieAcceptPolicy = .never
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        return config
     }
 
     func updateCredentials(endpoint: String, apiKey: String) {
