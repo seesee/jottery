@@ -88,4 +88,85 @@ struct NoteSteppingTests {
         let opened = try #require(state.selectedNoteId)
         #expect(state.notes.contains { $0.id == opened })
     }
+
+    // MARK: - With the list hidden
+
+    // The list view used to be what refreshed the list as shown, when the number
+    // of notes changed. Hidden, it isn't there to, and previous and next go by it.
+
+    @Test func aNewNoteIsInTheListWithoutTheListViewsHelp() throws {
+        let state = try makeUnlockedState()
+        let first = try #require(try state.createNote(content: "first"))
+        let second = try #require(try state.createNote(content: "second"))
+
+        #expect(Set(state.filteredNotes.map(\.id)) == [first.id, second.id])
+        #expect(state.adjacentNoteId(-1) != nil || state.adjacentNoteId(1) != nil)
+    }
+
+    @Test func aDeletedNoteLeavesTheListWithoutTheListViewsHelp() throws {
+        let state = try makeUnlockedState()
+        let kept = try #require(try state.createNote(content: "kept"))
+        let gone = try #require(try state.createNote(content: "gone"))
+
+        try state.deleteNote(id: gone.id)
+
+        #expect(state.filteredNotes.map(\.id) == [kept.id])
+    }
+
+    @Test func anArchivedNoteLeavesTheListWithoutTheListViewsHelp() throws {
+        let state = try makeUnlockedState()
+        let kept = try #require(try state.createNote(content: "kept"))
+        let archived = try #require(try state.createNote(content: "archived"))
+
+        try state.archiveNote(id: archived.id)
+
+        #expect(state.filteredNotes.map(\.id) == [kept.id])
+    }
+
+    @Test func aDuplicateIsInTheListWithoutTheListViewsHelp() throws {
+        let state = try makeUnlockedState()
+        let original = try #require(try state.createNote(content: "original"))
+
+        try state.duplicateNote(id: original.id)
+
+        #expect(state.filteredNotes.count == 2)
+    }
+
+    // MARK: - Select mode
+
+    // Held here, not by the list view, which is rebuilt when a wide screen turns
+    // narrow or back (folding, a resized window).
+
+    @Test func selectModeAndWhatIsSelectedOutliveTheListView() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "one"))
+
+        state.isSelectingNotes = true
+        state.selectedNoteIds = [note.id]
+
+        #expect(state.isSelectingNotes)
+        #expect(state.selectedNoteIds == [note.id])
+    }
+
+    @Test func endingSelectModeForgetsWhatWasSelected() throws {
+        let state = try makeUnlockedState()
+        state.isSelectingNotes = true
+        state.selectedNoteIds = ["a", "b"]
+
+        state.endSelectingNotes()
+
+        #expect(state.isSelectingNotes == false)
+        #expect(state.selectedNoteIds.isEmpty)
+    }
+
+    @Test func lockingEndsSelectMode() throws {
+        let state = try makeUnlockedState()
+        state.isSelectingNotes = true
+        state.selectedNoteIds = ["a"]
+
+        state.lock()
+
+        #expect(state.isSelectingNotes == false)
+        #expect(state.selectedNoteIds.isEmpty)
+    }
 }

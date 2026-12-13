@@ -9,8 +9,16 @@ struct NoteListView: View {
 
     @Environment(AppState.self) private var appState
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isSelectMode = false
-    @State private var selectedIds: Set<String> = []
+    // Select mode lives in the app's state: this view is rebuilt when a wide
+    // screen turns narrow or back, and the selection shouldn't go with it.
+    private var isSelectMode: Bool {
+        get { appState.isSelectingNotes }
+        nonmutating set { appState.isSelectingNotes = newValue }
+    }
+    private var selectedIds: Set<String> {
+        get { appState.selectedNoteIds }
+        nonmutating set { appState.selectedNoteIds = newValue }
+    }
     @State private var showBulkTagSheet = false
     @State private var showBulkRemoveTagSheet = false
     @State private var showBulkColorSheet = false
@@ -252,10 +260,6 @@ struct NoteListView: View {
         .onChange(of: appState.showArchive) { _, _ in appState.scheduleSearch() }
         .onChange(of: appState.notes.count) { _, _ in appState.scheduleSearch() }
         .onChange(of: appState.archivedNotes.count) { _, _ in appState.scheduleSearch() }
-        .onChange(of: isSelectMode, initial: true) { _, selecting in
-            appState.isSelectingNotes = selecting
-        }
-        .onDisappear { appState.isSelectingNotes = false }
         .overlay {
             if appState.filteredNotes.isEmpty && !appState.searchQuery.isEmpty {
                 noSearchResults
@@ -335,7 +339,7 @@ struct NoteListView: View {
     // MARK: - Multi-Select List
 
     private var multiSelectList: some View {
-        List(selection: $selectedIds) {
+        List(selection: Binding(get: { selectedIds }, set: { selectedIds = $0 })) {
             noteRows
         }
         .environment(\.editMode, .constant(.active))

@@ -98,6 +98,14 @@ final class AppState {
     var listRevealRequests = 0
     /// Whether the list is choosing notes for a bulk action. The bar's new note waits.
     var isSelectingNotes = false
+    /// What's ticked in select mode. Held here with the mode, not by the list
+    /// view, which is rebuilt when a wide screen turns narrow or back.
+    var selectedNoteIds: Set<String> = []
+
+    func endSelectingNotes() {
+        isSelectingNotes = false
+        selectedNoteIds.removeAll()
+    }
 
     // MARK: - Lifecycle
 
@@ -357,8 +365,8 @@ final class AppState {
 
     /// Wait for the database, opening it if nobody has yet. `wipeAllData` reopens
     /// it in the background, so anything that wipes and then needs it waits here.
-    /// False if it wouldn't open. Counts attempts, as nothing here should depend
-    /// on the clock.
+    /// False if it wouldn't open, or hasn't after `attempts` looks (about ten
+    /// seconds' worth).
     func waitForDatabase(attempts: Int = 400) async -> Bool {
         await initialise()
         var left = attempts
@@ -868,6 +876,7 @@ final class AppState {
 
         keyManager.lock()
         isLocked = true
+        endSelectingNotes()
         removeTemporaryFiles()
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
@@ -1069,6 +1078,9 @@ final class AppState {
     private func changeLists(_ change: () -> Void) {
         lastPublishedTicket = nextLoadTicket()
         change()
+        // The list as shown follows, whether or not the list view is on screen to
+        // ask for it: beside a note it can be hidden, and previous and next go by it.
+        scheduleSearch()
     }
 
     /// Change a note wherever it's held: it's in one list or the other.

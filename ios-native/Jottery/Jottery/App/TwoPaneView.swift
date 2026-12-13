@@ -22,6 +22,9 @@ struct TwoPaneView: View {
     /// Where a drag in progress has the divider.
     @State private var draggedWidth: CGFloat?
     @State private var widthAtDragStart: CGFloat?
+    /// Goes back to false however a drag ends, including when the system takes
+    /// it away (the hinge moving, a rotation), which never reaches `onEnded`.
+    @GestureState private var isDraggingDivider = false
 
     var body: some View {
         GeometryReader { proxy in
@@ -66,11 +69,19 @@ struct TwoPaneView: View {
             .onChange(of: appState.listRevealRequests) { _, _ in
                 setListHidden(false, wide: wide)
             }
+            .onChange(of: isDraggingDivider) { _, dragging in
+                // A drag that was cancelled leaves nothing behind.
+                if !dragging {
+                    draggedWidth = nil
+                    widthAtDragStart = nil
+                }
+            }
         }
     }
 
     private func resize(from current: CGFloat, containerWidth: CGFloat, wide: Bool) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($isDraggingDivider) { _, dragging, _ in dragging = true }
             .onChanged { drag in
                 let start = widthAtDragStart ?? current
                 widthAtDragStart = start
@@ -80,11 +91,11 @@ struct TwoPaneView: View {
             }
             .onEnded { _ in
                 if let draggedWidth {
-                    if wide {
-                        wideWidth = draggedWidth
-                    } else {
-                        tallWidth = draggedWidth
-                    }
+                    // Back at the usual width, nothing is remembered, so it goes
+                    // on following the size of the screen.
+                    let usual = PaneLayout.listWidth(containerWidth: containerWidth, activeFold: nil)
+                    let kept = draggedWidth > usual ? Double(draggedWidth) : 0
+                    if wide { wideWidth = kept } else { tallWidth = kept }
                 }
                 draggedWidth = nil
                 widthAtDragStart = nil
@@ -92,6 +103,8 @@ struct TwoPaneView: View {
     }
 
     private func setListHidden(_ hidden: Bool, wide: Bool) {
+        // Select mode has nowhere to show without the list.
+        if hidden { appState.endSelectingNotes() }
         withAnimation(.snappy) {
             if wide { hiddenWhenWide = hidden } else { hiddenWhenTall = hidden }
         }
@@ -105,9 +118,12 @@ private struct PaneDivider: View {
         Divider()
             .ignoresSafeArea()
             .overlay {
+                // Mostly over the list's edge, to leave the note's first characters
+                // and the start of its lines to the editor.
                 Color.clear
                     .frame(width: 24)
                     .contentShape(Rectangle())
+                    .offset(x: -8)
                     .ignoresSafeArea()
             }
             .zIndex(1)
@@ -122,8 +138,9 @@ struct NoteDetailView: View {
     var body: some View {
         if let noteId = appState.selectedNoteId,
            let conflict = appState.pendingConflicts.first(where: { $0.id == noteId }) {
+            // It has no menu of its own for previous and next to go in.
             ConflictDetailView(conflict: conflict)
-                .toolbar { NoteBarItems() }
+                .toolbar { NoteBarItems(alwaysShowsSteps: true) }
         } else if let noteId = appState.selectedNoteId, let note = appState.displayedNote(id: noteId) {
             // The editor places them itself, either side of its own menu.
             NoteEditorView(note: note)
@@ -145,6 +162,8 @@ struct NoteBarItems: ToolbarContent {
     @Environment(AppState.self) private var appState
     /// True where the bar has no room for previous and next. They're in the note's menu.
     @Environment(\.noteStepsInMenu) private var stepsInMenu
+    /// For a screen with no menu to hold them.
+    var alwaysShowsSteps = false
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
@@ -155,7 +174,7 @@ struct NoteBarItems: ToolbarContent {
             }
             .disabled(appState.isSelectingNotes)
 
-            if !stepsInMenu {
+            if alwaysShowsSteps || !stepsInMenu {
                 NoteStepButtons()
             }
         }
