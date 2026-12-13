@@ -51,6 +51,23 @@ async fn an_event_stream_ends_when_the_server_stops() {
         .unwrap();
 }
 
+/// Whether something answers HTTP on the health route. One request needs no
+/// HTTP client: a second HTTP stack in the lock file for this isn't worth it.
+#[cfg(unix)]
+async fn health_answers(port: u16) -> bool {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let Ok(mut stream) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else {
+        return false;
+    };
+    let request = "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+    if stream.write_all(request.as_bytes()).await.is_err() {
+        return false;
+    }
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).await.is_ok() && response.starts_with(b"HTTP/1.1 ")
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn sigterm_stops_the_server_cleanly() {
@@ -71,10 +88,9 @@ async fn sigterm_stops_the_server_cleanly() {
         .spawn()
         .unwrap();
 
-    let health = format!("http://127.0.0.1:{port}/health");
     let mut ready = false;
     for _ in 0..200 {
-        if reqwest::get(&health).await.is_ok() {
+        if health_answers(port).await {
             ready = true;
             break;
         }
