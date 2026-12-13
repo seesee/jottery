@@ -101,8 +101,47 @@ jobs:
           curl --fail --silent --show-error --output /dev/null http://localhost:8089/health
           test "$(docker exec jottery-upgrade stat --format '%u' /app/data/jottery.db)" = 10001
 
+      # Requests from the runner arrive from Docker's bridge address, which isn't in
+      # this list, so they are the "everyone else" the list is meant to keep out. The
+      # user portal is the dashboard's build and loads its files from /admin/assets/,
+      # so it has to keep working for them.
+      - name: Check the admin allow-list leaves the user portal working
+        run: |
+          docker run --detach --name jottery-allowlist --publish 8090:8088 \
+            --env ADMIN_ALLOWED_IPS=192.0.2.1 jottery:check
+          for attempt in $(seq 1 30); do
+            curl --fail --silent --output /dev/null http://localhost:8090/health && break
+            sleep 2
+          done
+          status() {
+            curl --silent --output /dev/null --write-out '%{http_code}' "http://localhost:8090$1"
+          }
+          expect() {
+            local got
+            got=$(status "$2")
+            if [[ "$got" != "$1" ]]; then
+              echo "::error::$2 answered $got, expected $1"
+              return 1
+            fi
+            echo "$2 answered $got"
+          }
+          page=$(curl --fail --silent --show-error http://localhost:8090/user/)
+          assets=$(grep --only-matching --extended-regexp '(src|href)="/admin/assets/[^"]+"' <<<"$page" | cut --delimiter='"' --fields=2)
+          # At least the script and the stylesheet
+          test "$(wc --lines <<<"$assets")" -ge 2
+          for asset in $assets; do
+            expect 200 "$asset"
+          done
+          # The portal's own API isn't behind the list. Whatever the server makes of
+          # a GET to its sign-in route, it isn't Caddy's 403.
+          test "$(status /api/v1/user/login)" != 403
+          expect 403 /admin/
+          expect 403 /api/v1/admin/me
+          expect 403 /api/v1/auth/login
+
       - name: Show container logs
         if: failure()
         run: |
           docker logs jottery-check || true
           docker logs jottery-upgrade || true
+          docker logs jottery-allowlist || true

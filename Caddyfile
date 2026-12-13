@@ -14,8 +14,14 @@
 	# Behind another proxy every request comes from that proxy, so restrict access
 	# there instead. Stock Caddy has no rate limiting, so that has to be in the
 	# server or in an outer proxy.
+	#
+	# /admin/assets/ stays open: the user portal at /user is the same build as the
+	# dashboard and loads its script and stylesheet from there, so blocking it leaves
+	# everyone outside the list with a blank portal. Those files are public source;
+	# the dashboard page, its API and the admin sign-in stay behind the list.
 	@adminDenied {
 		path /admin* /api/v1/admin* /api/v1/auth/login*
+		not path /admin/assets/*
 		not remote_ip {$ADMIN_ALLOWED_IPS:0.0.0.0/0 ::/0}
 	}
 	respond @adminDenied 403
