@@ -1,0 +1,4 @@
+# The iOS workflow's runner label, which actionlint doesn't know about.
+self-hosted-runner:
+  labels:
+    - xcode-27
