@@ -29,7 +29,7 @@ ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 crossterm = "0.28"
 
 # Database
-rusqlite = { version = "0.32.1", features = [] }
+rusqlite = { version = "0.44", features = [] }
 
 native-tls = { version = "0.2", optional = true }
 openssl = { version = "0.10", optional = true }
