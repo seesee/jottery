@@ -158,13 +158,13 @@ mod crypto_tests {
 
     #[test]
     fn test_nonce_uniqueness() {
-        use rand::RngCore;
+        use rand::Rng;
 
         let mut nonce1 = [0u8; 12];
         let mut nonce2 = [0u8; 12];
 
-        rand::thread_rng().fill_bytes(&mut nonce1);
-        rand::thread_rng().fill_bytes(&mut nonce2);
+        rand::rng().fill_bytes(&mut nonce1);
+        rand::rng().fill_bytes(&mut nonce2);
 
         assert_ne!(nonce1, nonce2, "Random nonces should be unique");
     }

@@ -1767,7 +1767,7 @@ dependencies = [
  "openssl-sys",
  "pbkdf2",
  "pulldown-cmark",
- "rand 0.8.8",
+ "rand 0.10.5",
  "ratatui",
  "regex",
  "reqwest",

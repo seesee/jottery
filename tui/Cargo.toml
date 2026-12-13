@@ -59,7 +59,6 @@ pbkdf2 = "0.13"
 sha2 = "0.11"
 hmac = "0.13"
 base64 = "0.23"
-rand = "0.8"
 hex = "0.4"
 zeroize = { version = "1.8", features = ["derive"] }
 
@@ -127,6 +126,9 @@ signal-hook = "0.3"
 libc = "0.2"
 
 [dev-dependencies]
+# Only a test uses it. The program's random values come from the operating system
+# through the crypto crates
+rand = "0.10"
 
 [profile.release]
 opt-level = 3
