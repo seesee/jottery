@@ -179,7 +179,7 @@
         <div class="mt-2 w-full bg-gray-200 rounded-full h-2">
           <div
             class="bg-blue-600 h-2 rounded-full"
-            style="width: {Math.min(100, (accountInfo.storageUsedBytes / (accountInfo.storageQuotaMb * 1024 * 1024)) * 100)}%"
+            style:width="{Math.min(100, (accountInfo.storageUsedBytes / (accountInfo.storageQuotaMb * 1024 * 1024)) * 100)}%"
           ></div>
         </div>
         <p class="text-xs text-gray-500 mt-2">{$_('userPortal.account.storageUsedNote')}</p>
@@ -217,7 +217,7 @@
           <div class="mt-1 w-full bg-gray-200 rounded-full h-1.5">
             <div
               class="bg-amber-500 h-1.5 rounded-full"
-              style="width: {Math.min(100, (accountInfo.inbox.itemCount / accountInfo.inbox.maxItems) * 100)}%"
+              style:width="{Math.min(100, (accountInfo.inbox.itemCount / accountInfo.inbox.maxItems) * 100)}%"
             ></div>
           </div>
         </div>
@@ -229,7 +229,7 @@
           <div class="mt-1 w-full bg-gray-200 rounded-full h-1.5">
             <div
               class="bg-amber-500 h-1.5 rounded-full"
-              style="width: {Math.min(100, (accountInfo.inbox.totalSizeBytes / (accountInfo.inbox.maxSizeMb * 1024 * 1024)) * 100)}%"
+              style:width="{Math.min(100, (accountInfo.inbox.totalSizeBytes / (accountInfo.inbox.maxSizeMb * 1024 * 1024)) * 100)}%"
             ></div>
           </div>
         </div>
