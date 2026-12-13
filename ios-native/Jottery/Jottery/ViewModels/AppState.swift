@@ -222,6 +222,8 @@ final class AppState {
     @ObservationIgnored private var isOpeningDatabase = false
     /// Replaced by tests, to hold the database open partway.
     @ObservationIgnored var openDatabase: @Sendable () throws -> DatabaseManager = { try DatabaseManager() }
+    /// Replaced by tests, to do something while an attachment was encrypting.
+    @ObservationIgnored var attachmentWasSealed: () -> Void = {}
     /// Replaced by tests, which share the simulator's keychain.
     @ObservationIgnored var forgetEarlierInstall: () -> Void = KeychainService.deleteAll
     private(set) var versionRepo: VersionRepository?
@@ -1395,10 +1397,22 @@ final class AppState {
 
     func archiveNote(id: String) throws {
         guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
-        try noteRepo.archive(id: id)
-        changeLists { notes.removeAll { $0.id == id } }
+        let archivedAt = try noteRepo.archive(id: id)
+        if var note = notes.first(where: { $0.id == id }) {
+            // Moved across, as the store now has it. Reloading the archive
+            // would decrypt every note in it, on the main actor, to add one.
+            note.archived = true
+            note.archivedAt = archivedAt
+            note.modifiedAt = archivedAt
+            changeLists {
+                notes.removeAll { $0.id == id }
+                archivedNotes.removeAll { $0.id == id }
+                archivedNotes.insert(note, at: 0)
+            }
+        } else {
+            try loadArchivedNotes()
+        }
         if selectedNoteId == id { selectedNoteId = nil }
-        try loadArchivedNotes()
         scheduleAutoSync()
     }
 
@@ -1479,7 +1493,34 @@ final class AppState {
         guard try noteRepo.get(id: noteId, key: key) != nil else { return nil }
         let filename = AttachmentFilename.safe(rawFilename)
 
-        // Encrypt the file data
+        let ref = try Self.storeEncryptedAttachment(
+            fileData, filename: filename, mimeType: mimeType, key: key, in: attachmentRepo
+        )
+
+        // Save with encrypted filename in the raw record
+        try noteRepo.addAttachment(noteId: noteId, ref: ref)
+
+        // Re-fetch so the in-memory copy carries the bumped modifiedAt —
+        // DecryptedNote's Equatable ignores `attachments`, so a stale
+        // modifiedAt would stop SwiftUI re-rendering the editor.
+        refreshNoteFromStore(id: noteId)
+
+        var added = ref
+        added.filename = filename
+        return added
+    }
+
+    /// The slow half of adding an attachment: encrypt the file and store the
+    /// blob. Touches nothing of the app's state, so it can run off the main
+    /// actor. The reference it returns carries the filename encrypted, and is
+    /// not yet on any note.
+    nonisolated static func storeEncryptedAttachment(
+        _ fileData: Data,
+        filename: String,
+        mimeType: String,
+        key: SymmetricKey,
+        in attachmentRepo: AttachmentRepository
+    ) throws -> AttachmentRef {
         let encrypted = try CryptoService.encrypt(fileData, key: key)
         let encryptedJSON = try CryptoService.serializeEncryptedJSON(encrypted)
         let blobData = Data(encryptedJSON.utf8)
@@ -1491,24 +1532,48 @@ final class AppState {
         // Store encrypted blob with the same ID used for the attachment ref
         try attachmentRepo.storeBlob(id: attachmentId, mimeType: mimeType, size: fileData.count, data: blobData)
 
-        // Encrypt the filename for storage
-        let encFilenameJSON = try AttachmentFilename.encrypted(filename, key: key)
-
-        // Create attachment ref (data = attachmentId so blob lookup matches)
-        let ref = AttachmentRef(
+        // data = attachmentId so blob lookup matches
+        return AttachmentRef(
             id: attachmentId,
-            filename: encFilenameJSON,
+            filename: try AttachmentFilename.encrypted(filename, key: key),
             mimeType: mimeType,
             size: fileData.count,
             data: attachmentId
         )
+    }
 
-        // Save with encrypted filename in the raw record
+    /// As `addAttachment(to:data:filename:mimeType:)`, with the encryption and
+    /// the blob write off the main actor: up to 10 MB of AES-GCM and base64 is
+    /// a hitch anyone can see. The note is looked at again afterwards, since
+    /// it can be locked or archived, or the app locked, while that runs; then
+    /// the blob is removed and nothing is added.
+    func addAttachmentOffMain(
+        to noteId: String,
+        data fileData: Data,
+        filename rawFilename: String,
+        mimeType: String
+    ) async throws -> AttachmentRef? {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return nil }
+        guard try noteRepo.get(id: noteId, key: key) != nil else { return nil }
+        let filename = AttachmentFilename.safe(rawFilename)
+
+        let ref = try await Task.detached(priority: .userInitiated) {
+            try AppState.storeEncryptedAttachment(
+                fileData, filename: filename, mimeType: mimeType, key: key, in: attachmentRepo
+            )
+        }.value
+        attachmentWasSealed()
+
+        let stillWanted = !isReKeying
+            && keyManager.masterKey.map { $0 == key } == true
+            && ((try? noteRepo.get(id: noteId, key: key)).flatMap { $0 }.map { !$0.locked && !$0.archived && !$0.deleted } ?? false)
+        guard stillWanted else {
+            try? attachmentRepo.deleteBlob(id: ref.data)
+            return nil
+        }
+
         try noteRepo.addAttachment(noteId: noteId, ref: ref)
-
-        // Re-fetch so the in-memory copy carries the bumped modifiedAt —
-        // DecryptedNote's Equatable ignores `attachments`, so a stale
-        // modifiedAt would stop SwiftUI re-rendering the editor.
         refreshNoteFromStore(id: noteId)
 
         var added = ref

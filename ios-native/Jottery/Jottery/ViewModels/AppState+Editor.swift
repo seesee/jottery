@@ -34,7 +34,7 @@ extension AppState {
                 let data = try await Task.detached(priority: .userInitiated) { try item.read() }.value
                 // Looked up after the read: the note may have been locked meanwhile.
                 guard let note = displayedNote(id: noteId), !note.locked, !note.archived,
-                      let added = try addAttachment(
+                      let added = try await addAttachmentOffMain(
                         to: noteId,
                         data: data,
                         filename: item.filename,
