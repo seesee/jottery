@@ -28,6 +28,8 @@ struct WebEditorView: UIViewRepresentable {
 
         let config = WKWebViewConfiguration()
         config.userContentController = contentController
+        // Nothing a note does may outlive the editor, or reach another note's.
+        config.websiteDataStore = .nonPersistent()
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.isOpaque = false
@@ -37,12 +39,23 @@ struct WebEditorView: UIViewRepresentable {
 
         context.coordinator.webView = webView
 
-        // Load the bundle HTML from app resources
-        if let url = Bundle.main.url(forResource: bundleName, withExtension: "html") {
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
+        // Load the bundle HTML from app resources. It's a single file, so it
+        // needs to read nothing else from the app.
+        if let url = bundleURL {
+            webView.loadFileURL(url, allowingReadAccessTo: url)
         }
 
         return webView
+    }
+
+    /// The first load and a reload of the bundle, in the main frame, and nothing
+    /// else. There are no links in an editor to follow.
+    static func allowsNavigation(_ type: WKNavigationType, to url: URL?, bundle: URL?, isMainFrame: Bool) -> Bool {
+        type != .linkActivated && PreviewPolicy.allowsNavigation(to: url, bundle: bundle, isMainFrame: isMainFrame)
+    }
+
+    var bundleURL: URL? {
+        Bundle.main.url(forResource: bundleName, withExtension: "html")
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
@@ -105,7 +118,14 @@ struct WebEditorView: UIViewRepresentable {
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
-            guard let body = message.body as? [String: Any],
+            receive(message.body, fromMainFrame: message.frameInfo.isMainFrame)
+        }
+
+        /// A message from the page. Only the page itself may replace the note,
+        /// so one from any other frame is dropped.
+        func receive(_ message: Any, fromMainFrame: Bool) {
+            guard fromMainFrame,
+                  let body = message as? [String: Any],
                   let type = body["type"] as? String else { return }
 
             switch type {
@@ -150,17 +170,21 @@ struct WebEditorView: UIViewRepresentable {
             webView.reload()
         }
 
-        // Prevent navigation away from the loaded bundle
+        // The web view only ever shows its own bundle: no link, script or form
+        // may take it anywhere else, and nothing may open in a frame or a new
+        // window. The same rule as the preview's (`PreviewPolicy`).
         func webView(
             _ webView: WKWebView,
             decidePolicyFor navigationAction: WKNavigationAction,
             decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
         ) {
-            if navigationAction.navigationType == .linkActivated {
-                decisionHandler(.cancel)
-            } else {
-                decisionHandler(.allow)
-            }
+            let allowed = WebEditorView.allowsNavigation(
+                navigationAction.navigationType,
+                to: navigationAction.request.url,
+                bundle: parent.bundleURL,
+                isMainFrame: navigationAction.targetFrame?.isMainFrame ?? false
+            )
+            decisionHandler(allowed ? .allow : .cancel)
         }
     }
 }

@@ -9,16 +9,18 @@ import { fileURLToPath } from 'node:url';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const outDir = resolve(root, process.argv[2] ?? 'dist');
 const vite = resolve(root, 'node_modules/vite/bin/vite.js');
+const bundles = ['preview', 'calc', 'outliner'];
 
 rmSync(outDir, { recursive: true, force: true });
-for (const bundle of ['preview', 'calc', 'outliner']) {
+for (const bundle of bundles) {
   execFileSync(process.execPath, [vite, 'build'], {
     cwd: root,
     stdio: 'inherit',
     env: { ...process.env, BUNDLE: bundle, OUT_DIR: outDir },
   });
 }
-execFileSync(process.execPath, [resolve(root, 'scripts/add-csp.mjs'), resolve(outDir, 'preview.html')], {
-  cwd: root,
-  stdio: 'inherit',
-});
+execFileSync(
+  process.execPath,
+  [resolve(root, 'scripts/add-csp.mjs'), ...bundles.map((bundle) => resolve(outDir, `${bundle}.html`))],
+  { cwd: root, stdio: 'inherit' },
+);
