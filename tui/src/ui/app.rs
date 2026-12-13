@@ -317,7 +317,7 @@ impl App {
         // Initialise password storage with migration from file to keychain if available
         let config_dir = db_path.parent()
             .ok_or_else(|| anyhow::anyhow!("Invalid db path"))?;
-        let password_storage = password_storage::create_storage(config_dir, true);
+        let password_storage = password_storage::create_storage(config_dir);
 
         Ok(Self::with_storage(db_path, debug_log, password_storage))
     }

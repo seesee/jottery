@@ -997,7 +997,7 @@ fn reset_vault(db_path: &Path, confirmed: bool) -> Result<()> {
 
     // With the file gone this is the keychain, where there is one. It may be out of reach
     // from here, and that's no reason to stop: the vault itself has gone.
-    if let Err(e) = password_storage::create_storage(config_dir, false).delete() {
+    if let Err(e) = password_storage::create_storage(config_dir).delete() {
         errln!("⚠ {}: {e}", t!("cli.reset_keychain_failed"));
     }
 

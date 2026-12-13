@@ -1,5 +1,4 @@
 //! Cryptographic service for encryption and key derivation
-#![allow(dead_code)]
 
 use aes_gcm::{
     aead::{Aead, Generate, KeyInit, Payload},

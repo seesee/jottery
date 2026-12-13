@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
@@ -116,6 +115,7 @@ impl Database {
     }
 
     /// Create an in-memory database (for testing)
+    #[cfg(test)]
     pub fn in_memory(password: &str) -> Result<Self> {
         info!("Creating in-memory database");
 
@@ -242,6 +242,7 @@ impl Database {
     }
 
     /// Get the current schema version
+    #[cfg(test)]
     pub fn schema_version(&self) -> Result<i32> {
         let version: i32 = self
             .conn
@@ -256,6 +257,7 @@ impl Database {
     }
 
     /// Check if encryption metadata exists (i.e., if setup has been completed)
+    #[cfg(test)]
     pub fn is_initialized(&self) -> Result<bool> {
         let count: i64 = self
             .conn
@@ -274,11 +276,6 @@ impl Database {
         &self.conn
     }
 
-    /// Get a mutable reference to the inner connection
-    pub fn connection_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
     /// Change the SQLCipher database password
     pub fn change_password(&self, new_password: &str) -> anyhow::Result<()> {
         // SQLCipher rekey changes the encryption key for the database
@@ -287,14 +284,8 @@ impl Database {
         Ok(())
     }
 
-    /// Close the database connection
-    pub fn close(self) -> Result<()> {
-        debug!("Closing database connection");
-        self.conn.close().map_err(|(_, err)| err)?;
-        Ok(())
-    }
-
     /// Count total notes (excluding deleted)
+    #[cfg(test)]
     pub fn count_notes(&self, include_deleted: bool) -> Result<i64> {
         let query = if include_deleted {
             "SELECT COUNT(*) FROM notes"
@@ -310,32 +301,6 @@ impl Database {
         Ok(count)
     }
 
-    /// Count attachments
-    pub fn count_attachments(&self) -> Result<i64> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
-            .context("Failed to count attachments")?;
-
-        Ok(count)
-    }
-
-    /// Vacuum the database to reclaim space
-    pub fn vacuum(&mut self) -> Result<()> {
-        info!("Vacuuming database...");
-        self.conn
-            .execute("VACUUM", [])
-            .context("Failed to vacuum database")?;
-        info!("Database vacuumed successfully");
-        Ok(())
-    }
-
-    /// Get database file size in bytes
-    pub fn file_size<P: AsRef<Path>>(path: P) -> Result<u64> {
-        let metadata = std::fs::metadata(path.as_ref())
-            .context("Failed to get database file metadata")?;
-        Ok(metadata.len())
-    }
 }
 
 #[cfg(test)]

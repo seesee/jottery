@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -156,61 +155,6 @@ impl<'a> SettingsRepository<'a> {
         self.update_with_key(settings, None)
     }
 
-    /// Update only specific fields
-    pub fn update_field(&self, field: &str, value: &str) -> Result<()> {
-        let query = format!("UPDATE settings SET {} = ?1 WHERE id = 1", field);
-        self.conn.execute(&query, params![value])?;
-        Ok(())
-    }
-
-    /// Enable/disable sync
-    pub fn set_sync_enabled(&self, enabled: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE settings SET sync_enabled = ?1 WHERE id = 1",
-            params![enabled as i32],
-        )?;
-        Ok(())
-    }
-
-    /// Set sync endpoint
-    pub fn set_sync_endpoint(&self, endpoint: Option<&str>) -> Result<()> {
-        self.conn.execute(
-            "UPDATE settings SET sync_endpoint = ?1 WHERE id = 1",
-            params![endpoint],
-        )?;
-        Ok(())
-    }
-
-    /// Set theme
-    pub fn set_theme(&self, theme: Theme) -> Result<()> {
-        self.conn.execute(
-            "UPDATE settings SET theme = ?1 WHERE id = 1",
-            params![theme.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// Set sort order
-    pub fn set_sort_order(&self, sort_order: SortOrder) -> Result<()> {
-        self.conn.execute(
-            "UPDATE settings SET sort_order = ?1 WHERE id = 1",
-            params![sort_order.to_string()],
-        )?;
-        Ok(())
-    }
-
-    /// Set auto-lock timeout (in minutes)
-    pub fn set_auto_lock_timeout(&self, minutes: i32) -> Result<()> {
-        if !(1..=1440).contains(&minutes) {
-            anyhow::bail!("Auto-lock timeout must be between 1 and 1440 minutes");
-        }
-
-        self.conn.execute(
-            "UPDATE settings SET auto_lock_timeout = ?1 WHERE id = 1",
-            params![minutes],
-        )?;
-        Ok(())
-    }
 }
 
 /// Parse theme string (with backward compatibility for old values)

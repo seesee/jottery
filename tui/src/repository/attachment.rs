@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -136,6 +135,7 @@ impl<'a> AttachmentRepository<'a> {
     }
 
     /// Get attachment size
+    #[allow(dead_code)] // Only tests call this
     pub fn get_size(&self, id: &str) -> Result<Option<i64>> {
         let size = self.conn
             .query_row(
@@ -148,6 +148,7 @@ impl<'a> AttachmentRepository<'a> {
     }
 
     /// Count all attachments
+    #[allow(dead_code)] // Only tests call this
     pub fn count(&self) -> Result<i64> {
         let count: i64 = self.conn
             .query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))?;
@@ -155,6 +156,7 @@ impl<'a> AttachmentRepository<'a> {
     }
 
     /// Get total size of all attachments
+    #[allow(dead_code)] // Only tests call this
     pub fn total_size(&self) -> Result<i64> {
         let size: i64 = self.conn
             .query_row("SELECT COALESCE(SUM(size), 0) FROM attachments", [], |row| {

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use tracing::warn;
@@ -352,6 +351,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Hard delete a note (records deletion for sync)
+    #[allow(dead_code)] // Only tests call this
     pub fn hard_delete(&self, id: &str) -> Result<()> {
         let now = Utc::now();
 
@@ -389,6 +389,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Get notes modified after a specific timestamp (for sync)
+    #[allow(dead_code)] // Only tests call this
     pub fn get_modified_after(
         &self,
         timestamp: DateTime<Utc>,
@@ -496,6 +497,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Count notes (excluding deleted and archived by default)
+    #[allow(dead_code)] // Only tests call this
     pub fn count(&self, include_deleted: bool) -> Result<i64> {
         let query = if include_deleted {
             "SELECT COUNT(*) FROM notes"
@@ -518,6 +520,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Archive a note
+    #[allow(dead_code)] // Only tests call this
     pub fn archive(&self, id: &str) -> Result<()> {
         let now = Utc::now();
         self.conn.execute(
@@ -528,6 +531,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Unarchive a note
+    #[allow(dead_code)] // Only tests call this
     pub fn unarchive(&self, id: &str) -> Result<()> {
         let now = Utc::now();
         self.conn.execute(
@@ -755,15 +759,6 @@ impl<'a> NoteRepository<'a> {
         )?)
     }
 
-    /// Clean up old synced deletions (older than 30 days)
-    pub fn cleanup_old_deletions(&self) -> Result<usize> {
-        let thirty_days_ago = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
-        let count = self.conn.execute(
-            "DELETE FROM note_deletions WHERE synced = 1 AND deleted_at < ?1",
-            params![thirty_days_ago],
-        )?;
-        Ok(count)
-    }
 }
 
 #[cfg(test)]
