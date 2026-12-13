@@ -70,6 +70,39 @@ struct LaunchTests {
         #expect(state.db == nil)
     }
 
+    /// The demo seed wipes the vault, which reopens the database in the background,
+    /// and then needs it straight away.
+    @Test func waitingForTheDatabaseOutlastsAnOpenAlreadyUnderWay() async throws {
+        let state = makeState()
+        let path = try temporaryDatabasePath()
+        let started = DispatchSemaphore(value: 0)
+        let gate = DispatchSemaphore(value: 0)
+        state.openDatabase = {
+            started.signal()
+            gate.wait()
+            return try DatabaseManager(path: path)
+        }
+
+        let launch = Task { await state.initialise() }
+        await waitFor(started)
+        let waiter = Task { await state.waitForDatabase() }
+        await Task.yield()
+        #expect(state.db == nil)
+
+        gate.signal()
+        #expect(await waiter.value)
+        #expect(state.noteRepo != nil)
+        await launch.value
+    }
+
+    @Test func waitingForADatabaseThatWontOpenGivesUp() async {
+        struct OpenFailed: Error {}
+        let state = makeState()
+        state.openDatabase = { throw OpenFailed() }
+
+        #expect(await state.waitForDatabase() == false)
+    }
+
     /// The first scene and becoming active both ask for it.
     @Test func askingTwiceOpensItOnce() async throws {
         let state = makeState()

@@ -353,6 +353,20 @@ final class AppState {
         }
     }
 
+    /// Wait for the database, opening it if nobody has yet. `wipeAllData` reopens
+    /// it in the background, so anything that wipes and then needs it waits here.
+    /// False if it wouldn't open. Counts attempts, as nothing here should depend
+    /// on the clock.
+    func waitForDatabase(attempts: Int = 400) async -> Bool {
+        await initialise()
+        var left = attempts
+        while !isDatabaseReady, left > 0 {
+            left -= 1
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return db != nil
+    }
+
     /// Blank the plaintext filenames older builds stored, a few rows at a time. Each
     /// row's attachment data gets rewritten with it, so this keeps out of the way of
     /// everything else, and picks up at the next launch if it doesn't finish.

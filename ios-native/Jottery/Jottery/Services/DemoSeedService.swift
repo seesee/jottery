@@ -79,6 +79,8 @@ enum DemoSeedService {
     static func run(config: DemoSeedConfig, appState: AppState) async throws {
         // 1. Fresh vault with a known password
         appState.wipeAllData()
+        // The wipe reopens the database in the background.
+        guard await appState.waitForDatabase() else { throw DemoSeedError.appNotReady }
         try await appState.createVault(password: demoPassword)
 
         // 2. Import the demo pack from the host filesystem
