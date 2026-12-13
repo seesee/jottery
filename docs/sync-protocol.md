@@ -306,7 +306,9 @@ Exchanges the API key for `{ token, expires_in }`, valid for five minutes, so th
 GET /api/v1/sync/events?token=<token>
 ```
 
-A Server-Sent Events stream. An event named `sync` with data `pull` means another of the user's devices changed something, so pull. The device that made the change isn't told. Heartbeats arrive every 30 seconds.
+A Server-Sent Events stream. An event named `sync` with data `pull` means another of the user's devices changed something, so pull. The same event is sent when the stream has fallen behind and may have missed one, so a `pull` can arrive with nothing new to fetch. The device that made the change isn't told. Heartbeats arrive every 30 seconds.
+
+A device may hold 8 streams open at once and an account 32 across its devices; a client needs one, and a browser opens one for each tab. Past that, connecting gets 429 with `Retry-After`. Carry on syncing on a timer and try the stream again after the wait.
 
 A token can be used to reconnect for as long as it's valid, but only while the device and its account are. Otherwise connecting gets 401, and a stream that's already open ends within a minute. Ask for a new token after a 401: that request says why, with the usual 401 or 403.
 
@@ -337,11 +339,11 @@ A PUT with neither overwrites whatever is stored. That's only there because rele
 
 ## Rate limits
 
-Device sync isn't rate limited. These apply to the anonymous routes that clients use to sign in and register:
+Device sync isn't rate limited, apart from the number of [event streams](#live-updates) held open. These apply to the anonymous routes that clients use to sign in and register:
 
 - Sign-in, `POST /user/status`, device registration and device cloning are limited per client address.
 - Account registration and `GET /api/v1/user/status` have their own per-address limits.
-- Wrong passwords are counted per email address across `POST /auth/login`, `POST /user/login`, `POST /user/status` and `POST /auth/register-device`. After five, each attempt waits, doubling from one second up to 15 minutes. A correct password is refused during a wait.
+- Wrong passwords are counted per email address across `POST /auth/login`, `POST /user/login`, `POST /user/status`, `POST /auth/register-device`, the two change-password routes and the password confirmation on `DELETE /user/notes` and `DELETE /user/account`. After five, each attempt waits, doubling from one second up to 15 minutes. A correct password is refused during a wait.
 
 A refused request gets 429 with a `Retry-After` header in seconds, and the body:
 

@@ -10,20 +10,35 @@
 use axum::{
     extract::{Query, State},
     http::StatusCode,
-    response::sse::{Event, KeepAlive, Sse},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
     Json,
 };
 use futures::stream::Stream;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use std::{collections::HashMap, convert::Infallible, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    convert::Infallible,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::{broadcast, RwLock};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
-use crate::{utils::crypto::hash_sha256, AppState};
+use crate::{error::AppError, utils::crypto::hash_sha256, AppState};
 
 /// SSE token validity duration (5 minutes)
 const SSE_TOKEN_VALIDITY_SECS: u64 = 300;
+
+/// Event streams one device may hold open at once. A browser opens one for each
+/// tab, all with the same device key, so this is well above the one a client needs.
+pub const MAX_STREAMS_PER_DEVICE: usize = 8;
+
+/// Event streams one account may hold open at once, across all its devices.
+pub const MAX_STREAMS_PER_USER: usize = 32;
 
 /// Notification sent when a sync push occurs
 #[derive(Clone, Debug)]
@@ -43,12 +58,76 @@ pub struct SseTokenInfo {
     pub expires_at: u64, // Unix timestamp
 }
 
-/// SSE token store - maps token hash to token info
-pub type SseTokenStore = Arc<RwLock<HashMap<String, SseTokenInfo>>>;
+/// What the server remembers about event streams: the tokens it has issued, by
+/// token hash, and how many streams each device and account has open.
+#[derive(Default)]
+pub struct SseState {
+    tokens: RwLock<HashMap<String, SseTokenInfo>>,
+    streams: Mutex<StreamCounts>,
+}
+
+#[derive(Default)]
+struct StreamCounts {
+    by_device: HashMap<String, usize>,
+    by_user: HashMap<String, usize>,
+}
+
+pub type SseTokenStore = Arc<SseState>;
 
 /// Create a new SSE token store
 pub fn create_token_store() -> SseTokenStore {
-    Arc::new(RwLock::new(HashMap::new()))
+    Arc::default()
+}
+
+/// How long a client refused a stream is told to wait before asking again.
+const STREAM_RETRY_AFTER_SECS: u64 = 60;
+
+/// One open event stream's place in the counts, given back when it is dropped,
+/// which is when the stream ends or the client goes away.
+struct StreamPermit {
+    store: SseTokenStore,
+    client_id: String,
+    user_id: String,
+}
+
+impl SseState {
+    /// Count one more stream for this device and account, unless either already
+    /// has as many as it may. A stream outlives its request, so the cap on
+    /// requests in flight doesn't bound them.
+    fn admit(self: &Arc<Self>, client_id: &str, user_id: &str) -> Option<StreamPermit> {
+        let mut counts = self.streams.lock().expect("stream count lock");
+        let device = counts.by_device.get(client_id).copied().unwrap_or(0);
+        let user = counts.by_user.get(user_id).copied().unwrap_or(0);
+        if device >= MAX_STREAMS_PER_DEVICE || user >= MAX_STREAMS_PER_USER {
+            return None;
+        }
+
+        counts.by_device.insert(client_id.to_string(), device + 1);
+        counts.by_user.insert(user_id.to_string(), user + 1);
+        Some(StreamPermit {
+            store: self.clone(),
+            client_id: client_id.to_string(),
+            user_id: user_id.to_string(),
+        })
+    }
+}
+
+fn release(counts: &mut HashMap<String, usize>, key: &str) {
+    if let Some(count) = counts.get_mut(key) {
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(key);
+        }
+    }
+}
+
+impl Drop for StreamPermit {
+    fn drop(&mut self) {
+        // Never panic in a drop: a poisoned lock still holds usable counts
+        let mut counts = self.store.streams.lock().unwrap_or_else(|e| e.into_inner());
+        release(&mut counts.by_device, &self.client_id);
+        release(&mut counts.by_user, &self.user_id);
+    }
 }
 
 /// Response containing the SSE token
@@ -97,7 +176,7 @@ pub async fn get_sse_token(
 
     // Store token info
     {
-        let mut store = state.sse_tokens.write().await;
+        let mut store = state.sse_tokens.tokens.write().await;
 
         // Clean up expired tokens while we have the write lock
         store.retain(|_, info| info.expires_at > now);
@@ -181,13 +260,13 @@ pub struct SseAuthQuery {
 pub async fn sync_events(
     State(state): State<Arc<AppState>>,
     Query(auth): Query<SseAuthQuery>,
-) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
+) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Response> {
     // Hash the provided token
     let token_hash = hash_sha256(&auth.token);
 
     // Look up token in store
     let token_info = {
-        let store = state.sse_tokens.read().await;
+        let store = state.sse_tokens.tokens.read().await;
         store.get(&token_hash).cloned()
     };
 
@@ -198,7 +277,7 @@ pub async fn sync_events(
                 "SSE connection attempt with unknown token: hash_prefix={}",
                 &token_hash[..16]
             );
-            return Err(StatusCode::UNAUTHORIZED);
+            return Err(StatusCode::UNAUTHORIZED.into_response());
         }
     };
 
@@ -217,11 +296,11 @@ pub async fn sync_events(
 
         // Remove expired token
         {
-            let mut store = state.sse_tokens.write().await;
+            let mut store = state.sse_tokens.tokens.write().await;
             store.remove(&token_hash);
         }
 
-        return Err(StatusCode::UNAUTHORIZED);
+        return Err(StatusCode::UNAUTHORIZED.into_response());
     }
 
     let user_id = token_info.user_id;
@@ -231,12 +310,21 @@ pub async fn sync_events(
     // checked each time, not only when it was issued
     let usable = device_is_usable(&state.pool, &client_id).await.map_err(|e| {
         tracing::error!("Database error during SSE connection: {}", e);
-        StatusCode::INTERNAL_SERVER_ERROR
+        StatusCode::INTERNAL_SERVER_ERROR.into_response()
     })?;
     if !usable {
-        state.sse_tokens.write().await.remove(&token_hash);
-        return Err(StatusCode::UNAUTHORIZED);
+        state.sse_tokens.tokens.write().await.remove(&token_hash);
+        return Err(StatusCode::UNAUTHORIZED.into_response());
     }
+
+    let Some(permit) = state.sse_tokens.admit(&client_id, &user_id) else {
+        tracing::warn!(
+            "Event stream refused for client {} (user {}): too many open",
+            client_id,
+            user_id
+        );
+        return Err(AppError::RateLimited { retry_after_secs: STREAM_RETRY_AFTER_SECS }.into_response());
+    };
 
     tracing::info!(
         "SSE connection established for user {} (client {})",
@@ -267,6 +355,8 @@ pub async fn sync_events(
     // Filter notifications: only for this user, not from this client
     let stream = futures::StreamExt::take_until(BroadcastStream::new(rx), stopping)
         .filter_map(move |result| {
+            // Held by the stream, so the place is given back when it is dropped
+            let _held = &permit;
             match result {
                 Ok(notification) => {
                     // Only notify if:
@@ -286,10 +376,11 @@ pub async fn sync_events(
                     }
                 }
                 Err(e) => {
-                    // Lagged behind - missed some messages
-                    // This is fine, client will sync anyway on next pull
-                    tracing::warn!("SSE broadcast lagged: {}", e);
-                    None
+                    // The channel is shared by every account, so what was missed
+                    // may have been for this device. An unneeded pull costs
+                    // little; a missed one leaves it stale until its timer.
+                    tracing::warn!("SSE broadcast lagged for client {}: {}", client_id, e);
+                    Some(Ok(Event::default().event("sync").data("pull")))
                 }
             }
         });
