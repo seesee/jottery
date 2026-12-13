@@ -62,7 +62,7 @@ pub fn run_editor(editor: &str, file: &Path) -> Result<()> {
     let (program, args) = parse_command(editor)?;
     let private_args = private_editing_args(&program);
 
-    let status = Command::new(program)
+    let status = crate::child::command(program)
         .args(args)
         .args(private_args)
         .arg(file)
@@ -93,14 +93,14 @@ pub fn system_opener(path: &Path) -> Option<Command> {
     if cfg!(windows) {
         // `start` is built into cmd.exe rather than being a program. Its first
         // quoted argument is a window title, hence the empty one.
-        let mut command = Command::new("cmd");
+        let mut command = crate::child::command("cmd");
         command.args(["/C", "start", ""]).arg(path);
         return Some(command);
     }
 
     let program = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     find_on_path(program)?;
-    let mut command = Command::new(program);
+    let mut command = crate::child::command(program);
     command.arg(path);
     Some(command)
 }

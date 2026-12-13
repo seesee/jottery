@@ -1,5 +1,6 @@
 mod api;
 mod backup;
+mod child;
 mod crypto;
 mod db;
 mod doctor;
@@ -609,7 +610,9 @@ fn supplied_password(flag: Option<String>, env_var: &str) -> Result<Option<Strin
         return Ok(Some(password));
     }
 
-    Ok(env::var(env_var).ok().filter(|password| !password.is_empty()))
+    // Not read from the environment here: it was taken out of it at start-up, so that
+    // no editor, pager or viewer inherits it
+    Ok(child::password_from_environment(env_var).map(|password| password.to_string()))
 }
 
 /// The notes password, if it was given without a prompt.
@@ -1099,6 +1102,9 @@ fn format_note_preview(note: &Note, show_content: bool) -> String {
 }
 
 fn main() {
+    // Before anything else, and before any other thread exists
+    child::take_passwords_from_environment();
+
     // Reported here, not by returning the error, because a failure can quote
     // whatever a server sent and Rust's default report would print it raw.
     let result = run();

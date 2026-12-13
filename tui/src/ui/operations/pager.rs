@@ -78,7 +78,7 @@ fn syntax_to_extension(syntax: SyntaxLanguage) -> &'static str {
 
 /// Run a pager with optional arguments
 fn run_pager(pager: &str, path: &std::path::Path, args: Option<&[&str]>) -> Result<()> {
-    let mut cmd = std::process::Command::new(pager);
+    let mut cmd = crate::child::command(pager);
     if let Some(args) = args {
         cmd.args(args);
     }

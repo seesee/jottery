@@ -6,7 +6,6 @@ use std::{
     env,
     io::Write,
     path::PathBuf,
-    process::Command,
 };
 
 use crate::{
@@ -26,7 +25,7 @@ pub fn is_chafa_available(app: &mut App) -> bool {
     }
 
     // Try to run chafa --version
-    let available = Command::new("chafa")
+    let available = crate::child::command("chafa")
         .arg("--version")
         .output()
         .map(|output| output.status.success())
@@ -345,7 +344,7 @@ pub fn view_with_chafa(app: &mut App, path: &std::path::Path) -> Result<()> {
     with_terminal_suspended(app, || {
         // Let chafa auto-detect the best output format (symbols, sixel, kitty,
         // etc.) and scale to fit the terminal
-        let status = Command::new("chafa")
+        let status = crate::child::command("chafa")
             .arg("--animate=false")
             .arg(path)
             .status()
