@@ -31,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::io::{self, Read, Write};
 use std::env;
 use tracing::info;
+use zeroize::{Zeroize, Zeroizing};
 
 use crypto::CryptoService;
 use db::Database;
@@ -38,6 +39,10 @@ use models::{Note, get_note_title, get_regular_tags};
 use repository::{NoteRepository, sync::SyncRepository};
 use terminal_text::{errln, outln};
 use ui::{App, EventHandler, Tui};
+
+/// A password a command was given or asked for. It is wiped when the command is done
+/// with it, rather than left in freed memory for a core dump or swap to keep.
+type Password = Zeroizing<String>;
 
 /// Detect and set locale from environment
 fn detect_locale() {
@@ -579,15 +584,14 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLog {
 static PASSWORD_ON_STDIN: AtomicBool = AtomicBool::new(false);
 
 /// Prompt for password from stdin
-fn prompt_password() -> Result<String> {
+fn prompt_password() -> Result<Password> {
     print!("{}", t!("password.prompt"));
     io::stdout().flush()?;
-    let password = rpassword::read_password()?;
-    Ok(password)
+    Ok(Zeroizing::new(rpassword::read_password()?))
 }
 
 /// The next password piped in with --password-stdin, one per line.
-fn password_from_stdin() -> Result<Option<String>> {
+fn password_from_stdin() -> Result<Option<Password>> {
     if !PASSWORD_ON_STDIN.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -600,16 +604,20 @@ fn password_from_stdin() -> Result<Option<String>> {
         line.push(byte[0]);
     }
 
-    let line = String::from_utf8(line).context("The password on stdin isn't valid UTF-8")?;
-    Ok(Some(line.trim_end_matches('\r').to_string()))
+    let line = Zeroizing::new(String::from_utf8(line).map_err(|error| {
+        // The bytes are in the error too
+        error.into_bytes().zeroize();
+        anyhow::anyhow!("The password on stdin isn't valid UTF-8")
+    })?);
+    Ok(Some(Zeroizing::new(line.trim_end_matches('\r').to_string())))
 }
 
 /// A password given without a prompt. On the command line it's visible in `ps` and shell
 /// history, so that still works for existing scripts but says so.
-fn supplied_password(flag: Option<String>, env_var: &str) -> Result<Option<String>> {
+fn supplied_password(flag: Option<String>, env_var: &str) -> Result<Option<Password>> {
     if let Some(password) = flag {
         errln!("⚠ {}", t!("cli.password_flag_deprecated"));
-        return Ok(Some(password));
+        return Ok(Some(Zeroizing::new(password)));
     }
 
     if let Some(password) = password_from_stdin()? {
@@ -618,16 +626,16 @@ fn supplied_password(flag: Option<String>, env_var: &str) -> Result<Option<Strin
 
     // Not read from the environment here: it was taken out of it at start-up, so that
     // no editor, pager or viewer inherits it
-    Ok(child::password_from_environment(env_var).map(|password| password.to_string()))
+    Ok(child::password_from_environment(env_var))
 }
 
 /// The notes password, if it was given without a prompt.
-fn supplied_notes_password(flag: Option<String>) -> Result<Option<String>> {
+fn supplied_notes_password(flag: Option<String>) -> Result<Option<Password>> {
     supplied_password(flag, "JOTTERY_PASSWORD")
 }
 
 /// The account password, from wherever it was given, or by asking.
-fn account_password(flag: Option<String>) -> Result<String> {
+fn account_password(flag: Option<String>) -> Result<Password> {
     match supplied_password(flag, "JOTTERY_ACCOUNT_PASSWORD")? {
         Some(password) => Ok(password),
         None => prompt_password(),
@@ -635,7 +643,7 @@ fn account_password(flag: Option<String>) -> Result<String> {
 }
 
 /// A password that has no stored copy to fall back on.
-fn required_password(flag: Option<String>) -> Result<String> {
+fn required_password(flag: Option<String>) -> Result<Password> {
     match supplied_notes_password(flag)? {
         Some(password) => Ok(password),
         None => prompt_password(),
@@ -646,21 +654,21 @@ fn required_password(flag: Option<String>) -> Result<String> {
 ///
 /// For CLI usage, we use file-based storage directly since keychain may not be
 /// accessible from non-interactive contexts (cron jobs, scripts, etc.)
-fn try_load_stored_password(db_path: &Path) -> Result<Option<String>> {
+fn try_load_stored_password(db_path: &Path) -> Result<Option<Password>> {
     let config_dir = db_path.parent().ok_or_else(|| anyhow::anyhow!("Invalid db path"))?;
 
     // Use file storage for CLI (keychain may not be accessible in headless mode)
     let storage = password_storage::create_file_storage(config_dir);
 
     match storage.retrieve() {
-        password_storage::RetrieveResult::Found(password) => Ok(Some(password)),
+        password_storage::RetrieveResult::Found(password) => Ok(Some(Zeroizing::new(password))),
         password_storage::RetrieveResult::NotFound => Ok(None),
         password_storage::RetrieveResult::Error(e) => Err(e),
     }
 }
 
 /// Get or prompt for password, checking stored password first
-fn get_password(password_opt: Option<String>, db_path: &Path) -> Result<String> {
+fn get_password(password_opt: Option<String>, db_path: &Path) -> Result<Password> {
     match supplied_notes_password(password_opt)? {
         Some(pwd) => Ok(pwd),
         None => {
@@ -675,8 +683,8 @@ fn get_password(password_opt: Option<String>, db_path: &Path) -> Result<String> 
 }
 
 /// Get the vault's key from its password, creating the vault if this is the first run
-fn derive_key_from_db(db: &Database, password: &str) -> Result<[u8; 32]> {
-    vault::unlock(db.connection(), &CryptoService::new(), password)
+fn derive_key_from_db(db: &Database, password: &str) -> Result<Zeroizing<[u8; 32]>> {
+    vault::unlock(db.connection(), &CryptoService::new(), password).map(Zeroizing::new)
 }
 
 /// Open $EDITOR with content and return the edited result
@@ -781,7 +789,7 @@ fn portal_session(
     login: AccountLogin,
     db_path: &Path,
     allow_insecure_http: bool,
-) -> Result<(api::SessionClient, String, String)> {
+) -> Result<(api::SessionClient, String, Password)> {
     let server = match login.server {
         Some(server) => server,
         None => {
@@ -922,7 +930,7 @@ fn run_doctor_command(db_path: &Path, password: Option<String>, repair: bool) ->
         let connected = SyncRepository::new(db.connection()).get_metadata()?
             .is_some_and(|metadata| metadata.api_key.is_some());
         if connected {
-            let app = App::headless(db_path.to_path_buf(), db, key)?;
+            let app = App::headless(db_path.to_path_buf(), db, *key)?;
             let fetched = ui::operations::sync::fetch_all_missing_blobs(&app)?;
             outln!("✓ {}", t!("doctor.repaired", count = fetched));
             let db = app.into_database().context("Database not available")?;
@@ -1015,7 +1023,7 @@ fn open_note(db_path: &Path, password: Option<String>, id: &str) -> Result<(App,
         .context("Failed to open database. Check your password.")?;
     let key = derive_key_from_db(&db, &password)?;
 
-    let mut app = App::headless(db_path.to_path_buf(), db, key)?;
+    let mut app = App::headless(db_path.to_path_buf(), db, *key)?;
     ui::operations::notes::load_notes(&mut app)?;
 
     let note = app.all_notes().iter()
@@ -1248,7 +1256,7 @@ fn run() -> Result<()> {
             if let Ok(Some(metadata)) = metadata {
                 if metadata.sync_enabled {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
-                    match perform_cli_sync(&db_path, db, key) {
+                    match perform_cli_sync(&db_path, db, *key) {
                         Ok(outcome) => report_sync(&outcome),
                         Err(e) => {
                             errln!("⚠ {}: {}", t!("sync.failed", error = ""), e);
@@ -1457,10 +1465,10 @@ fn run() -> Result<()> {
                 None => {
                     print!("{}", t!("password.enter"));
                     io::stdout().flush()?;
-                    let pwd1 = rpassword::read_password()?;
+                    let pwd1 = Zeroizing::new(rpassword::read_password()?);
                     print!("{}", t!("password.confirm"));
                     io::stdout().flush()?;
-                    let pwd2 = rpassword::read_password()?;
+                    let pwd2 = Zeroizing::new(rpassword::read_password()?);
 
                     if pwd1 != pwd2 {
                         anyhow::bail!("{}", t!("password.mismatch_error"));
@@ -1651,7 +1659,7 @@ fn run() -> Result<()> {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
 
                     // Perform sync using helper function
-                    match perform_cli_sync(&db_path, db, key) {
+                    match perform_cli_sync(&db_path, db, *key) {
                         Ok(outcome) => report_sync(&outcome),
                         Err(e) => {
                             errln!("✗ {}: {}", t!("sync.failed", error = ""), e);
