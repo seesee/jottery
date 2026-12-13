@@ -3,6 +3,7 @@
   import { describeError } from '../lib/apiErrors';
   import type { UserDetail, Device } from '../lib/api';
   import { toast } from '../lib/toast.svelte';
+  import { formatBytes } from '../lib/format';
   import { _, locale } from 'svelte-i18n';
   import ConfirmModal from './ConfirmModal.svelte';
   import Modal from './Modal.svelte';
@@ -208,14 +209,6 @@
       hour: '2-digit',
       minute: '2-digit',
     });
-  }
-
-  function formatBytes(bytes: number): string {
-    if (bytes === 0) return '0 B';
-    const k = 1024;
-    const sizes = ['B', 'KB', 'MB', 'GB'];
-    const i = Math.floor(Math.log(bytes) / Math.log(k));
-    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
   }
 
   function getDeviceTypeIcon(type: string): string {

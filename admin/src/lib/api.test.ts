@@ -157,7 +157,7 @@ describe('ApiClient', () => {
       await api.logout();
 
       expect(fetchSpy).toHaveBeenCalledWith(
-        expect.stringContaining('/api/v1/user/logout'),
+        expect.stringContaining('/api/v1/admin/logout'),
         expect.objectContaining({
           method: 'POST',
           headers: expect.objectContaining({ Authorization: 'Bearer test-session' }),
@@ -177,6 +177,24 @@ describe('ApiClient', () => {
 
       expect(store['admin_session_token']).toBeUndefined();
       expect(api.isAuthenticated()).toBe(false);
+    });
+
+    it('asks the admin API who is signed in, so a former admin is refused', async () => {
+      store['admin_session_token'] = 'test-session';
+      const { api } = await getApi();
+      const fetchSpy = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'u1', email: 'admin@test.com', isAdmin: true }), { status: 200 }));
+
+      await expect(api.currentUser()).resolves.toMatchObject({ email: 'admin@test.com' });
+
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/admin/me'),
+        expect.objectContaining({
+          method: 'GET',
+          headers: expect.objectContaining({ Authorization: 'Bearer test-session' }),
+        })
+      );
     });
 
     it('should include Authorization header when authenticated', async () => {
@@ -393,31 +411,6 @@ describe('ApiClient', () => {
   });
 
   describe('Device Management', () => {
-    it('should get user devices', async () => {
-      store['admin_session_token'] = 'test-token';
-      const { api } = await getApi();
-
-      const mockDevices = {
-        devices: [
-          {
-            id: 'device-1',
-            name: 'My Laptop',
-            type: 'tui',
-            createdAt: '2025-01-01T00:00:00Z',
-            lastSeenAt: '2025-01-10T00:00:00Z',
-            isActive: true,
-          },
-        ],
-      };
-
-      vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-        new Response(JSON.stringify(mockDevices), { status: 200 })
-      );
-
-      const result = await api.getUserDevices('user-1');
-      expect(result).toEqual(mockDevices);
-    });
-
     it('should revoke device', async () => {
       store['admin_session_token'] = 'test-token';
       const { api } = await getApi();

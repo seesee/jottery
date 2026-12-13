@@ -2,6 +2,20 @@ import { describe, it, expect } from 'vitest';
 import { ApiError } from './dashboardClient';
 import { describeError, CHARACTER_CLASSES, KNOWN_MESSAGES } from './apiErrors';
 import en from '../locales/en-GB.json';
+import * as fs from 'fs';
+import * as path from 'path';
+
+const SERVER_SOURCE = path.join(__dirname, '../../../server/src');
+
+function rustSources(dir: string): string[] {
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      return rustSources(full);
+    }
+    return entry.name.endsWith('.rs') ? [fs.readFileSync(full, 'utf-8')] : [];
+  });
+}
 
 // Shows which key was chosen, and with what, instead of a translation
 const t = (key: string, options?: { values?: Record<string, string | number> }) =>
@@ -11,6 +25,31 @@ describe('describeError', () => {
   it('translates server messages it knows', () => {
     const err = new ApiError(400, 'New password must be different from the current one');
     expect(describeError(err, t)).toBe('errors.passwordSameAsCurrent');
+  });
+
+  it('translates the refusal to remove the last admin', () => {
+    const err = new ApiError(400, 'This is the last admin, and a server needs one');
+    expect(describeError(err, t)).toBe('errors.lastAdmin');
+  });
+
+  // The table matches the server's English word for word, so a change of wording
+  // in Rust would otherwise quietly show English in every language.
+  it('only knows messages the server still sends', () => {
+    const server = rustSources(SERVER_SOURCE).join('\n');
+    // Either the text itself, or a format string with a constant where the number is
+    const stillSent = (message: string) => {
+      if (server.includes(`"${message}"`)) {
+        return true;
+      }
+      const numbers = message.match(/\d+/g) ?? [];
+      return (
+        numbers.length > 0 &&
+        server.includes(`"${message.replace(/\d+/g, '{}')}"`) &&
+        numbers.every((number) => new RegExp(`const \\w+: \\w+ = ${number};`).test(server))
+      );
+    };
+    const gone = Object.keys(KNOWN_MESSAGES).filter((message) => !stillSent(message));
+    expect(gone).toEqual([]);
   });
 
   it('treats a 401 reaching a page as a wrong password, since expiry never does', () => {

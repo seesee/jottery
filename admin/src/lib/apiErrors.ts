@@ -6,14 +6,12 @@ export type Translate = (key: string, options?: { values?: Record<string, string
 
 // Server messages that have a translation. The server only sends English.
 export const KNOWN_MESSAGES: Record<string, string> = {
-  'New password must be at least 12 characters': 'errors.passwordTooShort',
   'New password must be different from the current one': 'errors.passwordSameAsCurrent',
   'Password must be at least 12 characters': 'errors.passwordTooShort',
   'Password must be at most 1024 bytes': 'errors.passwordTooLong',
   'Cannot remove your own admin privileges': 'errors.ownAdminRole',
-  'Cannot demote the last admin user': 'errors.lastAdminDemote',
+  'This is the last admin, and a server needs one': 'errors.lastAdmin',
   'Cannot delete your own account': 'errors.ownAccountDelete',
-  'Cannot delete the last admin user': 'errors.lastAdminDelete',
   'User not found': 'errors.userNotFound',
   'Device not found': 'errors.deviceNotFound',
   'Device name cannot be empty': 'devices.nameRequired',
