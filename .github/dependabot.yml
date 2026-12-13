@@ -1,10 +1,19 @@
 version: 2
 
+# Every entry waits a week before proposing a new release (cooldown), so that a
+# hijacked or broken one has time to be noticed and withdrawn. Security updates
+# ignore the cooldown.
+#
+# Not covered here, because Dependabot can't see versions inside RUN and run: lines:
+# cargo-chef (Dockerfile), cargo-audit, cargo-zigbuild and Zig (workflows). The weekly
+# dependency audit runs scripts/check-tool-pins.sh, which reports when they fall behind.
 updates:
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ['*']
@@ -17,6 +26,8 @@ updates:
       - /scripts/evernote2jottery
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
@@ -29,6 +40,25 @@ updates:
       # A full styling migration, to be done on purpose rather than by a bot.
       - dependency-name: tailwindcss
         update-types: [version-update:semver-major]
+      # Majors put off in review round 3 (December 2026), each to be taken on purpose.
+      # Remove a rule when its upgrade is done.
+      - dependency-name: typescript
+        versions: ['>=7.0.0']
+      - dependency-name: vite
+        versions: ['>=8.0.0']
+      - dependency-name: '@sveltejs/vite-plugin-svelte'
+        versions: ['>=7.0.0']
+      - dependency-name: vitest
+        versions: ['>=5.0.0']
+      - dependency-name: '@vitest/*'  # Released with vitest, and has to match it
+        versions: ['>=5.0.0']
+      - dependency-name: marked
+        versions: ['>=18.0.0']
+      - dependency-name: chalk
+        versions: ['>=6.0.0']
+      # Follows the Node major in .nvmrc, not the newest Node
+      - dependency-name: '@types/node'
+        versions: ['>=25.0.0']
 
   - package-ecosystem: cargo
     directories:
@@ -36,22 +66,70 @@ updates:
       - /tui
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # The TUI's, put off in review round 3 (December 2026). keyring 4 moves the
+      # platform stores into keyring-core, which is a migration and not a bump.
+      - dependency-name: reqwest
+        versions: ['>=0.13.0']
+      - dependency-name: keyring
+        versions: ['>=4.0.0']
+
+  # The compiler, in server/rust-toolchain.toml and tui/rust-toolchain.toml. The
+  # Dockerfile's rust image has to say the same, and the docker entry below is what
+  # changes that, so this pull request and that one each fail "Tracked Files"
+  # (scripts/check-rust-toolchain.sh) until one is merged into the other.
+  - package-ecosystem: rust-toolchain
+    directories:
+      - /server
+      - /tui
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      rust-toolchain:
+        patterns: ['*']
 
   - package-ecosystem: gradle
     directory: /android-native
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       gradle-minor-and-patch:
         update-types: [minor, patch]
+
+  # The iOS app's packages. There is no Package.swift: Dependabot reads the Xcode
+  # project and its Package.resolved.
+  - package-ecosystem: swift
+    directory: /ios-native/Jottery
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    ignore:
+      # Pinned at 0.5.2 on purpose: see the comment in .github/workflows/ios-tests.yml
+      - dependency-name: github.com/simonbs/runestone
 
   - package-ecosystem: docker
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      # One pull request for the base images, which docker-check then tests once.
+      # Not rust: its version has to move with the toolchain files (see above), and
+      # that shouldn't hold up the others.
+      docker-images:
+        patterns: ['*']
+        exclude-patterns: ['rust']
     ignore:
       # Node's major is changed by hand, in the Dockerfile and .nvmrc together:
       # scripts/check-node-version.sh fails if they differ.
