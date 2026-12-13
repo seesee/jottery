@@ -1011,7 +1011,7 @@ actor SyncService {
             let record = try recreateRecordIfMissing(noteId: noteId, conflict: conflict)
             var updated = record
             updated.needsSync = true
-            updated.version = conflict.serverVersion + 1
+            updated.version = conflict.serverVersion.oneMoreOrMost
             // Rebase: set parentHash to server's hash so server sees fast-forward
             updated.parentHash = conflict.serverContentHash
             updated.syncHash = conflict.serverContentHash

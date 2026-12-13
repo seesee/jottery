@@ -408,8 +408,15 @@ actor SyncClient {
     /// The wait the server asked for, kept to something sensible: it can't be
     /// allowed to stop this device syncing for a year.
     private static func waitTime(_ response: HTTPURLResponse, _ details: ErrorBody?) -> TimeInterval {
-        let header = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-        return min(max(header ?? details?.retryAfter.map(TimeInterval.init) ?? 60, 1), 3600)
+        retryWait(header: response.value(forHTTPHeaderField: "Retry-After"), body: details?.retryAfter)
+    }
+
+    /// `header` is whatever the server sent, and "nan" reads as a number that
+    /// isn't one: it gets past `min` and `max` and stops the app when it's
+    /// turned into whole seconds. Such a header counts as no header.
+    static func retryWait(header: String?, body: Int?) -> TimeInterval {
+        let fromHeader = header.flatMap(TimeInterval.init).flatMap { $0.isNaN ? nil : $0 }
+        return min(max(fromHeader ?? body.map(TimeInterval.init) ?? 60, 1), 3600)
     }
 
     /// The server's error shape. `error` is its own wording, used only to tell
@@ -466,8 +473,8 @@ enum SyncClientError: LocalizedError {
         case .accountDisabled: return L.syncErrorAccountDisabled
         case .accountPendingApproval: return L.syncErrorAccountPending
         case .passwordChangeRequired: return L.syncErrorPasswordChangeRequired
-        case .rateLimited(let wait): return L.syncErrorRateLimited(Int(wait.rounded(.up)))
-        case .serverBusy(let wait): return L.syncErrorServerBusy(Int(wait.rounded(.up)))
+        case .rateLimited(let wait): return L.syncErrorRateLimited(Self.wholeSeconds(wait))
+        case .serverBusy(let wait): return L.syncErrorServerBusy(Self.wholeSeconds(wait))
         case .requestTimedOut: return L.syncErrorTimedOut
         case .storageQuotaExceeded: return L.syncErrorStorageFull
         case .wrappedKeyConflict: return L.syncErrorKeyChanged
@@ -475,4 +482,19 @@ enum SyncClientError: LocalizedError {
         case .refused(let reason): return reason
         }
     }
+}
+
+extension SyncClientError {
+    /// A wait as whole seconds for a message, within a second and an hour.
+    /// `Int(_:)` stops the app on a value that isn't finite or doesn't fit.
+    static func wholeSeconds(_ wait: TimeInterval) -> Int {
+        guard !wait.isNaN else { return 60 }
+        return Int(min(max(wait, 1), 3600).rounded(.up))
+    }
+}
+
+extension Int {
+    /// The next one up, or the same again where there isn't one: a count from
+    /// a server or a database can be the largest there is.
+    var oneMoreOrMost: Int { self == .max ? self : self + 1 }
 }
