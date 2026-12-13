@@ -1,6 +1,6 @@
 # iOS: list beside the note on wide screens, common tasks in the bar
 
-Date: 2026-12-13. Status: awaiting the owner's approval.
+Date: 2026-12-13. Status: approved by the owner, 2026-12-13.
 
 ## Why
 
@@ -99,8 +99,8 @@ fold: the owner chose to hide it.
 - **Room in the bar.** Where the system's bar is vertical (the Duo, either
   display: `verticalBarEdge` is not `.unspecified`) and on wide screens, all of
   the note pane's buttons are visible. On a regular iPhone the top bar has room
-  for back, the title, new note and ⋯ only. [OPEN: where previous and next go
-  there — see the question to the owner.]
+  for back, the title, new note and ⋯ only, so previous and next are the
+  first items in the ⋯ menu there (the owner's decision).
 
 Previous and next step through the list as shown: the current search, sort and
 archive mode (`filteredNotes`). They are disabled at the ends and do not wrap.
@@ -130,7 +130,8 @@ Hardware keyboard: previous and next get shortcuts in `JotteryCommands`
 - The hide/show toggle stays in every wide layout.
 - 25/75 when flat like a book; split on the fold when partly folded.
 - New note moves into the bar; the floating `+` goes.
-- About 260 pt for the list when upright; list tools on the list pane.
+- List tools on the list pane.
+- On a regular iPhone, previous and next live in the ⋯ menu.
 
 ## My calls (not the owner's)
 
