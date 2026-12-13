@@ -3,11 +3,6 @@
 import { ApiError, DashboardClient } from './dashboardClient';
 import type { RequestOptions } from './dashboardClient';
 
-interface LoginRequest {
-  email: string;
-  password: string;
-}
-
 interface LoginResponse {
   // Absent when the server keeps the session in an HttpOnly cookie
   sessionId?: string;
@@ -18,7 +13,6 @@ interface LoginResponse {
     email: string;
     isAdmin: boolean;
   };
-  // Older servers don't send this
   mustChangePassword?: boolean;
 }
 
@@ -142,7 +136,7 @@ class ApiClient {
     const response = await this.request<LoginResponse>('POST', '/api/v1/auth/login', {
       email,
       password,
-      // Servers without cookie sessions ignore this and return a token
+      // A server that isn't set up for cookie sessions returns a token instead
       cookieSession: true,
     }, { checksPassword: true });
 
@@ -153,11 +147,10 @@ class ApiClient {
 
   async logout(): Promise<void> {
     // End the session on the server, or a stolen token would stay valid until it
-    // expires. Admin cookies are scoped to the admin API, so they need the admin
-    // route. A token works on the user route, which every server version has.
-    const path = this.session.usesCookie ? '/api/v1/admin/logout' : '/api/v1/user/logout';
+    // expires. The admin route takes the cookie or the token, and the admin
+    // cookie is only sent to the admin API.
     try {
-      await this.request('POST', path);
+      await this.request('POST', '/api/v1/admin/logout');
     } catch (e) {
       // Clear local state regardless
       console.warn('Logout request failed:', e);
@@ -171,9 +164,8 @@ class ApiClient {
 
   /** Who is signed in, which also shows whether the session still works. */
   async currentUser(): Promise<{ email: string }> {
-    // As with logout: a token works on the user route, which every server version has
-    const path = this.session.usesCookie ? '/api/v1/admin/me' : '/api/v1/user/account';
-    return this.request('GET', path);
+    // The admin route, so that someone who is no longer an admin is refused here
+    return this.request('GET', '/api/v1/admin/me');
   }
 
   // Admin - Users
@@ -183,10 +175,6 @@ class ApiClient {
 
   async getUser(id: string): Promise<UserDetail> {
     return this.request('GET', `/api/v1/admin/users/${id}`);
-  }
-
-  async getUserDevices(userId: string): Promise<{ devices: Device[] }> {
-    return this.request('GET', `/api/v1/admin/users/${userId}/devices`);
   }
 
   async revokeDevice(deviceId: string): Promise<void> {

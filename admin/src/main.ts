@@ -10,9 +10,7 @@ const initialLocale = getInitialLocale(storedLanguage || undefined);
 
 // Initialize internationalisation and mount app after it's ready
 initI18n(initialLocale).then(() => {
-  const app = mount(App, {
+  mount(App, {
     target: document.getElementById('app')!,
   });
 });
-
-export default null;

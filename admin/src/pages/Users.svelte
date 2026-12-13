@@ -132,11 +132,6 @@
     loadUsers();
   });
 
-  $effect(() => {
-    // React to filter changes
-    filter;
-  });
-
   const filteredUsers = $derived(getFilteredUsers());
 
   // Below lg each row stacks into a card, so nothing needs sideways scrolling on a

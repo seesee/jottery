@@ -288,30 +288,6 @@ describe('UserApiClient', () => {
     });
   });
 
-  describe('deactivateAccount', () => {
-    it('sends deactivate request and clears session', async () => {
-      sessionStore['user_session_token'] = 'auth-token';
-      const userApi = await createFreshApiClient();
-
-      mockFetch.mockResolvedValueOnce({
-        ok: true,
-        status: 204,
-      });
-
-      await userApi.deactivateAccount('the-password');
-
-      expect(mockFetch).toHaveBeenCalledWith(
-        '/api/v1/user/account?mode=deactivate',
-        expect.objectContaining({
-          method: 'DELETE',
-          body: JSON.stringify({ currentPassword: 'the-password' }),
-        }),
-      );
-
-      expect(sessionStore['user_session_token']).toBeUndefined();
-    });
-  });
-
   describe('deleteAccount', () => {
     it('sends delete request and clears session', async () => {
       sessionStore['user_session_token'] = 'auth-token';
@@ -369,21 +345,13 @@ describe('UserApiClient', () => {
       );
     });
 
-    for (const status of [404, 405]) {
-      it(`asks the old way on a server that answers ${status}, without sending the password`, async () => {
-        const userApi = await createFreshApiClient();
-        mockFetch
-          .mockResolvedValueOnce({ ok: false, status, json: () => Promise.reject(new Error('no body')) })
-          .mockResolvedValueOnce({ ok: true, status: 200, json: () => Promise.resolve(body) });
+    it('never asks without the password, even of a server that has no such route', async () => {
+      const userApi = await createFreshApiClient();
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 404, json: () => Promise.reject(new Error('no body')) });
 
-        await expect(userApi.checkStatus('me+x@example.com', 'the-password')).resolves.toEqual(body);
-
-        const [url, options] = mockFetch.mock.calls[1];
-        expect(url).toBe('/api/v1/user/status?email=me%2Bx%40example.com');
-        expect(options.method).toBe('GET');
-        expect(url + JSON.stringify(options)).not.toContain('the-password');
-      });
-    }
+      await expect(userApi.checkStatus('me@example.com', 'the-password')).rejects.toMatchObject({ status: 404 });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
 
     it('reports a wrong password, and doesn\'t fall back to asking without one', async () => {
       const userApi = await createFreshApiClient();
