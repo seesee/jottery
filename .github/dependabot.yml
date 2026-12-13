@@ -53,7 +53,7 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # Newer images have no linux/arm/v7, which CI's docker-check doesn't build, so a
-      # bump looks fine until a release fails. See R2-020.
+      # Node's major is changed by hand, in the Dockerfile and .nvmrc together:
+      # scripts/check-node-version.sh fails if they differ.
       - dependency-name: node
         update-types: [version-update:semver-major]

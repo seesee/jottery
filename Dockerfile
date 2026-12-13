@@ -4,11 +4,16 @@
 # -----------------------------
 # Stage 1: Build the Svelte web client
 # -----------------------------
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS web-builder
+# The two Node stages only produce static files, so they run on the build machine's
+# own architecture ($BUILDPLATFORM) whatever the image is for. That is what lets them
+# use a Node image with no linux/arm/v7 build, and it keeps npm out of emulation.
+# The major has to match .nvmrc, which every test job uses, so that the release is
+# built by the Node that was tested. scripts/check-node-version.sh checks it.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS web-builder
 WORKDIR /app
 
-# Registry fetches are slow under QEMU emulation (arm builds) and intermittently
-# time out; raise npm's fetch timeouts/retries and retry the install once.
+# Registry fetches intermittently time out; raise npm's fetch timeouts/retries and
+# retry the install once.
 ENV npm_config_fetch_retries=5 \
     npm_config_fetch_retry_mintimeout=20000 \
     npm_config_fetch_retry_maxtimeout=120000 \
@@ -36,7 +41,7 @@ RUN npm run build
 # -----------------------------
 # Stage 2: Build the Admin Dashboard
 # -----------------------------
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS admin-builder
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS admin-builder
 WORKDIR /app/admin
 
 # Same npm network hardening as the web-builder stage (see above)
@@ -52,6 +57,7 @@ RUN npm ci --ignore-scripts || npm ci --ignore-scripts
 # Copy rest of admin dashboard source
 COPY admin/src ./src
 COPY admin/index.html .
+COPY admin/tsconfig.json .
 COPY admin/svelte.config.js .
 COPY admin/tailwind.config.js .
 COPY admin/postcss.config.js .

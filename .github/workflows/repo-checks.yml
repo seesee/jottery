@@ -29,6 +29,9 @@ jobs:
       - name: Check the server's tests and image use one compiler
         run: scripts/check-rust-toolchain.sh
 
+      - name: Check the tests and image use one Node version
+        run: scripts/check-node-version.sh
+
   docker-entrypoint:
     name: Docker Entrypoint
     runs-on: ubuntu-latest
