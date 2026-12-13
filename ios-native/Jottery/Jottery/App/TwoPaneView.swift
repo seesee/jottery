@@ -26,12 +26,13 @@ struct TwoPaneView: View {
     var body: some View {
         GeometryReader { proxy in
             let fold = FoldLayout.activeVerticalFold(in: proxy)
-            let wide = PaneLayout.isWide(proxy.size)
+            let whole = PaneLayout.wholeSize(proxy.size, safeArea: proxy.safeAreaInsets)
+            let wide = PaneLayout.isWide(whole)
             let listHidden = wide ? hiddenWhenWide : hiddenWhenTall
             let listWidth = PaneLayout.listWidth(
                 containerWidth: proxy.size.width,
                 activeFold: fold,
-                preferred: draggedWidth ?? rememberedWidth(for: proxy.size)
+                preferred: draggedWidth ?? (wide ? wideWidth : tallWidth).nonZero
             )
 
             HStack(spacing: 0) {
@@ -44,7 +45,7 @@ struct TwoPaneView: View {
 
                     PaneDivider()
                         // Partly folded, the divider belongs on the fold.
-                        .gesture(fold == nil ? resize(from: listWidth, in: proxy.size) : nil)
+                        .gesture(fold == nil ? resize(from: listWidth, containerWidth: proxy.size.width, wide: wide) : nil)
                 }
 
                 NavigationStack {
@@ -68,23 +69,18 @@ struct TwoPaneView: View {
         }
     }
 
-    private func rememberedWidth(for size: CGSize) -> CGFloat? {
-        let stored = PaneLayout.isWide(size) ? wideWidth : tallWidth
-        return stored > 0 ? stored : nil
-    }
-
-    private func resize(from current: CGFloat, in size: CGSize) -> some Gesture {
+    private func resize(from current: CGFloat, containerWidth: CGFloat, wide: Bool) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { drag in
                 let start = widthAtDragStart ?? current
                 widthAtDragStart = start
                 draggedWidth = PaneLayout.listWidth(
-                    containerWidth: size.width, activeFold: nil, preferred: start + drag.translation.width
+                    containerWidth: containerWidth, activeFold: nil, preferred: start + drag.translation.width
                 )
             }
             .onEnded { _ in
                 if let draggedWidth {
-                    if PaneLayout.isWide(size) {
+                    if wide {
                         wideWidth = draggedWidth
                     } else {
                         tallWidth = draggedWidth
@@ -241,4 +237,9 @@ struct VerticalBarReader: UIViewRepresentable {
             DispatchQueue.main.async { [weak self] in self?.onChange?(has) }
         }
     }
+}
+
+private extension Double {
+    /// Nil for the zero that stands for "never set".
+    var nonZero: CGFloat? { self > 0 ? CGFloat(self) : nil }
 }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 import Testing
 
 @testable import Jottery
@@ -70,5 +71,22 @@ struct PaneLayoutTests {
     @Test func whetherTheListIsHiddenIsRememberedForEachWayOfHoldingTheScreenToo() {
         #expect(PaneLayout.hiddenKey(for: CGSize(width: 867, height: 635)) == "listPaneHidden.wide")
         #expect(PaneLayout.hiddenKey(for: CGSize(width: 669, height: 835)) == "listPaneHidden.tall")
+    }
+
+    /// The keyboard takes the bottom of the screen as safe area. Held upright
+    /// with it up, what's left is wider than tall, and is still upright.
+    @Test func theKeyboardDoesntTurnTheScreenOnItsSide() {
+        let leftAboveKeyboard = CGSize(width: 669, height: 480)
+        let keyboard = EdgeInsets(top: 116, leading: 0, bottom: 355, trailing: 0)
+        let whole = PaneLayout.wholeSize(leftAboveKeyboard, safeArea: keyboard)
+        #expect(whole == CGSize(width: 669, height: 951))
+        #expect(PaneLayout.isWide(whole) == false)
+    }
+
+    @Test func heldLikeABookItIsWideWithOrWithoutTheKeyboard() {
+        let bar = EdgeInsets(top: 0, leading: 0, bottom: 34, trailing: 84)
+        #expect(PaneLayout.isWide(PaneLayout.wholeSize(CGSize(width: 867, height: 635), safeArea: bar)))
+        let keyboard = EdgeInsets(top: 0, leading: 0, bottom: 380, trailing: 84)
+        #expect(PaneLayout.isWide(PaneLayout.wholeSize(CGSize(width: 867, height: 289), safeArea: keyboard)))
     }
 }

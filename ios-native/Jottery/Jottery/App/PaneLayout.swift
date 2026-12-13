@@ -1,4 +1,4 @@
-import CoreGraphics
+import SwiftUI
 
 /// How wide the note list is when it sits beside the open note, on any screen
 /// wide enough for both: iPhone Duo's inner display, and iPad.
@@ -43,6 +43,17 @@ enum PaneLayout {
         isWide(size) ? "listPaneHidden.wide" : "listPaneHidden.tall"
     }
 
+    /// The space a view has with its safe area put back. The keyboard is safe
+    /// area, and with it up a screen held upright leaves a space wider than tall:
+    /// which way the screen is held has to be judged without it.
+    static func wholeSize(_ size: CGSize, safeArea: EdgeInsets) -> CGSize {
+        CGSize(
+            width: size.width + safeArea.leading + safeArea.trailing,
+            height: size.height + safeArea.top + safeArea.bottom
+        )
+    }
+
+    /// Of a whole size (`wholeSize`), not what the keyboard has left.
     static func isWide(_ size: CGSize) -> Bool {
         size.width > size.height
     }
