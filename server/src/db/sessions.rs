@@ -165,38 +165,4 @@ impl SessionRepository {
 
         Ok(result.rows_affected())
     }
-
-    /// Get all active sessions for a user
-    #[allow(dead_code)]
-    pub async fn get_by_user(pool: &SqlitePool, user_id: &str) -> Result<Vec<Session>, sqlx::Error> {
-        let now = chrono::Utc::now().to_rfc3339();
-
-        sqlx::query_as!(
-            Session,
-            r#"
-            SELECT * FROM sessions
-            WHERE user_id = ? AND expires_at > ?
-            ORDER BY created_at DESC
-            "#,
-            user_id,
-            now
-        )
-        .fetch_all(pool)
-        .await
-    }
-
-    /// Count active sessions
-    #[allow(dead_code)]
-    pub async fn count_active(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
-        let now = chrono::Utc::now().to_rfc3339();
-
-        let result = sqlx::query!(
-            r#"SELECT COUNT(*) as count FROM sessions WHERE expires_at > ?"#,
-            now
-        )
-        .fetch_one(pool)
-        .await?;
-
-        Ok(result.count.into())
-    }
 }

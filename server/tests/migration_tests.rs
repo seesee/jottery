@@ -502,3 +502,15 @@ async fn upgrading_from_before_the_multi_user_migrations_keeps_notes_and_attachm
         .get(0);
     assert_eq!(owner, ADMIN_ID);
 }
+
+#[tokio::test]
+async fn the_never_used_sync_operations_table_is_gone() {
+    let db = migrated_db().await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'sync_op%' OR name LIKE 'idx_sync_ops%'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+}

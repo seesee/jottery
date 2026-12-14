@@ -8,7 +8,6 @@ use serde_json::json;
 #[derive(Debug)]
 pub enum AppError {
     DatabaseError(sqlx::Error),
-    #[allow(dead_code)]
     NotFound(String),
     Unauthorized,
     BadRequest(String),

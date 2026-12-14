@@ -1,4 +1,3 @@
-pub mod client;
 pub mod inbox;
 pub mod note;
 pub mod saved_search;

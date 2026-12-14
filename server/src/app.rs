@@ -148,7 +148,6 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/admin/devices/{id}", delete(api::admin::users::revoke_device).patch(api::admin::users::rename_device))
         .route("/api/v1/admin/stats", get(api::admin::stats::get_stats))
         .route("/api/v1/admin/audit", get(api::admin::stats::get_audit_log))
-        .route("/api/v1/admin/notes/metadata", get(api::admin::stats::get_notes_metadata))
         .route("/api/v1/admin/change-password", post(api::admin::users::change_password))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

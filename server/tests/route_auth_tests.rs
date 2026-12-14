@@ -59,7 +59,6 @@ const ADMIN_ROUTES: &[(&str, &str)] = &[
     ("PATCH", "/api/v1/admin/devices/{id}"),
     ("GET", "/api/v1/admin/stats"),
     ("GET", "/api/v1/admin/audit"),
-    ("GET", "/api/v1/admin/notes/metadata"),
     ("POST", "/api/v1/admin/change-password"),
 ];
 

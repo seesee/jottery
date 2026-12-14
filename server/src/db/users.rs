@@ -96,22 +96,10 @@ impl UserRepository {
     }
 
     /// Get all users (for admin)
-    #[allow(dead_code)]
     pub async fn get_all(pool: &SqlitePool) -> Result<Vec<User>, sqlx::Error> {
         sqlx::query_as!(
             User,
             r#"SELECT * FROM users ORDER BY created_at DESC"#
-        )
-        .fetch_all(pool)
-        .await
-    }
-
-    /// Get pending users (not yet approved)
-    #[allow(dead_code)]
-    pub async fn get_pending(pool: &SqlitePool) -> Result<Vec<User>, sqlx::Error> {
-        sqlx::query_as!(
-            User,
-            r#"SELECT * FROM users WHERE approved = 0 ORDER BY created_at ASC"#
         )
         .fetch_all(pool)
         .await
@@ -189,7 +177,6 @@ impl UserRepository {
     }
 
     /// Reactivate a user
-    #[allow(dead_code)]
     pub async fn activate(pool: &SqlitePool, user_id: &str) -> Result<(), sqlx::Error> {
         sqlx::query!(
             r#"UPDATE users SET is_active = 1 WHERE id = ?"#,
@@ -216,21 +203,7 @@ impl UserRepository {
         Ok(())
     }
 
-    /// Delete a user (hard delete)
-    #[allow(dead_code)]
-    pub async fn delete(pool: &SqlitePool, user_id: &str) -> Result<(), sqlx::Error> {
-        sqlx::query!(
-            r#"DELETE FROM users WHERE id = ?"#,
-            user_id
-        )
-        .execute(pool)
-        .await?;
-
-        Ok(())
-    }
-
     /// Get user count by approval status
-    #[allow(dead_code)]
     pub async fn get_count_by_status(
         pool: &SqlitePool,
     ) -> Result<(i64, i64, i64), sqlx::Error> {
@@ -256,7 +229,6 @@ impl UserRepository {
     }
 
     /// Get note count for a user
-    #[allow(dead_code)]
     pub async fn get_note_count(pool: &SqlitePool, user_id: &str) -> Result<i64, sqlx::Error> {
         let result = sqlx::query!(
             r#"SELECT COUNT(*) as count FROM notes WHERE user_id = ? AND deleted = 0"#,
@@ -269,7 +241,6 @@ impl UserRepository {
     }
 
     /// Get device count for a user
-    #[allow(dead_code)]
     pub async fn get_device_count(pool: &SqlitePool, user_id: &str) -> Result<i64, sqlx::Error> {
         let result = sqlx::query!(
             r#"SELECT COUNT(*) as count FROM clients WHERE user_id = ? AND is_active = 1"#,

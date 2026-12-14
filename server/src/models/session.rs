@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 /// Session model (for admin dashboard authentication)
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Session {
     pub id: String,
