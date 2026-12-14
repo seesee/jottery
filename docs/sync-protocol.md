@@ -402,7 +402,7 @@ Returns `{ email, noteCount, attachmentCount, storageUsedBytes, storageQuotaMb, 
 POST /api/v1/user/change-password
 ```
 
-The body is `{ currentPassword, newPassword }`, and should also carry `wrappedBlob`, `kdfVersion` and `kdfIterations`: the master key wrapped with the new password, as for `PUT /auth/wrapped-key`. The server stores the new password and the new blob together, or neither, and ends the account's other sessions. Device keys keep working. Without a blob the old one stays, which only the old password opens, so send one. A wrong current password gets 401 and counts as a wrong password; a weak or unchanged new one gets 400.
+Changes the account password. The body is `{ currentPassword, newPassword }`. It may also carry `wrappedBlob`, `kdfVersion` and `kdfIterations`, a new [wrapped master key](#wrapped-master-key), which is then stored together with the password, or neither is. Clients wrap the master key with the notes password, never the account password (the server sees the account password, so it could open anything wrapped with it), so an account password change normally sends no blob and the stored one is left as it is. The server ends the account's other sessions; device keys keep working. A wrong current password gets 401 and counts as a wrong password; a weak or unchanged new one gets 400.
 
 ```
 DELETE /api/v1/user/account?mode=delete
