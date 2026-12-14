@@ -52,6 +52,42 @@ describe('importing notes', () => {
     expect(note.color).toBe('red');
   });
 
+  describe('a note from the recycle bin', () => {
+    // A TUI export holds binned notes, marked `deleted: true`. Every client skips them.
+    const BINNED_ID = 'a0000000-0000-4000-8000-000000000031';
+
+    it('is skipped, not brought back as a live note', async () => {
+      const result = await importNotes(file([
+        exported(),
+        exported({ id: BINNED_ID, content: 'binned', deleted: true, deletedAt: DATE }),
+      ]), 'skip');
+
+      expect(result.imported).toBe(1);
+      expect(result.skipped).toBe(1);
+      expect(result.errors).toEqual([]);
+      const notes = await noteRepository.getAll();
+      expect(notes.map(note => note.id)).toEqual([GOOD_ID]);
+      expect(await noteRepository.getById(BINNED_ID)).toBeFalsy();
+    });
+
+    it('is skipped whatever the strategy', async () => {
+      for (const strategy of ['merge', 'replace', 'skip'] as const) {
+        const result = await importNotes(file([exported({ id: BINNED_ID, deleted: true })]), strategy);
+        expect(result.imported).toBe(0);
+      }
+      expect(await noteRepository.getAll()).toEqual([]);
+    });
+
+    it('is imported when deleted is false or not a boolean true', async () => {
+      const result = await importNotes(file([
+        exported({ deleted: false }),
+        exported({ id: BINNED_ID, deleted: 'true' }),
+      ]), 'skip');
+
+      expect(result.imported).toBe(2);
+    });
+  });
+
   describe('dates', () => {
     it('stores an epoch timestamp as an ISO string', async () => {
       await importNotes(file([exported({ modifiedAt: 1735787045000, createdAt: 1735787045000 })]), 'skip');
