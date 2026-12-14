@@ -19,6 +19,13 @@ on:
 permissions:
   contents: read
 
+# Named, so that run: steps get pipefail. GitHub's default for an unnamed shell is
+# bash -e without it, and then "cargo audit | tee" would pass whatever cargo audit
+# found, because tee succeeds.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   cargo-audit:
     name: Cargo Audit (${{ matrix.project }})
