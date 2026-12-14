@@ -38,22 +38,22 @@ jobs:
         working-directory: webview-bundles
         run: npm ci --ignore-scripts
 
+      # Both scripts are the iOS track's (review round 3), so that CI and a developer
+      # run the same check: check:dist builds into a temporary directory and compares
+      # every file with the committed dist, including files added or missing.
       - name: Run type check
         working-directory: webview-bundles
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
-      - name: Build
+      - name: Check the committed bundles are what the lock file builds
+        working-directory: webview-bundles
+        run: npm run check:dist
+
+      # check:dist leaves dist alone, so build it here for the artifact below
+      - name: Build, for the artifact
+        if: failure()
         working-directory: webview-bundles
         run: npm run build
-
-      # git status as well as git diff, so that a new or missing file counts
-      - name: Check the committed bundles are what the lock file builds
-        run: |
-          if ! git diff --quiet -- webview-bundles/dist || [[ -n "$(git status --porcelain -- webview-bundles/dist)" ]]; then
-            git status --short -- webview-bundles/dist
-            echo "::error::webview-bundles/dist is out of date. Run 'npm ci --ignore-scripts && npm run build' in webview-bundles and commit dist, or take the files from this run's webview-bundles-dist artifact."
-            exit 1
-          fi
 
       - name: Upload the built bundles
         if: failure()
