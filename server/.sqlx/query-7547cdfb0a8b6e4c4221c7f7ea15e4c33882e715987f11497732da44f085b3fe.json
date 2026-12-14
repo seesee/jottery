@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n        SELECT\n            u.id,\n            u.email,\n            u.approved,\n            u.is_admin,\n            u.is_active,\n            u.created_at,\n            COUNT(DISTINCT c.id) as device_count,\n            COUNT(DISTINCT n.id) as note_count\n        FROM users u\n        LEFT JOIN clients c ON u.id = c.user_id AND c.is_active = 1\n        LEFT JOIN notes n ON u.id = n.user_id AND n.deleted = 0\n        GROUP BY u.id\n        ORDER BY u.created_at DESC\n        ",
+  "query": "\n        SELECT\n            u.id,\n            u.email,\n            u.approved,\n            u.is_admin,\n            u.is_active,\n            u.created_at,\n            (SELECT COUNT(*) FROM clients c WHERE c.user_id = u.id AND c.is_active = 1)\n                as \"device_count!: i64\",\n            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.deleted = 0)\n                as \"note_count!: i64\"\n        FROM users u\n        ORDER BY u.created_at DESC\n        ",
   "describe": {
     "columns": [
       {
@@ -70,13 +70,13 @@
         }
       },
       {
-        "name": "device_count",
+        "name": "device_count!: i64",
         "ordinal": 6,
         "type_info": "Integer",
         "origin": "Expression"
       },
       {
-        "name": "note_count",
+        "name": "note_count!: i64",
         "ordinal": 7,
         "type_info": "Integer",
         "origin": "Expression"
@@ -96,5 +96,5 @@
       false
     ]
   },
-  "hash": "5f96a28dcf369325cb92409c810e8f5b13d30c7e40a37b8be474a1ecb901a741"
+  "hash": "7547cdfb0a8b6e4c4221c7f7ea15e4c33882e715987f11497732da44f085b3fe"
 }
