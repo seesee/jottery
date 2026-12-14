@@ -333,7 +333,7 @@ export async function combineNotes(
 
   // Tags: merge all unique tags or only keep from first note
   const combinedTags = mergeTags
-    ? [...new Set(selectedNotes.flatMap((n) => n.tags))]
+    ? addTags([], selectedNotes.flatMap((n) => n.tags))
     : [...selectedNotes[0]?.tags ?? []];
 
   // Combine all attachments
