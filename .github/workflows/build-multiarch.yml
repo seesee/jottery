@@ -80,6 +80,9 @@ jobs:
 
       # Pinned by hash rather than through setup-zig, which has no Node 24 release,
       # and which would be one more third-party action in a release build.
+      # Dependabot can't see this version or cargo-zigbuild's below:
+      # scripts/check-tool-pins.py reports when they fall behind. Zig is held back on
+      # purpose, because a new one can change the glibc the binaries need.
       - name: Install Zig
         env:
           ZIG_VERSION: 0.16.0
@@ -93,7 +96,7 @@ jobs:
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Install cargo-zigbuild
-        run: pipx install cargo-zigbuild==0.23.4
+        run: pipx install cargo-zigbuild==0.24.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -110,10 +113,12 @@ jobs:
           done
 
       - name: Smoke test x64 binary
-        run: |
-          ./releases/jottery-linux-x64 --version
-          echo "glibc symbol versions required:"
-          strings ./releases/jottery-linux-x64 | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+        run: scripts/smoke-test-tui.sh ./releases/jottery-linux-x64
+
+      # The point of building with Zig: the binaries must run on the glibc that
+      # jottery-tui-build.sh targets, whatever the runner or a new Zig would allow.
+      - name: Check the glibc the binaries need
+        run: scripts/check-glibc-version.sh 2.31 releases/jottery-linux-*
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

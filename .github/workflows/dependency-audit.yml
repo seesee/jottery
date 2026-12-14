@@ -13,6 +13,7 @@ on:
       - '**/Cargo.lock'
       - '**/package-lock.json'
       - '**/.cargo/audit.toml'
+      - 'scripts/check-tool-pins.py'
       - '.github/workflows/dependency-audit.yml'
   workflow_dispatch:  # Manual trigger
 
@@ -43,7 +44,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked --version 0.22.0
+        run: cargo install cargo-audit --locked --version 0.23.0
 
       # Advisories accepted on purpose are listed, with a reason each, in the
       # crate's .cargo/audit.toml, so that a failure here is something new.
@@ -101,12 +102,37 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # Build tools pinned inside a RUN or run: line, where Dependabot can't see them.
+  # Weekly only: a tool falling behind is no reason to fail a pull request.
+  tool-pins:
+    name: Pinned Build Tools
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the pins with the newest releases
+        run: python3 -I scripts/check-tool-pins.py 2>&1 | tee "$RUNNER_TEMP/audit.txt"
+
+      - name: Keep the output for the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-tool-pins
+          path: ${{ runner.temp }}/audit.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
   # The only job that can write, and it runs no project or third-party code: it reads
   # the other jobs' results and their saved output. Not on pull requests, and a manual
   # run reports only from the default branch.
   report:
     name: Report to the Tracking Issue
-    needs: [cargo-audit, npm-audit]
+    needs: [cargo-audit, npm-audit, tool-pins]
     if: >-
       always() && (github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch))
@@ -146,7 +172,8 @@ jobs:
             echo "The scheduled dependency audit failed on $today. Run: $RUN_URL"
             echo
             echo "Fix it by upgrading the package, or, where an advisory is accepted on purpose,"
-            echo "by listing it with a reason in the crate's \`.cargo/audit.toml\`. This issue is"
+            echo "by listing it with a reason in the crate's \`.cargo/audit.toml\`. A pinned build"
+            echo "tool that is behind is changed in the file named beside it. This issue is"
             echo "rewritten by each failing run and closed by the first one that passes."
             for file in audit-output/*/audit.txt; do
               [[ -f "$file" ]] || continue

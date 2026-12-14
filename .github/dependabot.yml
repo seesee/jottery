@@ -6,7 +6,7 @@ version: 2
 #
 # Not covered here, because Dependabot can't see versions inside RUN and run: lines:
 # cargo-chef (Dockerfile), cargo-audit, cargo-zigbuild and Zig (workflows). The weekly
-# dependency audit runs scripts/check-tool-pins.sh, which reports when they fall behind.
+# dependency audit runs scripts/check-tool-pins.py, which reports when they fall behind.
 updates:
   - package-ecosystem: github-actions
     directory: /
