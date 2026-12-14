@@ -16,13 +16,13 @@
 
 ```bash
 # Terminal 1: Start server
-cd server && cargo run
+cd server && cargo run --bin jottery-server
 
 # Terminal 2: Start web client
 npm run dev
 
 # Terminal 3: Start TUI (optional)
-cd tui && cargo run
+cd tui && cargo run --bin jottery
 ```
 
 ## Test Scenarios

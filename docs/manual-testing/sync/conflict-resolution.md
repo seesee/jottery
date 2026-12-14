@@ -33,7 +33,7 @@ This guide covers testing the sync conflict detection and resolution feature. A 
 
 ```bash
 # Terminal 1: Start server
-cd server && cargo run
+cd server && cargo run --bin jottery-server
 
 # Terminal 2: Start web client
 npm run dev
@@ -49,13 +49,13 @@ npm run dev
 
 ```bash
 # Terminal 1: Start server
-cd server && cargo run
+cd server && cargo run --bin jottery-server
 
 # Terminal 2: Start web client
 npm run dev
 
 # Terminal 3: Start TUI
-cd tui && cargo run
+cd tui && cargo run --bin jottery
 ```
 
 ### Option C: Two TUI Instances
@@ -64,10 +64,10 @@ Run two TUI instances with different database paths:
 
 ```bash
 # Terminal 1
-JOTTERY_DB_PATH=~/.jottery-test1.db cargo run
+JOTTERY_DB_PATH=~/.jottery-test1.db cargo run --bin jottery
 
 # Terminal 2
-JOTTERY_DB_PATH=~/.jottery-test2.db cargo run
+JOTTERY_DB_PATH=~/.jottery-test2.db cargo run --bin jottery
 ```
 
 ---
