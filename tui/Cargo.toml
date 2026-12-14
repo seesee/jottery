@@ -14,6 +14,17 @@ path = "src/main.rs"
 name = "find-untranslated"
 path = "scripts/find-untranslated.rs"
 
+# Both try the system keychain by hand, so they need the feature that brings it in.
+# Without this, `cargo test --no-default-features --features sqlite` (the Windows
+# release's features) cannot compile.
+[[example]]
+name = "keyring_test"
+required-features = ["keychain"]
+
+[[example]]
+name = "keyring_persist"
+required-features = ["keychain"]
+
 [features]
 default = ["sqlite", "keychain"]
 sqlite = ["rusqlite/bundled"]              # normal SQLite
