@@ -47,16 +47,26 @@ struct ColourSettingsTransfer: Codable, Equatable, Sendable {
         "gray": ("#F0F0F0", "#2A2A2A"),
     ]
 
+    /// A part with nothing in it is left out. The web replaces its palette and
+    /// its tag colours with whatever a file holds, and the TUI clears the name
+    /// of every colour a file lists without one, so an empty part written here
+    /// would wipe what the other client has.
     init(_ colours: NoteColourSettings) {
         var palette: [String: Colour] = [:]
+        var named = false
         for key in NoteColourSettings.keys {
             let hex = Self.webPalette[key]
             let name = colours.categoryNames[key]?.trimmingCharacters(in: .whitespacesAndNewlines)
-            palette[key] = Colour(light: hex?.light, dark: hex?.dark, displayName: name?.isEmpty == false ? name : nil)
+            let displayName = name?.isEmpty == false ? name : nil
+            named = named || displayName != nil
+            palette[key] = Colour(light: hex?.light, dark: hex?.dark, displayName: displayName)
         }
-        colorPalette = palette
-        tagColors = colours.tagColours
+        colorPalette = named ? palette : nil
+        tagColors = colours.tagColours.isEmpty ? nil : colours.tagColours
     }
+
+    /// Nothing to carry: such a file part is left out, not written empty.
+    var isEmpty: Bool { colorPalette == nil && tagColors == nil }
 
     /// A part this client can't read is left out; the rest still counts.
     init(from decoder: Decoder) throws {

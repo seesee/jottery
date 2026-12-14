@@ -60,7 +60,26 @@ struct ColourSettingsTransferTests {
         #expect(json["tagColors"] as? [String: String] == ["finance": "orange"])
     }
 
-    /// iOS merges: what the file names wins, and what it leaves out stays.
+    /// The web replaces its palette and tag colours with whatever a file holds,
+    /// and the TUI clears the name of every colour a file lists without one. So
+    /// a part with nothing in it must not be written at all.
+    @Test func aPartWithNothingInItIsLeftOut() throws {
+        var onlyTags = NoteColourSettings()
+        onlyTags.setColour("orange", forTag: "finance")
+        var onlyNames = NoteColourSettings()
+        onlyNames.setCategoryName("Urgent", for: "red")
+
+        let tags = try #require(try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(ColourSettingsTransfer(onlyTags))) as? [String: Any])
+        let names = try #require(try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(ColourSettingsTransfer(onlyNames))) as? [String: Any])
+
+        #expect(Set(tags.keys) == ["tagColors"])
+        #expect(Set(names.keys) == ["colorPalette"])
+        #expect(ColourSettingsTransfer(NoteColourSettings()).isEmpty)
+        #expect(!ColourSettingsTransfer(onlyTags).isEmpty)
+    }
+
     @Test func applyingMergesIntoWhatIsHere() throws {
         var here = NoteColourSettings()
         here.setCategoryName("Garden", for: "green")
@@ -183,6 +202,23 @@ struct ColourSettingsTransferTests {
         #expect(file.settings?.applied(to: NoteColourSettings()) == colours)
         #expect(parsed.settings?.applied(to: NoteColourSettings()) == colours)
         #expect(parsed.notes.count == 1)
+    }
+
+    /// Importing such a file on the web or in the TUI would wipe the colours there.
+    @Test func anExportFromAVaultWithNoColoursHasNoSettings() async throws {
+        let source = try await makeVault()
+        let url = temporaryFile("json")
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ExportService.writeExport(
+            notes: source.notes, to: url, attachmentRepo: source.attachmentRepo,
+            key: #require(source.keyManager.masterKey), colours: source.noteColours
+        )
+
+        let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+
+        #expect(json["notes"] != nil)
+        #expect(json["settings"] == nil)
     }
 
     @Test func aWebExportsColoursAreImported() async throws {

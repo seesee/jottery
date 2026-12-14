@@ -149,10 +149,11 @@ enum ExportService {
             progress?(index + 1, notes.count)
         }
         try handle.write(contentsOf: Data("\n]".utf8))
-        if let colours {
-            // As the web writes it, so a web import picks the names up too.
+        if let transfer = colours.map(ColourSettingsTransfer.init), !transfer.isEmpty {
+            // As the web writes it, so a web import picks the names up too. Not
+            // written when there are none: the web would take that as "no colours".
             try handle.write(contentsOf: Data(",\n\"settings\": ".utf8))
-            try handle.write(contentsOf: encoder.encode(ColourSettingsTransfer(colours)))
+            try handle.write(contentsOf: encoder.encode(transfer))
         }
         try handle.write(contentsOf: Data("\n}\n".utf8))
     }
