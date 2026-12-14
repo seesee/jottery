@@ -68,6 +68,9 @@ updates:
       interval: weekly
     cooldown:
       default-days: 7
+    # The default is five, and a few long-lived major-version PRs held every slot,
+    # so sqlx and others weren't being offered at all
+    open-pull-requests-limit: 10
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
