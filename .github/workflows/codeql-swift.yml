@@ -1,0 +1,64 @@
+name: "CodeQL (Swift)"
+
+# Swift is analysed by watching a real build, which needs a macOS runner and takes
+# far longer than the other languages. So it runs weekly, and when the iOS client
+# changes, not on every pull request.
+on:
+  pull_request:
+    branches: [ "main" ]
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/codeql-swift.yml'
+  push:
+    branches: [ "main" ]
+    paths:
+      - 'ios-native/**'
+      - '.github/workflows/codeql-swift.yml'
+  schedule:
+    - cron: '0 1 * * 1'  # Weekly on Mondays
+  workflow_dispatch:  # Manual trigger
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (swift)
+    # The same image as ios-tests.yml, for the same reason: the project needs Xcode 27.1
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        languages: swift
+        build-mode: manual
+        config-file: ./.github/codeql/codeql-config.yml
+
+    # Unsigned and for the simulator: the analysis only needs the compiler to run.
+    # Package resolution is off so that Package.resolved's Runestone pin holds, as in
+    # ios-tests.yml.
+    - name: Build
+      working-directory: ios-native/Jottery
+      run: |
+        xcodebuild build \
+          -project Jottery.xcodeproj \
+          -scheme Jottery \
+          -destination 'generic/platform=iOS Simulator' \
+          -disableAutomaticPackageResolution \
+          CODE_SIGNING_ALLOWED=NO
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        category: "/language:swift"

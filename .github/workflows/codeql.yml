@@ -10,10 +10,14 @@ on:
     - cron: '0 0 * * 1'  # Weekly on Mondays
   workflow_dispatch:  # Manual trigger
 
+permissions:
+  contents: read
+
 jobs:
   analyze:
     name: Analyze
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       actions: read
       contents: read
@@ -22,7 +26,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [ 'javascript', 'rust' ]
+        # actions scans these workflows, which hold the release path and its one
+        # write token. Swift needs a macOS build, so it has its own workflow,
+        # codeql-swift.yml, which runs less often.
+        language: [ 'javascript', 'rust', 'actions' ]
 
     steps:
     - name: Checkout repository
