@@ -80,6 +80,18 @@ pub struct Config {
 
     /// How often an open event stream checks that its device may still have one.
     pub sse_recheck_secs: u64,
+
+    /// Where the built admin dashboard and user portal are (`admin/dist`).
+    pub admin_dist_dir: std::path::PathBuf,
+}
+
+/// Where `admin/dist` is in the source tree this binary was built from. Right in
+/// the Docker image and in a checkout; anywhere else, set `ADMIN_DIST_DIR`.
+pub fn default_admin_dist_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("admin/dist")
 }
 
 impl Config {
@@ -208,6 +220,10 @@ impl Config {
 
             enforce_storage_quota: parsed_or(lookup("ENFORCE_STORAGE_QUOTA"), false),
             sse_recheck_secs: parsed_or(lookup("SSE_RECHECK_SECS"), 60),
+            admin_dist_dir: lookup("ADMIN_DIST_DIR")
+                .filter(|dir| !dir.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(default_admin_dist_dir),
         }
     }
 }

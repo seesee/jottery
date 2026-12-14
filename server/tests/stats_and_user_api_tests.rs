@@ -184,6 +184,7 @@ async fn test_admin_stats_requires_authentication() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -241,6 +242,7 @@ async fn test_admin_stats_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -318,6 +320,7 @@ async fn test_user_login_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -392,6 +395,7 @@ async fn test_user_login_wrong_password() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -459,6 +463,7 @@ async fn test_user_login_nonexistent_user() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -525,6 +530,7 @@ async fn test_get_account_info_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -618,6 +624,7 @@ async fn test_get_account_info_requires_authentication() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -677,6 +684,7 @@ async fn test_delete_all_notes_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
