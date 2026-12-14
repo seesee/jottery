@@ -18,10 +18,12 @@ pub const ACCOUNT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const ACCOUNT_BODY_LIMIT: u64 = 1024 * 1024;
 
 /// The most a sync answer may hold. A pull page carries attachments, and the server sends
-/// the first note with attachments however large it is, so this is far above its usual
-/// 16 MiB budget: it is a bound on what a server can make this program hold in memory,
-/// not a statement of what a page should be.
-pub const SYNC_BODY_LIMIT: u64 = 512 * 1024 * 1024;
+/// the first note of a page with every one of its attachments however large they are: a
+/// note holding several attachments of the server's 100 MiB limit is one page of more
+/// than half a gibibyte, and refusing it would stop a new device at that note for good.
+/// So this is far above the usual 16 MiB budget: a bound on what a server can make this
+/// program hold in memory, not a statement of what a page should be.
+pub const SYNC_BODY_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
 
 const MAX_REDIRECTS: usize = 5;
 

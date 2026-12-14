@@ -266,7 +266,7 @@ The "Remember Password" feature stores your database password locally for auto-u
 
 | Platform | Storage Method | Security Level |
 |----------|---------------|----------------|
-| **Windows** | Credential Manager | ✅ Secure |
+| **Windows (built with the `keychain` feature)** | Credential Manager | ✅ Secure |
 | **Linux** | Secret Service (GNOME Keyring/KDE Wallet) | ✅ Secure |
 | **macOS (signed app)** | Keychain | ✅ Secure |
 | **macOS (unsigned/dev build)** | File-based obfuscation | ⚠️ Obfuscated only |
@@ -274,7 +274,8 @@ The "Remember Password" feature stores your database password locally for auto-u
 
 The first three rows need the `keychain` feature, which is on by default. A build made
 with `--no-default-features --features sqlite` leaves it out and uses the file on every
-platform; the Windows release binaries up to 1.3.1 were built that way. If the system's
+platform; the Windows release binaries are built that way, so on Windows a released
+binary uses the file, not Credential Manager, until the release build turns the feature on. If the system's
 store can't be reached (no Secret Service running, for instance), Jottery falls back to
 the file too.
 
