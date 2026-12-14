@@ -65,3 +65,13 @@ pub fn read_request(stream: &mut TcpStream) -> Option<Request> {
         }
     }
 }
+
+/// The locale files are compiled in and looked up by locale, whatever the global one is
+#[test]
+fn every_locale_is_compiled_in_and_translates() {
+    let locales = rust_i18n::available_locales!();
+    assert_eq!(locales.len(), 14, "locales compiled in: {locales:?}");
+    assert_eq!(rust_i18n::t!("common.yes", locale = "de"), "Ja");
+    assert_eq!(rust_i18n::t!("common.yes", locale = "en-GB"), "Yes");
+    assert_eq!(rust_i18n::t!("note.colour_set", locale = "en-GB", colour = "red"), "Colour: red");
+}
