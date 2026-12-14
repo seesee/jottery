@@ -57,6 +57,8 @@ jobs:
         config-file: ./.github/codeql/codeql-config.yml
 
     # Unsigned and for the simulator: the analysis only needs the compiler to run.
+    # Xcode reads package manifests inside sandbox-exec, which can't start under
+    # CodeQL's tracer on this image, so that sandbox is off for this throwaway build.
     # Package resolution is off so that Package.resolved's Runestone pin holds, as in
     # ios-tests.yml.
     - name: Build
@@ -67,6 +69,8 @@ jobs:
           -scheme Jottery \
           -destination 'generic/platform=iOS Simulator' \
           -disableAutomaticPackageResolution \
+          -IDEPackageSupportDisableManifestSandbox=YES \
+          -IDEPackageSupportDisablePluginExecutionSandbox=YES \
           CODE_SIGNING_ALLOWED=NO
 
     - name: Perform CodeQL Analysis
