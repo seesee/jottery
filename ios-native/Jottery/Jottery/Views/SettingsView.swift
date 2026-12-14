@@ -373,6 +373,7 @@ struct SettingsView: View {
                     notes: allNotes,
                     attachmentRepo: appState.attachmentRepo,
                     key: key,
+                    colours: appState.noteColours,
                     progress: { completed, total in
                         Task { @MainActor in
                             if exportProgress != nil { exportProgress = (completed, total) }

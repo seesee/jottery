@@ -10,6 +10,9 @@ enum ExportService {
         let version: String
         let exportDate: String
         let notes: [ExportNote]
+        /// Category names and tag colours, as the web writes them. Absent from
+        /// older files and from a TUI export.
+        var settings: ColourSettingsTransfer?
     }
 
     struct ExportNote: Codable {
@@ -109,6 +112,7 @@ enum ExportService {
         to url: URL,
         attachmentRepo: AttachmentRepository?,
         key: SymmetricKey,
+        colours: NoteColourSettings? = nil,
         progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) throws {
         let handle = try FileHandle(forWritingTo: url)
@@ -144,7 +148,13 @@ enum ExportService {
             }
             progress?(index + 1, notes.count)
         }
-        try handle.write(contentsOf: Data("\n]\n}\n".utf8))
+        try handle.write(contentsOf: Data("\n]".utf8))
+        if let colours {
+            // As the web writes it, so a web import picks the names up too.
+            try handle.write(contentsOf: Data(",\n\"settings\": ".utf8))
+            try handle.write(contentsOf: encoder.encode(ColourSettingsTransfer(colours)))
+        }
+        try handle.write(contentsOf: Data("\n}\n".utf8))
     }
 
     /// `writeExport` into a new temporary file, for the share sheet. The caller
@@ -153,13 +163,16 @@ enum ExportService {
         notes: [DecryptedNote],
         attachmentRepo: AttachmentRepository?,
         key: SymmetricKey,
+        colours: NoteColourSettings? = nil,
         files: TemporaryFiles = .shared,
         progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) async throws -> URL {
         let url = try files.createFile(named: defaultFilename())
         do {
             try await offMainActor {
-                try writeExport(notes: notes, to: url, attachmentRepo: attachmentRepo, key: key, progress: progress)
+                try writeExport(
+                    notes: notes, to: url, attachmentRepo: attachmentRepo, key: key, colours: colours, progress: progress
+                )
             }
             return url
         } catch {

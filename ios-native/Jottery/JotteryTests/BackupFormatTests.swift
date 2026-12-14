@@ -75,7 +75,8 @@ struct BackupFormatTests {
 
         let result = try restore(tuiBackup, password: "correct-horse-notes-pw", into: state)
 
-        #expect(result == BackupService.RestoreResult(notes: 2, skipped: 0))
+        #expect(result.notes == 2)
+        #expect(result.skipped == 0)
         try await state.loadNotes()
         let key = try #require(state.keyManager.masterKey)
 
@@ -261,7 +262,11 @@ struct BackupFormatTests {
 
         let result = try restore(url, into: state)
 
-        #expect(result == BackupService.RestoreResult(notes: 3, skipped: 0))
+        #expect(result.notes == 3)
+        #expect(result.skipped == 0)
+        // Its settings batch, the web's whole UserSettings, is read for the
+        // colours and nothing else.
+        #expect(result.colours != nil)
         try await state.loadNotes()
         let key = try #require(state.keyManager.masterKey)
 
@@ -433,7 +438,8 @@ struct BackupFormatTests {
         let result = try restore(url, into: other)
         try await other.loadNotes()
 
-        #expect(result == BackupService.RestoreResult(notes: 2, skipped: 0))
+        #expect(result.notes == 2)
+        #expect(result.skipped == 0)
         #expect(other.savedSearches.map(\.name) == ["iOS search"])
         let key = try #require(other.keyManager.masterKey)
         let version = try #require(try other.versionRepo?.getVersions(noteId: note.id).first)
@@ -559,7 +565,8 @@ struct BackupFormatTests {
         try await other.createVault(password: "a-different-vault-password")
         let result = try restore(url, into: other)
 
-        #expect(result == BackupService.RestoreResult(notes: 1, skipped: 1))
+        #expect(result.notes == 1)
+        #expect(result.skipped == 1)
         let key = try #require(other.keyManager.masterKey)
         #expect(try other.noteRepo?.get(id: good.id, key: key)?.content == "good")
         #expect(try other.noteRepo?.getRaw(id: bad.id) == nil)
@@ -651,7 +658,8 @@ struct BackupFormatTests {
         try await other.createVault(password: "a-different-vault-password")
         let result = try restore(url, into: other)
 
-        #expect(result == BackupService.RestoreResult(notes: 1, skipped: 0))
+        #expect(result.notes == 1)
+        #expect(result.skipped == 0)
         let key = try #require(other.keyManager.masterKey)
         let restored = try #require(try other.noteRepo?.get(id: note.id, key: key))
         #expect(restored.content == "from an older build")

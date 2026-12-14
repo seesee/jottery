@@ -233,6 +233,14 @@ struct ImportView: View {
                         }
                     )
                 }
+                // Category names and tag colours, as the web exports them.
+                if let colours = file.settings {
+                    do {
+                        try appState.applyImportedColours(colours)
+                    } catch {
+                        importResult?.errors.append(error.localizedDescription)
+                    }
+                }
             } catch {
                 importResult = ImportService.ImportResult(errors: [error.localizedDescription])
             }

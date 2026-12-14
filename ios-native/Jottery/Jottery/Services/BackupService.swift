@@ -64,6 +64,9 @@ enum BackupService {
         var skipped = 0
         /// Notes left alone, because this device's copy is at least as new.
         var keptNewer = 0
+        /// Category names and tag colours from the `settings` batch, for the
+        /// caller to merge with this vault's. Nil if the file has none.
+        var colours: ColourSettingsTransfer?
     }
 
     // MARK: - Backup Data Structures
@@ -386,6 +389,17 @@ enum BackupService {
             advance(by: items.count)
         }
 
+        // Of the web's settings, only category names and tag colours: the rest
+        // belong to this device. Left out when there are none, as a batch with
+        // nothing to hold may be. The summary doesn't count this batch.
+        let colours = try ColourSettingsRepository(db: noteRepo.db).load(key: key)
+        if colours != NoteColourSettings() {
+            try writer.append(
+                type: "settings", index: 0, count: 1,
+                data: encryptBatch([ColourSettingsTransfer(colours)], key: key)
+            )
+        }
+
         let summary = BackupSummary(
             notes: noteIds.count,
             attachments: attachmentCount,
@@ -532,9 +546,16 @@ enum BackupService {
                         }
                     }
 
+                case "settings":
+                    // Only category names and tag colours are taken; the other
+                    // settings belong to the device that made the backup.
+                    let items = try decryptItems(record.data, as: ColourSettingsTransfer.self, key: backupKey, result: &result)
+                    if let colours = items.first {
+                        result.colours = colours
+                    }
+
                 default:
-                    // Settings and sync details belong to the device that made
-                    // the backup. Restoring merges notes into this vault.
+                    // Sync details belong to the device that made the backup.
                     break
                 }
             }

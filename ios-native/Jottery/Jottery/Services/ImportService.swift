@@ -49,6 +49,8 @@ enum ImportService {
     struct ImportFile: Sendable {
         let url: URL
         let exportDate: String
+        /// Category names and tag colours, if the file has them.
+        var settings: ColourSettingsTransfer?
         fileprivate let notes: [Range<UInt64>]
 
         var noteCount: Int { notes.count }
@@ -72,7 +74,9 @@ enum ImportService {
         guard version == "1.0" else {
             throw ImportError.unsupportedVersion(version)
         }
-        return ImportFile(url: url, exportDate: exportDate, notes: index.elements)
+        // Settings that can't be read leave the notes to import all the same.
+        let settings = index.values["settings"].flatMap { try? decoder.decode(ColourSettingsTransfer.self, from: $0) }
+        return ImportFile(url: url, exportDate: exportDate, settings: settings, notes: index.elements)
     }
 
     /// Import the notes of an export file, reading one at a time. Run this off
