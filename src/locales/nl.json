@@ -477,6 +477,10 @@
         "disconnectFailed": "Verbreken van verbinding mislukt",
         "syncFailed": "Synchronisatie mislukt",
         "toggleFailed": "Wijzigen van synchronisatie mislukt"
+      },
+      "reloadNeeded": {
+        "message": "Zolang synchronisatie uit staat, kan Jottery alleen verbinding maken met de site waarvan het is geopend. Om deze server te bereiken moet de pagina opnieuw laden, en moet u opnieuw ontgrendelen.",
+        "button": "Opnieuw laden en doorgaan"
       }
     },
     "editorTab": {

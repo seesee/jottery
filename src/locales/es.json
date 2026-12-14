@@ -477,6 +477,10 @@
         "disconnectFailed": "Error al desconectar",
         "syncFailed": "Error de sincronización",
         "toggleFailed": "Error al cambiar la sincronización"
+      },
+      "reloadNeeded": {
+        "message": "Mientras la sincronización está desactivada, Jottery solo puede conectarse al sitio desde el que se abrió. Para llegar a este servidor hay que recargar la página, y tendrá que desbloquear de nuevo.",
+        "button": "Recargar y continuar"
       }
     },
     "editorTab": {

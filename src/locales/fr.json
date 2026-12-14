@@ -477,6 +477,10 @@
         "disconnectFailed": "Échec de la déconnexion",
         "syncFailed": "Échec de la synchronisation",
         "toggleFailed": "Échec de la modification de la synchronisation"
+      },
+      "reloadNeeded": {
+        "message": "Tant que la synchronisation est désactivée, Jottery ne peut se connecter qu'au site depuis lequel il a été ouvert. Pour joindre ce serveur, la page doit être rechargée et vous devrez déverrouiller à nouveau.",
+        "button": "Recharger et continuer"
       }
     },
     "editorTab": {

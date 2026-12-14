@@ -52,6 +52,24 @@ describe('bulk operations', () => {
     expect(get(notes).every(note => note.tags.includes('new'))).toBe(true);
   });
 
+  it('treats a tag that differs only in case as one the note already has', async () => {
+    const updateNote = vi.spyOn(noteService, 'updateNote');
+
+    await addTagsToNotes(ids(), ['OLD', 'New', 'new']);
+
+    expect(get(notes).every(note => JSON.stringify(note.tags) === JSON.stringify(['old', 'New']))).toBe(true);
+    expect(updateNote).toHaveBeenCalledTimes(created.length);
+  });
+
+  it('changes nothing when every tag is already there in another case', async () => {
+    const updateNote = vi.spyOn(noteService, 'updateNote');
+
+    await addTagsToNotes(ids(), ['Old', ' OLD ']);
+
+    expect(updateNote).not.toHaveBeenCalled();
+    expect(get(notes).every(note => JSON.stringify(note.tags) === JSON.stringify(['old']))).toBe(true);
+  });
+
   it('skips a read-only note rather than stopping partway', async () => {
     await noteRepository.archive(created[0].id);
     notes.set(created.map((note, i) => (i === 0 ? { ...note, archived: true } : note)));

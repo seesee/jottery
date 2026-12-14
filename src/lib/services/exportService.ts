@@ -24,6 +24,11 @@ type ImportedNote = Omit<ExportNote, 'id'> & { id?: string };
  *
  * showPreview is always off, so an imported note can't render itself on selection.
  */
+/** True for an entry marked `deleted: true`, which an importer skips */
+function isBinnedNote(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>).deleted === true;
+}
+
 function sanitiseImportedNote(value: unknown): ImportedNote | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
 
@@ -277,6 +282,14 @@ export async function importNotes(
   const totalNotes = data.notes.length;
 
   for (let i = 0; i < data.notes.length; i++) {
+    // A note from the recycle bin (a TUI export holds them) is not brought back
+    // as a live note. Every client's importer follows this rule.
+    if (isBinnedNote(data.notes[i])) {
+      skipped++;
+      onProgress?.(i + 1, totalNotes);
+      continue;
+    }
+
     const exportNote = sanitiseImportedNote(data.notes[i]);
     if (!exportNote) {
       errors.push(`Note ${i + 1} is not a valid note and was not imported`);

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, onDestroy, tick } from 'svelte';
   import { settings, isLocked, notes } from '../stores/appStore';
   import { settingsRepository, deleteAllLocalData, noteService, searchService, syncService, syncRepository, keyManager, cryptoService, lock, passwordStorageService, sessionStorageService, onboardFromServer, uploadWrappedKeyToServer, verifyUnlockPassword } from '../services';
   import { exportAllNotes, downloadExport, parseImportFile, importNotes } from '../services/exportService';
@@ -20,11 +20,12 @@
   import { isSamePassword } from '../utils/passwordRules';
   import { shortcutProblem, type ShortcutProblem } from '../utils/shortcutRecording';
   import { onboardingErrorKey } from '../utils/onboardingErrors';
-  import { isConnectionRestricted } from '../services/cspService';
+  import { isConnectionRestricted, canConnectTo, reloadToReach, pendingSyncSetup, clearPendingSyncSetup } from '../services/cspService';
+  import { AccountRequestError, userAccountService } from '../services/userAccountService';
 
   export let show = false;
   export let onClose: () => void = () => {};
-  export let initialTab: 'general' | 'advanced' | null = null;
+  export let initialTab: 'general' | 'sync' | 'advanced' | null = null;
   export let onOpenNote: (noteId: string) => void = () => {};
   export let onOpenShortcutsHelp: () => void = () => {};
 
@@ -194,6 +195,24 @@
   // Apply theme when it changes
   $: applyTheme(theme);
 
+  // This page load may be limited to the servers the vault already used, in which
+  // case a new one can only be reached after a reload (see cspService)
+  $: serverNeedsReload = show && !!syncEndpoint.trim() && !canConnectTo(syncEndpoint.trim());
+
+  function handleReloadForServer() {
+    reloadToReach({ endpoint: syncEndpoint.trim(), mode: registrationMode });
+  }
+
+  // After that reload, go on from where the user was
+  $: if (show) {
+    const pending = pendingSyncSetup();
+    if (pending) {
+      clearPendingSyncSetup();
+      syncEndpoint = pending.endpoint;
+      registrationMode = pending.mode;
+    }
+  }
+
   // Load sync status when modal opens
   $: if (show) {
     loadSyncStatus();
@@ -251,6 +270,11 @@
 
   // Multi-user registration flow
   async function handleRegisterUser() {
+    if (serverNeedsReload) {
+      syncError = $_('settings.syncSetup.reloadNeeded.message');
+      return;
+    }
+
     if (!syncEndpoint) {
       syncError = $_('unlock.connectExisting.errors.endpointRequired');
       return;
@@ -311,6 +335,11 @@
   }
 
   async function handleRegisterDevice() {
+    if (serverNeedsReload) {
+      syncError = $_('settings.syncSetup.reloadNeeded.message');
+      return;
+    }
+
     if (!userEmail || !userPassword) {
       syncError = $_('settings.syncSetup.errors.credentialsRequired');
       return;
@@ -458,8 +487,22 @@
     syncError = '';
   }
 
+  /**
+   * What the server said went wrong, or a network failure's own message. Undefined
+   * when there is neither, so the caller can give a translated one.
+   */
+  function serverMessage(error: unknown): string | undefined {
+    if (error instanceof AccountRequestError) return error.serverMessage;
+    return error instanceof Error && error.message ? error.message : undefined;
+  }
+
   // Account management functions
   async function handleAccountLogin() {
+    if (serverNeedsReload) {
+      syncError = $_('settings.syncSetup.reloadNeeded.message');
+      return;
+    }
+
     if (!syncEndpoint) {
       syncError = $_('unlock.connectExisting.errors.endpointRequired');
       return;
@@ -473,36 +516,7 @@
     loggingIn = true;
     syncError = '';
     try {
-      const loginUrl = `${syncEndpoint}/api/v1/user/login`;
-      const response = await fetch(loginUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          email: accountEmail,
-          password: accountPassword,
-        }),
-      });
-
-      if (!response.ok) {
-        let errorMessage = $_('settings.syncSetup.errors.loginFailed');
-        try {
-          const error = await response.json();
-          errorMessage = error.error || errorMessage;
-        } catch (e) {
-          // Response body is not JSON, use status text
-          errorMessage = response.statusText || $_('settings.syncSetup.errors.loginFailed');
-        }
-        throw new Error(errorMessage);
-      }
-
-      const data = await response.json();
-      userSession = {
-        sessionId: data.sessionId,
-        email: data.user.email,
-        isAdmin: data.user.isAdmin,
-      };
+      userSession = await userAccountService.login(syncEndpoint, accountEmail, accountPassword);
 
       // Older clients never stopped these matching. Warn, but don't block: the vault
       // is still usable, and a password change on this device fixes it.
@@ -514,7 +528,7 @@
       await fetchAccountInfo();
     } catch (error) {
       console.error('Account login failed:', error);
-      syncError = error instanceof Error ? error.message : $_('settings.syncSetup.errors.loginFailed');
+      syncError = serverMessage(error) ?? $_('settings.syncSetup.errors.loginFailed');
     } finally {
       loggingIn = false;
     }
@@ -526,30 +540,10 @@
     loadingAccountInfo = true;
     syncError = '';
     try {
-      const accountUrl = `${syncEndpoint}/api/v1/user/account`;
-
-      const response = await fetch(accountUrl, {
-        headers: {
-          'Authorization': `Bearer ${userSession.sessionId}`,
-        },
-      });
-
-
-      if (!response.ok) {
-        let errorMessage = $_('settings.syncSetup.errors.accountInfoFailed');
-        try {
-          const error = await response.json();
-          errorMessage = error.error || errorMessage;
-        } catch (e) {
-          errorMessage = response.statusText || errorMessage;
-        }
-        throw new Error(errorMessage);
-      }
-
-      accountInfo = await response.json();
+      accountInfo = await userAccountService.getAccount(syncEndpoint, userSession.sessionId);
     } catch (error) {
       console.error('Failed to fetch account info:', error);
-      syncError = error instanceof Error ? error.message : $_('settings.syncSetup.errors.accountInfoFailed');
+      syncError = serverMessage(error) ?? $_('settings.syncSetup.errors.accountInfoFailed');
     } finally {
       loadingAccountInfo = false;
     }
@@ -560,17 +554,7 @@
 
     syncError = '';
     try {
-      const response = await fetch(`${syncEndpoint}/api/v1/user/notes`, {
-        method: 'DELETE',
-        headers: {
-          'Authorization': `Bearer ${userSession.sessionId}`,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error($_('settings.syncSetup.errors.deleteNotesFailed'));
-      }
-
+      await userAccountService.deleteAllNotes(syncEndpoint, userSession.sessionId);
 
       // Refresh account info
       await fetchAccountInfo();
@@ -578,12 +562,15 @@
       showDeleteServerNotesConfirm = false;
     } catch (error) {
       console.error('Failed to delete notes:', error);
-      syncError = error instanceof Error ? error.message : $_('settings.syncSetup.errors.deleteNotesFailed');
+      syncError = $_('settings.syncSetup.errors.deleteNotesFailed');
     }
   }
 
   async function handleDisconnect() {
     try {
+      // While the server can still be reached: disconnecting may reload the page
+      endAccountSession();
+
       const { revoked } = await syncService.disconnect();
       if (!revoked) {
         toast.error($_('settings.syncTab.disconnectNotRevoked'));
@@ -612,13 +599,28 @@
     }
   }
 
-  function handleAccountLogout() {
+  /** Forget the account session, and end it on the server so it isn't left open */
+  function endAccountSession() {
+    if (userSession && syncEndpoint) {
+      void userAccountService.logout(syncEndpoint, userSession.sessionId);
+    }
     userSession = null;
     accountInfo = null;
     accountPassword = '';
+  }
+
+  function handleAccountLogout() {
+    endAccountSession();
     showAccountManagement = false;
     syncError = '';
   }
+
+  // Closing settings is the last the user sees of the session, so it ends there
+  $: if (!show && userSession) {
+    endAccountSession();
+  }
+
+  onDestroy(endAccountSession);
 
   async function handleSyncNow() {
     syncing = true;
@@ -681,6 +683,16 @@
       if (!enabled) {
         syncService.disableAutoSync();
         syncService.disconnectFromSyncEvents();
+      }
+
+      // Switched off, this page was limited to its own site. A server registered
+      // earlier can only be reached again after a reload.
+      if (enabled) {
+        const registered = (await syncRepository.getMetadata())?.syncEndpoint;
+        if (registered && !canConnectTo(registered)) {
+          window.location.reload();
+          return;
+        }
       }
 
     } catch (error) {
@@ -1160,21 +1172,10 @@
   onMount(async () => {
     // Check if current server offers sync and use as default
     if (!syncEndpoint && typeof window !== 'undefined') {
-      try {
-        const defaultEndpoint = window.location.origin;
-        const response = await fetch(`${defaultEndpoint}/api/v1/sync/status`, {
-          method: 'HEAD',
-        });
-        // If we get any response other than 404, assume sync is available
-        // (401 Unauthorized means sync endpoint exists but needs auth)
-        if (response.status !== 404) {
-          syncEndpoint = defaultEndpoint;
-        } else {
-        }
-      } catch (error) {
-        // Network error - user can manually enter endpoint
+      // The site the app was opened from is the usual place for its sync server
+      if (await userAccountService.offersSync(window.location.origin)) {
+        syncEndpoint = window.location.origin;
       }
-    } else if (syncEndpoint) {
     }
 
     // Enable auto-save after initial reactive updates have settled
@@ -1279,6 +1280,8 @@
             bind:userSession
             bind:accountInfo
             bind:loadingAccountInfo
+            {serverNeedsReload}
+            onReloadForServer={handleReloadForServer}
             onRegisterUser={handleRegisterUser}
             onRegisterDevice={handleRegisterDevice}
             onResetRegistrationFlow={resetRegistrationFlow}

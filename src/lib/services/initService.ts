@@ -24,7 +24,7 @@ import { restoreFromBackup as restoreBackupData, verifyBackupContents, verifyBac
 import { backupSchedulerService } from './backupSchedulerService';
 import { clearAllStores, deleteDB, initDB } from './db';
 import { syncService } from './syncService';
-import { restrictConnections } from './cspService';
+import { pendingSyncSetup, restrictConnections, serverToAllow } from './cspService';
 import { searchService } from './searchService';
 import { AccountKeyExistsError, AccountKeyUnreadableError, LocalNotesOrphanedError, ValidationError } from '../errors';
 import { isNotesPasswordLongEnough, MIN_NOTES_PASSWORD_LENGTH } from '../utils/passwordRules';
@@ -195,10 +195,7 @@ export async function unlock(password: string): Promise<void> {
   await settingsRepository.update({});
 
   // Decrypted notes exist from here on, so limit where they could be sent
-  const connectionMetadata = await syncRepository.getMetadata();
-  if (connectionMetadata?.syncEnabled && connectionMetadata.syncEndpoint) {
-    restrictConnections(connectionMetadata.syncEndpoint);
-  }
+  await applyConnectionPolicy();
 
   // Attempt migration from legacy to envelope encryption. An unverified key could be
   // any password at all, and migrating would make it the vault's key for good.
@@ -391,6 +388,15 @@ export async function deleteAllLocalData(): Promise<void> {
  */
 export function isLocked(): boolean {
   return keyManager.isLocked();
+}
+
+/**
+ * Limit where this page load can connect: to the vault's sync server, or to this
+ * site alone if sync is off. Called once the vault is open, however it was opened.
+ */
+export async function applyConnectionPolicy(): Promise<void> {
+  const [metadata, userSettings] = await Promise.all([syncRepository.getMetadata(), settingsRepository.get()]);
+  restrictConnections(serverToAllow(metadata, userSettings, pendingSyncSetup()));
 }
 
 /**

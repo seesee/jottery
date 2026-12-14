@@ -299,8 +299,8 @@ describe('searchService', () => {
       expect(results.some(n => n.id === 'note-3')).toBe(true);
     });
 
-    it('should show only archived notes with archive:true', async () => {
-      const results = await searchNotes('archive:true', notes, 'recent');
+    it('should show only archived notes with archived:true', async () => {
+      const results = await searchNotes('archived:true', notes, 'recent');
 
       expect(results).toHaveLength(2);
       expect(results.every(n => n.archived === true)).toBe(true);
@@ -308,8 +308,8 @@ describe('searchService', () => {
       expect(results.some(n => n.id === 'note-4')).toBe(true);
     });
 
-    it('should show only active notes with archive:false', async () => {
-      const results = await searchNotes('archive:false', notes, 'recent');
+    it('should show only active notes with archived:false', async () => {
+      const results = await searchNotes('archived:false', notes, 'recent');
 
       expect(results).toHaveLength(2);
       expect(results.every(n => !n.archived)).toBe(true);
@@ -327,7 +327,7 @@ describe('searchService', () => {
     });
 
     it('should combine archive modifier with text search', async () => {
-      const results = await searchNotes('archive:true note 2', notes, 'recent');
+      const results = await searchNotes('archived:true note 2', notes, 'recent');
 
       expect(results).toHaveLength(1);
       expect(results[0].id).toBe('note-4');
@@ -348,7 +348,7 @@ describe('searchService', () => {
 
       indexNotes(testNotes);
 
-      const results = await searchNotes('archive:true #important', testNotes, 'recent');
+      const results = await searchNotes('archived:true #important', testNotes, 'recent');
 
       expect(results).toHaveLength(1);
       expect(results[0].id).toBe('note-5');

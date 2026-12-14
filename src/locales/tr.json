@@ -477,6 +477,10 @@
         "disconnectFailed": "Bağlantı kesilemedi",
         "syncFailed": "Eşitleme başarısız oldu",
         "toggleFailed": "Eşitleme değiştirilemedi"
+      },
+      "reloadNeeded": {
+        "message": "Eşitleme kapalıyken Jottery yalnızca açıldığı siteye bağlanabilir. Bu sunucuya ulaşmak için sayfanın yeniden yüklenmesi gerekir ve kilidi yeniden açmanız gerekecek.",
+        "button": "Yeniden yükle ve devam et"
       }
     },
     "editorTab": {

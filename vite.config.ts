@@ -3,6 +3,7 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { viteSingleFile } from 'vite-plugin-singlefile';
 import { visualizer } from 'rollup-plugin-visualizer';
 import basicSsl from '@vitejs/plugin-basic-ssl';
+import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { readFileSync, writeFileSync } from 'fs';
 import { addInlineScriptHashes } from './src/lib/utils/cspHash';
 
@@ -15,6 +16,9 @@ const version = packageJson.version;
 const enableHttps = process.env.VITE_HTTPS === 'true';
 const enableHost = process.env.VITE_HOST === 'true';
 const allowedHosts = process.env.VITE_ALLOWED_HOSTS?.split(',').filter(Boolean) || [];
+
+// The pdf.js worker that matches the installed library (see PdfViewer.svelte)
+export const PDF_WORKER = 'node_modules/pdfjs-dist/build/pdf.worker.min.mjs';
 
 // Plugin to generate version.json during build
 function generateVersionFile() {
@@ -54,6 +58,12 @@ export default defineConfig({
     svelte(),
     viteSingleFile(),
     hashInlineScripts(),
+    // pdf.js refuses to open a document if its worker is another version, so the
+    // worker is taken from the installed package, never from a copy kept in the
+    // repository. Served at /pdf.worker.min.mjs in development and written to dist.
+    viteStaticCopy({
+      targets: [{ src: PDF_WORKER, dest: '.' }],
+    }),
     generateVersionFile(),
     // Only enable HTTPS when VITE_HTTPS=true (needed for crypto.subtle on mobile)
     ...(enableHttps ? [basicSsl()] : []),

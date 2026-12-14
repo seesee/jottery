@@ -5,6 +5,7 @@
   import ConfirmModal from '../ConfirmModal.svelte';
   import type { SyncStatus } from '../../types';
   import { changePassword } from '../../services';
+  import { userAccountService } from '../../services/userAccountService';
   import { isNotesPasswordLongEnough } from '../../utils/passwordRules';
   import { toast } from '../../utils/toast.svelte';
 
@@ -97,13 +98,7 @@
   async function checkInboxTokenStatus() {
     if (!userSession || !syncEndpoint) return;
     try {
-      const response = await fetch(`${syncEndpoint}/api/v1/user/inbox-token/status`, {
-        headers: { 'Authorization': `Bearer ${userSession.sessionId}` },
-      });
-      if (response.ok) {
-        const data = await response.json();
-        inboxTokenState = data.hasToken ? 'active' : 'none';
-      }
+      inboxTokenState = await userAccountService.hasInboxToken(syncEndpoint, userSession.sessionId) ? 'active' : 'none';
     } catch (e) {
       console.error('Failed to check inbox token status:', e);
     }
@@ -113,18 +108,9 @@
     if (!userSession || !syncEndpoint) return;
     inboxTokenLoading = true;
     try {
-      const response = await fetch(`${syncEndpoint}/api/v1/user/inbox-token`, {
-        method: 'POST',
-        headers: { 'Authorization': `Bearer ${userSession.sessionId}` },
-      });
-      if (response.ok) {
-        const data = await response.json();
-        generatedToken = data.token;
-        inboxTokenState = 'generated';
-        toast.success($_('inbox.token.generated'));
-      } else {
-        toast.error($_('inbox.token.error.generate'));
-      }
+      generatedToken = await userAccountService.createInboxToken(syncEndpoint, userSession.sessionId);
+      inboxTokenState = 'generated';
+      toast.success($_('inbox.token.generated'));
     } catch (e) {
       console.error('Failed to generate inbox token:', e);
       toast.error($_('inbox.token.error.generate'));
@@ -138,17 +124,10 @@
     showRevokeConfirm = false;
     inboxTokenLoading = true;
     try {
-      const response = await fetch(`${syncEndpoint}/api/v1/user/inbox-token`, {
-        method: 'DELETE',
-        headers: { 'Authorization': `Bearer ${userSession.sessionId}` },
-      });
-      if (response.ok) {
-        inboxTokenState = 'none';
-        generatedToken = null;
-        toast.success($_('inbox.token.revoked'));
-      } else {
-        toast.error($_('inbox.token.error.revoke'));
-      }
+      await userAccountService.revokeInboxToken(syncEndpoint, userSession.sessionId);
+      inboxTokenState = 'none';
+      generatedToken = null;
+      toast.success($_('inbox.token.revoked'));
     } catch (e) {
       console.error('Failed to revoke inbox token:', e);
       toast.error($_('inbox.token.error.revoke'));

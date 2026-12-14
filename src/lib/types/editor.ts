@@ -87,7 +87,7 @@ export interface HighlightJsInstance {
  */
 export interface PdfJsLib {
   /** Load a PDF document from URL or data */
-  getDocument(source: string | ArrayBuffer | Uint8Array | object): {
+  getDocument(source: { url: string } | { data: ArrayBuffer | Uint8Array }): {
     promise: Promise<PdfDocument>;
   };
   /** Global worker source path */

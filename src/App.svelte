@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { isLocked, isLocking, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
   import { addNoteToStoreAndSearch, clearDecryptedState } from './lib/stores/storeHelpers';
+  import { pendingSyncSetup } from './lib/services/cspService';
   import { initDB, noteService, settingsRepository, isLocked as checkLocked, searchService, initI18n, getInitialLocale, AVAILABLE_LOCALES, syncService, syncRepository, appUpdateService, versionRepository } from './lib/services';
   import { startAutoLock, stopAutoLock } from './lib/services/autoLockService';
   import { listenForLockElsewhere } from './lib/services/lockService';
@@ -38,7 +39,7 @@
   let keyManagerLockUnsubscribe: (() => void) | null = null;
   let lockElsewhereUnsubscribe: (() => void) | null = null;
   let showSettings = false;
-  let settingsInitialTab: 'general' | 'advanced' | null = null;
+  let settingsInitialTab: 'general' | 'sync' | 'advanced' | null = null;
   let showRecycleBin = false;
   let showInboxPanel = false;
   let showShortcutsHelp = false;
@@ -401,6 +402,11 @@
     loadNotes();
     // Start auto-sync if enabled
     startAutoSync();
+    // The page reloaded so that a new sync server could be reached: go on with the setup
+    if (pendingSyncSetup()) {
+      settingsInitialTab = 'sync';
+      showSettings = true;
+    }
   }
 
   // Stop auto-lock and auto-sync when locked
