@@ -2,7 +2,7 @@
 
 This is the reference for how the sync API behaves today. It covers push, pull, attachments and deletions, and the three additions that clients adopt by detecting them: the pull cursor, authoritative attachment lists, and rejected deletions.
 
-`SYNC-SPEC.md` is the older overview for third-party authors. Where the two disagree, this document is correct.
+[SYNC-SPEC.md](SYNC-SPEC.md) explains, for third-party authors, how notes are encrypted and how a new device sets up. Routes, fields and limits are only here.
 
 ## Conventions
 
