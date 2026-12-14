@@ -134,6 +134,7 @@ search:
 
 # Settings
 settings:
+  pending_count: "Waiting to sync: %{count} notes"
   title: "Settings"
   language: "Language"
   color_scheme: "Colour scheme"

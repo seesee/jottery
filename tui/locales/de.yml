@@ -116,6 +116,7 @@ search:
   no_results: Keine Ergebnisse gefunden
   results: "%{count} Ergebnisse"
 settings:
+  pending_count: "Warten auf Synchronisation: %{count} Notizen"
   title: Einstellungen
   language: Sprache
   color_scheme: Farbschema

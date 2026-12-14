@@ -116,6 +116,7 @@ search:
   no_results: 結果が見つかりません
   results: "%{count} 件の結果"
 settings:
+  pending_count: "同期待ち: %{count} 件のノート"
   title: 設定
   language: 言語
   color_scheme: カラースキーム

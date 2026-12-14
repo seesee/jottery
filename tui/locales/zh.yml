@@ -116,6 +116,7 @@ search:
   no_results: 未找到结果
   results: "%{count} 个结果"
 settings:
+  pending_count: "等待同步：%{count} 条笔记"
   title: 设置
   language: 语言
   color_scheme: 配色方案

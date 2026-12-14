@@ -418,6 +418,18 @@ impl<'a> NoteRepository<'a> {
         )
     }
 
+    /// How many notes [`get_pending`](Self::get_pending) would return, without reading them
+    pub fn count_pending(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM notes WHERE needs_sync = 1 AND id NOT IN (
+                SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict'
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
     /// The server has this note as `pushed`. If it changed again since being read for
     /// the push, that later change still counts as pending. A pin or a colour leaves
     /// modified_at alone, so the hash has to match too, and nobody's hash covers deleted.
@@ -947,6 +959,21 @@ mod tests {
         repo.mark_pushed(&sent, Utc::now()).unwrap();
 
         assert!(!repo.get(&sent.id, &key).unwrap().unwrap().needs_sync);
+    }
+
+    #[test]
+    fn the_pending_count_is_what_the_next_push_would_send() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        assert_eq!(repo.count_pending().unwrap(), 0);
+
+        repo.create(&Note::new("One".to_string()), &key).unwrap();
+        repo.create(&Note::new("Two".to_string()), &key).unwrap();
+        assert_eq!(repo.count_pending().unwrap(), 2);
+
+        let sent = repo.get_pending(&key).unwrap().notes.remove(0);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        assert_eq!(repo.count_pending().unwrap(), 1);
     }
 
     fn binned_note(repo: &NoteRepository<'_>, key: &[u8; 32], deleted_at: DateTime<Utc>) -> Note {

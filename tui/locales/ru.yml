@@ -116,6 +116,7 @@ search:
   no_results: Результаты не найдены
   results: "%{count} результатов"
 settings:
+  pending_count: "Ожидают синхронизации: %{count} заметок"
   title: Настройки
   language: Язык
   color_scheme: Цветовая схема

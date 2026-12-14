@@ -116,6 +116,7 @@ search:
   no_results: Δεν βρέθηκαν αποτελέσματα
   results: "%{count} αποτελέσματα"
 settings:
+  pending_count: "Αναμονή συγχρονισμού: %{count} σημειώσεις"
   title: Ρυθμίσεις
   language: Γλώσσα
   color_scheme: Χρωματικός συνδυασμός

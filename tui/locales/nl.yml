@@ -116,6 +116,7 @@ search:
   no_results: Geen resultaten gevonden
   results: "%{count} resultaten"
 settings:
+  pending_count: "Wacht op synchronisatie: %{count} notities"
   title: Instellingen
   language: Taal
   color_scheme: Kleurenschema

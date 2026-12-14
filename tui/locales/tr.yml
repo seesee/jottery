@@ -116,6 +116,7 @@ search:
   no_results: Sonuç bulunamadı
   results: "%{count} sonuç"
 settings:
+  pending_count: "Eşitlenmeyi bekleyen: %{count} not"
   title: Ayarlar
   language: Dil
   color_scheme: Renk şeması

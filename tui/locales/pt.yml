@@ -116,6 +116,7 @@ search:
   no_results: Nenhum resultado encontrado
   results: "%{count} resultados"
 settings:
+  pending_count: "À espera de sincronização: %{count} notas"
   title: Configurações
   language: Idioma
   color_scheme: Esquema de cores

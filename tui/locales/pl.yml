@@ -116,6 +116,7 @@ search:
   no_results: Nie znaleziono wyników
   results: "%{count} wyników"
 settings:
+  pending_count: "Czeka na synchronizację: %{count} notatek"
   title: Ustawienia
   language: Język
   color_scheme: Schemat kolorów
