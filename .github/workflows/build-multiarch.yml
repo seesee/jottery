@@ -9,14 +9,19 @@ on:
   # are gated on a tag ref below.
   workflow_dispatch:
 
-# Read-only by default. Every job here runs third-party build code (npm packages,
-# crate build scripts, proc macros), and only make-release needs to write.
+# Read-only by default. Every job that builds something runs third-party code (npm
+# packages, crate build scripts, proc macros). docker-build can push the image and
+# nothing else. Only attest-image and make-release can sign an attestation, and
+# neither of them builds anything.
 permissions:
   contents: read
 
 env:
   SQLX_OFFLINE: "true"
 
+# The jobs that build something released name their runner image, as the compilers,
+# actions and base images are pinned: a release shouldn't change because -latest
+# moved. They are what -latest meant in December 2026; change them on purpose.
 jobs:
   # Every suite must pass before anything is published: docker-build needs them all,
   # and make-release needs docker-build. A failed run can be retried with "Re-run
@@ -42,15 +47,48 @@ jobs:
   android-tests:
     uses: ./.github/workflows/android-tests.yml
 
+  webview-bundles:
+    uses: ./.github/workflows/webview-bundles.yml
+
   # A tag builds the image in docker-build. A rehearsal doesn't reach that job, so
   # it builds the image here instead, without pushing.
   docker-check:
     if: github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/docker-check.yml
 
+  # docker-check builds for amd64 only. A rehearsal also builds the image for every
+  # platform a release is pushed for, without pushing, so that a Dockerfile change
+  # that only breaks an arm build is found before the tag. Without the registry's
+  # build cache it compiles the server twice under emulation, which is slow.
+  docker-rehearsal:
+    name: Build Multi-Arch Docker Image (Rehearsal)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build for every release platform
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+
   linux-tui:
     name: Build Linux TUI Binaries
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
 
@@ -76,6 +114,9 @@ jobs:
 
       # Pinned by hash rather than through setup-zig, which has no Node 24 release,
       # and which would be one more third-party action in a release build.
+      # Dependabot can't see this version or cargo-zigbuild's below:
+      # scripts/check-tool-pins.py reports when they fall behind. Zig is held back on
+      # purpose, because a new one can change the glibc the binaries need.
       - name: Install Zig
         env:
           ZIG_VERSION: 0.16.0
@@ -89,7 +130,7 @@ jobs:
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
 
       - name: Install cargo-zigbuild
-        run: pipx install cargo-zigbuild==0.23.4
+        run: pipx install cargo-zigbuild==0.24.1
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -106,10 +147,12 @@ jobs:
           done
 
       - name: Smoke test x64 binary
-        run: |
-          ./releases/jottery-linux-x64 --version
-          echo "glibc symbol versions required:"
-          strings ./releases/jottery-linux-x64 | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1
+        run: scripts/smoke-test-tui.sh ./releases/jottery-linux-x64
+
+      # The point of building with Zig: the binaries must run on the glibc that
+      # jottery-tui-build.sh targets, whatever the runner or a new Zig would allow.
+      - name: Check the glibc the binaries need
+        run: scripts/check-glibc-version.sh 2.31 releases/jottery-linux-*
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -119,7 +162,8 @@ jobs:
 
   macos-tui:
     name: Build macOS TUI
-    runs-on: macos-latest
+    runs-on: macos-26
+    timeout-minutes: 60
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
       # The oldest macOS Rust supports on Apple silicon. Without this, the C code in
@@ -164,7 +208,8 @@ jobs:
 
   windows-tui:
     name: Build Windows TUI
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 45
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
 
@@ -173,7 +218,10 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: tui
 
+      # The same features as the Windows job in tui-tests.yml: change both together
       - name: Build Windows TUI
         shell: bash
         run: |
@@ -181,6 +229,10 @@ jobs:
           cargo build --release --locked --bin jottery --no-default-features --features sqlite
           mkdir -p ../releases-versioned
           cp target/release/jottery.exe ../releases-versioned/jottery-windows-${VERSION}.exe
+
+      - name: Smoke test the binary
+        shell: bash
+        run: scripts/smoke-test-tui.sh "releases-versioned/jottery-windows-${VERSION}.exe"
 
       - name: Upload Windows artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -190,7 +242,8 @@ jobs:
 
   web-app:
     name: Build Web App (Offline Bundle)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
 
@@ -245,7 +298,8 @@ jobs:
   collect-tui:
     name: Collect All TUI Binaries
     needs: [linux-tui, macos-tui, windows-tui]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
 
@@ -295,11 +349,17 @@ jobs:
       - tui-tests
       - ios-tests
       - android-tests
+      - webview-bundles
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    # Half an hour with the build cache. Without it, three architectures of Rust
+    # compile under emulation.
+    timeout-minutes: 240
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     env:
       SQLX_OFFLINE: "true"
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
@@ -326,12 +386,16 @@ jobs:
           password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Build and push multi-arch image
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: ./Dockerfile
           push: true
           platforms: linux/amd64,linux/arm64,linux/arm/v7
+          # Stored with the image: how it was built, and what is in it
+          provenance: mode=max
+          sbom: true
           cache-from: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache
           cache-to: type=registry,ref=ghcr.io/${{ github.repository }}:buildcache,mode=max
           # Release candidates (vX.Y.Z-rc.N) must not move :latest, because compose
@@ -340,15 +404,69 @@ jobs:
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}
             ${{ !contains(github.ref_name, '-') && format('ghcr.io/{0}:latest', github.repository) || '' }}
 
+      - name: Record the image digest
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          {
+            echo "### Docker image"
+            echo
+            echo "\`${IMAGE}:${VERSION}@${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # In its own job so that the identity token it signs with is never within reach of
+  # the image build.
+  attest-image:
+    name: Attest the Docker Image
+    needs: docker-build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      # To store the attestation beside the image in the registry
+      packages: write
+      # A signing certificate from the job's identity token, and GitHub's record of
+      # the result
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          # As in docker-build
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      # Signed by this workflow run and recorded by GitHub, so anyone can check that
+      # an image came from this repository's release build:
+      #   gh attestation verify oci://ghcr.io/seesee/jottery:<tag> -R seesee/jottery
+      # No storage record: those exist only for repositories owned by an organisation.
+      - name: Attest the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ needs.docker-build.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
   make-release:
     name: Publish GitHub Release
-    needs: [collect-tui, docker-build, web-app]
+    needs: [collect-tui, docker-build, attest-image, web-app]
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: write
+      # For the build provenance attestation, as in attest-image
+      id-token: write
+      attestations: write
     env:
       VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('dev-{0}', github.run_number) }}
+      IMAGE: ghcr.io/${{ github.repository }}
+      IMAGE_DIGEST: ${{ needs.docker-build.outputs.digest }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -387,13 +505,52 @@ jobs:
           done | sort -k2 > release-assets/SHA256SUMS
           cat release-assets/SHA256SUMS
 
+      # One attestation covering every file named in SHA256SUMS. To check a download:
+      #   gh attestation verify <file> -R seesee/jottery
+      - name: Attest the release files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: release-assets/SHA256SUMS
+
+      # The release names the exact image, since a tag in the registry can be moved
+      - name: Write the release notes
+        run: |
+          {
+            echo "### Docker image"
+            echo
+            echo '```'
+            echo "${IMAGE}:${VERSION}@${IMAGE_DIGEST}"
+            echo '```'
+            echo
+            echo "### Verifying a download"
+            echo
+            echo "\`SHA256SUMS\` lists the checksum of every file here: \`sha256sum --check --ignore-missing SHA256SUMS\`."
+            echo "Each file and the image also carry a signed record of the build that produced them:"
+            echo
+            echo '```'
+            echo "gh attestation verify <file> -R ${GITHUB_REPOSITORY}"
+            echo "gh attestation verify oci://${IMAGE}:${VERSION} -R ${GITHUB_REPOSITORY}"
+            echo '```'
+          } > release-notes.md
+          cat release-notes.md
+
+      # A candidate is created as a draft and published by the next step. The action
+      # uploads a full release's files before publishing it, but publishes a
+      # prerelease first, and once the repository's releases are immutable a
+      # published release can't take files.
       - name: Create Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        id: release
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: ${{ github.ref_name }}
           name: Jottery ${{ github.ref_name }}
+          body_path: release-notes.md
+          # Added to notes already written for this tag, not put in their place
+          append_body: true
           # Keeps candidates off /releases/latest, which Settings download links use
           prerelease: ${{ contains(github.ref_name, '-') }}
+          draft: ${{ contains(github.ref_name, '-') }}
+          fail_on_unmatched_files: true
           files: |
             release-assets/tui-release-zip/*
             release-assets/all-tui/*
@@ -401,3 +558,12 @@ jobs:
             release-assets/SHA256SUMS
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the candidate
+        if: contains(github.ref_name, '-')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        run: |
+          gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" \
+            --field draft=false --field prerelease=true --silent

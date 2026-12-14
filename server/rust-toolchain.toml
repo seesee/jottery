@@ -1,4 +1,5 @@
 # The compiler that builds the release image, so the tests run on it too.
-# scripts/check-rust-toolchain.sh fails if this and the Dockerfile disagree.
+# scripts/check-rust-toolchain.sh fails if this, tui/rust-toolchain.toml and the
+# Dockerfile disagree.
 [toolchain]
-channel = "1.99.1"
+channel = "1.100.1"

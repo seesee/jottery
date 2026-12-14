@@ -9,8 +9,9 @@ set -e
 cd tui
 
 RELEASE_DIR="../releases"
-rm -rf "$RELEASE_DIR"
 mkdir -p "$RELEASE_DIR"
+# Only what this script makes: the directory also holds the tracked .gitkeep
+rm -f "$RELEASE_DIR"/jottery-linux-*
 
 # Oldest glibc the binaries will run on (Debian 11, Ubuntu 20.04, RHEL 9)
 GLIBC="${JOTTERY_MIN_GLIBC:-2.31}"
