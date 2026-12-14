@@ -15,7 +15,8 @@ field, so wording survives between submissions instead of being retyped.
 ## Style
 
 - Lead with what a user notices, not the internal cause.
-- British English, matching the app (`en-GB` is the only localisation).
+- British English, matching the app's source language (`en-GB`). The app itself
+  is translated into 15 languages, but this text is written in `en-GB` only.
 - No version number in the body; App Store Connect shows it already.
 - Skip anything invisible to users — refactors, test coverage, CI.
 
@@ -23,15 +24,58 @@ field, so wording survives between submissions instead of being retyped.
 
 ## Unreleased
 
-_Nothing pending._
+Not yet submitted: the app has not been through App Store review in any
+version, so the first submission will be whatever ships next, and the "What's
+New" field is not shown for it. The project still says 1.3.1 (build 10301);
+the version to submit under has not been chosen. iOS-visible changes since
+1.3.1, for the description and for a later "since" summary:
+
+```text
+• Translated into 15 languages: English (UK and US), German, Greek, Spanish,
+  French, Italian, Japanese, Korean, Dutch, Polish, Portuguese, Russian,
+  Turkish and Simplified Chinese.
+• The list beside the note on iPad and other wide screens, with a draggable
+  divider.
+• Links between notes, read-only notes, and copy, share and print for a note.
+• Restore an encrypted backup when setting up, see when the last backup was
+  made, and get a reminder to make one.
+• A Vault Health screen that finds and repairs missing attachments.
+• Browse tags with counts; tag colours and category names.
+• Rename, edit and reorder saved searches; search suggestions.
+• A formatting bar and quick commands in the editor; hardware keyboard
+  shortcuts.
+• Several attachments at once, by picker, drop or paste, with thumbnails.
+• Pin, duplicate, colour, archive and delete from a note's row; Combine in the
+  bulk actions.
+• Create a sync account from the app, and an Account screen.
+```
+
+## 1.3.1 — 2026-11-04
+
+Not submitted. iOS-visible changes over 1.3.0:
+
+```text
+• On iPhone Duo, the list and the note sit either side of the fold.
+• Every password field has a show-password toggle.
+• A vault can be merged into a sync account that uses a different key.
+```
+
+## 1.3.0 — 2026-09-05 and 1.2.5 — 2026-09-04
+
+Not submitted. iOS-visible changes over 1.2.4:
+
+```text
+• The app switcher shows a cover instead of your notes.
+• When an action on a note fails, the app says so.
+• Large syncs over a poor connection keep their progress instead of starting
+  again.
+```
 
 ## 1.2.4 — 2026-08-02
 
-The pending first App Store submission. No iOS-visible changes over 1.2.3 (the
-version bump aligned the estate for a web-only change), and the "What's New"
-field is not shown on a first release — so there is nothing to paste. If a
-future update ever needs to summarise "since 1.2.0", combine the 1.2.3 and
-1.2.0 bullets.
+Was to be the first App Store submission, which did not happen. No
+iOS-visible changes over 1.2.3 (the version bump aligned the estate for a
+web-only change).
 
 ## 1.2.3 — 2026-08-01
 
