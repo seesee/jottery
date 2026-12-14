@@ -63,19 +63,17 @@ jobs:
           path: webview-bundles/dist/
           retention-days: 7
 
-      # Android has its own copies of the same three files, copied by hand. This
-      # only warns: the Android client is not being changed at the moment, and its
-      # copies were left as they were when the bundles were rebuilt in December 2026.
-      # Make it fail again (exit "$stale") once Android has taken the new files.
-      - name: Report whether Android's copies match
+      # Android has its own copies of the same three files. Compared with what is
+      # committed, not with what was just built, so the two checks fail separately.
+      - name: Check Android's copies match
         if: always()
         run: |
-          stale=0
+          failed=0
           while IFS= read -r file; do
             copy="android-native/app/src/main/assets/$(basename "$file")"
             if ! git show "HEAD:$file" | cmp --silent - "$copy"; then
-              echo "::warning file=$copy::$copy differs from the committed $file. Copy that file over it when Android is next built."
-              stale=1
+              echo "::error file=$copy::$copy differs from the committed $file. Copy that file over it."
+              failed=1
             fi
           done < <(git ls-files -- webview-bundles/dist)
-          echo "stale=$stale"
+          exit "$failed"
