@@ -36,6 +36,8 @@
   let loadingNotes = false;
   let loadingProgress = { current: 0, total: 0 };
   let loadGeneration = 0; // Invalidates background batches from a superseded loadNotes run
+  // console.log that the production build keeps (see vite.config.ts)
+  const keepInProduction = console.log.bind(console);
   let keyManagerLockUnsubscribe: (() => void) | null = null;
   let lockElsewhereUnsubscribe: (() => void) | null = null;
   let showSettings = false;
@@ -476,8 +478,11 @@
     if (loadingNotes) return; // Prevent concurrent calls (multiple reactives can trigger this)
     const generation = ++loadGeneration;
     const startTime = performance.now();
+    // Phase timings stay in production builds on purpose: they are how a slow
+    // "loading notes" on a real vault gets diagnosed, and hold only phase names
+    // and counts. (The build drops plain console.log calls; a bound copy survives.)
     const logPhase = (name: string, detail = '') =>
-      console.log(`[App] loadNotes: ${name} at ${Math.round(performance.now() - startTime)}ms${detail}`);
+      keepInProduction(`[App] loadNotes: ${name} at ${Math.round(performance.now() - startTime)}ms${detail}`);
     try {
       loadingNotes = true;
       resetVaultHealth();

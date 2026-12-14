@@ -48,7 +48,15 @@ function hashInlineScripts() {
 }
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ command }) => ({
+  // A production build leaves out console.log, .info and .debug, which narrate
+  // the unlock and sync flow to anyone who opens the console. Warnings and
+  // errors stay. The calls are marked pure, so the minifier drops them (arguments
+  // with side effects are still evaluated). Under Vite 8 this becomes an oxc or
+  // rolldown option: see web-05.
+  esbuild: command === 'build'
+    ? { pure: ['console.log', 'console.info', 'console.debug'] }
+    : undefined,
   // Use relative paths so the build also works when served from a subpath or file:// URL
   base: './',
   define: {
@@ -96,4 +104,4 @@ export default defineConfig({
       }
     }
   },
-});
+}));
