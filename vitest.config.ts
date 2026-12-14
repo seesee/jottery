@@ -29,10 +29,10 @@ export default defineConfig({
       // What the suite reached in December 2026, rounded down, so that coverage
       // can't fall. Raise these as it rises.
       thresholds: {
-        statements: 71,
-        branches: 67,
-        functions: 69,
-        lines: 71,
+        statements: 72,
+        branches: 68,
+        functions: 71,
+        lines: 72,
       },
     },
   },
