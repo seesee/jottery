@@ -653,6 +653,13 @@
     "advancedTab": {
       "importExport": "Import/Eksport",
       "exportDescription": "Eksport tworzy niezaszyfrowaną kopię JSON do przenoszenia notatek: każdy, kto ma plik, może ją odczytać. Aby uzyskać zaszyfrowaną kopię, użyj kopii zapasowej. Import scala notatki z już istniejącymi.",
+      "importStrategy": "Sposób importu",
+      "importStrategySkip": "Pomiń istniejące",
+      "importStrategyReplace": "Zastąp",
+      "importStrategyMerge": "Scal (nowe identyfikatory)",
+      "importStrategySkipDescription": "Pomiń notatki, które już istnieją (dopasowane według identyfikatora).",
+      "importStrategyReplaceDescription": "Nadpisz istniejące notatki zaimportowanymi danymi.",
+      "importStrategyMergeDescription": "Zaimportuj wszystkie notatki z nowymi identyfikatorami, tworząc duplikaty istniejących notatek.",
       "downloadClient": "Pobierz klienta terminalowego/HTML",
       "downloadTerminalClient": "Pobierz klienta terminalowego",
       "clientDescription": "Pobierz klienta terminalowego dla dostępu z wiersza poleceń lub klienta HTML do lokalnego uruchomienia z systemu plików",

@@ -653,6 +653,13 @@
     "advancedTab": {
       "importExport": "Importieren/Exportieren",
       "exportDescription": "Der Export erstellt eine unverschlüsselte JSON-Kopie, um Notizen anderswohin zu übertragen: Jeder mit der Datei kann sie lesen. Für eine verschlüsselte Kopie nutzen Sie die Datensicherung. Der Import führt Notizen mit den vorhandenen zusammen.",
+      "importStrategy": "Importstrategie",
+      "importStrategySkip": "Vorhandene überspringen",
+      "importStrategyReplace": "Ersetzen",
+      "importStrategyMerge": "Zusammenführen (neue IDs)",
+      "importStrategySkipDescription": "Bereits vorhandene Notizen überspringen (Abgleich über die ID).",
+      "importStrategyReplaceDescription": "Vorhandene Notizen mit den importierten Daten überschreiben.",
+      "importStrategyMergeDescription": "Alle Notizen mit neuen IDs importieren; vorhandene Notizen werden dabei dupliziert.",
       "downloadClient": "Terminal-/HTML-Client herunterladen",
       "downloadTerminalClient": "Terminal-Client herunterladen",
       "clientDescription": "Laden Sie den Terminal-Client für Befehlszeilenzugriff herunter oder den HTML-Client, um ihn lokal vom Dateisystem auszuführen",

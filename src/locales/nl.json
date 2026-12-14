@@ -653,6 +653,13 @@
     "advancedTab": {
       "importExport": "Importeren/Exporteren",
       "exportDescription": "Exporteren maakt een onversleutelde JSON-kopie om notities elders te gebruiken: iedereen met het bestand kan het lezen. Gebruik Back-up voor een versleutelde kopie. Importeren voegt notities samen met wat er al is.",
+      "importStrategy": "Importstrategie",
+      "importStrategySkip": "Bestaande overslaan",
+      "importStrategyReplace": "Vervangen",
+      "importStrategyMerge": "Samenvoegen (nieuwe ID's)",
+      "importStrategySkipDescription": "Sla notities over die al bestaan (vergeleken op ID).",
+      "importStrategyReplaceDescription": "Overschrijf bestaande notities met geïmporteerde gegevens.",
+      "importStrategyMergeDescription": "Importeer alle notities met nieuwe ID's, waardoor er duplicaten van bestaande notities ontstaan.",
       "downloadClient": "Terminal/HTML-client downloaden",
       "downloadTerminalClient": "Terminalclient downloaden",
       "clientDescription": "Download de terminalclient voor opdrachtregeltoegang, of de HTML-client om lokaal vanuit het bestandssysteem uit te voeren",

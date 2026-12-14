@@ -2,7 +2,7 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import { settings, isLocked, notes } from '../stores/appStore';
   import { settingsRepository, deleteAllLocalData, noteService, searchService, syncService, syncRepository, keyManager, cryptoService, lock, passwordStorageService, sessionStorageService, onboardFromServer, uploadWrappedKeyToServer, verifyUnlockPassword } from '../services';
-  import { exportAllNotes, downloadExport, parseImportFile, importNotes } from '../services/exportService';
+  import { exportAllNotes, downloadExport, parseImportFile, importNotes, type ImportStrategy } from '../services/exportService';
   import { createBackupFile, downloadBackupFile } from '../services/backupService';
   import { backupSchedulerService } from '../services/backupSchedulerService';
   import { authService } from '../services/authService';
@@ -110,6 +110,8 @@
   // Documentation and downloads
   let showDocumentation = false;
   let selectedArchitecture = detectArchitecture();
+  // What importing does with a note already here; skip unless chosen otherwise
+  let importStrategy: ImportStrategy = 'skip';
   let isCreatingBackup = false;
 
   // Progress modal state
@@ -1115,7 +1117,7 @@
       const data = await parseImportFile(file);
       importProgress.total = data.notes.length;
 
-      const result = await importNotes(data, 'skip', (current, total) => {
+      const result = await importNotes(data, importStrategy, (current, total) => {
         importProgress = { current, total };
       });
 
@@ -1299,6 +1301,7 @@
           <AdvancedTab
             {onOpenNote}
             bind:selectedArchitecture
+            bind:importStrategy
             onExport={handleExport}
             onImport={handleImport}
             onDownload={handleDownload}

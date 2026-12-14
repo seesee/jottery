@@ -653,6 +653,13 @@
     "advancedTab": {
       "importExport": "İçe/Dışa Aktar",
       "exportDescription": "Dışa aktarma, notları başka yere taşımak için şifrelenmemiş bir JSON kopyası oluşturur: dosyaya sahip olan herkes okuyabilir. Şifreli bir kopya için yedeklemeyi kullanın. İçe aktarma, notları mevcut olanlarla birleştirir.",
+      "importStrategy": "İçe Aktarma Yöntemi",
+      "importStrategySkip": "Mevcut olanları atla",
+      "importStrategyReplace": "Değiştir",
+      "importStrategyMerge": "Birleştir (yeni ID'ler)",
+      "importStrategySkipDescription": "Zaten var olan notları atlar (ID'ye göre eşleştirilir).",
+      "importStrategyReplaceDescription": "Mevcut notların üzerine içe aktarılan verileri yazar.",
+      "importStrategyMergeDescription": "Tüm notları yeni ID'lerle içe aktarır ve mevcut notların kopyalarını oluşturur.",
       "downloadClient": "Terminal/HTML İstemcisini İndir",
       "downloadTerminalClient": "Terminal İstemcisini İndir",
       "clientDescription": "Komut satırı erişimi için terminal istemcisini veya dosya sisteminden yerel olarak çalıştırmak için HTML istemcisini indirin",

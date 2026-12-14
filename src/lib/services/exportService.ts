@@ -236,11 +236,17 @@ async function convertNoteToExport(note: Note, key: CryptoKey): Promise<ExportNo
 }
 
 /**
+ * What an import does with a note whose id is already here: leave it (skip),
+ * overwrite it (replace), or keep both, the imported one under a new id (merge).
+ */
+export type ImportStrategy = 'skip' | 'replace' | 'merge';
+
+/**
  * Import notes from JSON data
  */
 export async function importNotes(
   data: ExportData,
-  strategy: 'merge' | 'replace' | 'skip' = 'merge',
+  strategy: ImportStrategy = 'merge',
   onProgress?: (current: number, total: number) => void
 ): Promise<{
   imported: number;

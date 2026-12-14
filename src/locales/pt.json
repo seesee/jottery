@@ -653,6 +653,13 @@
     "advancedTab": {
       "importExport": "Importar/Exportar",
       "exportDescription": "A exportação cria uma cópia JSON não encriptada para levar as notas para outro lado: qualquer pessoa com o ficheiro a pode ler. Para uma cópia encriptada, use a cópia de segurança. A importação junta as notas às que já existem.",
+      "importStrategy": "Estratégia de importação",
+      "importStrategySkip": "Ignorar existentes",
+      "importStrategyReplace": "Substituir",
+      "importStrategyMerge": "Mesclar (novos IDs)",
+      "importStrategySkipDescription": "Ignora as notas que já existem (identificadas pelo ID).",
+      "importStrategyReplaceDescription": "Substitui as notas existentes pelos dados importados.",
+      "importStrategyMergeDescription": "Importa todas as notas com novos IDs, criando duplicados das notas existentes.",
       "downloadClient": "Baixar cliente de terminal/HTML",
       "downloadTerminalClient": "Baixar cliente de terminal",
       "clientDescription": "Baixe o cliente de terminal para acesso via linha de comando, ou o cliente HTML para executar localmente a partir do sistema de arquivos",

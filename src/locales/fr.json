@@ -653,6 +653,13 @@
     "advancedTab": {
       "importExport": "Importer/Exporter",
       "exportDescription": "L'exportation crée une copie JSON non chiffrée pour déplacer vos notes ailleurs : toute personne ayant le fichier peut la lire. Pour une copie chiffrée, utilisez la sauvegarde. L'importation fusionne les notes avec celles déjà présentes.",
+      "importStrategy": "Stratégie d'importation",
+      "importStrategySkip": "Ignorer les existantes",
+      "importStrategyReplace": "Remplacer",
+      "importStrategyMerge": "Fusionner (nouveaux ID)",
+      "importStrategySkipDescription": "Ignore les notes qui existent déjà (identifiées par leur ID).",
+      "importStrategyReplaceDescription": "Écrase les notes existantes avec les données importées.",
+      "importStrategyMergeDescription": "Importe toutes les notes avec de nouveaux ID, ce qui crée des doublons des notes existantes.",
       "downloadClient": "Télécharger le client terminal/HTML",
       "downloadTerminalClient": "Télécharger le client terminal",
       "clientDescription": "Téléchargez le client terminal pour l'accès en ligne de commande, ou le client HTML pour une exécution locale depuis le système de fichiers",
