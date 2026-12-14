@@ -4,20 +4,24 @@ This document outlines the security architecture of Jottery and provides guidanc
 
 ## Reporting Vulnerabilities
 
-If you discover a security vulnerability, please report it responsibly:
+If you discover a security vulnerability, please report it privately:
 
 1. **Do not** open a public GitHub issue
-2. Email security concerns to the repository maintainer
-3. Include a detailed description of the vulnerability
+2. Use GitHub's **Report a vulnerability** button on the repository's **Security** tab. Only the maintainers can read the report
+3. Include a detailed description of the vulnerability, and how to reproduce it
 4. Allow reasonable time for a fix before public disclosure
 
 We aim to acknowledge reports within 48 hours and provide a fix timeline within 7 days.
+
+## Supported Versions
+
+Only the latest release gets security fixes. Fixes are not backported to older releases, so upgrade to the latest release (see "Upgrading" in the [README](README.md#upgrading)).
 
 ## Security Architecture
 
 ### End-to-End Encryption
 
-All sensitive data is encrypted on the client before transmission to the server:
+All sensitive data is encrypted on the client, with the vault's master key, before it is stored or sent to the server. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) shows which fields are encrypted and which the server can read.
 
 | Data Type | Encryption | Key Source |
 |-----------|------------|------------|
@@ -91,7 +95,7 @@ The record outlives the accounts it mentions, so it keeps ids, addresses and use
 
 ### Session Management
 
-- Admin sessions use UUID v4 tokens, SHA-256 hashed before storage
+- Admin sessions use tokens of 32 random bytes (64 hex characters), SHA-256 hashed before storage
 - User portal sessions use the same mechanism
 - Default session expiry: 1 day (configurable via `SESSION_EXPIRY_DAYS`). A session is a way into the account, its settings and its wrapped key, so it's kept short. The cost is signing in to the dashboards daily. Device keys don't expire, so sync isn't affected
 - Sessions are invalidated on logout
@@ -104,7 +108,8 @@ The record outlives the accounts it mentions, so it keeps ids, addresses and use
 Server-Sent Events (SSE) connections use short-lived tokens instead of API keys:
 
 - Tokens are obtained by exchanging a valid API key via an authenticated endpoint
-- Tokens expire after 5 minutes
+- Tokens are 32 random bytes, and expire after 5 minutes
+- A device can hold at most 8 open streams, and an account 32
 - Tokens are SHA-256 hashed before storage (in-memory only)
 - This prevents API keys from appearing in URLs, browser history, or server logs
 
@@ -207,6 +212,16 @@ Either way it's the password itself, base64 encoded. That isn't encryption: anyo
 
 **Recommendation**: Don't use either option on a shared or untrusted machine.
 
+A web vault with sync switched off may only connect to its own origin (`connect-src 'self'`), so a script that got into the page couldn't send notes anywhere else. Turning sync on may reload the page to widen that.
+
+### iOS
+
+- The vault is a SQLite database in the app's container. Note content, tags and attachments in it are encrypted; dates, flags and other metadata are not. It is included in iCloud and device backups, because a vault that isn't synced has no other copy.
+- **Biometric unlock** keeps the master key in the Keychain, readable only on this device, only while it has a passcode, and only by the faces or fingers enrolled when it was stored. Enrolling another makes it unreadable.
+- The sync API key is kept in the Keychain, readable only while the device is unlocked, and never in a backup or on another device.
+- Text and files shared into Jottery from other apps wait, unencrypted and outside backups, until the app is next unlocked. There is no time limit on how long they wait.
+- A note copied to the pasteboard expires after 10 minutes.
+
 ### Password Recovery
 
 There is **no password recovery mechanism**. If you forget your password:
@@ -251,8 +266,8 @@ The wrapped key blob contains no information about the password — it is indist
 ### What Jottery Protects Against
 
 - **Server compromise** — Attacker gains encrypted blobs, not plaintext. The wrapped master key requires the user's notes password to unwrap, which is why it must differ from the account password (see [Wrapped Key Security](#wrapped-key-security)).
-- **Network eavesdropping** — TLS + client-side encryption. Even without TLS, note content is encrypted.
-- **Unauthorised access** — Authentication required for all operations.
+- **Network eavesdropping** — with TLS. Note content is encrypted before it is sent, but without TLS the account password and session tokens travel in clear, and the account password is what a sign-in uses. Always put TLS in front of a server that is reached over a network.
+- **Unauthorised access** — every route that reads or changes an account's data needs a device key, a session or, for inbox submissions, an inbox token. Registration, sign-in and the account status checks don't, and one of those, `GET /api/v1/user/status`, tells anyone whether an email address has an account.
 - **Accidental data exposure** — All sensitive data is encrypted before leaving the client.
 - **Password change overhead** — Envelope encryption means password changes don't require re-encrypting all notes.
 
@@ -263,6 +278,17 @@ The wrapped key blob contains no information about the password — it is indist
 - **Weak passwords** — Brute-force attacks on the wrapped master key
 - **Rubber-hose cryptanalysis** — User coercion
 - **Compromised server + weak password** — If the server is compromised AND the user has a weak password, the wrapped master key could be brute-forced
+
+### What a Malicious or Compromised Server Can Do
+
+The clients treat the server as untrusted for the content of notes, but not for everything. These are known limits, each tracked as an open issue:
+
+- **See metadata.** Note ids, creation and modification times, pinned, archived, locked and deleted flags, note colour, syntax language, the number and size of attachments and their MIME types, and account and device details are stored in plaintext. Inbox items are stored unencrypted until they are accepted.
+- **Change metadata and delete notes.** Those plaintext fields aren't authenticated, so the server can change them, or mark notes deleted, and the clients will apply it.
+- **Swap encrypted fields.** An encrypted field isn't bound to the note or field it belongs to, so the server could move one note's encrypted content, tags or attachment into another note without the client noticing.
+- **Weaken the wrapped key's salt.** The key that wraps the server-held copy of the master key is derived with the user id as its salt, and the server chooses the user id.
+- **Keep access after a password change.** Changing the password re-wraps the master key but doesn't replace it, so anyone who already has the master key, or an old wrapped copy and the old password, can still read notes encrypted afterwards.
+- **Read the account password.** The server receives it at every sign-in, which is why it must differ from the notes password (see [Wrapped Key Security](#wrapped-key-security)).
 
 ## Cryptographic Details
 
@@ -276,14 +302,15 @@ The wrapped key blob contains no information about the password — it is indist
 | Server wrapping key derivation | PBKDF2-SHA256 | 256 bits |
 | Password hashing (server) | Argon2id | — |
 | API key hashing | SHA-256 | 256 bits |
-| Session tokens | UUID v4 + SHA-256 | 128 bits (UUID) |
-| SSE tokens | UUID v4 + SHA-256 | 128 bits (UUID) |
+| Session tokens | 32 random bytes + SHA-256 | 256 bits |
+| SSE tokens | 32 random bytes + SHA-256 | 256 bits |
 
 ### Libraries
 
 | Client | Cryptographic Library |
 |--------|----------------------|
 | Web client | Web Crypto API (browser native) |
+| iOS client | CryptoKit (AES-GCM), CommonCrypto (PBKDF2) |
 | TUI client | `aes-gcm`, `pbkdf2`, `sha2` (Rust crates) |
 | Server | `argon2`, `sha2` (Rust crates) |
 
@@ -299,6 +326,4 @@ The GCM authentication tag (16 bytes) is appended to the ciphertext.
 
 ## Updates
 
-This security policy was last updated: 24th March 2026
-
-For the latest version, see the repository at: https://github.com/seesee/jottery
+For the latest version of this policy, see the repository at: https://github.com/seesee/jottery
