@@ -18,6 +18,12 @@ pub enum AppError {
     TooManyRequests(String),
     /// The account must set a new password before it can do anything else.
     PasswordChangeRequired,
+    /// The session is valid but its account is deactivated or not approved:
+    /// the session is over. The message says which.
+    AccountInactive(&'static str),
+    /// The session is valid but its account is not an admin: the admin
+    /// dashboard's session is over.
+    NotAdmin,
     /// This can't be undone, and the session is too old to vouch for the person.
     PasswordRequired,
     /// The push would take the account past its storage quota.
@@ -40,6 +46,8 @@ impl std::fmt::Display for AppError {
             AppError::PayloadTooLarge(msg) => write!(f, "Payload too large: {}", msg),
             AppError::TooManyRequests(msg) => write!(f, "Too many requests: {}", msg),
             AppError::PasswordChangeRequired => write!(f, "Password change required"),
+            AppError::AccountInactive(msg) => write!(f, "Forbidden: {}", msg),
+            AppError::NotAdmin => write!(f, "Forbidden: Admin access required"),
             AppError::PasswordRequired => write!(f, "Password required"),
             AppError::StorageQuotaExceeded => write!(f, "Storage quota exceeded"),
             AppError::RateLimited { retry_after_secs } => {
@@ -86,6 +94,16 @@ impl IntoResponse for AppError {
             return (StatusCode::FORBIDDEN, body).into_response();
         }
 
+        if let AppError::AccountInactive(message) = self {
+            let body = Json(json!({ "error": message, "code": "account_inactive" }));
+            return (StatusCode::FORBIDDEN, body).into_response();
+        }
+
+        if matches!(self, AppError::NotAdmin) {
+            let body = Json(json!({ "error": "Admin access required", "code": "not_admin" }));
+            return (StatusCode::FORBIDDEN, body).into_response();
+        }
+
         if matches!(self, AppError::PasswordRequired) {
             let body = Json(json!({
                 "error": "Enter your password to do this",
@@ -125,6 +143,8 @@ impl IntoResponse for AppError {
             AppError::PayloadTooLarge(msg) => (StatusCode::PAYLOAD_TOO_LARGE, msg),
             AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
             AppError::PasswordChangeRequired
+            | AppError::AccountInactive(_)
+            | AppError::NotAdmin
             | AppError::PasswordRequired
             | AppError::StorageQuotaExceeded
             | AppError::RateLimited { .. } => {

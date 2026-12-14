@@ -376,3 +376,60 @@ async fn a_large_push_is_still_allowed() {
     .await;
     assert_eq!(response["accepted"].as_array().unwrap().len(), 1);
 }
+
+// A 403 that ends a session says why, so a dashboard can sign out instead of
+// showing every panel failing.
+
+#[tokio::test]
+async fn a_portal_session_of_a_deactivated_account_is_refused_with_a_code() {
+    let f = setup().await;
+    let session = session_for(&f).await;
+    set_flag(&f.db.pool, "is_active", &f.user_id, 0).await;
+
+    let (status, body) = call(&f.app, "GET", "/api/v1/user/account", Some(&session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_inactive");
+    assert_eq!(body["error"], "Account deactivated");
+}
+
+#[tokio::test]
+async fn a_portal_session_of_an_unapproved_account_is_refused_with_a_code() {
+    let f = setup().await;
+    let session = session_for(&f).await;
+    set_flag(&f.db.pool, "approved", &f.user_id, 0).await;
+
+    let (status, body) = call(&f.app, "GET", "/api/v1/user/account", Some(&session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_inactive");
+    assert_eq!(body["error"], "Account pending admin approval");
+}
+
+#[tokio::test]
+async fn an_admin_session_of_a_demoted_admin_is_refused_with_a_code() {
+    let f = setup().await;
+    sqlx::query("UPDATE users SET is_admin = 0 WHERE id = (SELECT user_id FROM sessions LIMIT 1)")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (status, body) =
+        call(&f.app, "GET", "/api/v1/admin/stats", Some(&f.admin_session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "not_admin");
+    assert_eq!(body["error"], "Admin access required");
+}
+
+#[tokio::test]
+async fn an_admin_session_of_a_deactivated_admin_is_refused_with_a_code() {
+    let f = setup().await;
+    sqlx::query("UPDATE users SET is_active = 0 WHERE id = (SELECT user_id FROM sessions LIMIT 1)")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (status, body) =
+        call(&f.app, "GET", "/api/v1/admin/stats", Some(&f.admin_session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_inactive");
+    assert_eq!(body["error"], "Account deactivated");
+}

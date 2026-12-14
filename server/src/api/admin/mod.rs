@@ -68,13 +68,13 @@ pub async fn admin_auth_middleware(
     // Check if user is admin
     if user.is_admin != 1 {
         tracing::warn!("Non-admin user attempted admin access: {}", session.user_id);
-        return Err(StatusCode::FORBIDDEN);
+        return Ok(AppError::NotAdmin.into_response());
     }
 
     // Check if user is active
     if user.is_active != 1 {
         tracing::warn!("Inactive user attempted admin access: {}", session.user_id);
-        return Err(StatusCode::FORBIDDEN);
+        return Ok(AppError::AccountInactive("Account deactivated").into_response());
     }
 
     // A session on a password that must be changed can do nothing else

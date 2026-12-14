@@ -169,14 +169,14 @@ pub mod middleware {
         // Check if user is active
         if user.is_active != 1 {
             tracing::warn!("Inactive user attempted access: {}", session.user_id);
-            return Err(StatusCode::FORBIDDEN);
+            return Ok(AppError::AccountInactive("Account deactivated").into_response());
         }
 
         // Sessions issued before an account was approved mustn't outlive that
         // rule: login refuses unapproved accounts.
         if user.approved != 1 {
             tracing::warn!("Unapproved user attempted access: {}", session.user_id);
-            return Err(StatusCode::FORBIDDEN);
+            return Ok(AppError::AccountInactive("Account pending admin approval").into_response());
         }
 
         // A session on a password that must be changed can do nothing else
