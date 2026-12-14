@@ -3,6 +3,8 @@
  * Handles user account creation and device registration
  */
 
+import { fetchWithTimeout, normalizeEndpoint } from './syncClient';
+
 // User registration types
 export interface RegisterUserRequest {
   email: string;
@@ -93,19 +95,12 @@ function rateLimitMessage(errorText: string): string {
 
 class AuthService {
   /**
-   * Normalize endpoint URL by removing trailing slash
-   */
-  private normalizeEndpoint(endpoint: string): string {
-    return endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint;
-  }
-
-  /**
    * Check if server is reachable
    */
   async healthCheck(endpoint: string): Promise<boolean> {
     try {
-      endpoint = this.normalizeEndpoint(endpoint);
-      const response = await fetch(`${endpoint}/health`, {
+      endpoint = normalizeEndpoint(endpoint);
+      const response = await fetchWithTimeout(`${endpoint}/health`, {
         method: 'GET',
       });
       return response.ok;
@@ -124,7 +119,7 @@ class AuthService {
     email: string,
     password: string
   ): Promise<RegisterUserResponse> {
-    endpoint = this.normalizeEndpoint(endpoint);
+    endpoint = normalizeEndpoint(endpoint);
     const url = `${endpoint}/api/v1/auth/register-user`;
 
     const request: RegisterUserRequest = {
@@ -132,7 +127,7 @@ class AuthService {
       password,
     };
 
-    const response = await fetch(url, {
+    const response = await fetchWithTimeout(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -163,7 +158,7 @@ class AuthService {
     password: string,
     deviceName: string
   ): Promise<RegisterDeviceResponse> {
-    endpoint = this.normalizeEndpoint(endpoint);
+    endpoint = normalizeEndpoint(endpoint);
     const url = `${endpoint}/api/v1/auth/register-device`;
 
     const request: RegisterDeviceRequest = {
@@ -173,7 +168,7 @@ class AuthService {
       deviceType: 'web',
     };
 
-    const response = await fetch(url, {
+    const response = await fetchWithTimeout(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -214,7 +209,7 @@ class AuthService {
     apiKey: string,
     deviceName: string
   ): Promise<CloneDeviceResponse> {
-    endpoint = this.normalizeEndpoint(endpoint);
+    endpoint = normalizeEndpoint(endpoint);
     const url = `${endpoint}/api/v1/auth/clone-device`;
 
     const request: CloneDeviceRequest = {
@@ -223,7 +218,7 @@ class AuthService {
       deviceType: 'web',
     };
 
-    const response = await fetch(url, {
+    const response = await fetchWithTimeout(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -261,8 +256,8 @@ class AuthService {
     endpoint: string,
     authToken: string
   ): Promise<WrappedKeyResponse | null> {
-    endpoint = this.normalizeEndpoint(endpoint);
-    const response = await fetch(`${endpoint}/api/v1/auth/wrapped-key`, {
+    endpoint = normalizeEndpoint(endpoint);
+    const response = await fetchWithTimeout(`${endpoint}/api/v1/auth/wrapped-key`, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${authToken}`,
@@ -298,7 +293,7 @@ class AuthService {
     request: PutWrappedKeyRequest,
     write: WrappedKeyWrite
   ): Promise<void> {
-    endpoint = this.normalizeEndpoint(endpoint);
+    endpoint = normalizeEndpoint(endpoint);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${authToken}`,
@@ -307,7 +302,7 @@ class AuthService {
       headers['If-Match'] = write.ifMatch;
     }
 
-    const response = await fetch(`${endpoint}/api/v1/auth/wrapped-key`, {
+    const response = await fetchWithTimeout(`${endpoint}/api/v1/auth/wrapped-key`, {
       method: 'PUT',
       headers,
       body: JSON.stringify('replace' in write ? { ...request, replace: write.replace } : request),

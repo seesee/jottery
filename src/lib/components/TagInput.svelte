@@ -4,6 +4,7 @@
   import { getColorHex, getTagColor } from '../services/colorService';
   import { isVirtualTag, isTitleTag, getTitleFromTag } from '../utils/virtualTags';
   import { localeIncludes } from '../utils/stringUtils';
+  import { hasTag } from '../utils/tagList';
 
   export let tags: string[] = [];
   export let onChange: (tags: string[]) => void = () => {};
@@ -58,7 +59,7 @@
     if (inputValue.trim()) {
       // Filter available tags for suggestions (exclude virtual tags from autocomplete)
       suggestions = availableTags
-        .filter(tag => !isVirtualTag(tag) && !tags.includes(tag) && localeIncludes(tag, inputValue))
+        .filter(tag => !isVirtualTag(tag) && !hasTag(tags, tag) && localeIncludes(tag, inputValue))
         .slice(0, 5);
       showSuggestions = suggestions.length > 0;
       selectedSuggestionIndex = -1;
@@ -85,8 +86,8 @@
       return;
     }
 
-    // Regular tags - check for duplicates
-    if (!tags.includes(trimmedTag)) {
+    // Regular tags - a tag already there in another case is a duplicate
+    if (!hasTag(tags, trimmedTag)) {
       tags = [...tags, trimmedTag];
       onChange(tags);
       inputValue = '';

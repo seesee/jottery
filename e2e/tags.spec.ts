@@ -50,6 +50,27 @@ test.describe('Tags', () => {
     }
   });
 
+  test('keeps the case typed, and ignores the same tag in another case', async ({ page }) => {
+    const tagInput = page.getByTestId('tag-input');
+    const removeButtons = page.locator('.tag-remove');
+
+    await tagInput.fill('Work');
+    await tagInput.press('Enter');
+    await expect(removeButtons).toHaveCount(1);
+
+    await tagInput.fill('work');
+    await tagInput.press('Enter');
+    await tagInput.fill('WORK');
+    await tagInput.press('Enter');
+    await tagInput.fill('Home');
+    await tagInput.press('Enter');
+
+    // Only Work (as first typed) and Home
+    await expect(removeButtons).toHaveCount(2);
+    await expect(page.getByText('#Work', { exact: true }).first()).toBeVisible();
+    await expect(page.getByText('#work', { exact: true })).toHaveCount(0);
+  });
+
   test('should add multiple tags', async ({ page }) => {
     const jp = new JotteryPage(page);
     const tagInput = page.locator('input[placeholder*="tag" i]').first();

@@ -29,7 +29,8 @@
     "copy": "Kopiëren",
     "copyMarkdown": "Documentatie kopiëren als Markdown",
     "copied": "Documentatie gekopieerd naar klembord",
-    "copyError": "Kopiëren van documentatie mislukt"
+    "copyError": "Kopiëren van documentatie mislukt",
+    "renderError": "De documentatie kon niet worden weergegeven"
   },
   "note": {
     "new": "Nieuw",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Gestopt na {count} fouten op rij. Dit lijkt geen berekening, dus probeer een andere syntaxis.",
       "totalErrors": "Gestopt na {count} fouten. Probeer een andere syntaxis voor deze notitie.",
       "tooSlow": "Gestopt omdat dit te lang duurde. De regels hieronder hebben geen resultaat."
-    }
+    },
+    "noteCopied": "Notitie gekopieerd naar klembord"
   },
   "noteList": {
     "deleteNote": "Notitie verwijderen",
@@ -477,6 +479,10 @@
         "disconnectFailed": "Verbreken van verbinding mislukt",
         "syncFailed": "Synchronisatie mislukt",
         "toggleFailed": "Wijzigen van synchronisatie mislukt"
+      },
+      "reloadNeeded": {
+        "message": "Zolang synchronisatie uit staat, kan Jottery alleen verbinding maken met de site waarvan het is geopend. Om deze server te bereiken moet de pagina opnieuw laden, en moet u opnieuw ontgrendelen.",
+        "button": "Opnieuw laden en doorgaan"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "Importeren/Exporteren",
       "exportDescription": "Exporteren maakt een onversleutelde JSON-kopie om notities elders te gebruiken: iedereen met het bestand kan het lezen. Gebruik Back-up voor een versleutelde kopie. Importeren voegt notities samen met wat er al is.",
+      "importStrategy": "Importstrategie",
+      "importStrategySkip": "Bestaande overslaan",
+      "importStrategyReplace": "Vervangen",
+      "importStrategyMerge": "Samenvoegen (nieuwe ID's)",
+      "importStrategySkipDescription": "Sla notities over die al bestaan (vergeleken op ID).",
+      "importStrategyReplaceDescription": "Overschrijf bestaande notities met geïmporteerde gegevens.",
+      "importStrategyMergeDescription": "Importeer alle notities met nieuwe ID's, waardoor er duplicaten van bestaande notities ontstaan.",
       "downloadClient": "Terminal/HTML-client downloaden",
       "downloadTerminalClient": "Terminalclient downloaden",
       "clientDescription": "Download de terminalclient voor opdrachtregeltoegang, of de HTML-client om lokaal vanuit het bestandssysteem uit te voeren",
@@ -1506,5 +1519,11 @@
       "deletion": "Verwijdering"
     },
     "scanFailed": "De controle is niet voltooid. Probeer het opnieuw."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Bijlage niet gevonden",
+    "noteNotFound": "Notitie niet gevonden",
+    "noteNotFoundTitle": "Notitie niet gevonden: {ref}",
+    "htmlPreview": "HTML-voorbeeld"
   }
 }

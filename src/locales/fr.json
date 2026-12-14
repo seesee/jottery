@@ -29,7 +29,8 @@
     "copy": "Copier",
     "copyMarkdown": "Copier la documentation en Markdown",
     "copied": "Documentation copiée dans le presse-papiers",
-    "copyError": "Échec de la copie de la documentation"
+    "copyError": "Échec de la copie de la documentation",
+    "renderError": "Impossible d'afficher la documentation"
   },
   "note": {
     "new": "Nouvelle",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Arrêté après {count} erreurs consécutives. Cela ne ressemble pas à des calculs : essayez une autre syntaxe.",
       "totalErrors": "Arrêté après {count} erreurs. Essayez une autre syntaxe pour cette note.",
       "tooSlow": "Arrêté car cela prenait trop de temps. Les lignes suivantes n'ont pas de résultat."
-    }
+    },
+    "noteCopied": "Note copiée dans le presse-papiers"
   },
   "noteList": {
     "deleteNote": "Supprimer la note",
@@ -477,6 +479,10 @@
         "disconnectFailed": "Échec de la déconnexion",
         "syncFailed": "Échec de la synchronisation",
         "toggleFailed": "Échec de la modification de la synchronisation"
+      },
+      "reloadNeeded": {
+        "message": "Tant que la synchronisation est désactivée, Jottery ne peut se connecter qu'au site depuis lequel il a été ouvert. Pour joindre ce serveur, la page doit être rechargée et vous devrez déverrouiller à nouveau.",
+        "button": "Recharger et continuer"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "Importer/Exporter",
       "exportDescription": "L'exportation crée une copie JSON non chiffrée pour déplacer vos notes ailleurs : toute personne ayant le fichier peut la lire. Pour une copie chiffrée, utilisez la sauvegarde. L'importation fusionne les notes avec celles déjà présentes.",
+      "importStrategy": "Stratégie d'importation",
+      "importStrategySkip": "Ignorer les existantes",
+      "importStrategyReplace": "Remplacer",
+      "importStrategyMerge": "Fusionner (nouveaux ID)",
+      "importStrategySkipDescription": "Ignore les notes qui existent déjà (identifiées par leur ID).",
+      "importStrategyReplaceDescription": "Écrase les notes existantes avec les données importées.",
+      "importStrategyMergeDescription": "Importe toutes les notes avec de nouveaux ID, ce qui crée des doublons des notes existantes.",
       "downloadClient": "Télécharger le client terminal/HTML",
       "downloadTerminalClient": "Télécharger le client terminal",
       "clientDescription": "Téléchargez le client terminal pour l'accès en ligne de commande, ou le client HTML pour une exécution locale depuis le système de fichiers",
@@ -1506,5 +1519,11 @@
       "deletion": "Suppression"
     },
     "scanFailed": "L'analyse n'a pas abouti. Réessayez."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Pièce jointe introuvable",
+    "noteNotFound": "Note introuvable",
+    "noteNotFoundTitle": "Note introuvable : {ref}",
+    "htmlPreview": "Aperçu HTML"
   }
 }

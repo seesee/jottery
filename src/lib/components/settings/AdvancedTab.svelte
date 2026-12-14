@@ -2,8 +2,17 @@
   import { _ } from 'svelte-i18n';
   import BackupSettingsSection from './BackupSettingsSection.svelte';
   import VaultHealthPanel from './VaultHealthPanel.svelte';
+  import type { ImportStrategy } from '../../services/exportService';
+
+  const strategyLabels: Record<ImportStrategy, { label: string; description: string }> = {
+    skip: { label: 'importStrategySkip', description: 'importStrategySkipDescription' },
+    replace: { label: 'importStrategyReplace', description: 'importStrategyReplaceDescription' },
+    merge: { label: 'importStrategyMerge', description: 'importStrategyMergeDescription' },
+  };
 
   export let selectedArchitecture: string;
+  /** What an import does with a note whose id is already here */
+  export let importStrategy: ImportStrategy = 'skip';
   export let onOpenNote: (noteId: string) => void = () => {};
   export let onExport: () => void;
   export let onImport: () => void;
@@ -48,6 +57,24 @@
       <p class="text-sm text-gray-500 dark:text-gray-400">
         {$_('settings.advancedTab.exportDescription')}
       </p>
+      <div>
+        <label for="import-strategy" class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
+          {$_('settings.advancedTab.importStrategy')}
+        </label>
+        <select
+          id="import-strategy"
+          bind:value={importStrategy}
+          class="w-full px-3 py-2 min-h-11 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-700 text-gray-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
+          data-testid="import-strategy"
+        >
+          {#each Object.entries(strategyLabels) as [value, text]}
+            <option {value}>{$_(`settings.advancedTab.${text.label}`)}</option>
+          {/each}
+        </select>
+        <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+          {$_(`settings.advancedTab.${strategyLabels[importStrategy].description}`)}
+        </p>
+      </div>
     </div>
   </div>
 

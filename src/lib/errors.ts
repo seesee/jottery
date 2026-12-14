@@ -143,38 +143,10 @@ export class InitialisationError extends AppError {
 }
 
 /**
- * Type guard to check if an error is an AppError.
- */
-export function isAppError(error: unknown): error is AppError {
-  return error instanceof AppError;
-}
-
-/**
  * Type guard for ApplicationLockedError.
  */
 export function isApplicationLockedError(error: unknown): error is ApplicationLockedError {
   return error instanceof ApplicationLockedError;
-}
-
-/**
- * Type guard for NotFoundError.
- */
-export function isNotFoundError(error: unknown): error is NotFoundError {
-  return error instanceof NotFoundError;
-}
-
-/**
- * Type guard for AuthenticationError.
- */
-export function isAuthenticationError(error: unknown): error is AuthenticationError {
-  return error instanceof AuthenticationError;
-}
-
-/**
- * Type guard for SyncError.
- */
-export function isSyncError(error: unknown): error is SyncError {
-  return error instanceof SyncError;
 }
 
 /**

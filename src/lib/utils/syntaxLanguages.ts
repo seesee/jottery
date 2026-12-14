@@ -98,31 +98,6 @@ export const ALL_LANGUAGES: SyntaxLanguage[] = [
 ];
 
 /**
- * Get language by ID or alias
- */
-export function findLanguage(idOrAlias: string): SyntaxLanguage | undefined {
-  const normalized = idOrAlias.toLowerCase();
-  return ALL_LANGUAGES.find(
-    lang => lang.id === normalized || lang.aliases.includes(normalized)
-  );
-}
-
-/**
- * Get all aliases for a language including its ID
- */
-export function getAllAliases(lang: SyntaxLanguage): string[] {
-  return [lang.id, ...lang.aliases];
-}
-
-/**
- * Default enabled languages (core + SQL)
- */
-export const DEFAULT_ENABLED_LANGUAGES = [
-  ...CORE_LANGUAGES.map(l => l.id),
-  'sql', // SQL is very common
-];
-
-/**
  * Calculate total estimated size for a set of languages
  */
 export function calculateTotalSize(languageIds: string[]): number {

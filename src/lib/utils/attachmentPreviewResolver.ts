@@ -8,6 +8,7 @@
 import type { Attachment } from '../types';
 import { attachmentService, cryptoService, keyManager } from '../services';
 import { imageObjectUrl } from './safeObjectUrl';
+import { translate } from './translate';
 
 export interface AttachmentResolverOptions {
   /** Container element to search for attachment references */
@@ -214,7 +215,7 @@ async function resolveDownloadLinksByFilename(
         div.innerHTML = `
           <span class="text-2xl mr-2">⚠️</span>
           <div class="flex-1">
-            <span class="font-medium text-red-700 dark:text-red-400">Attachment not found</span>
+            <span class="font-medium text-red-700 dark:text-red-400">${escapeHtml(translate('markdownPreview.attachmentNotFound'))}</span>
             <span class="ml-2 text-sm text-gray-600 dark:text-gray-400">${escapeHtml(filename)}</span>
           </div>
         `;
@@ -229,7 +230,7 @@ async function resolveDownloadLinksByFilename(
       div.removeAttribute('data-attachment-filename');
 
       // Show error state for resolution failure
-      const errorMessage = getErrorMessage?.() ?? 'Error loading attachment';
+      const errorMessage = getErrorMessage?.() ?? translate('editor.errors.loadingAttachment');
       div.innerHTML = `
         <span class="text-2xl mr-2">⚠️</span>
         <div class="flex-1">

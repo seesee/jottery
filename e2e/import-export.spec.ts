@@ -417,4 +417,53 @@ test.describe('Import/Export', () => {
       }
     }
   });
+  test.describe('choosing what happens to a note that is already here', () => {
+    const NOTE_ID = 'b0000000-0000-4000-8000-000000000001';
+
+    function writeFile(name: string, content: string): string {
+      const filePath = path.join(__dirname, name);
+      const now = new Date().toISOString();
+      fs.writeFileSync(filePath, JSON.stringify({
+        version: '1.0',
+        exportDate: now,
+        notes: [{ id: NOTE_ID, createdAt: now, modifiedAt: now, content, tags: [], attachments: [], pinned: false }],
+      }));
+      return filePath;
+    }
+
+    async function importFile(page: any, filePath: string) {
+      await page.locator('input[type="file"]').setInputFiles(filePath);
+      const done = page.locator('[data-testid="btn-import-done"]');
+      await expect(done).toBeVisible({ timeout: 10000 });
+      await done.click();
+      await expect(done).not.toBeVisible({ timeout: 3000 });
+    }
+
+    for (const [strategy, expected] of [
+      ['skip', ['First copy']],
+      ['replace', ['Second copy']],
+      ['merge', ['First copy', 'Second copy']],
+    ] as const) {
+      test(`${strategy}`, async ({ page }) => {
+        const first = writeFile(`strategy-${strategy}-1.json`, 'First copy');
+        const second = writeFile(`strategy-${strategy}-2.json`, 'Second copy');
+        try {
+          await jp.openAdvancedTab();
+          await importFile(page, first);
+          await page.getByTestId('import-strategy').selectOption(strategy);
+          await importFile(page, second);
+          await page.keyboard.press('Escape');
+
+          const titles = page.locator('[data-testid="note-list-item"] h3');
+          for (const text of expected) {
+            await expect(titles.getByText(text, { exact: true })).toHaveCount(1, { timeout: 8000 });
+          }
+          await expect(titles).toHaveCount(expected.length);
+        } finally {
+          fs.rmSync(first, { force: true });
+          fs.rmSync(second, { force: true });
+        }
+      });
+    }
+  });
 });

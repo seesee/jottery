@@ -35,14 +35,10 @@ export const OUTLINER_DRAG_CLEAR_DELAY_MS = 100;
 // UI Constants - Animations & Transitions
 // =============================================================================
 
-/** Duration for lock animation in milliseconds */
-export const LOCK_ANIMATION_DURATION_MS = 1200;
 
 /** Interval for landing page carousel auto-advance in milliseconds */
 export const CAROUSEL_INTERVAL_MS = 10000;
 
-/** Polling interval for unlock state check in milliseconds */
-export const UNLOCK_POLL_INTERVAL_MS = 50;
 
 // =============================================================================
 // Search Constants
@@ -70,8 +66,6 @@ export const SYNC_PULL_BATCH_SIZE = 100;
 /** Default auto-sync interval in minutes */
 export const SYNC_AUTO_INTERVAL_MINUTES = 5;
 
-/** Minimum items to sync before showing percentage progress */
-export const SYNC_PROGRESS_THRESHOLD = 5;
 
 // =============================================================================
 // Crypto Constants
@@ -123,8 +117,6 @@ export const CALC_MAX_EVALUATION_MS = 1000;
 /** Maximum length for notebook ID in path */
 export const MAX_NOTEBOOK_ID_LENGTH = 50;
 
-/** Default batch size for note operations (e.g., getAllNotes) */
-export const NOTE_OPERATION_BATCH_SIZE = 50;
 
 // =============================================================================
 // App Update Constants

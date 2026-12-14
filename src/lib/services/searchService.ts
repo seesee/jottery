@@ -71,8 +71,6 @@ export function removeNote(noteId: string): void {
  */
 const MODIFIER_PATTERNS = {
   hasAttachment: /\bhas:attachment\b/gi,
-  archived: /\barchived?:(true|false|yes|no|1|0)\b/gi,
-  archivedSimple: /\barchived?\b/gi,
   createdAfter: /\bcreated:>(\d{4}-\d{2}-\d{2})\b/g,
   createdBefore: /\bcreated:<(\d{4}-\d{2}-\d{2})\b/g,
   createdRange: /\bcreated:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})\b/g,
@@ -85,9 +83,6 @@ const MODIFIER_PATTERNS = {
   colorNoteQualifier: /\bcolou?r:([a-z0-9#]+)\s+note\b/gi,
   colorTagQualifier: /\bcolou?r:([a-z0-9#]+)\s+tag\b/gi,
   colorSimple: /\bcolou?r:([a-z0-9#]+)\b/gi,
-  categoryNoteQualifier: /\bcategory:([\w\s-]+)\s+note\b/gi,
-  categoryTagQualifier: /\bcategory:([\w\s-]+)\s+tag\b/gi,
-  categorySimple: /\bcategory:([\w\s-]+)\b/gi,
 };
 
 // ============================================================================
@@ -103,26 +98,6 @@ function parseHasAttachmentModifier(
     modifiers.hasAttachment = true;
     return query.replace(MODIFIER_PATTERNS.hasAttachment, '');
   }
-  return query;
-}
-
-/** Parse archived modifier (archived, archived:true, archived:false) */
-function parseArchivedModifier(
-  query: string,
-  modifiers: Partial<SearchQuery>
-): string {
-  const explicitMatch = query.match(/\barchived?:(true|false|yes|no|1|0)\b/i);
-  if (explicitMatch) {
-    const value = explicitMatch[1].toLowerCase();
-    modifiers.archived = value === 'true' || value === 'yes' || value === '1';
-    return query.replace(/\barchived?:(true|false|yes|no|1|0)\b/gi, '');
-  }
-
-  if (/\barchived?\b/i.test(query)) {
-    modifiers.archived = true;
-    return query.replace(/\barchived?\b/gi, '');
-  }
-
   return query;
 }
 
@@ -227,49 +202,59 @@ function parseColorModifier(
   return query;
 }
 
+/**
+ * A category name: one word, or a quoted name for one with spaces. A greedy name
+ * would swallow the search terms after it, and no category has that name.
+ */
+const CATEGORY_NAME = String.raw`(?:"([^"]*)"|([\p{L}\p{N}\p{M}_-]+))`;
+const CATEGORY_NOTE = new RegExp(String.raw`\bcategory:${CATEGORY_NAME}\s+note\b`, 'giu');
+const CATEGORY_TAG = new RegExp(String.raw`\bcategory:${CATEGORY_NAME}\s+tag\b`, 'giu');
+const CATEGORY_SIMPLE = new RegExp(String.raw`\bcategory:${CATEGORY_NAME}`, 'giu');
+
+/** The colour keys of the categories named, leaving out names that aren't a category */
+function categoryKeys(matches: RegExpMatchArray[]): string[] {
+  return matches
+    .map(m => getColorKeyByDisplayName((m[1] ?? m[2]).trim()))
+    .filter(Boolean) as string[];
+}
+
 /** Parse category modifier (uses display names instead of color keys) */
 function parseCategoryModifier(
   query: string,
   modifiers: Partial<SearchQuery>
 ): string {
   // category:X note
-  const noteMatches = [...query.matchAll(/\bcategory:([\w\s-]+)\s+note\b/gi)];
+  const noteMatches = [...query.matchAll(CATEGORY_NOTE)];
   if (noteMatches.length > 0) {
-    const colorKeys = noteMatches
-      .map(m => getColorKeyByDisplayName(m[1].trim()))
-      .filter(Boolean) as string[];
+    const colorKeys = categoryKeys(noteMatches);
     if (colorKeys.length > 0) {
       modifiers.colors = colorKeys;
       modifiers.colorTarget = 'note';
     }
-    return query.replace(/\bcategory:[\w\s-]+\s+note\b/gi, '');
+    return query.replace(CATEGORY_NOTE, '');
   }
 
   // category:X tag
-  const tagMatches = [...query.matchAll(/\bcategory:([\w\s-]+)\s+tag\b/gi)];
+  const tagMatches = [...query.matchAll(CATEGORY_TAG)];
   if (tagMatches.length > 0) {
-    const colorKeys = tagMatches
-      .map(m => getColorKeyByDisplayName(m[1].trim()))
-      .filter(Boolean) as string[];
+    const colorKeys = categoryKeys(tagMatches);
     if (colorKeys.length > 0) {
       modifiers.colors = colorKeys;
       modifiers.colorTarget = 'tag';
     }
-    return query.replace(/\bcategory:[\w\s-]+\s+tag\b/gi, '');
+    return query.replace(CATEGORY_TAG, '');
   }
 
   // category:X (both)
   if (!modifiers.colorTarget) {
-    const simpleMatches = [...query.matchAll(/\bcategory:([\w\s-]+)\b/gi)];
+    const simpleMatches = [...query.matchAll(CATEGORY_SIMPLE)];
     if (simpleMatches.length > 0) {
-      const colorKeys = simpleMatches
-        .map(m => getColorKeyByDisplayName(m[1].trim()))
-        .filter(Boolean) as string[];
+      const colorKeys = categoryKeys(simpleMatches);
       if (colorKeys.length > 0) {
         modifiers.colors = colorKeys;
         modifiers.colorTarget = 'both';
       }
-      return query.replace(/\bcategory:[\w\s-]+\b/gi, '');
+      return query.replace(CATEGORY_SIMPLE, '');
     }
   }
 
@@ -285,7 +270,6 @@ function parseAdvancedModifiers(query: string): { modifiers: Partial<SearchQuery
   let remaining = query;
 
   remaining = parseHasAttachmentModifier(remaining, modifiers);
-  remaining = parseArchivedModifier(remaining, modifiers);
   remaining = parseDateModifier(remaining, modifiers, 'created');
   remaining = parseDateModifier(remaining, modifiers, 'modified');
   remaining = parseWordCountModifier(remaining, modifiers);
@@ -301,6 +285,7 @@ function parseAdvancedModifiers(query: string): { modifiers: Partial<SearchQuery
 type QueryToken =
   | { kind: 'or' }
   | { kind: 'term'; term: SearchTerm }
+  | { kind: 'archived'; value: boolean }
   | { kind: 'excludeText'; value: string }
   | { kind: 'excludeTag'; value: string };
 
@@ -316,7 +301,21 @@ function classifyWord(word: string): SearchTerm {
   return { type: 'contains', value };
 }
 
+/**
+ * The archive modifier is these whole words and nothing else. The word "archive",
+ * a tag #archive, an exclusion -archive and anything in quotes are searched for.
+ */
+const ARCHIVED_TOKENS: Record<string, boolean> = {
+  'archived': true,
+  'archived:true': true,
+  'archived:false': false,
+};
+
 function tokeniseWord(word: string): QueryToken {
+  const archived = ARCHIVED_TOKENS[word.toLowerCase()];
+  if (archived !== undefined) {
+    return { kind: 'archived', value: archived };
+  }
   if (word.startsWith('-#') && word.length > 2) {
     return { kind: 'excludeTag', value: normaliseForComparison(word.slice(2)) };
   }
@@ -386,6 +385,8 @@ function tokeniseQuery(query: string): QueryToken[] {
  * - -text - Does NOT contain text
  * - -#tag - Does NOT have tag
  * - text*, *text, *text* - Starts with, ends with, contains anywhere
+ * - archived, archived:true, archived:false - As whole words outside quotes: notes
+ *   in the archive, or not in it, whichever list is showing
  *
  * Handled before this, by parseAdvancedModifiers:
  * - has:attachment - Notes with attachments
@@ -393,7 +394,7 @@ function tokeniseQuery(query: string): QueryToken[] {
  * - modified:>DATE, modified:<DATE, modified:DATE..DATE - Modified date filters
  * - words:>N, words:<N, words:N..N - Word count filters
  * - color:KEY, color:KEY note, color:KEY tag - Search by color key (e.g., red, blue)
- * - category:NAME, category:NAME note, category:NAME tag - Search by category display name
+ * - category:NAME, category:"TWO WORDS", then optionally note or tag - Search by category display name
  */
 export function parseSearchQuery(query: string): SearchQuery {
   const parsed: SearchQuery = {
@@ -408,6 +409,9 @@ export function parseSearchQuery(query: string): SearchQuery {
   for (const token of tokeniseQuery(query)) {
     if (token.kind === 'or') {
       joinToCurrent = currentGroup !== undefined;
+    } else if (token.kind === 'archived') {
+      // A modifier, not a term: it takes no part in the groups around it
+      parsed.archived = token.value;
     } else if (token.kind === 'term') {
       if (joinToCurrent && currentGroup) {
         currentGroup.push(token.term);

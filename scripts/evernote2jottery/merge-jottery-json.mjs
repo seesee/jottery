@@ -18,7 +18,7 @@ const args = process.argv.slice(2);
 
 if (args.length < 2) {
   bail(
-    "Usage: node merge-jottery-json.js *.json output.json"
+    "Usage: node merge-jottery-json.mjs *.json output.json"
   );
 }
 

@@ -102,23 +102,8 @@
   let titleInputElement: HTMLInputElement;
   let shouldSaveOnBlur = true; // Track whether blur should save (false when cancelled)
 
-  // Strip markdown formatting from the title
-  function stripMarkdown(text: string): string {
-    return text
-      // Remove markdown headers (# ## ### etc.)
-      .replace(/^#+\s+/, '')
-      // Remove bold (**text** or __text__)
-      .replace(/(\*\*|__)(.*?)\1/g, '$2')
-      // Remove italic (*text* or _text_)
-      .replace(/(\*|_)(.*?)\1/g, '$2')
-      // Remove inline code (`text`)
-      .replace(/`([^`]+)`/g, '$1')
-      // Remove links but keep text [text](url)
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-      .trim();
-  }
-
-  $: title = stripMarkdown(getNoteTitle(note));
+  // The same title that wiki links and the alphabetical sort use
+  $: title = getNoteTitle(note);
   // Responsive preview length: shorter on mobile, longer on desktop
   $: previewLength = forceMobileLayout ? 60 : 100;
 

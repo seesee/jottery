@@ -1380,9 +1380,6 @@ class SyncService {
   ): Promise<void> {
     if (savedSearches.length === 0) return;
 
-    const { getDB, STORES } = await import('./db');
-    const db = getDB();
-
     for (const candidate of savedSearches) {
       const validated = validateSavedSearch(candidate);
       if (!validated.ok) {
@@ -1401,7 +1398,7 @@ class SyncService {
       }
 
       if (!localSearch || remoteSearch.modifiedAt > localSearch.modifiedAt) {
-        await db.put(STORES.SAVED_SEARCHES, {
+        await savedSearchRepository.putStored({
           id: remoteSearch.id,
           name: remoteSearch.name,
           query: remoteSearch.query,

@@ -29,7 +29,8 @@
     "copy": "Kopiuj",
     "copyMarkdown": "Kopiuj dokumentację jako Markdown",
     "copied": "Dokumentacja skopiowana do schowka",
-    "copyError": "Nie udało się skopiować dokumentacji"
+    "copyError": "Nie udało się skopiować dokumentacji",
+    "renderError": "Nie można wyświetlić dokumentacji"
   },
   "note": {
     "new": "Nowa",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Zatrzymano po {count} błędach z rzędu. To nie wygląda na obliczenia, więc spróbuj innej składni.",
       "totalErrors": "Zatrzymano po {count} błędach. Spróbuj innej składni dla tej notatki.",
       "tooSlow": "Zatrzymano, ponieważ trwało to zbyt długo. Wiersze poniżej nie mają wyników."
-    }
+    },
+    "noteCopied": "Notatka skopiowana do schowka"
   },
   "noteList": {
     "deleteNote": "Usuń notatkę",
@@ -477,6 +479,10 @@
         "disconnectFailed": "Nie udało się rozłączyć",
         "syncFailed": "Synchronizacja nie powiodła się",
         "toggleFailed": "Nie udało się zmienić synchronizacji"
+      },
+      "reloadNeeded": {
+        "message": "Gdy synchronizacja jest wyłączona, Jottery może łączyć się tylko ze stroną, z której został otwarty. Aby połączyć się z tym serwerem, strona musi zostać przeładowana i trzeba będzie odblokować ponownie.",
+        "button": "Przeładuj i kontynuuj"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "Import/Eksport",
       "exportDescription": "Eksport tworzy niezaszyfrowaną kopię JSON do przenoszenia notatek: każdy, kto ma plik, może ją odczytać. Aby uzyskać zaszyfrowaną kopię, użyj kopii zapasowej. Import scala notatki z już istniejącymi.",
+      "importStrategy": "Sposób importu",
+      "importStrategySkip": "Pomiń istniejące",
+      "importStrategyReplace": "Zastąp",
+      "importStrategyMerge": "Scal (nowe identyfikatory)",
+      "importStrategySkipDescription": "Pomiń notatki, które już istnieją (dopasowane według identyfikatora).",
+      "importStrategyReplaceDescription": "Nadpisz istniejące notatki zaimportowanymi danymi.",
+      "importStrategyMergeDescription": "Zaimportuj wszystkie notatki z nowymi identyfikatorami, tworząc duplikaty istniejących notatek.",
       "downloadClient": "Pobierz klienta terminalowego/HTML",
       "downloadTerminalClient": "Pobierz klienta terminalowego",
       "clientDescription": "Pobierz klienta terminalowego dla dostępu z wiersza poleceń lub klienta HTML do lokalnego uruchomienia z systemu plików",
@@ -1506,5 +1519,11 @@
       "deletion": "Usunięcie"
     },
     "scanFailed": "Skanowanie nie zostało ukończone. Spróbuj ponownie."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Nie znaleziono załącznika",
+    "noteNotFound": "Nie znaleziono notatki",
+    "noteNotFoundTitle": "Nie znaleziono notatki: {ref}",
+    "htmlPreview": "Podgląd HTML"
   }
 }

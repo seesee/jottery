@@ -127,7 +127,9 @@ Type in the search box to find notes. The search looks at both note content and 
 | \`words:N..M\` | Word count in range | \`words:50..200\` |
 | \`category:NAME\` | Notes or tags with category | \`category:red\` |
 | \`category:NAME note\` | Notes with category | \`category:blue note\` |
+| \`category:"TWO WORDS"\` | A category whose name has spaces | \`category:"Work Stuff"\` |
 | \`category:NAME tag\` | Tags with category | \`category:green tag\` |
+| \`archived\`, \`archived:false\` | Only archived notes, or only notes that aren't | \`archived #project\` |
 
 **Combining modifiers:** \`#project category:blue has:attachment modified:>2024-01-01 words:>100\`
 
