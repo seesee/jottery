@@ -1237,9 +1237,10 @@ fn run() -> Result<()> {
             }
 
             // Parse tags if provided
-            let note_tags: Vec<String> = tags
-                .map(|t| t.split(',').map(|s| s.trim().to_string()).collect())
-                .unwrap_or_default();
+            let mut note_tags: Vec<String> = Vec::new();
+            for tag in tags.iter().flat_map(|t| t.split(',')) {
+                models::add_tag(&mut note_tags, tag);
+            }
 
             // Create note struct
             let mut note = Note::new(content);
