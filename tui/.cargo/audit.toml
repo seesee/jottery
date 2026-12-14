@@ -19,8 +19,8 @@ ignore = [
     "RUSTSEC-2024-0320",
 
     # unsafe-libyaml: unmaintained, under serde_yaml 0.9 (deprecated). Used by
-    # rust-i18n's macro at build time and by scripts/find-untranslated, on this
-    # repository's own locale files. Goes with serde_yaml (jottery-zwr7).
+    # scripts/find-untranslated and tests/locales_test.rs, on this repository's own
+    # locale files (rust-i18n 4 no longer uses it). Goes with serde_yaml (jottery-zwr7).
     # Accepted 2026-12-13, review by 2027-06-30.
     "RUSTSEC-2024-0449",
 
