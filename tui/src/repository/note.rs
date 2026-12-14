@@ -127,6 +127,9 @@ pub struct NoteRepository<'a> {
     crypto: CryptoService,
 }
 
+/// A note's content hash, parent hash and hash chain, as stored in its row
+type HashFields = (Option<String>, Option<String>, Option<Vec<String>>);
+
 impl<'a> NoteRepository<'a> {
     /// Create a new note repository
     pub fn new(conn: &'a Connection) -> Self {
@@ -250,7 +253,7 @@ impl<'a> NoteRepository<'a> {
     /// The stored hash fields, with this version of the note added on top if it differs.
     ///
     /// These come from the row, not from `note`, which may be an older copy from memory.
-    fn advance_hash_chain(&self, note: &Note, key: &[u8; 32]) -> Result<(Option<String>, Option<String>, Option<Vec<String>>)> {
+    fn advance_hash_chain(&self, note: &Note, key: &[u8; 32]) -> Result<HashFields> {
         let stored: Option<(Option<String>, Option<String>, Option<String>)> = self.conn
             .query_row(
                 "SELECT content_hash, parent_hash, hash_chain FROM notes WHERE id = ?1",

@@ -202,7 +202,7 @@ pub fn combine_selected(app: &mut App) -> Result<usize> {
         .iter()
         .filter(|n| selected_ids.contains(&n.id))
         .collect();
-    selected_notes.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    selected_notes.sort_by_key(|a| a.created_at);
 
     // Combine content with horizontal rule separator
     let combined_content = build_combined_content(&selected_notes);

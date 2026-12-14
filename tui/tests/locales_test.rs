@@ -143,7 +143,7 @@ fn test_locale_key_structure() {
         assert!(
             primary
                 .as_mapping()
-                .map(|m| m.contains_key(&Value::String(section.to_string())))
+                .map(|m| m.contains_key(Value::String(section.to_string())))
                 .unwrap_or(false),
             "Primary locale should have '{}' section",
             section

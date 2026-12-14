@@ -355,8 +355,6 @@ pub fn import_notes<P: AsRef<Path>>(
         }
     }
 
-    drop(attachments);
-    drop(repo);
     transaction.commit()?;
 
     Ok(summary)

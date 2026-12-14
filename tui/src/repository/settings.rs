@@ -9,7 +9,7 @@ fn encrypt_color_palette(palette: &ColorPalette, key: &[u8; 32]) -> Result<Color
     let crypto = CryptoService::new();
     let mut encrypted = palette.clone();
 
-    for (_color_key, color_def) in encrypted.iter_mut() {
+    for color_def in encrypted.values_mut() {
         if let Some(display_name) = &color_def.display_name {
             let encrypted_name = crypto.encrypt_text(display_name, key)?;
             // Store as JSON string of EncryptedData
@@ -25,7 +25,7 @@ fn decrypt_color_palette(palette: &ColorPalette, key: &[u8; 32]) -> Result<Color
     let crypto = CryptoService::new();
     let mut decrypted = palette.clone();
 
-    for (_color_key, color_def) in decrypted.iter_mut() {
+    for color_def in decrypted.values_mut() {
         if let Some(encrypted_display_name) = &color_def.display_name {
             // Try to parse as encrypted data
             if let Ok(encrypted_data) = serde_json::from_str(encrypted_display_name) {

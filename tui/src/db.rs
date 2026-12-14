@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn test_in_memory_database() {
         let db = Database::in_memory(&test_password()).unwrap();
-        assert!(db.is_initialized().unwrap() == false);
+        assert!(!db.is_initialized().unwrap());
         assert_eq!(db.schema_version().unwrap(), 26);
         assert_eq!(db.count_notes(false).unwrap(), 0);
     }

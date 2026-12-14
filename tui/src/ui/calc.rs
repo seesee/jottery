@@ -845,7 +845,7 @@ mod tests {
         assert!(!results[0].is_error, "log(10) should not error: {:?}", results[0].result);
         let result = results[0].result.as_ref().unwrap();
         let value: f64 = result.parse().unwrap();
-        assert!((value - 2.302585).abs() < 0.0001, "log(10) should be ~2.302585, got {}", value);
+        assert!((value - std::f64::consts::LN_10).abs() < 0.0001, "log(10) should be ~2.302585, got {}", value);
     }
 
     #[test]

@@ -52,10 +52,10 @@ fn resolve_wiki_links_in_line(line: &str, find: &dyn Fn(&str) -> Option<(String,
         let (before, from_here) = rest.split_at(position);
         resolved.push_str(before);
 
-        if from_here.starts_with('`') {
+        if let Some(after) = from_here.strip_prefix('`') {
             in_code = !in_code;
             resolved.push('`');
-            rest = &from_here[1..];
+            rest = after;
             continue;
         }
 
