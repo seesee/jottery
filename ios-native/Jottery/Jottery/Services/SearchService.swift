@@ -42,7 +42,8 @@ enum SearchService {
         // A title is built from the note's tags and content, so it's built once
         // per note here: a comparison runs some n log n times.
         if order == .alpha {
-            return notes.map { (note: $0, title: $0.title) }
+            // The whole title, as every client sorts: the list's is cut short.
+            return notes.map { (note: $0, title: $0.linkTitle) }
                 .sorted { a, b in
                     if a.note.pinned != b.note.pinned { return a.note.pinned }
                     return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending

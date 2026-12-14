@@ -1209,9 +1209,14 @@ final class AppState {
 
     /// Ids and titles for the note links in `content`. Only a note that looks
     /// like it has links pays for this, or hands the titles to a web view.
+    /// Titles are whole, so a `[[wiki link]]` to a long title still resolves; a
+    /// note with none goes by the placeholder, which a link by id shows.
     func noteTitles(linkedFrom content: String) -> [String: String] {
         guard content.contains("[[") || content.contains("(link:") || content.contains("(note:") else { return [:] }
-        return Dictionary((notes + archivedNotes).map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary((notes + archivedNotes).map { note in
+            let title = note.linkTitle
+            return (note.id, title.isEmpty ? L.noteUntitled : title)
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Follow a note link, wherever the note is. It may have been deleted.

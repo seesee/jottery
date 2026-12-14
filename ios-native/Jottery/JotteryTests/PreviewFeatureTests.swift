@@ -167,6 +167,21 @@ struct PreviewFeatureTests {
         #expect(state.noteTitles(linkedFrom: "[](link:\(note.id))") == [note.id: "My Title"])
     }
 
+    /// A link names a note by its whole title, without its markdown (parity-02):
+    /// a title past 80 characters, or in bold, used to be unreachable.
+    @Test func linksGoByTheWholeTitle() throws {
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        let long = String(repeating: "word ", count: 20) + "end"
+        let longNote = try #require(try state.createNote(content: long))
+        let boldNote = try #require(try state.createNote(content: "**Shopping**\nmilk"))
+
+        let titles = state.noteTitles(linkedFrom: "[[Shopping]]")
+
+        #expect(titles[longNote.id] == long)
+        #expect(titles[boldNote.id] == "Shopping")
+    }
+
     // MARK: - Images (jottery-c6jk)
 
     private func ref(_ id: String) -> AttachmentRef {
