@@ -442,7 +442,6 @@ enum L {
     static var backupCreateDescription: String { String(localized: "backup.createDescription") }
     static var backupRestore: String { String(localized: "backup.restore") }
     static var backupRestoreDescription: String { String(localized: "backup.restoreDescription") }
-    static var backupCreating: String { String(localized: "backup.creating") }
     static var backupRestoring: String { String(localized: "backup.restoring") }
     static func backupProgress(_ completed: Int, _ total: Int) -> String {
         String(format: String(localized: "backup.progress"), completed, total)
@@ -461,7 +460,6 @@ enum L {
     }
     static var backupRestoreSuccessTitle: String { String(localized: "backup.restoreSuccessTitle") }
     static var backupRestoreSuccessMessage: String { String(localized: "backup.restoreSuccessMessage") }
-    static var backupRestoreWarning: String { String(localized: "backup.restoreWarning") }
     static var backupPassword: String { String(localized: "backup.password") }
     static var backupPasswordHint: String { String(localized: "backup.passwordHint") }
 

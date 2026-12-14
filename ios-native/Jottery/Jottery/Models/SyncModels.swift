@@ -220,19 +220,8 @@ struct InboxItem: Codable, Identifiable {
     var sizeBytes: Int?
 }
 
-struct InboxStatusResponse: Codable {
-    let count: Int
-    let totalSizeBytes: Int
-    let maxItems: Int
-    let maxSizeMb: Int
-}
-
 struct InboxTokenResponse: Codable {
     let token: String
-}
-
-struct InboxTokenStatusResponse: Codable {
-    let hasToken: Bool
 }
 
 // MARK: - Sync Status

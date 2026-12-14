@@ -22,7 +22,6 @@ enum CryptoService {
     // MARK: - Constants
 
     static let keyLength = 32         // 256 bits
-    static let nonceLength = 12       // 96 bits — GCM recommendation
     static let saltLength = 32        // 256 bits
     static let defaultIterations: UInt32 = 600_000
     static let minIterations: UInt32 = 100_000

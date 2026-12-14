@@ -6,7 +6,6 @@ actor SyncClient {
 
     private let session: URLSession
     private let apiVersion = "v1"
-    private let timeoutInterval: TimeInterval = 30
 
     var endpoint: String
     var apiKey: String?
@@ -36,11 +35,6 @@ actor SyncClient {
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 60
         return config
-    }
-
-    func updateCredentials(endpoint: String, apiKey: String) {
-        self.endpoint = endpoint.hasSuffix("/") ? String(endpoint.dropLast()) : endpoint
-        self.apiKey = apiKey
     }
 
     // MARK: - Device Registration

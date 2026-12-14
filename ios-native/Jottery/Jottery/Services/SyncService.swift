@@ -1147,11 +1147,6 @@ actor SyncService {
         return recreated
     }
 
-    /// Clear all pending conflicts (used when locking the app).
-    func clearConflicts() {
-        pendingConflicts.removeAll()
-    }
-
     #if DEBUG
     /// Test-only hook: inject a conflict without running an actual sync cycle.
     func addPendingConflictForTesting(_ conflict: ConflictInfo) {

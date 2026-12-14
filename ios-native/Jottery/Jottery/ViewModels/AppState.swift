@@ -333,11 +333,6 @@ final class AppState {
         allTags = Array(Set(tagSets)).sorted()
     }
 
-    var selectedNote: DecryptedNote? {
-        guard let id = selectedNoteId else { return nil }
-        return notes.first { $0.id == id }
-    }
-
     // MARK: - Initialisation
 
     /// Open the database, off the main thread. iOS kills an app that takes over 10
@@ -454,9 +449,8 @@ final class AppState {
     func createVault(password: String, existingSalt: Data? = nil, existingIterations: UInt32? = nil) async throws {
         guard let encryptionRepo else { throw AppStateError.notInitialised }
 
-        if existingSalt != nil {
+        if let salt = existingSalt {
             // Legacy import path — use provided salt/iterations for compatibility
-            let salt = existingSalt!
             let iterations = existingIterations ?? CryptoService.defaultIterations
 
             let (keyData, verificationJSON) = try await Task.detached(priority: .userInitiated) {
@@ -619,7 +613,7 @@ final class AppState {
             guard let saltData = metadata.saltData else {
                 throw AppStateError.invalidSalt
             }
-            let iterations = UInt32(metadata.iterations)
+            guard let iterations = metadata.iterationCount else { throw AppStateError.invalidSalt }
             let verificationJSON = metadata.verification
             let db = self.db
 
@@ -787,7 +781,7 @@ final class AppState {
             }.value
         } else {
             guard let saltData = metadata.saltData else { return false }
-            let iterations = UInt32(metadata.iterations)
+            guard let iterations = metadata.iterationCount else { return false }
             let verificationJSON = metadata.verification
             let db = self.db
 
@@ -2244,7 +2238,7 @@ final class AppState {
             }
 
             // Verify current password
-            let currentIterations = UInt32(metadata.iterations)
+            guard let currentIterations = metadata.iterationCount else { throw AppStateError.invalidSalt }
             let currentKey = try await Task.detached(priority: .userInitiated) {
                 try CryptoService.deriveKey(password: currentPassword, salt: saltData, iterations: currentIterations)
             }.value
@@ -2260,7 +2254,7 @@ final class AppState {
 
             // Generate new salt and derive new key
             let newSalt = CryptoService.generateSalt()
-            let iterations = UInt32(metadata.iterations)
+            let iterations = currentIterations
             let newKey = try await Task.detached(priority: .userInitiated) {
                 try CryptoService.deriveKey(password: newPassword, salt: newSalt, iterations: iterations)
             }.value
@@ -2462,7 +2456,7 @@ struct PendingAccountKeyMerge {
     let notesPassword: String
 }
 
-enum AppStateError: LocalizedError {
+enum AppStateError: LocalizedError, Equatable {
     case notInitialised
     case noVault
     case invalidSalt
