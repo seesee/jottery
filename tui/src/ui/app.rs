@@ -38,7 +38,7 @@ use std::{
 use crate::{
     crypto::{CryptoService, KeyManager},
     db::Database,
-    models::{get_note_title, Note, SortOrder, UserSettings, sync::ConflictData},
+    models::{note_title, Note, SortOrder, UserSettings, sync::ConflictData},
     password_storage::{self, PasswordStorage, RetrieveResult, StorageBackendType},
     repository::{SettingsRepository, sync::SyncRepository},
     search::SearchQuery,
@@ -1041,7 +1041,7 @@ impl App {
         if order == SortOrder::Alpha {
             indices.sort_by_cached_key(|&index| {
                 let note = &self.notes[index];
-                (!note.pinned, get_note_title(&note.content, &note.tags).to_lowercase())
+                (!note.pinned, note_title(&note.content, &note.tags).to_lowercase())
             });
         } else {
             indices.sort_by(|&a, &b| Self::display_order(order, &self.notes[a], &self.notes[b]));
