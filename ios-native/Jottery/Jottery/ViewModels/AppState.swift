@@ -224,6 +224,8 @@ final class AppState {
     @ObservationIgnored var openDatabase: @Sendable () throws -> DatabaseManager = { try DatabaseManager() }
     /// Replaced by tests, to do something while an attachment was encrypting.
     @ObservationIgnored var attachmentWasSealed: () -> Void = {}
+    /// Where the Face ID offer's answer is kept. Replaced by tests.
+    @ObservationIgnored var defaults: UserDefaults = .standard
     /// Replaced by tests, which share the simulator's keychain.
     @ObservationIgnored var forgetEarlierInstall: () -> Void = KeychainService.deleteAll
     private(set) var versionRepo: VersionRepository?
@@ -878,12 +880,20 @@ final class AppState {
 
         keyManager.lock()
         isLocked = true
-        endSelectingNotes()
         removeTemporaryFiles()
-        needsNotesPasswordForAccountKey = false
-        pendingAccountKeyMerge = nil
-        accountKeyNotice = nil
-        notesRemovedByServer = []
+        resetSessionState()
+    }
+
+    /// Everything in memory that belongs to an unlocked session: decrypted
+    /// notes, what was selected or open, and prompts raised while it ran. The
+    /// one list for `lock()` and `wipeAllData()`, which each had their own and
+    /// had drifted apart. A new property that holds anything from the vault, or
+    /// that only means something while it is open, is cleared here.
+    ///
+    /// Kept through a lock on purpose: `searchQuery` (still there on unlock),
+    /// `syncError` and `syncStatusMessage` (what happened is still true), the
+    /// settings and the repositories. A wipe clears those itself.
+    private func resetSessionState() {
         // A refresh decrypting right now holds an older ticket, so it can't put
         // what it decrypted back in memory behind the lock screen.
         lastPublishedTicket = nextLoadTicket()
@@ -895,9 +905,15 @@ final class AppState {
         noteColours = NoteColourSettings()
         pendingConflicts = []
         inboxItems = []
+        notesRemovedByServer = []
         selectedNoteId = nil
+        endSelectingNotes()
         recentSearches.clear()
         presentedSheet = nil
+        needsNotesPasswordForAccountKey = false
+        pendingAccountKeyMerge = nil
+        accountKeyNotice = nil
+        offersFaceID = false
     }
 
     /// Stop everything that talks to the server and let go of the sync objects,
@@ -2121,23 +2137,12 @@ final class AppState {
         attachmentRepo = nil
         savedSearchRepo = nil
         pendingEditorNote = nil
-        lastPublishedTicket = nextLoadTicket()
-        searchTask?.cancel()
-        notes = []
-        archivedNotes = []
-        filteredNotes = []
-        savedSearches = []
-        noteColours = NoteColourSettings()
-        pendingConflicts = []
-        pendingAccountKeyMerge = nil
-        accountKeyNotice = nil
-        notesRemovedByServer = []
-        inboxItems = []
+        resetSessionState()
         showArchive = false
-        selectedNoteId = nil
         searchQuery = ""
-        recentSearches.clear()
-        presentedSheet = nil
+        // "Not now" was an answer about the vault that's gone: the next one
+        // made on this device is offered Face ID afresh.
+        defaults.removeObject(forKey: Self.faceIDDeclinedKey)
         isSyncing = false
         lastSyncAt = nil
         syncError = nil
@@ -2423,12 +2428,12 @@ final class AppState {
         offersFaceID = Self.shouldOfferFaceID(
             isAvailable: keyManager.isBiometricAvailable,
             isEnabled: keyManager.isBiometricEnabled,
-            wasDeclined: UserDefaults.standard.bool(forKey: Self.faceIDDeclinedKey)
+            wasDeclined: defaults.bool(forKey: Self.faceIDDeclinedKey)
         )
     }
 
     func declineFaceID() {
-        UserDefaults.standard.set(true, forKey: Self.faceIDDeclinedKey)
+        defaults.set(true, forKey: Self.faceIDDeclinedKey)
     }
 
     func updateSettings(_ newSettings: UserSettings) throws {
