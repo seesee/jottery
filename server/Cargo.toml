@@ -28,7 +28,7 @@ tokio = { version = "1", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 futures = "0.3"
 tower = "0.5"
-tower-http = { version = "0.5", features = ["cors", "compression-gzip", "fs", "set-header"] }
+tower-http = { version = "0.7", features = ["cors", "compression-gzip", "fs", "set-header"] }
 
 # Database
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
@@ -42,7 +42,7 @@ sha2 = "0.11"
 hex = "0.4"
 uuid = { version = "1.6", features = ["v4", "serde"] }
 rand = "0.10"
-base64 = "0.22"
+base64 = "0.23"
 # "std" turns on the OS random source that salts come from. It used to be switched
 # on by accident, through rand 0.8 sharing rand_core 0.6 with this crate.
 argon2 = { version = "0.5", features = ["std"] }
@@ -63,7 +63,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = { version = "0.4", features = ["serde"] }
 
 # Error handling
-thiserror = "1.0"
+thiserror = "2"
 
 # Validation
 email_address = "0.2"
