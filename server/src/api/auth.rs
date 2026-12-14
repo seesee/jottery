@@ -3,7 +3,6 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use rand::Rng;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -18,7 +17,7 @@ use crate::{
         RegisterUserResponse, UserInfo,
     },
     utils::{
-        crypto::{hash_sha256, log_id},
+        crypto::{hash_sha256, log_id, random_token},
         password::{hash_for_storage, validate_password_strength, verify_sign_in},
         validation,
     },
@@ -142,7 +141,7 @@ pub async fn register_device(
     let client_id = Uuid::new_v4().to_string();
 
     // Generate random API key
-    let api_key = generate_api_key();
+    let api_key = random_token();
 
     // Hash API key for storage
     let hashed_key = hash_sha256(&api_key);
@@ -251,7 +250,7 @@ pub async fn clone_device(
 
     // Generate new client ID and API key for the new device
     let client_id = Uuid::new_v4().to_string();
-    let api_key = generate_api_key();
+    let api_key = random_token();
 
     // Hash new API key for storage
     let new_hashed_key = hash_sha256(&api_key);
@@ -364,7 +363,7 @@ pub async fn login(
     }
 
     // Generate session token
-    let session_token = generate_session_token();
+    let session_token = random_token();
 
     // Calculate expiry (configurable, default 1 day)
     let expires_at = chrono::Utc::now() + chrono::Duration::days(state.config.session_expiry_days);
@@ -607,16 +606,6 @@ async fn put_wrapped_key_for_user(
 
 // Helper functions
 
-fn generate_api_key() -> String {
-    let mut rng = rand::thread_rng();
-    let bytes: Vec<u8> = (0..32).map(|_| rng.gen()).collect();
-    hex::encode(bytes)
-}
-
-fn generate_session_token() -> String {
-    Uuid::new_v4().to_string()
-}
-
 /// Maximum email length per RFC 5321
 const MAX_EMAIL_LENGTH: usize = 254;
 
@@ -673,23 +662,5 @@ mod tests {
         let long_domain = format!("{}.example.com", "b".repeat(180));
         let too_long_email = format!("{}@{}", long_local, long_domain);
         assert!(!is_valid_email(&too_long_email));
-    }
-
-    #[test]
-    fn test_api_key_generation() {
-        let key1 = generate_api_key();
-        let key2 = generate_api_key();
-
-        assert_eq!(key1.len(), 64); // 32 bytes = 64 hex chars
-        assert_ne!(key1, key2); // Should be unique
-    }
-
-    #[test]
-    fn test_session_token_generation() {
-        let token1 = generate_session_token();
-        let token2 = generate_session_token();
-
-        assert_eq!(token1.len(), 36); // UUID format
-        assert_ne!(token1, token2); // Should be unique
     }
 }

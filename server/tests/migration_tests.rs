@@ -384,7 +384,13 @@ async fn running_with_foreign_keys_on_rolls_back_instead_of_losing_data() {
     let seeded = seed_v15(&db.pool).await;
 
     // The plain migrator leaves foreign keys on, so DROP TABLE cascades.
-    let result = MIGRATOR.run(&db.pool).await;
+    // On its own connection, closed before going on. A failed migration's
+    // transaction is rolled back when the connection is next used, not when the
+    // error is returned, so until then it can still hold the write lock and the
+    // second attempt below gets "database is locked".
+    let mut connection = db.pool.acquire().await.unwrap();
+    let result = MIGRATOR.run(&mut *connection).await;
+    connection.close().await.unwrap();
     let error = result.expect_err("the row count guard must refuse this").to_string();
     assert!(error.contains("rows_preserved"), "unexpected error: {error}");
 

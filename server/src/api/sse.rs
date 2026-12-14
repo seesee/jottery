@@ -28,7 +28,7 @@ use std::{
 use tokio::sync::{broadcast, RwLock};
 use tokio_stream::{wrappers::BroadcastStream, StreamExt};
 
-use crate::{error::AppError, utils::crypto::hash_sha256, AppState};
+use crate::{error::AppError, utils::crypto::{hash_sha256, random_token}, AppState};
 
 /// SSE token validity duration (5 minutes)
 const SSE_TOKEN_VALIDITY_SECS: u64 = 300;
@@ -162,7 +162,7 @@ pub async fn get_sse_token(
     let client = crate::api::middleware::authenticate_device(&state.pool, api_key).await?;
 
     // Generate a random token
-    let token = uuid::Uuid::new_v4().to_string();
+    let token = random_token();
 
     // Hash the token for storage (so tokens in URLs can't be correlated to stored data)
     let token_hash = hash_sha256(&token);

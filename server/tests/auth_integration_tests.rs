@@ -487,10 +487,10 @@ async fn test_session_management() {
     let session_id = body["sessionId"].as_str().unwrap();
     let expires_at = body["expiresAt"].as_str().unwrap();
 
-    // Verify session ID is UUID v4 format
+    // A session token is 32 random bytes as hex, like every other secret
     assert!(
-        session_id.len() == 36 && session_id.matches('-').count() == 4,
-        "Session ID should be UUID v4 format"
+        session_id.len() == 64 && session_id.chars().all(|c| c.is_ascii_hexdigit()),
+        "Session ID should be 64 hex characters"
     );
 
     // Verify expiry is in the future

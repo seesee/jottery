@@ -13,7 +13,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::Digest;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use std::sync::Arc;
@@ -112,7 +111,7 @@ async fn create_test_user_and_device(pool: &SqlitePool) -> String {
     // Create device with API key
     let device_id = uuid::Uuid::new_v4().to_string();
     let api_key = format!("{:x}", uuid::Uuid::new_v4());
-    let api_key_hash = format!("{:x}", sha2::Sha256::digest(api_key.as_bytes()));
+    let api_key_hash = jottery_server::utils::crypto::hash_sha256(&api_key);
 
     sqlx::query!(
         r#"INSERT INTO clients (id, user_id, api_key, device_name, device_type, created_at, last_seen_at)

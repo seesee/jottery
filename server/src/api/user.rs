@@ -16,7 +16,7 @@ use crate::{
     models::{CreateSessionParams, Session},
     services::AdminService,
     utils::{
-        crypto::{hash_sha256, log_id},
+        crypto::{hash_sha256, log_id, random_token},
         password::{hash_for_storage, validate_password_strength, verify_sign_in, verify_stored},
     },
     AppState,
@@ -135,9 +135,7 @@ pub async fn login(
         })?;
 
     // Generate session token
-    let session_token: String = (0..32)
-        .map(|_| format!("{:02x}", rand::random::<u8>()))
-        .collect();
+    let session_token: String = random_token();
 
     // Calculate expiry (configurable, default 1 day)
     let expires_at = chrono::Utc::now() + chrono::Duration::days(state.config.session_expiry_days);
@@ -726,10 +724,7 @@ pub async fn generate_inbox_token(
 ) -> AppResult<(StatusCode, Json<GenerateInboxTokenResponse>)> {
     let user_id = &session.user_id;
 
-    // Generate 32 random bytes as hex (64 chars)
-    let token: String = (0..32)
-        .map(|_| format!("{:02x}", rand::random::<u8>()))
-        .collect();
+    let token: String = random_token();
 
     // SHA-256 hash for storage
     let token_hash = hash_sha256(&token);

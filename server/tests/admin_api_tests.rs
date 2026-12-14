@@ -16,7 +16,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::Digest;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use std::sync::Arc;
@@ -114,7 +113,7 @@ async fn create_admin_user_and_session(pool: &SqlitePool) -> (String, String) {
 
     // Create session
     let session_token = uuid::Uuid::new_v4().to_string();
-    let token_hash = format!("{:x}", sha2::Sha256::digest(session_token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&session_token);
     let expires_at = chrono::Utc::now() + chrono::Duration::days(7);
     let session_id = uuid::Uuid::new_v4().to_string();
     let expires_at_str = expires_at.to_rfc3339();

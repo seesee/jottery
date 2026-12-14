@@ -9,7 +9,7 @@
 //! - an existing install still on the default keeps working, so nobody is
 //!   locked out, but its admin can do nothing until the password is changed.
 
-use rand::{distributions::Alphanumeric, Rng};
+use rand::{distr::Alphanumeric, RngExt};
 use sqlx::SqlitePool;
 
 use crate::{
@@ -209,8 +209,8 @@ async fn set_password(
 }
 
 fn generate_password() -> String {
-    rand::thread_rng()
-        .sample_iter(&Alphanumeric)
+    rand::rng()
+        .sample_iter(Alphanumeric)
         .take(GENERATED_PASSWORD_LENGTH)
         .map(char::from)
         .collect()

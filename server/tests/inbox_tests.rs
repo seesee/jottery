@@ -18,7 +18,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -127,7 +126,7 @@ async fn create_test_user(pool: &SqlitePool) -> String {
 async fn create_test_device(pool: &SqlitePool, user_id: &str) -> String {
     let device_id = uuid::Uuid::new_v4().to_string();
     let api_key = format!("{:x}", uuid::Uuid::new_v4());
-    let api_key_hash = format!("{:x}", Sha256::digest(api_key.as_bytes()));
+    let api_key_hash = jottery_server::utils::crypto::hash_sha256(&api_key);
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query!(
@@ -161,7 +160,7 @@ async fn set_inbox_token(pool: &SqlitePool, user_id: &str) -> String {
     let token: String = (0..32)
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
-    let token_hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&token);
 
     sqlx::query!(
         "UPDATE users SET inbox_token_hash = ? WHERE id = ?",
@@ -181,7 +180,7 @@ async fn create_session(pool: &SqlitePool, user_id: &str) -> String {
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
     let session_id = uuid::Uuid::new_v4().to_string();
-    let token_hash = format!("{:x}", Sha256::digest(session_token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&session_token);
     let now = chrono::Utc::now().to_rfc3339();
     let expires_at = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
 
@@ -326,7 +325,7 @@ async fn test_generate_inbox_token_replaces_existing() {
     assert_ne!(token1, token2);
 
     // Old token should no longer work (verify by checking hash in DB)
-    let old_hash = format!("{:x}", Sha256::digest(token1.as_bytes()));
+    let old_hash = jottery_server::utils::crypto::hash_sha256(&token1);
     let result = sqlx::query!(
         "SELECT id FROM users WHERE inbox_token_hash = ?",
         old_hash
