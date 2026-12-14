@@ -46,11 +46,3 @@ export function getFontSize(setting: UserSettings['fontSize']): number {
 export function getFontSizeCSS(setting: UserSettings['fontSize']): string {
   return `${getFontSize(setting)}px`;
 }
-
-/**
- * Get the minimum font size for form inputs (always 16px to prevent iOS auto-zoom)
- * @returns Minimum font size in pixels
- */
-export function getMinInputFontSize(): number {
-  return isMobileDevice() ? 16 : 14;
-}

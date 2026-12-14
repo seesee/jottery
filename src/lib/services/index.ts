@@ -24,7 +24,7 @@ export { syncService } from './syncService';
 export { noteService } from './noteService';
 export { attachmentService } from './attachmentService';
 export { conflictService } from './conflictService';
-export { isInitialized, initialize, unlock, lock, isLocked, deleteAllLocalData, changePassword, onboardFromServer, tryMigrateToEnvelope, uploadWrappedKeyToServer, verifyUnlockPassword, ensureServerWrappedKey, restoreFromBackup } from './initService';
+export { isInitialized, initialize, unlock, lock, isLocked, deleteAllLocalData, changePassword, onboardFromServer, tryMigrateToEnvelope, uploadWrappedKeyToServer, verifyUnlockPassword, ensureServerWrappedKey, restoreFromBackup, applyConnectionPolicy } from './initService';
 export { exportAllNotes, exportNotes, importNotes, downloadExport, parseImportFile } from './exportService';
 export { searchService, indexNotes, parseSearchQuery, searchNotes, getSearchSuggestions } from './searchService';
 export { tagService, getAllTags, getTagStats, getPopularTags, getNotesByTag, getNotesByTags, normalizeTag, isValidTag, parseTagString } from './tagService';

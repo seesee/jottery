@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { get } from 'svelte/store';
   import { isInitialized as isInitializedStore, isLocked, settings } from '../stores/appStore';
-  import { initialize, unlock, isInitialized, deleteAllLocalData, passwordStorageService, sessionStorageService, settingsRepository, restoreFromBackup, keyManager, cryptoService, syncRepository, syncService, onboardFromServer } from '../services';
+  import { initialize, unlock, isInitialized, deleteAllLocalData, passwordStorageService, sessionStorageService, settingsRepository, restoreFromBackup, keyManager, cryptoService, syncRepository, syncService, onboardFromServer, applyConnectionPolicy } from '../services';
   import { authService, type RegisterDeviceResponse } from '../services/authService';
   import { validateBackup, getBackupStats } from '../services/backupService';
   import type { BackupData } from '../services/backupService';
@@ -221,6 +221,11 @@
         }
       }
 
+      // A new vault is open too, and unlock() did not run for it
+      if (needsInit) {
+        await applyConnectionPolicy();
+      }
+
       // Store password if rememberPassword or persistSession is enabled
       try {
         const settings = await settingsRepository.get();
@@ -424,6 +429,9 @@
         welcomeNoteCreated: true,
       }));
 
+      // The vault is open, so limit this page to the server it now uses
+      await applyConnectionPolicy();
+
       // Step 6: Unlock
       isInitializedStore.set(true);
       isLocked.set(false);
@@ -557,6 +565,9 @@
         window.location.reload();
         return;
       }
+
+      // The restored vault is open: limit this page to its server, or to this site
+      await applyConnectionPolicy();
 
       // Restore successful - update UI state
       needsInit = false;

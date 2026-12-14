@@ -24,6 +24,11 @@ type ImportedNote = Omit<ExportNote, 'id'> & { id?: string };
  *
  * showPreview is always off, so an imported note can't render itself on selection.
  */
+/** True for an entry marked `deleted: true`, which an importer skips */
+function isBinnedNote(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && (value as Record<string, unknown>).deleted === true;
+}
+
 function sanitiseImportedNote(value: unknown): ImportedNote | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
 
@@ -231,11 +236,17 @@ async function convertNoteToExport(note: Note, key: CryptoKey): Promise<ExportNo
 }
 
 /**
+ * What an import does with a note whose id is already here: leave it (skip),
+ * overwrite it (replace), or keep both, the imported one under a new id (merge).
+ */
+export type ImportStrategy = 'skip' | 'replace' | 'merge';
+
+/**
  * Import notes from JSON data
  */
 export async function importNotes(
   data: ExportData,
-  strategy: 'merge' | 'replace' | 'skip' = 'merge',
+  strategy: ImportStrategy = 'merge',
   onProgress?: (current: number, total: number) => void
 ): Promise<{
   imported: number;
@@ -277,6 +288,14 @@ export async function importNotes(
   const totalNotes = data.notes.length;
 
   for (let i = 0; i < data.notes.length; i++) {
+    // A note from the recycle bin (a TUI export holds them) is not brought back
+    // as a live note. Every client's importer follows this rule.
+    if (isBinnedNote(data.notes[i])) {
+      skipped++;
+      onProgress?.(i + 1, totalNotes);
+      continue;
+    }
+
     const exportNote = sanitiseImportedNote(data.notes[i]);
     if (!exportNote) {
       errors.push(`Note ${i + 1} is not a valid note and was not imported`);

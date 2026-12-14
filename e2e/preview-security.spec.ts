@@ -340,11 +340,22 @@ test.describe('Connections', () => {
     }, { name, endpoint: SERVER });
   }
 
-  test('any server can be reached until sync is configured', async ({ page }) => {
+  test('before the vault is open, a server can still be reached to set one up', async ({ page }) => {
     await answerEverything(page);
-    await new JotteryPage(page).setup(PASSWORD);
+    await page.goto('', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#password')).toBeVisible({ timeout: 30000 });
 
     expect(await canReach(page, `${OTHER}/health`)).toBe(true);
+  });
+
+  test('with sync off, only the app itself can be reached', async ({ page }) => {
+    const hits = await answerEverything(page);
+    await new JotteryPage(page).setup(PASSWORD);
+
+    expect(await canReach(page, `${OTHER}/steal`)).toBe(false);
+    expect(await canReach(page, `${SERVER}/health`)).toBe(false);
+    expect(hits).toEqual([]);
+    expect(await canReach(page, '/version.json')).toBe(true);
   });
 
   test('after unlock, only the configured sync server can be reached', async ({ page }) => {

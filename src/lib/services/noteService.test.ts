@@ -432,6 +432,16 @@ describe('duplicateNote', () => {
     expect(await attachmentRepository.getThumbnail(id)).toBeTruthy();
   });
 
+  it('is never pinned, even when the original is (the rule on every client)', async () => {
+    const original = await noteService.createNote('text', []);
+    await noteService.togglePin(original.id);
+
+    const copy = await noteService.duplicateNote(original.id);
+
+    expect((await noteService.getNote(original.id))?.pinned).toBe(true);
+    expect(copy.pinned).toBe(false);
+  });
+
   it('keeps the colour', async () => {
     const original = await noteService.createNote('text', [], { color: 'red' });
 

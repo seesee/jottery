@@ -29,7 +29,8 @@
     "copy": "Copiar",
     "copyMarkdown": "Copiar documentação como Markdown",
     "copied": "Documentação copiada para a área de transferência",
-    "copyError": "Falha ao copiar documentação"
+    "copyError": "Falha ao copiar documentação",
+    "renderError": "Não foi possível mostrar a documentação"
   },
   "note": {
     "new": "Nova",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Parado após {count} erros seguidos. Isto não parecem cálculos, por isso experimente outra sintaxe.",
       "totalErrors": "Parado após {count} erros. Experimente outra sintaxe para esta nota.",
       "tooSlow": "Parado porque estava a demorar demasiado. As linhas seguintes não têm resultado."
-    }
+    },
+    "noteCopied": "Nota copiada para a área de transferência"
   },
   "noteList": {
     "deleteNote": "Excluir nota",
@@ -477,6 +479,10 @@
         "disconnectFailed": "Falha ao desligar",
         "syncFailed": "Falha na sincronização",
         "toggleFailed": "Falha ao alterar a sincronização"
+      },
+      "reloadNeeded": {
+        "message": "Enquanto a sincronização está desligada, o Jottery só pode ligar-se ao site de onde foi aberto. Para chegar a este servidor a página tem de ser recarregada, e terá de desbloquear novamente.",
+        "button": "Recarregar e continuar"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "Importar/Exportar",
       "exportDescription": "A exportação cria uma cópia JSON não encriptada para levar as notas para outro lado: qualquer pessoa com o ficheiro a pode ler. Para uma cópia encriptada, use a cópia de segurança. A importação junta as notas às que já existem.",
+      "importStrategy": "Estratégia de importação",
+      "importStrategySkip": "Ignorar existentes",
+      "importStrategyReplace": "Substituir",
+      "importStrategyMerge": "Mesclar (novos IDs)",
+      "importStrategySkipDescription": "Ignora as notas que já existem (identificadas pelo ID).",
+      "importStrategyReplaceDescription": "Substitui as notas existentes pelos dados importados.",
+      "importStrategyMergeDescription": "Importa todas as notas com novos IDs, criando duplicados das notas existentes.",
       "downloadClient": "Baixar cliente de terminal/HTML",
       "downloadTerminalClient": "Baixar cliente de terminal",
       "clientDescription": "Baixe o cliente de terminal para acesso via linha de comando, ou o cliente HTML para executar localmente a partir do sistema de arquivos",
@@ -1506,5 +1519,11 @@
       "deletion": "Eliminação"
     },
     "scanFailed": "A verificação não terminou. Tente novamente."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Anexo não encontrado",
+    "noteNotFound": "Nota não encontrada",
+    "noteNotFoundTitle": "Nota não encontrada: {ref}",
+    "htmlPreview": "Pré-visualização HTML"
   }
 }

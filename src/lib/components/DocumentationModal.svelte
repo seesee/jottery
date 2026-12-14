@@ -1,12 +1,10 @@
 <script lang="ts">
   import { locale, _ } from 'svelte-i18n';
-  import { marked } from 'marked';
   import { toast } from '../utils/toast.svelte';
-  import { getHljsInstance } from '../utils/syntaxHighlighter';
+  import { renderHelpMarkdown, headingAnchorId } from '../utils/helpMarkdown';
+  import { escapeHtml } from '../utils/htmlSanitiser';
   import { loadDocumentation, defaultDocumentation } from '../docs';
   import { modal, createBackdropHandler } from '../actions';
-
-  const hljs = getHljsInstance();
 
   export let show = false;
   export let onClose: () => void = () => {};
@@ -25,54 +23,12 @@
     });
   }
 
-  // Configure marked for rendering
   function renderMarkdown(text: string): string {
     try {
-      marked.setOptions({
-        breaks: true,
-        gfm: true,
-      });
-
-      const renderer = new marked.Renderer();
-
-      // Add syntax highlighting to code blocks
-      renderer.code = function(token) {
-        const code = token.text;
-        const language = token.lang;
-        if (language && hljs.getLanguage(language)) {
-          const highlighted = hljs.highlight(code, { language }).value;
-          return `<pre class="hljs rounded-lg p-4 overflow-x-auto"><code class="language-${language}">${highlighted}</code></pre>`;
-        }
-        return `<pre class="bg-gray-100 dark:bg-gray-900 rounded-lg p-4 overflow-x-auto"><code>${code}</code></pre>`;
-      };
-
-      // Add IDs to headings for TOC links
-      renderer.heading = function(token) {
-        const text = token.text;
-        const depth = token.depth;
-        const id = text.toLowerCase()
-          .replace(/[^\w\s-]/g, '')  // Remove special characters
-          .replace(/\s+/g, '-')       // Replace spaces with hyphens
-          .replace(/-+/g, '-')        // Collapse multiple hyphens
-          .replace(/^-|-$/g, '');     // Trim leading/trailing hyphens
-        return `<h${depth} id="${id}" class="scroll-mt-4">${text}</h${depth}>`;
-      };
-
-      // Style links
-      renderer.link = function(token) {
-        const href = token.href;
-        const text = token.text;
-        if (href.startsWith('#')) {
-          // Internal anchor link
-          return `<a href="${href}" class="text-blue-600 dark:text-blue-400 hover:underline">${text}</a>`;
-        }
-        return `<a href="${href}" target="_blank" rel="noopener noreferrer" class="text-blue-600 dark:text-blue-400 hover:underline">${text}</a>`;
-      };
-
-      return marked.parse(text, { renderer }) as string;
+      return renderHelpMarkdown(text);
     } catch (error) {
       console.error('Markdown parsing error:', error);
-      return `<p>Error rendering documentation</p>`;
+      return `<p>${escapeHtml($_('docs.renderError'))}</p>`;
     }
   }
 
@@ -92,15 +48,6 @@
   // Reference to the scrollable content container
   let contentContainer: HTMLDivElement;
 
-  // Normalize an anchor ID (same logic as heading ID generation)
-  function normalizeAnchorId(id: string): string {
-    return id.toLowerCase()
-      .replace(/[^\w\s-]/g, '')   // Remove special characters
-      .replace(/\s+/g, '-')        // Replace spaces with hyphens
-      .replace(/-+/g, '-')         // Collapse multiple hyphens
-      .replace(/^-|-$/g, '');      // Trim leading/trailing hyphens
-  }
-
   // Handle anchor link clicks for internal navigation
   function handleContentClick(e: MouseEvent) {
     const target = e.target as HTMLElement;
@@ -110,7 +57,7 @@
       if (href?.startsWith('#')) {
         e.preventDefault();
         // Normalize the ID to match our heading ID generation
-        const id = normalizeAnchorId(href.slice(1));
+        const id = headingAnchorId(href.slice(1));
         // Search within this container only (not the whole document)
         const element = contentContainer?.querySelector(`#${id}`) as HTMLElement;
         if (element && contentContainer) {

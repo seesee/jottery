@@ -3,6 +3,8 @@
  * Based on jottery-spec.md section 2.3
  */
 
+import { DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES } from '../constants';
+
 /**
  * Represents a note in the system
  * Content, tags, and attachments are encrypted
@@ -78,11 +80,6 @@ export const DEFAULT_COLOR_PALETTE: ColorPalette = {
   pink: { light: '#FFE5F0', dark: '#5C1A3A' },
   gray: { light: '#F0F0F0', dark: '#2A2A2A' },
 };
-
-/**
- * Array of default color names for easy iteration
- */
-export const COLOR_NAMES = Object.keys(DEFAULT_COLOR_PALETTE);
 
 /**
  * Keyboard shortcut configuration
@@ -485,7 +482,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'auto',
   layoutMode: 'auto',
   sortOrder: 'recent',
-  autoLockTimeout: 15, // 15 minutes
+  autoLockTimeout: DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES,
   fontSize: 'auto', // Auto-detects mobile and uses appropriate size
   timezone: 'local', // Use browser's local timezone by default
   syncEnabled: false,

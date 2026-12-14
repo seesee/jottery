@@ -512,6 +512,42 @@ test.describe('Attachments', () => {
       }
     });
   });
+  /** A one-page PDF with nothing on it, built so the cross-reference offsets are right. */
+  function minimalPdf(): string {
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>',
+    ];
+    let pdf = '%PDF-1.4\n';
+    const offsets = objects.map((object, i) => {
+      const offset = pdf.length;
+      pdf += `${i + 1} 0 obj\n${object}\nendobj\n`;
+      return offset;
+    });
+    const xref = pdf.length;
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    pdf += offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return pdf;
+  }
+
+  // pdf.js refuses a worker of another version, so this fails if the two drift apart
+  test('a PDF opens in the viewer', async ({ page }) => {
+    const filePath = createTestFile('test-valid.pdf', minimalPdf());
+    try {
+      await openAttachmentsModal(page, jp);
+      await uploadFileAndWait(page, jp, filePath, 'test-valid');
+      await jp.dialog.locator('.attachment-item').first().locator('button').nth(1).click();
+
+      await expect(page.getByText(/Page 1 of 1/)).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('canvas')).toBeVisible();
+      await expect(page.getByText(/couldn't be opened/)).toHaveCount(0);
+    } finally {
+      cleanupTestFile(filePath);
+    }
+  });
+
   test('a PDF that cannot be read says so, not "1 of 0"', async ({ page }) => {
     const filePath = createTestFile('test-broken.pdf', 'this is not a pdf');
     try {

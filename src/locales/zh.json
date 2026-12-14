@@ -29,7 +29,8 @@
     "copy": "复制",
     "copyMarkdown": "复制文档为 Markdown",
     "copied": "文档已复制到剪贴板",
-    "copyError": "复制文档失败"
+    "copyError": "复制文档失败",
+    "renderError": "无法显示文档"
   },
   "note": {
     "new": "新建",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "连续出现 {count} 个错误后已停止。这看起来不像计算内容，请尝试其他语法。",
       "totalErrors": "出现 {count} 个错误后已停止。请为此笔记尝试其他语法。",
       "tooSlow": "由于耗时过长已停止。下方各行没有结果。"
-    }
+    },
+    "noteCopied": "笔记已复制到剪贴板"
   },
   "noteList": {
     "deleteNote": "删除笔记",
@@ -477,6 +479,10 @@
         "disconnectFailed": "断开连接失败",
         "syncFailed": "同步失败",
         "toggleFailed": "更改同步失败"
+      },
+      "reloadNeeded": {
+        "message": "同步关闭时，Jottery 只能连接到打开它的站点。要连接此服务器，需要重新加载页面，并且您需要再次解锁。",
+        "button": "重新加载并继续"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "导入/导出",
       "exportDescription": "导出会创建未加密的 JSON 副本，用于将笔记迁移到其他地方：任何拿到文件的人都能读取。如需加密副本，请使用备份。导入会将笔记与现有内容合并。",
+      "importStrategy": "导入方式",
+      "importStrategySkip": "跳过已有项",
+      "importStrategyReplace": "替换",
+      "importStrategyMerge": "合并（新 ID）",
+      "importStrategySkipDescription": "跳过已存在的笔记（按 ID 匹配）。",
+      "importStrategyReplaceDescription": "用导入的数据覆盖现有笔记。",
+      "importStrategyMergeDescription": "以新 ID 导入所有笔记，这会产生现有笔记的副本。",
       "downloadClient": "下载终端/HTML客户端",
       "downloadTerminalClient": "下载终端客户端",
       "clientDescription": "下载终端客户端用于命令行访问，或下载HTML客户端从本地文件系统运行",
@@ -1506,5 +1519,11 @@
       "deletion": "删除"
     },
     "scanFailed": "扫描未完成。请重试。"
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "未找到附件",
+    "noteNotFound": "未找到笔记",
+    "noteNotFoundTitle": "未找到笔记：{ref}",
+    "htmlPreview": "HTML 预览"
   }
 }

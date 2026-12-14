@@ -53,12 +53,3 @@ export async function loadDocumentation(locale: string): Promise<string> {
   // Fallback to English
   return defaultDocumentation;
 }
-
-/**
- * Check if documentation exists for a locale (including fallbacks)
- */
-export function hasDocumentation(locale: string): boolean {
-  if (documentationModules[locale]) return true;
-  const langCode = locale.split('-')[0];
-  return langCode !== locale && !!documentationModules[langCode];
-}

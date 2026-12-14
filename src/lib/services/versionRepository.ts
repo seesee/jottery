@@ -52,6 +52,11 @@ class VersionRepository {
     await getDB().put(STORES.NOTE_VERSIONS, { ...version, versionKey: `${version.noteId}:${version.version}` });
   }
 
+  /** Every stored version of every note, as stored: for backups and storage cleanup */
+  async getAll(): Promise<NoteVersion[]> {
+    return await getDB().getAll(STORES.NOTE_VERSIONS);
+  }
+
   /**
    * Get all versions for a note, sorted by version number (newest first)
    */

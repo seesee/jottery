@@ -118,6 +118,29 @@ describe('savedSearchRepository', () => {
     });
   });
 
+  describe('getAllStored and putStored', () => {
+    it('return every row as stored, deleted and still encrypted', async () => {
+      const kept = await savedSearchRepository.create('Kept', 'dog');
+      const gone = await savedSearchRepository.create('Gone', 'cat');
+      await savedSearchRepository.softDelete(gone.id);
+
+      const rows = await savedSearchRepository.getAllStored();
+
+      expect(rows.map(row => row.id).sort()).toEqual([kept.id, gone.id].sort());
+      expect(rows.every(row => row.name !== 'Kept' && row.name !== 'Gone')).toBe(true);
+    });
+
+    it('write a row back exactly as given', async () => {
+      const created = await savedSearchRepository.create('Name', 'query');
+      const [stored] = await savedSearchRepository.getAllStored();
+
+      await savedSearchRepository.putStored({ ...stored, order: 9 });
+
+      expect(await savedSearchRepository.getStoredById(created.id)).toEqual({ ...stored, order: 9 });
+      expect((await savedSearchRepository.getById(created.id))?.name).toBe('Name');
+    });
+  });
+
   describe('getById', () => {
     test('should return undefined for non-existent ID', async () => {
       const search = await savedSearchRepository.getById('non-existent-id');

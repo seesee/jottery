@@ -29,7 +29,8 @@
     "copy": "コピー",
     "copyMarkdown": "ドキュメントをMarkdownとしてコピー",
     "copied": "ドキュメントをクリップボードにコピーしました",
-    "copyError": "ドキュメントのコピーに失敗しました"
+    "copyError": "ドキュメントのコピーに失敗しました",
+    "renderError": "ドキュメントを表示できませんでした"
   },
   "note": {
     "new": "新規",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "{count} 件連続でエラーになったため停止しました。計算ではないようです。別の構文を試してください。",
       "totalErrors": "{count} 件のエラーで停止しました。このノートには別の構文を試してください。",
       "tooSlow": "時間がかかりすぎたため停止しました。これ以降の行には結果がありません。"
-    }
+    },
+    "noteCopied": "ノートをクリップボードにコピーしました"
   },
   "noteList": {
     "deleteNote": "ノートを削除",
@@ -477,6 +479,10 @@
         "disconnectFailed": "切断に失敗しました",
         "syncFailed": "同期に失敗しました",
         "toggleFailed": "同期の変更に失敗しました"
+      },
+      "reloadNeeded": {
+        "message": "同期がオフの間、Jottery は開いた元のサイトにしか接続できません。このサーバーに接続するにはページの再読み込みが必要で、もう一度ロックを解除する必要があります。",
+        "button": "再読み込みして続ける"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "インポート/エクスポート",
       "exportDescription": "エクスポートは、ノートを他へ移すための暗号化されていない JSON コピーを作成します。ファイルを持つ人は誰でも読めます。暗号化されたコピーにはバックアップを使用してください。インポートは既存のノートに統合します。",
+      "importStrategy": "インポート方法",
+      "importStrategySkip": "既存をスキップ",
+      "importStrategyReplace": "置き換える",
+      "importStrategyMerge": "マージ（新しいID）",
+      "importStrategySkipDescription": "すでに存在するノート（IDで照合）をスキップします。",
+      "importStrategyReplaceDescription": "既存のノートをインポートしたデータで上書きします。",
+      "importStrategyMergeDescription": "すべてのノートを新しいIDでインポートします。既存のノートが重複して作成されます。",
       "downloadClient": "ターミナル/HTMLクライアントをダウンロード",
       "downloadTerminalClient": "ターミナルクライアントをダウンロード",
       "clientDescription": "コマンドラインアクセス用のターミナルクライアント、またはファイルシステムからローカルで実行するHTMLクライアントをダウンロード",
@@ -1506,5 +1519,11 @@
       "deletion": "削除"
     },
     "scanFailed": "スキャンが完了しませんでした。もう一度お試しください。"
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "添付ファイルが見つかりません",
+    "noteNotFound": "ノートが見つかりません",
+    "noteNotFoundTitle": "ノートが見つかりません: {ref}",
+    "htmlPreview": "HTMLプレビュー"
   }
 }

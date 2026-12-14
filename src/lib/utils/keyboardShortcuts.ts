@@ -72,17 +72,6 @@ export function formatShortcut(shortcut: KeyboardShortcut | undefined, usePlatfo
 }
 
 /**
- * Format a keyboard shortcut with consistent styling for UI display
- * Returns a string with keyboard shortcut in parentheses
- * @param shortcut The keyboard shortcut to format
- * @returns Formatted string like "(Ctrl+K)" or "(⌘K)"
- */
-export function formatShortcutForUI(shortcut: KeyboardShortcut | undefined): string {
-  const formatted = formatShortcut(shortcut);
-  return formatted ? `(${formatted})` : '';
-}
-
-/**
  * Format just the shortcut without parentheses (for tooltips)
  * @param shortcut The keyboard shortcut to format
  * @returns Formatted string like "Ctrl+K" or "⌘K"

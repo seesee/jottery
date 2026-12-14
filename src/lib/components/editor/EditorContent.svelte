@@ -213,7 +213,7 @@
       <div class="h-full w-full bg-white">
         <iframe
           srcdoc={buildSandboxedPreview(rawContent)}
-          title="HTML Preview"
+          title={$_('markdownPreview.htmlPreview')}
           class="w-full h-full border-0"
           sandbox=""
         ></iframe>
