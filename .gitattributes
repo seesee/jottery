@@ -1,2 +1,7 @@
 # Mark vendored/generated files to exclude from diff and language stats
 public/pdf.worker.min.mjs linguist-vendored
+
+# Shell scripts keep their line endings on every platform. Git on a Windows runner
+# otherwise checks them out with CRLF, and bash there then fails on the first line.
+# CI runs scripts/smoke-test-tui.sh on Windows.
+*.sh text eol=lf
