@@ -630,7 +630,9 @@ async fn test_create_inbox_item_inactive_user() {
         .unwrap();
 
     let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // Refused as a device of the same account is (403), so the holder can tell
+    // a suspended account from a revoked token (401)
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -1324,4 +1326,28 @@ async fn a_long_tag_of_multi_byte_characters_is_refused_with_400() {
     let message = body["error"].as_str().unwrap();
     assert!(message.contains(&"€".repeat(20)), "{message}");
     assert!(message.contains("100 bytes"), "{message}");
+}
+
+#[tokio::test]
+async fn test_create_inbox_item_unapproved_user() {
+    let (app, pool) = create_test_app().await;
+    let user_id = create_test_user(&pool).await;
+    let inbox_token = set_inbox_token(&pool, &user_id).await;
+
+    sqlx::query("UPDATE users SET approved = 0 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let request = Request::builder()
+        .uri("/api/v1/inbox")
+        .method("POST")
+        .header("content-type", "application/json")
+        .header("Authorization", format!("Bearer {}", inbox_token))
+        .body(Body::from(json!({ "content": "Should fail" }).to_string()))
+        .unwrap();
+
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

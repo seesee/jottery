@@ -239,7 +239,13 @@ pub mod middleware {
                 });
                 Ok(next.run(request).await)
             }
-            _ => Err(StatusCode::UNAUTHORIZED),
+            // As for a device: the token is good but the account may not use
+            // it, which a holder must be able to tell from a revoked token
+            Some(user) => {
+                tracing::warn!("Inbox token refused: user {} is deactivated or unapproved", user.id);
+                Err(StatusCode::FORBIDDEN)
+            }
+            None => Err(StatusCode::UNAUTHORIZED),
         }
     }
 }

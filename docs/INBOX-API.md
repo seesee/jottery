@@ -76,9 +76,9 @@ Content-Type: application/json
 
 | Field     | Type       | Required | Description                                           |
 |-----------|------------|----------|-------------------------------------------------------|
-| `content` | string     | Yes      | The note text (must not be empty/whitespace-only)     |
-| `tags`    | string[]   | No       | Tags to assign to the note (default: `[]`)            |
-| `source`  | string     | No       | Label identifying the submitter (e.g. `"cron-job"`)   |
+| `content` | string     | Yes      | The note text: not empty or whitespace-only, at most 1 MB (`MAX_INBOX_CONTENT_SIZE`) |
+| `tags`    | string[]   | No       | Tags to assign to the note (default: `[]`): at most 50 (`MAX_TAGS_PER_NOTE`), each at most 100 bytes (`MAX_TAG_LENGTH`) |
+| `source`  | string     | No       | Label identifying the submitter (e.g. `"cron-job"`), at most 255 bytes |
 
 **Response:** `201 Created`
 
@@ -93,10 +93,13 @@ Content-Type: application/json
 
 | Status | Reason                                     |
 |--------|--------------------------------------------|
-| 400    | Content is empty or missing                |
+| 400    | Content is empty or missing; too many tags, a tag too long, or `source` too long |
 | 401    | Invalid, revoked, or missing token         |
-| 413    | Inbox size quota exceeded                  |
+| 403    | The token is valid, but its account is deactivated or not yet approved |
+| 413    | Content over the size limit, or inbox size quota exceeded |
 | 429    | Inbox item count quota exceeded            |
+
+The limits in brackets are server settings; the values given are the defaults.
 
 ### List Inbox Items
 
@@ -143,6 +146,17 @@ Authorization: Bearer <device-api-key>
 Deletes all inbox items for the authenticated user.
 
 **Response:** `204 No Content`
+
+### Managing the Token
+
+These take a user portal session (`Authorization: Bearer <session token>`, from
+`POST /api/v1/user/login`), not a device key or an inbox token.
+
+| Route | What it does |
+|-------|--------------|
+| `POST /api/v1/user/inbox-token` | Creates a token, replacing any existing one. Returns `201` with `{ "token": "..." }`. The token is shown only here; the server keeps its SHA-256 |
+| `DELETE /api/v1/user/inbox-token` | Revokes the token. Returns `204`. Items already submitted stay |
+| `GET /api/v1/user/inbox-token/status` | Returns `{ "hasToken": true }` or `false` |
 
 ### Inbox Status
 
@@ -285,7 +299,7 @@ Default limits per user:
 Quota enforcement:
 - Item count is checked before each submission (HTTP 429 if exceeded)
 - Total size is checked before each submission (HTTP 413 if exceeded)
-- Size includes both content and serialised tags
+- Size includes the content, the serialised tags and the source
 
 ### Checking Usage
 
@@ -310,4 +324,4 @@ Admins can adjust per-user quotas via the Admin Dashboard:
 - **Tokens can be revoked at any time** — any integrations using the token will stop working immediately
 - **Revoking a token does not delete existing items** — items must be deleted separately
 - **User isolation** — inbox items are scoped to the token's user; other users cannot see or modify them
-- **Inactive/unapproved users** — tokens for deactivated or unapproved accounts are rejected (HTTP 401)
+- **Inactive/unapproved users** — tokens for deactivated or unapproved accounts are refused with HTTP 403, as that account's devices are. A 401 means the token itself is wrong or revoked; a 403 means the account is suspended or waiting for approval, and the token will work again if it is reactivated
