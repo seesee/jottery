@@ -12,7 +12,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::Digest;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use std::sync::Arc;
@@ -61,7 +60,7 @@ async fn create_admin_user_and_session(pool: &SqlitePool) -> String {
 
     // Create session
     let session_token = uuid::Uuid::new_v4().to_string();
-    let token_hash = format!("{:x}", sha2::Sha256::digest(session_token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&session_token);
     let expires_at = chrono::Utc::now() + chrono::Duration::days(7);
     let session_id = uuid::Uuid::new_v4().to_string();
     let expires_at_str = expires_at.to_rfc3339();
@@ -111,7 +110,7 @@ async fn create_test_user(pool: &SqlitePool, email: &str, password: &str, approv
 // Helper to create a client for a user
 async fn create_client_for_user(pool: &SqlitePool, user_id: &str) -> String {
     let client_id = uuid::Uuid::new_v4().to_string();
-    let api_key = format!("{:x}", sha2::Sha256::digest(uuid::Uuid::new_v4().to_string().as_bytes()));
+    let api_key = jottery_server::utils::crypto::hash_sha256(&uuid::Uuid::new_v4().to_string());
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query!(
@@ -185,6 +184,7 @@ async fn test_admin_stats_requires_authentication() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -242,6 +242,7 @@ async fn test_admin_stats_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -319,6 +320,7 @@ async fn test_user_login_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -393,6 +395,7 @@ async fn test_user_login_wrong_password() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -460,6 +463,7 @@ async fn test_user_login_nonexistent_user() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -526,6 +530,7 @@ async fn test_get_account_info_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -619,6 +624,7 @@ async fn test_get_account_info_requires_authentication() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -678,6 +684,7 @@ async fn test_delete_all_notes_success() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);

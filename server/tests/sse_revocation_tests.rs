@@ -46,7 +46,7 @@ impl Fixture {
         self.app.clone().oneshot(request).await.unwrap()
     }
 
-    async fn run(&self, sql: &str, id: &str) {
+    async fn run(&self, sql: &'static str, id: &str) {
         sqlx::query(sql).bind(id).execute(&self.db.pool).await.unwrap();
     }
 }

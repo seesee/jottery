@@ -51,24 +51,38 @@ pub fn get_virtual_tags(tags: &[String]) -> Vec<&String> {
     tags.iter().filter(|t| is_virtual_tag(t)).collect()
 }
 
-/// Extract title from note, checking for t: or title: tag first, then first non-empty line
-pub fn get_note_title(content: &str, tags: &[String]) -> String {
-    // Check for title tag first (supports t: and title: prefixes)
-    if let Some(title_tag) = tags.iter().find(|t| is_title_tag(t)) {
-        if let Some(title) = get_title_from_tag(title_tag) {
-            let title = title.trim();
-            if !title.is_empty() {
-                return title.to_string();
-            }
+/// A note's title, by the rule every client shares (`docs/note-title-fixture.json`):
+/// the first `t:` or `title:` tag, trimmed, if it isn't empty; otherwise the first line
+/// of the content that isn't blank, with a leading run of `#`, and every `*`, `_` and
+/// backtick, removed. Empty when the note has none. Used for wiki links and sorting,
+/// and never shortened.
+pub fn note_title(content: &str, tags: &[String]) -> String {
+    if let Some(title) = tags.iter().find_map(|tag| get_title_from_tag(tag)) {
+        let title = title.trim();
+        if !title.is_empty() {
+            return title.to_string();
         }
     }
 
-    // Fall back to first non-empty line
-    content
-        .lines()
-        .find(|line| !line.trim().is_empty())
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|| t!("note.untitled").to_string())
+    let Some(line) = content.lines().find(|line| !line.trim().is_empty()) else {
+        return String::new();
+    };
+    let line = line.trim().trim_start_matches('#').trim_start();
+    line.chars()
+        .filter(|c| !matches!(c, '*' | '_' | '`'))
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The title to show for a note: its title, or "Untitled" when it has none
+pub fn get_note_title(content: &str, tags: &[String]) -> String {
+    let title = note_title(content, tags);
+    if title.is_empty() {
+        t!("note.untitled").to_string()
+    } else {
+        title
+    }
 }
 
 /// Check if note has custom title tag
@@ -114,6 +128,34 @@ pub fn remove_title_tag(tags: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(serde::Deserialize)]
+    struct TitleFixture {
+        cases: Vec<TitleCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct TitleCase {
+        name: String,
+        content: String,
+        tags: Vec<String>,
+        expected: String,
+    }
+
+    /// The cases every client runs, so a wiki link, the A-Z sort and the note list
+    /// name a note the same way everywhere
+    #[test]
+    fn the_shared_title_fixture_passes() {
+        let fixture: TitleFixture =
+            serde_json::from_str(include_str!("../../../docs/note-title-fixture.json")).unwrap();
+        let failures: Vec<String> = fixture.cases.iter()
+            .filter_map(|case| {
+                let found = note_title(&case.content, &case.tags);
+                (found != case.expected).then(|| format!("{}: found {found:?}, expected {:?}", case.name, case.expected))
+            })
+            .collect();
+        assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), fixture.cases.len(), failures.join("\n"));
+    }
 
     #[test]
     fn test_is_title_tag() {

@@ -40,6 +40,12 @@ struct EncryptionMetadata: Codable, FetchableRecord, PersistableRecord {
     }
 
     /// Create metadata for a new vault.
+    /// The stored count as key derivation takes it, or nil if the row is
+    /// damaged: a negative number or one past 32 bits would otherwise trap.
+    var iterationCount: UInt32? {
+        UInt32(exactly: iterations)
+    }
+
     static func new(salt: Data, iterations: UInt32, verification: String) -> EncryptionMetadata {
         EncryptionMetadata(
             salt: salt.base64EncodedString(),

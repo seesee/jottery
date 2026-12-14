@@ -786,10 +786,10 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
 
                         // Show status message
                         if let Some(color) = new_color {
-                            app.sync_status = Some(format!("Color: {}", color));
+                            app.sync_status = Some(t!("note.colour_set", colour = color).to_string());
                             app.sync_status_set_at = Some(std::time::Instant::now());
                         } else {
-                            app.sync_status = Some("Color: None".to_string());
+                            app.sync_status = Some(t!("note.colour_none").to_string());
                             app.sync_status_set_at = Some(std::time::Instant::now());
                         }
                     }
@@ -849,10 +849,10 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
 
                     // Show status message
                     if let Some(color) = new_color {
-                        app.sync_status = Some(format!("Color: {}", color));
+                        app.sync_status = Some(t!("note.colour_set", colour = color).to_string());
                         app.sync_status_set_at = Some(std::time::Instant::now());
                     } else {
-                        app.sync_status = Some("Color: None".to_string());
+                        app.sync_status = Some(t!("note.colour_none").to_string());
                         app.sync_status_set_at = Some(std::time::Instant::now());
                     }
                 }
@@ -925,6 +925,11 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
             }
             KeyCode::Char('o') if matches!(app.view_mode, ViewMode::NoteList) => {
                 if let Err(e) = operations::notes::copy_selected(app) {
+                    app.error = Some(e.to_string());
+                }
+            }
+            KeyCode::Char('O') if matches!(app.view_mode, ViewMode::NoteList) => {
+                if let Err(e) = operations::notes::copy_link_to_selected(app) {
                     app.error = Some(e.to_string());
                 }
             }

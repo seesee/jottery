@@ -243,7 +243,7 @@ mod tests {
         let palette = settings.get_color_palette();
 
         // Test that all default color names map to ANSI colors
-        for (color_name, _color_def) in palette.iter() {
+        for color_name in palette.keys() {
             let ansi_color = color_name_to_ansi(color_name);
             assert!(
                 ansi_color.is_some(),

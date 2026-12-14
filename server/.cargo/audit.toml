@@ -1,10 +1,13 @@
 # Cargo audit configuration
-# Ignoring known advisories that don't affect our usage
+# Advisories accepted on purpose, each with the date and the reason.
 
 [advisories]
-# RSA Marvin Attack (RUSTSEC-2023-0071)
-# This vulnerability is in sqlx-mysql's authentication code.
-# We only use SQLite, never MySQL, so this cannot be exploited.
-# The dependency is pulled in by sqlx's macros feature.
-# Accepted: 2026-01-04
-ignore = ["RUSTSEC-2023-0071"]
+# chrono is unmaintained (RUSTSEC-2026-0543). It is not a vulnerability: no
+# security flaw is known. Every timestamp in the server goes through it, and the
+# owner chose to keep it until a maintained replacement is settled. Review again
+# at the next dependency round.
+# Accepted: 2026-12-14
+#
+# The RSA Marvin attack entry (RUSTSEC-2023-0071) was removed with sqlx 0.9.1,
+# which no longer puts rsa in Cargo.lock at all.
+ignore = ["RUSTSEC-2026-0543"]

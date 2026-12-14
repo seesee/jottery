@@ -255,7 +255,6 @@ struct SyncSetupView: View {
     /// vault's key if the account has none.
     private func completeJoin(_ device: NewDevice, notesPassword: String) async throws {
         try KeychainService.storeAPIKey(device.apiKey)
-        try KeychainService.storeClientId(device.clientId)
         try appState.settingsRepo?.updateSync(enabled: true, endpoint: device.endpoint)
 
         // Store userId for envelope encryption

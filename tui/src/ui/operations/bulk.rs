@@ -49,13 +49,11 @@ pub fn add_tags_to_selected(app: &mut App, tags: &[String]) -> Result<usize> {
     }
 
     change_selected(app, |note| {
-        let before = note.tags.len();
+        let mut added = false;
         for tag in tags {
-            if !note.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)) {
-                note.tags.push(tag.clone());
-            }
+            added |= crate::models::add_tag(&mut note.tags, tag);
         }
-        note.tags.len() != before
+        added
     })
 }
 
@@ -67,7 +65,7 @@ pub fn remove_tags_from_selected(app: &mut App, tags: &[String]) -> Result<usize
 
     change_selected(app, |note| {
         let before = note.tags.len();
-        note.tags.retain(|existing| !tags.iter().any(|tag| tag.eq_ignore_ascii_case(existing)));
+        note.tags.retain(|existing| !tags.iter().any(|tag| crate::models::same_tag(tag, existing)));
         note.tags.len() != before
     })
 }
@@ -150,6 +148,7 @@ pub fn export_selected(app: &App, path: &Path, overwrite: bool) -> Result<usize>
         version: "1.0".to_string(),
         export_date: Utc::now().to_rfc3339(),
         notes,
+        settings: crate::export::export_settings(db.connection(), key)?,
     };
 
     let count = export_data.notes.len();
@@ -171,13 +170,11 @@ pub fn build_combined_content(notes: &[&crate::models::Note]) -> String {
 
 /// Merge all unique tags from multiple notes
 pub fn merge_tags(notes: &[&crate::models::Note]) -> Vec<String> {
-    let mut combined_tags: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for note in notes {
-        for tag in &note.tags {
-            combined_tags.insert(tag.clone());
-        }
+    let mut combined_tags = Vec::new();
+    for tag in notes.iter().flat_map(|note| note.tags.iter()) {
+        crate::models::add_tag(&mut combined_tags, tag);
     }
-    combined_tags.into_iter().collect()
+    combined_tags
 }
 
 /// Combine all selected notes into a single note
@@ -202,7 +199,7 @@ pub fn combine_selected(app: &mut App) -> Result<usize> {
         .iter()
         .filter(|n| selected_ids.contains(&n.id))
         .collect();
-    selected_notes.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    selected_notes.sort_by_key(|a| a.created_at);
 
     // Combine content with horizontal rule separator
     let combined_content = build_combined_content(&selected_notes);
@@ -329,6 +326,19 @@ mod tests {
 
         assert!(!stored(&app, &key, &ids[0]).tags.contains(&"new".to_string()));
         assert!(stored(&app, &key, &ids[1]).tags.contains(&"new".to_string()));
+    }
+
+    /// A tag differing only in case is already there; a new one keeps its case
+    #[test]
+    fn bulk_tagging_ignores_case_for_duplicates_and_keeps_it_for_new_tags() {
+        let (mut app, _, _) = app_selecting(&["locked", "open"]);
+
+        let changed = add_tags_to_selected(&mut app, &["KEEP".to_string()]).unwrap();
+        assert_eq!(changed, 0);
+
+        let (mut app, key, ids) = app_selecting(&["locked", "open"]);
+        add_tags_to_selected(&mut app, &["Work".to_string(), "work".to_string()]).unwrap();
+        assert_eq!(stored(&app, &key, &ids[1]).tags, ["keep", "drop", "Work"]);
     }
 
     /// The selection outlives a search, and an action shouldn't reach what's out of view.

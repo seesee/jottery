@@ -4,6 +4,7 @@
  */
 
 import { writable } from 'svelte/store';
+import { APP_UPDATE_CHECK_INTERVAL_MS } from '../constants';
 
 interface VersionInfo {
   version: string;
@@ -15,11 +16,20 @@ interface VersionInfo {
 export const updateAvailable = writable<boolean>(false);
 export const newVersionInfo = writable<VersionInfo | null>(null);
 
+/**
+ * Where the build's version.json is: beside index.html, which is not the site
+ * root when the app is served from a subpath. A notebook path is one segment,
+ * so it resolves to the same place. The time defeats caches.
+ */
+export function versionUrl(base: string = document.baseURI, now: number = Date.now()): string {
+  return `${new URL('version.json', base).href}?t=${now}`;
+}
+
 class AppUpdateService {
   private currentVersion: string;
   private currentBuildHash: string | null = null;
   private checkInterval: number | null = null;
-  private readonly CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+  private readonly CHECK_INTERVAL_MS = APP_UPDATE_CHECK_INTERVAL_MS;
 
   constructor() {
     this.currentVersion = __APP_VERSION__;
@@ -63,7 +73,7 @@ class AppUpdateService {
   private async checkForUpdate(): Promise<void> {
     try {
       // Fetch version.json with cache-busting
-      const response = await fetch(`/version.json?t=${Date.now()}`, {
+      const response = await fetch(versionUrl(), {
         cache: 'no-cache',
         headers: {
           'Cache-Control': 'no-cache',

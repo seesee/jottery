@@ -1,0 +1,72 @@
+name: "CodeQL (Swift)"
+
+# Swift is analysed by watching a real build, which needs a macOS runner.
+#
+# Run by hand only, for now (jottery-n7kp): on the xcode-27 image, which the
+# project needs, programs Xcode starts under CodeQL's tracer fail with "Bad CPU
+# type in executable": first the package sandbox (worked around below), then the
+# compiler's own macro plugins (@Observable), so nothing compiles. When CodeQL
+# supports that Xcode, put back the pull_request and push triggers for
+# ios-native/** and this file, and the weekly schedule.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: Analyze (swift)
+    # The same image as ios-tests.yml, for the same reason: the project needs Xcode 27.1
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+
+    # Before CodeQL starts watching: under its tracer, the sandbox Xcode fetches
+    # packages in fails to start ("Bad CPU type in executable"). The pinned versions
+    # in Package.resolved are what gets fetched.
+    - name: Fetch Swift packages
+      working-directory: ios-native/Jottery
+      run: |
+        xcodebuild -resolvePackageDependencies \
+          -project Jottery.xcodeproj \
+          -scheme Jottery \
+          -disableAutomaticPackageResolution
+
+    - name: Initialize CodeQL
+      uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        languages: swift
+        build-mode: manual
+        config-file: ./.github/codeql/codeql-config.yml
+
+    # Unsigned and for the simulator: the analysis only needs the compiler to run.
+    # Xcode reads package manifests inside sandbox-exec, which can't start under
+    # CodeQL's tracer on this image, so that sandbox is off for this throwaway build.
+    # Package resolution is off so that Package.resolved's Runestone pin holds, as in
+    # ios-tests.yml.
+    - name: Build
+      working-directory: ios-native/Jottery
+      run: |
+        xcodebuild build \
+          -project Jottery.xcodeproj \
+          -scheme Jottery \
+          -destination 'generic/platform=iOS Simulator' \
+          -disableAutomaticPackageResolution \
+          -IDEPackageSupportDisableManifestSandbox=YES \
+          -IDEPackageSupportDisablePluginExecutionSandbox=YES \
+          CODE_SIGNING_ALLOWED=NO
+
+    - name: Perform CodeQL Analysis
+      uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      with:
+        category: "/language:swift"

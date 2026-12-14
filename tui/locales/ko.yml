@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: "개인정보 보호 중심의 암호화된 노트 TUI"
 common:
-  loading: "로딩 중..."
-  saving: "저장 중..."
-  cancel: "취소"
-  confirm: "확인"
   "yes": "예"
   "no": "아니오"
-  ok: "확인"
-  close: "닫기"
-  quit: "종료"
-  back: "뒤로"
   email: "이메일"
+  esc_to_close: "Esc: 닫기"
 password:
   prompt: "비밀번호: "
   enter: "비밀번호 입력"
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "암호화 키는 바뀌지 않습니다. 이전 백업은 이전 비밀번호로 계속 열 수 있습니다."
 menu:
   notes: "노트"
-  new_note: "새 노트"
-  settings: "설정"
-  help: "도움말"
-  quit: "종료"
-  search: "검색"
 note:
-  new: "새 노트"
-  save: "저장"
-  saved: "노트 저장됨"
+  link_copied: "링크를 복사했습니다: 다른 노트에 붙여 넣으세요"
   save_failed: "노트 저장 실패: %{error}"
-  delete: "노트 삭제"
-  deleted: "노트 삭제됨"
   delete_failed: "노트 삭제 실패: %{error}"
   reload_failed: "노트 다시 로드 실패: %{error}"
-  pin: "노트 고정"
-  unpin: "노트 고정 해제"
-  pinned: "고정됨"
   pin_failed: "고정 상태 업데이트 실패: %{error}"
   no_notes: "노트를 찾을 수 없습니다"
   total: "%{count}개의 노트"
-  lock: "노트 잠금"
-  unlock: "노트 잠금 해제"
-  locked: "잠김"
   lock_failed: "잠금 상태 업데이트 실패: %{error}"
   locked_cannot_edit: "잠긴 노트는 편집할 수 없습니다"
   locked_cannot_delete: "잠긴 노트는 삭제할 수 없습니다"
   locked_cannot_tag: "잠긴 노트의 태그는 수정할 수 없습니다"
-  info: "노트 정보"
   info_title: "노트 정보"
   untitled: "제목 없음"
   save_retry_hint: "q: 다시 저장 | e: 편집 | Esc: 변경 사항 버리기"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "자동 줄 바꿈 켜짐"
   word_wrap_off: "자동 줄 바꿈 꺼짐"
   no_links: "화면에 링크가 없습니다"
+  colour_set: "색상: %{colour}"
+  colour_none: "색상을 지웠습니다"
+  view_hint: "Enter/e: $EDITOR로 편집 | t: 태그 | q/Esc: 저장 후 나가기"
 archive:
-  view: "보관함 보기"
-  title: "보관함"
-  mode: "보관 모드"
-  enter_mode: "보관 모드로 전환"
-  exit_mode: "보관 모드 종료"
-  toggle_mode: "보관 모드 전환"
-  no_notes: "보관된 노트 없음"
-  archive: "노트 보관"
-  unarchive: "노트 보관 해제"
   archived: "보관됨"
   unarchived: "보관 해제됨"
   failed: "노트 보관 실패: %{error}"
-  unarchive_failed: "노트 보관 해제 실패: %{error}"
-  count: "%{count}개의 보관된 노트"
 
 editor:
-  title: "제목"
-  content: "내용"
   tags: "태그"
   created: "생성됨"
   modified: "수정됨"
-  launch_external: "외부 편집기 실행"
   external_failed: "편집기 실행 실패: %{error}"
   external_exit_error: "편집기가 오류 코드와 함께 종료되었습니다"
   temp_file_error: "임시 파일 생성 실패"
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "이 컴퓨터에는 메모리 기반 임시 폴더가 없어 열린 노트는 닫을 때까지 디스크에 있습니다."
 attachment:
-  add: "첨부 파일 추가"
   add_failed: "첨부 파일 추가 실패: %{error}"
-  view: "첨부 파일 보기"
   view_failed: "첨부 파일 보기 실패: %{error}"
-  delete: "첨부 파일 삭제"
   no_attachments: "첨부 파일 없음"
-  total: "%{count}개의 첨부 파일"
   press_enter: "계속하려면 Enter를 누르세요..."
   opened: "기본 응용 프로그램에서 파일을 열었습니다."
   no_opener: "이 시스템에는 파일을 열 프로그램이 없습니다. 대신 S로 첨부 파일을 저장하세요."
@@ -146,21 +105,21 @@ attachment:
   too_large: "파일이 너무 큽니다. 제한은 %{max_mb}MB입니다."
   unsafe_title: "이 파일은 열지 않습니다"
   unsafe_body: "이 유형의 파일을 열면 보낸 사람의 코드가 실행될 수 있습니다. 대신 저장할까요?"
+  no_note: "선택한 노트가 없습니다"
+  path_hint: "파일 경로 입력 | Enter: 첨부 | Esc: 취소"
 version:
-  history: "버전 히스토리"
-  restore: "버전 복원"
   restored: "버전 %{number} 복원됨"
   restore_failed: "버전 복원 실패: %{error}"
   no_versions: "버전 히스토리 없음"
-  current: "현재 버전"
+  versions: "버전"
+  hint: "↑/↓: 버전 │ Shift+J/K: 스크롤 │ Enter: 복원 │ Esc: 닫기"
 search:
-  prompt: "노트 검색..."
   no_results: "결과를 찾을 수 없습니다"
   results: "%{count}개의 결과"
 settings:
+  pending_count: "동기화 대기 중: 노트 %{count}개"
   title: "설정"
   language: "언어"
-  theme: "테마"
   color_scheme: "색상 구성"
   auto_lock: "자동 잠금 시간 초과"
   minutes: "분"
@@ -188,18 +147,12 @@ settings:
   language_auto: "시스템과 동일"
   default_note_type: "기본 노트 유형"
 sync:
-  push: "서버로 푸시"
-  pull: "서버에서 가져오기"
   pushing: "변경 사항 푸시 중..."
-  pulling: "변경 사항 가져오는 중..."
   success: "동기화 성공"
   failed: "동기화 실패: %{error}"
   no_api_key: "API 키가 구성되지 않았습니다"
   account_deactivated: "계정이 비활성화되었거나 관리자 승인 대기 중입니다. 관리자에게 문의하세요."
-  invalid_key: "잘못된 API 키이거나 인증에 실패했습니다. 기기를 다시 등록해 보세요."
-  conflict: "동기화 충돌이 감지되었습니다. 일부 노트에 서버에서 충돌하는 변경 사항이 있습니다."
   request_failed: "동기화 요청 전송 실패"
-  response_parse_failed: "동기화 응답 구문 분석 실패"
   disconnected: "동기화 서버에서 연결 해제됨. 로컬 노트가 보존됩니다."
   disconnect_failed: "동기화 서버에서 연결 해제 실패"
   sse_connected: "실시간 동기화 연결됨"
@@ -219,7 +172,6 @@ sync:
   complete: "동기화 완료! %{count}개 %{unit} 동기화됨"
   force_syncing: "모든 노트 강제 동기화 중..."
   force_complete: "강제 동기화 완료! 서버에서 %{count}개 %{unit} 동기화됨"
-  reload_failed: "동기화는 성공했지만 노트를 다시 로드하지 못했습니다: %{error}"
   note: "노트"
   notes: "노트"
   skipped_notes: "서버의 항목 %{count}개를 읽을 수 없어 건너뛰었습니다"
@@ -265,6 +217,7 @@ inbox:
     revoked: "받은편지함 토큰 취소됨"
     active: "받은편지함 토큰이 활성화되어 있습니다"
     none: "받은편지함 토큰이 구성되지 않았습니다"
+  source: "출처"
 
 register:
   title: "동기화 서버에 등록"
@@ -290,65 +243,16 @@ register:
   pending_status: "승인 대기 중"
   password_differs: "노트 비밀번호와 달라야 합니다."
   insecure_endpoint: "이 주소는 암호화되지 않은 HTTP를 사용하므로 계정 비밀번호와 기기 키가 전송 중에 읽힐 수 있습니다. https://를 사용하거나 이를 감수하려면 이 주소를 다시 입력하세요."
-color_scheme:
-  default_dark: "기본 다크"
-  default_light: "기본 라이트"
-  monokai: Monokai
-  solarized_dark: Solarized 다크
-  solarized_light: Solarized 라이트
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox 다크
-  gruvbox_light: Gruvbox 라이트
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: "없음"
-  change_language: "구문 언어 변경"
   change_failed: "구문 언어 업데이트 실패: %{error}"
 error:
   generic: "오류가 발생했습니다"
-  unexpected: "예기치 않은 오류가 발생했습니다"
-  database: "데이터베이스 오류: %{error}"
-  encryption: "암호화 오류: %{error}"
   network: "네트워크 오류: %{error}"
   file_not_found: "파일을 찾을 수 없습니다"
-  permission_denied: "권한이 거부되었습니다"
-  invalid_input: "잘못된 입력"
-  operation_failed: "작업 실패: %{error}"
 help:
   title: "키보드 단축키"
   subtitle: "?또는 q를 눌러 닫기"
   general: "일반"
-  notes: "노트"
-  editor: "편집기"
-  navigation: "탐색"
-  quit_app: "애플리케이션 종료"
-  new_note: "새 노트 만들기"
-  save_note: "현재 노트 저장"
-  delete_note: "현재 노트 삭제"
-  search_notes: "노트 검색"
-  toggle_pin: "고정 상태 전환"
-  next_note: "다음 노트"
-  prev_note: "이전 노트"
-  scroll_up: "위로 스크롤"
-  scroll_down: "아래로 스크롤"
-  page_up: "이전 페이지"
-  page_down: "다음 페이지"
   unlock_screen: "잠금 해제 화면"
   note_list: "노트 목록"
   search_mode: "검색 모드"
@@ -380,7 +284,7 @@ help:
   n_new_desc: "새 노트 만들기"
   i_enter_open_key: i / Enter
   i_enter_open_desc: $EDITOR에서 노트 열기
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: "선택한 노트 삭제"
   j_down_key: j / ↓
   j_down_desc: "아래로 이동"
@@ -388,8 +292,6 @@ help:
   k_up_desc: "위로 이동"
   question_help_key: "?"
   question_help_desc: "이 도움말 표시"
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: "애플리케이션 종료"
   q_quit_key: q / Ctrl+q
   q_quit_desc: "애플리케이션 종료"
   type_search_key: "입력"
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: "첨부 파일 패널 포커스 (j/k로 탐색, Enter로 보기, d로 삭제)"
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: "첨부 파일 추가 (파일 경로 입력)"
-  a_view_attachment_key: a + 번호
-  a_view_attachment_desc: "첨부 파일 보기 (a1, a2, ...)"
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: "첨부 파일 탐색"
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "노트 복제"
   o_copy_key: "o"
   o_copy_desc: "노트 내용을 클립보드에 복사"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "노트 링크 복사"
   w_wrap_key: "w"
   w_wrap_desc: "자동 줄 바꿈 켜기/끄기"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "이전 및 이후 검색"
   l_link_key: "l, Enter"
   l_link_desc: "링크를 이동하고 열기"
+  scroll_hint: "↑↓/j/k: 스크롤, PgUp/PgDn, q/?: 닫기"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "비밀번호 기억 켜기/끄기"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "서버에서 전체 다시 동기화"
+  t_tags_key: "t"
+  t_tags_desc: "태그 편집"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "보관함에서: 노트 되돌리기"
+  x_conflict_key: "x"
+  x_conflict_desc: "선택한 노트의 동기화 충돌 해결"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "#태그 입력 중: 다음/이전 제안"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "항목을 반대 방향으로 전환"
+  settings_sync_key: "y"
+  settings_sync_desc: "지금 동기화"
+  settings_register_key: "r"
+  settings_register_desc: "서버에 등록하거나 등록 계속하기"
+  settings_status_key: "R"
+  settings_status_desc: "등록이 승인되었는지 확인"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "서버 연결 해제 또는 대기 중인 등록 취소"
+  settings_password_key: "P"
+  settings_password_desc: "비밀번호 변경"
+  a_attachments_key: "a"
+  a_attachments_desc: "첨부 파일 목록 열기"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "첨부 파일 목록에서: 해당 첨부 파일 보기"
+  recycle_bin: "휴지통"
+  r_restore_key: "r"
+  r_restore_desc: "선택한 노트 복원"
+  E_empty_key: "E"
+  E_empty_desc: "확인 후 휴지통 비우기"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "노트 목록으로 돌아가기"
+  version_history: "버전 기록"
+  move_selection_desc: "선택 이동"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "선택한 버전 복원"
+  conflict: "동기화 충돌"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "이 기기의 버전 유지"
+  conflict_server_key: "2"
+  conflict_server_desc: "서버의 버전 유지"
+  conflict_both_key: "3"
+  conflict_both_desc: "둘 다 유지"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "두 버전 간 전환"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "스크롤"
+  inbox: "받은 편지함"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "선택한 항목을 노트로 받기"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "모든 항목 받기"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "선택한 항목 삭제"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "모든 항목 삭제"
+  saved_searches: "저장된 검색"
+  saved_run_key: "Enter"
+  saved_run_desc: "선택한 검색 실행"
+  saved_delete_key: "d"
+  saved_delete_desc: "선택한 검색 삭제"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "어디서든 종료"
 cli:
   # 기존 (일부 위치에서 사용됨)
-  list: "노트 목록"
-  show: "노트 표시"
   new: "새 노트 만들기"
-  edit: "노트 편집"
-  delete: "노트 삭제"
-  search: "노트 검색"
   export: "노트 내보내기"
   import: "노트 가져오기"
   sync: "서버와 동기화"
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "태그로 필터링"
   limit_help: "표시할 최대 노트 수"
   limit_results_help: "표시할 최대 결과 수"
-  query_help: "검색 쿼리"
-  id_help: "노트 ID (부분 일치 지원)"
   server_help: "서버 엔드포인트 URL"
   email_help: "사용자 이메일"
   device_name_help: "기기 이름"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "받은편지함 토큰 존재 여부 확인"
   server_optional_help: "서버 엔드포인트 URL (생략 시 구성된 엔드포인트 사용)"
   # Built-in help/version
-  help_flag: "도움말 표시"
-  version_flag: "버전 표시"
-  help_subcommand: "이 메시지 또는 하위 명령어 도움말 표시"
   # 출력 메시지
-  notes_count: "%{count}개의 노트"
-  results_count: "'%{query}'에 대한 %{count}개의 결과"
   attach_about: "노트에 파일 첨부"
   save_attachment_about: "노트의 첨부 파일을 파일로 저장"
   archive_about: "노트 보관"
@@ -624,6 +581,7 @@ cli:
   archived_help: "대신 보관된 노트 표시"
   import_summary: "%{created}개 추가, %{updated}개 업데이트, %{skipped}개는 이미 최신"
   import_failed: "파일의 항목 %{count}개를 가져오지 못했습니다"
+  import_binned: "휴지통의 노트 %{count}개는 제외했습니다"
   password_change_required: "이 계정은 먼저 비밀번호를 변경해야 합니다. 웹 앱에 로그인해 변경한 후 다시 시도하세요."
   insecure_endpoint: "%{endpoint}은(는) 암호화되지 않은 HTTP를 사용하므로 비밀번호가 전송 중에 읽힐 수 있습니다. https://를 사용하거나 이를 감수하려면 --allow-insecure-http를 지정하세요."
   allow_insecure_http_help: "공개 호스트로 암호화되지 않은 HTTP를 통해 비밀번호 전송 허용"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "열리지 않는 노트와 누락된 첨부 파일이 있는지 보관함 검사"
   doctor_repair_help: "누락된 첨부 파일을 서버에서 가져오기"
 status:
-  locked: "잠김"
-  unlocked: "잠금 해제됨"
   syncing: "동기화 중..."
   synced: "동기화됨"
-  offline: "오프라인"
-  modified: "수정됨"
-  saved: "저장됨"
 bulk:
   tags_added: "%{count}개의 노트에 태그 추가됨: %{tags}"
   deleted: "%{count}개의 노트 삭제됨"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: "결합하려면 최소 2개의 노트를 선택하세요"
   exported: "%{count}개의 노트를 %{path}에 내보냄"
   operation_failed: "일괄 작업 실패: %{error}"
-  confirm_delete: "%{count}개의 노트를 삭제하시겠습니까? (y/n)"
-  confirm_combine: "%{count}개의 노트를 결합하시겠습니까? (y/n)"
   enter_tags: "태그 입력 (쉼표로 구분):"
   enter_export_path: "내보내기 경로:"
   add_tags_to: "태그 추가"
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "%{colour}(이)라는 색상이 없습니다"
   overwrite_title: "이 파일을 바꿀까요?"
   overwrite_message: "%{path}이(가) 이미 있습니다. 바꾸면 되돌릴 수 없습니다."
-time:
-  just_now: "방금"
-  minutes_ago: "%{count}분 전"
-  hours_ago: "%{count}시간 전"
-  days_ago: "%{count}일 전"
-  date_format: "%Y년 %m월 %d일"
-  time_format: "%H:%M:%S"
-  datetime_format: "%Y년 %m월 %d일 %H:%M:%S"
+  delete_title: "노트 삭제"
+  delete_confirm: "노트 %{count}개를 삭제할까요?"
+  delete_note: "노트가 휴지통으로 이동합니다."
+  combine_title: "노트 합치기"
+  combine_confirm: "노트 %{count}개를 하나로 합칠까요?"
+  combine_note: "노트는 만든 날짜순으로 합쳐집니다."
+  combine_originals: "원래 노트는 휴지통으로 이동합니다."
 conflict:
   title: "동기화 충돌"
   your_version: "내 버전"
@@ -687,10 +637,13 @@ conflict:
   resolved_server: "충돌 해결됨 - 서버 버전 유지"
   resolved_both: "충돌 해결됨 - 양쪽 버전 모두 유지"
   resolve_failed: "충돌 해결 실패"
-  indicator: "동기화 충돌 감지됨"
   no_conflict: "이 노트에는 동기화 충돌이 없습니다"
   count_singular: "개 충돌"
   count_plural: "개 충돌"
+  note: "노트"
+  local: "로컬"
+  server: "서버"
+  no_data: "충돌 데이터가 없습니다"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "백업 생성 중..."
   processing: "처리 중"
-  export: "내보내기 중..."
 
 # UI 패널 및 제목
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "버전 복원"
   save: "저장"
   add: "추가"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "제목"
+  confirm: "확인"
 
 calc:
   line_too_long: "⚠ 줄이 너무 길어 계산할 수 없습니다 (제한 %{max}바이트)"
@@ -845,3 +793,36 @@ doctor:
   repaired: "가져온 첨부 파일: %{count}"
   repair_needs_sync: "이 보관함은 서버에 연결되어 있지 않아 누락된 첨부 파일을 가져올 수 없습니다"
   healthy: "문제가 없습니다"
+
+info:
+  id: "ID"
+  words: "단어"
+  characters: "문자"
+  syntax: "구문"
+  colour: "색상"
+  status: "상태"
+  locked_at: "잠금 시각"
+  never: "안 함"
+  close_hint: "Esc 또는 I: 닫기"
+  synced: "동기화됨"
+  pinned: "고정됨"
+  locked: "잠김"
+  archived: "보관됨"
+  none: "없음"
+  version: "버전"
+
+tags:
+  none_hint: "(없음 - 't'로 추가)"
+  edit_hint: "태그 이름 입력 | Enter: 추가 | Backspace: 마지막 삭제 | Esc: 나가기"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... 외 %{count}개"
+  note_title: "노트 - %{mode}"
+  mode_preview: "미리보기"
+  mode_tag: "태그"
+  mode_attachment: "첨부 파일"
+  settings_keys: "↑/↓: 이동 | Enter/i: 편집 | s/q: 닫기"
+  settings_edit: "편집"
+  settings_password: "비밀번호 입력"
+  version_history_count: "버전 기록 (%{count})"

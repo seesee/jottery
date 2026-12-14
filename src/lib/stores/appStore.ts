@@ -25,7 +25,6 @@ export const settings = writable<UserSettings>(DEFAULT_SETTINGS);
 // UI state
 export const showSettings = writable<boolean>(false);
 export const showRecycleBin = writable<boolean>(false);
-export const showInbox = writable<boolean>(false);
 export const archiveMode = writable<boolean>(false);
 
 // Inbox state
@@ -114,15 +113,6 @@ export function selectNote(noteId: string | null) {
 
 export function clearSelection() {
   selectedNoteId.set(null);
-}
-
-export function setSearchQuery(query: string) {
-  searchQuery.set(query);
-}
-
-export function enterDraftMode() {
-  isDraftMode.set(true);
-  // Don't clear selectedNoteId - draft mode will override display
 }
 
 export function exitDraftMode() {

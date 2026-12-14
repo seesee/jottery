@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: Een privacygerichte, versleutelde notitie-TUI
 common:
-  loading: Laden...
-  saving: Opslaan...
-  cancel: Annuleren
-  confirm: Bevestigen
   "yes": Ja
   "no": Nee
-  ok: OK
-  close: Sluiten
-  quit: Afsluiten
-  back: Terug
   email: E-mail
+  esc_to_close: "Druk op Esc om te sluiten"
 password:
   prompt: "Wachtwoord: "
   enter: Voer wachtwoord in
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "Uw versleutelingssleutel verandert niet: oude back-ups blijven openen met het oude wachtwoord."
 menu:
   notes: Notities
-  new_note: Nieuwe notitie
-  settings: Instellingen
-  help: Help
-  quit: Afsluiten
-  search: Zoeken
 note:
-  new: Nieuwe notitie
-  save: Opslaan
-  saved: Notitie opgeslagen
+  link_copied: "Link gekopieerd: plak hem in een andere notitie"
   save_failed: "Opslaan notitie mislukt: %{error}"
-  delete: Notitie verwijderen
-  deleted: Notitie verwijderd
   delete_failed: "Verwijderen notitie mislukt: %{error}"
   reload_failed: "Notities opnieuw laden mislukt: %{error}"
-  pin: Notitie vastmaken
-  unpin: Notitie losmaken
-  pinned: Vastgemaakt
   pin_failed: "Bijwerken vastzet-status mislukt: %{error}"
   no_notes: Geen notities gevonden
   total: "%{count} notities"
-  lock: Notitie vergrendelen
-  unlock: Notitie ontgrendelen
-  locked: Vergrendeld
   lock_failed: "Vergrendeling bijwerken mislukt: %{error}"
   locked_cannot_edit: Vergrendelde notitie kan niet worden bewerkt
   locked_cannot_delete: Vergrendelde notitie kan niet worden verwijderd
   locked_cannot_tag: Tags van vergrendelde notitie kunnen niet worden gewijzigd
-  info: Notitie-info
   info_title: Notitie-informatie
   untitled: "Zonder titel"
   save_retry_hint: "q: opnieuw opslaan | e: bewerken | Esc: wijzigingen verwerpen"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "Regelafbreking aan"
   word_wrap_off: "Regelafbreking uit"
   no_links: "Geen koppelingen op het scherm"
+  colour_set: "Kleur: %{colour}"
+  colour_none: "Kleur verwijderd"
+  view_hint: "Enter/e: bewerken met $EDITOR | t: tags | q/Esc: opslaan en sluiten"
 archive:
-  view: "Archief bekijken"
-  title: "Archief"
-  mode: "Archiefmodus"
-  enter_mode: "Archiefmodus activeren"
-  exit_mode: "Archiefmodus verlaten"
-  toggle_mode: "Archiefmodus schakelen"
-  no_notes: "Geen gearchiveerde notities"
-  archive: "Notitie archiveren"
-  unarchive: "Notitie uit archief halen"
   archived: "Gearchiveerd"
   unarchived: "Uit archief gehaald"
   failed: "Archiveren notitie mislukt: %{error}"
-  unarchive_failed: "Herstellen notitie uit archief mislukt: %{error}"
-  count: "%{count} gearchiveerde notities"
 
 editor:
-  title: Titel
-  content: Inhoud
   tags: Labels
   created: Aangemaakt
   modified: Gewijzigd
-  launch_external: Externe editor starten
   external_failed: "Starten editor mislukt: %{error}"
   external_exit_error: Editor afgesloten met foutcode
   temp_file_error: Tijdelijk bestand aanmaken mislukt
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Deze computer heeft geen tijdelijke map in het geheugen, dus een geopende notitie staat op schijf tot je hem sluit."
 attachment:
-  add: Bijlage toevoegen
   add_failed: "Toevoegen bijlage mislukt: %{error}"
-  view: Bijlage bekijken
   view_failed: "Bekijken bijlage mislukt: %{error}"
-  delete: Bijlage verwijderen
   no_attachments: Geen bijlagen
-  total: "%{count} bijlagen"
   press_enter: "Druk op Enter om door te gaan..."
   opened: "Bestand geopend in de standaardtoepassing."
   no_opener: "Dit systeem heeft geen programma om bestanden te openen. Bewaar de bijlage in plaats daarvan met S."
@@ -146,21 +105,21 @@ attachment:
   too_large: "Het bestand is te groot. De limiet is %{max_mb} MB."
   unsafe_title: "Dit bestand wordt niet geopend"
   unsafe_body: "Dit type bestand openen kan code van de afzender uitvoeren. In plaats daarvan opslaan?"
+  no_note: "Geen notitie geselecteerd"
+  path_hint: "Typ het bestandspad | Enter: bijvoegen | Esc: annuleren"
 version:
-  history: Versiegeschiedenis
-  restore: Versie herstellen
   restored: Versie %{number} hersteld
   restore_failed: "Herstellen versie mislukt: %{error}"
   no_versions: Geen versiegeschiedenis
-  current: Huidige versie
+  versions: "Versies"
+  hint: "↑/↓: versies │ Shift+J/K: scrollen │ Enter: herstellen │ Esc: sluiten"
 search:
-  prompt: Notities zoeken...
   no_results: Geen resultaten gevonden
   results: "%{count} resultaten"
 settings:
+  pending_count: "Wacht op synchronisatie: %{count} notities"
   title: Instellingen
   language: Taal
-  theme: Thema
   color_scheme: Kleurenschema
   auto_lock: Automatische vergrendelingstimeout
   minutes: minuten
@@ -188,18 +147,12 @@ settings:
   language_auto: "Zelfde als systeem"
   default_note_type: "Standaard notitietype"
 sync:
-  push: Naar server pushen
-  pull: Van server pullen
   pushing: Wijzigingen pushen...
-  pulling: Wijzigingen pullen...
   success: Synchronisatie gelukt
   failed: "Synchronisatie mislukt: %{error}"
   no_api_key: Geen API-sleutel geconfigureerd
   account_deactivated: Uw account is gedeactiveerd of wacht op goedkeuring van de beheerder. Neem contact op met de beheerder.
-  invalid_key: Ongeldige API-sleutel of authenticatie mislukt. Probeer uw apparaat opnieuw te registreren.
-  conflict: Synchronisatieconflict gedetecteerd. Sommige notities hebben conflicterende wijzigingen op de server.
   request_failed: Verzenden synchronisatieverzoek mislukt
-  response_parse_failed: Parseren synchronisatierespons mislukt
   disconnected: Verbinding met synchronisatieserver verbroken. Lokale notities behouden.
   disconnect_failed: Verbinding verbreken met synchronisatieserver mislukt
   sse_connected: "Realtime synchronisatie verbonden"
@@ -219,7 +172,6 @@ sync:
   complete: Synchronisatie voltooid! %{count} %{unit} gesynchroniseerd
   force_syncing: Geforceerde synchronisatie van alle notities...
   force_complete: Geforceerde synchronisatie voltooid! %{count} %{unit} opgehaald van server
-  reload_failed: "Synchronisatie geslaagd maar notities opnieuw laden mislukt: %{error}"
   note: notitie
   notes: notities
   skipped_notes: "%{count} items van de server konden niet worden gelezen en zijn overgeslagen"
@@ -265,6 +217,7 @@ inbox:
     revoked: "Postvak IN-token ingetrokken"
     active: "Postvak IN-token is actief"
     none: "Geen postvak IN-token geconfigureerd"
+  source: "Bron"
 
 register:
   title: Registreren bij Synchronisatieserver
@@ -290,65 +243,16 @@ register:
   pending_status: In afwachting van goedkeuring
   password_differs: "Dit moet anders zijn dan je notitiewachtwoord."
   insecure_endpoint: "Dit adres gebruikt onversleuteld HTTP, dus je accountwachtwoord en apparaatsleutel kunnen onderweg worden gelezen. Gebruik https:// of voer dit adres nogmaals in om dit te accepteren."
-color_scheme:
-  default_dark: Standaard donker
-  default_light: Standaard licht
-  monokai: Monokai
-  solarized_dark: Solarized donker
-  solarized_light: Solarized licht
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox donker
-  gruvbox_light: Gruvbox licht
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Geen
-  change_language: Syntaxistaal wijzigen
   change_failed: "Bijwerken syntaxistaal mislukt: %{error}"
 error:
   generic: Er is een fout opgetreden
-  unexpected: Er is een onverwachte fout opgetreden
-  database: "Databasefout: %{error}"
-  encryption: "Versleutelingsfout: %{error}"
   network: "Netwerkfout: %{error}"
   file_not_found: Bestand niet gevonden
-  permission_denied: Toestemming geweigerd
-  invalid_input: Ongeldige invoer
-  operation_failed: "Bewerking mislukt: %{error}"
 help:
   title: Sneltoetsen
   subtitle: Druk op ? of q om te sluiten
   general: Algemeen
-  notes: Notities
-  editor: Editor
-  navigation: Navigatie
-  quit_app: Applicatie afsluiten
-  new_note: Nieuwe notitie aanmaken
-  save_note: Huidige notitie opslaan
-  delete_note: Huidige notitie verwijderen
-  search_notes: Notities zoeken
-  toggle_pin: Vastzet-status wisselen
-  next_note: Volgende notitie
-  prev_note: Vorige notitie
-  scroll_up: Omhoog scrollen
-  scroll_down: Omlaag scrollen
-  page_up: Pagina omhoog
-  page_down: Pagina omlaag
   unlock_screen: ONTGRENDELSCHERM
   note_list: NOTITIELIJST
   search_mode: ZOEKMODUS
@@ -380,7 +284,7 @@ help:
   n_new_desc: Nieuwe notitie aanmaken
   i_enter_open_key: i / Enter
   i_enter_open_desc: Notitie openen in $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Geselecteerde notitie verwijderen
   j_down_key: j / ↓
   j_down_desc: Naar beneden
@@ -388,8 +292,6 @@ help:
   k_up_desc: Naar boven
   question_help_key: "?"
   question_help_desc: Deze hulp tonen
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Applicatie afsluiten
   q_quit_key: q / Ctrl+q
   q_quit_desc: Applicatie afsluiten
   type_search_key: Typen
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: Bijlagenpaneel focussen (j/k om te navigeren, Enter om te bekijken, d om te verwijderen)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Bijlage toevoegen (bestandspad invoeren)
-  a_view_attachment_key: a + nummer
-  a_view_attachment_desc: Bijlage bekijken (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Bijlagen navigeren
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "Notitie dupliceren"
   o_copy_key: "o"
   o_copy_desc: "Notitietekst naar het klembord kopiëren"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Link naar de notitie kopiëren"
   w_wrap_key: "w"
   w_wrap_desc: "Regelafbreking aan- of uitzetten"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "Eerdere en latere zoekopdrachten"
   l_link_key: "l, Enter"
   l_link_desc: "Door koppelingen gaan en er een volgen"
+  scroll_hint: "↑↓/j/k: scrollen, PgUp/PgDn, q/?: sluiten"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Wachtwoord onthouden aan- of uitzetten"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Volledige hersynchronisatie vanaf de server afdwingen"
+  t_tags_key: "t"
+  t_tags_desc: "Tags bewerken"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "In het archief: notitie terughalen"
+  x_conflict_key: "x"
+  x_conflict_desc: "Synchronisatieconflict van de geselecteerde notitie oplossen"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Tijdens het typen van een #tag: volgende en vorige suggestie"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Een veld achteruit doorlopen"
+  settings_sync_key: "y"
+  settings_sync_desc: "Nu synchroniseren"
+  settings_register_key: "r"
+  settings_register_desc: "Bij een server registreren of een registratie hervatten"
+  settings_status_key: "R"
+  settings_status_desc: "Controleren of de registratie is goedgekeurd"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Verbinding met de server verbreken of een lopende registratie annuleren"
+  settings_password_key: "P"
+  settings_password_desc: "Wachtwoord wijzigen"
+  a_attachments_key: "a"
+  a_attachments_desc: "Bijlagenlijst openen"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "In de bijlagenlijst: die bijlage bekijken"
+  recycle_bin: "PRULLENBAK"
+  r_restore_key: "r"
+  r_restore_desc: "Geselecteerde notitie herstellen"
+  E_empty_key: "E"
+  E_empty_desc: "Prullenbak legen, na bevestiging"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Terug naar de notitielijst"
+  version_history: "VERSIEGESCHIEDENIS"
+  move_selection_desc: "Selectie verplaatsen"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Geselecteerde versie herstellen"
+  conflict: "SYNCHRONISATIECONFLICT"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Versie van dit apparaat behouden"
+  conflict_server_key: "2"
+  conflict_server_desc: "Versie van de server behouden"
+  conflict_both_key: "3"
+  conflict_both_desc: "Beide behouden"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Wisselen tussen de twee versies"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Scrollen"
+  inbox: "POSTVAK IN"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Geselecteerd item als notitie accepteren"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Alle items accepteren"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Geselecteerd item verwijderen"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Alle items verwijderen"
+  saved_searches: "OPGESLAGEN ZOEKOPDRACHTEN"
+  saved_run_key: "Enter"
+  saved_run_desc: "Geselecteerde zoekopdracht uitvoeren"
+  saved_delete_key: "d"
+  saved_delete_desc: "Geselecteerde zoekopdracht verwijderen"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Overal vandaan afsluiten"
 cli:
   # Basis (op sommige plaatsen gebruikt)
-  list: Notities weergeven
-  show: Notitie tonen
   new: Nieuwe notitie aanmaken
-  edit: Notitie bewerken
-  delete: Notitie verwijderen
-  search: Notities zoeken
   export: Notities exporteren
   import: Notities importeren
   sync: Synchroniseren met server
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "Filteren op label"
   limit_help: "Maximum aantal notities om te tonen"
   limit_results_help: "Maximum aantal resultaten om te tonen"
-  query_help: "Zoekopdracht"
-  id_help: "Notitie-ID (gedeeltelijke overeenkomst ondersteund)"
   server_help: "Server-eindpunt-URL"
   email_help: "Gebruikers-e-mail"
   device_name_help: "Apparaatnaam"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "Controleren of een postvak IN-token bestaat"
   server_optional_help: "Server-eindpunt-URL (gebruikt geconfigureerd eindpunt indien weggelaten)"
   # Built-in help/version
-  help_flag: "Help weergeven"
-  version_flag: "Versie weergeven"
-  help_subcommand: "Dit bericht of hulp bij subopdrachten weergeven"
   # Uitvoerberichten
-  notes_count: "%{count} notities"
-  results_count: "%{count} resultaten: '%{query}'"
   attach_about: "Een bestand aan een notitie toevoegen"
   save_attachment_about: "Een bijlage van een notitie in een bestand opslaan"
   archive_about: "Een notitie archiveren"
@@ -624,6 +581,7 @@ cli:
   archived_help: "In plaats daarvan gearchiveerde notities tonen"
   import_summary: "%{created} toegevoegd, %{updated} bijgewerkt, %{skipped} al up-to-date"
   import_failed: "%{count} items in het bestand konden niet worden geïmporteerd"
+  import_binned: "%{count} notities uit de prullenbak zijn overgeslagen"
   password_change_required: "Dit account moet eerst zijn wachtwoord wijzigen. Meld je daarvoor aan bij de webapp en probeer het opnieuw."
   insecure_endpoint: "%{endpoint} gebruikt onversleuteld HTTP, dus het wachtwoord kan onderweg worden gelezen. Gebruik https:// of geef --allow-insecure-http op om dit te accepteren."
   allow_insecure_http_help: "Sta toe dat een wachtwoord via onversleuteld HTTP naar een openbare host gaat"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "De kluis controleren op notities die niet openen en ontbrekende bijlagen"
   doctor_repair_help: "Ontbrekende bijlagen van de server ophalen"
 status:
-  locked: Vergrendeld
-  unlocked: Ontgrendeld
   syncing: Synchroniseren...
   synced: Gesynchroniseerd
-  offline: Offline
-  modified: Gewijzigd
-  saved: Opgeslagen
 bulk:
   tags_added: "Labels toegevoegd aan %{count} notities: %{tags}"
   deleted: "%{count} notities verwijderd"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: Selecteer ten minste 2 notities om te combineren
   exported: "%{count} notities geëxporteerd naar %{path}"
   operation_failed: "Bulkbewerking mislukt: %{error}"
-  confirm_delete: "%{count} notities verwijderen? (j/n)"
-  confirm_combine: "%{count} notities combineren? (j/n)"
   enter_tags: "Voer labels in (gescheiden door komma's):"
   enter_export_path: "Exportpad:"
   add_tags_to: Labels toevoegen aan
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "Er is geen kleur met de naam %{colour}"
   overwrite_title: "Dit bestand vervangen?"
   overwrite_message: "%{path} bestaat al. Vervangen kan niet ongedaan worden gemaakt."
-time:
-  just_now: zojuist
-  minutes_ago: "%{count} minuten geleden"
-  hours_ago: "%{count} uur geleden"
-  days_ago: "%{count} dagen geleden"
-  date_format: "%d-%m-%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d-%m-%Y %H:%M:%S"
+  delete_title: "Notities verwijderen"
+  delete_confirm: "%{count} notities verwijderen?"
+  delete_note: "De notities worden naar de prullenbak verplaatst."
+  combine_title: "Notities samenvoegen"
+  combine_confirm: "%{count} notities samenvoegen tot één?"
+  combine_note: "De notities worden samengevoegd op aanmaakdatum."
+  combine_originals: "De oorspronkelijke notities worden naar de prullenbak verplaatst."
 conflict:
   title: Synchronisatieconflict
   your_version: Uw versie
@@ -687,10 +637,13 @@ conflict:
   resolved_server: Conflict opgelost - serverversie behouden
   resolved_both: Conflict opgelost - beide versies behouden
   resolve_failed: Oplossen conflict mislukt
-  indicator: Synchronisatieconflict gedetecteerd
   no_conflict: Deze notitie heeft geen synchronisatieconflict
   count_singular: "conflict"
   count_plural: "conflicten"
+  note: "Notitie"
+  local: "Lokaal"
+  server: "Server"
+  no_data: "Geen conflictgegevens beschikbaar"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "Back-up aanmaken..."
   processing: "Verwerken"
-  export: "Exporteren..."
 
 # UI-panelen en titels
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "Versie herstellen"
   save: "opslaan"
   add: "toevoegen"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "titel"
+  confirm: "bevestigen"
 
 calc:
   line_too_long: "⚠ Regel te lang om te berekenen (limiet %{max} bytes)"
@@ -845,3 +793,36 @@ doctor:
   repaired: "Opgehaalde bijlagen: %{count}"
   repair_needs_sync: "Deze kluis is niet met een server verbonden, dus ontbrekende bijlagen kunnen niet worden opgehaald"
   healthy: "Geen problemen gevonden"
+
+info:
+  id: "ID"
+  words: "Woorden"
+  characters: "Tekens"
+  syntax: "Syntaxis"
+  colour: "Kleur"
+  status: "Status"
+  locked_at: "Vergrendeld op"
+  never: "Nooit"
+  close_hint: "Druk op Esc of I om te sluiten"
+  synced: "Gesynchroniseerd"
+  pinned: "Vastgemaakt"
+  locked: "Vergrendeld"
+  archived: "Gearchiveerd"
+  none: "Geen"
+  version: "Versie"
+
+tags:
+  none_hint: "(geen - druk op 't' om toe te voegen)"
+  edit_hint: "Typ een tagnaam | Enter: toevoegen | Backspace: laatste verwijderen | Esc: sluiten"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... en nog %{count}"
+  note_title: "Notitie - %{mode}"
+  mode_preview: "VOORBEELD"
+  mode_tag: "TAG"
+  mode_attachment: "BIJLAGE"
+  settings_keys: "↑/↓: navigeren | Enter/i: bewerken | s/q: sluiten"
+  settings_edit: "BEWERKEN"
+  settings_password: "WACHTWOORD INVOEREN"
+  version_history_count: "Versiegeschiedenis (%{count})"

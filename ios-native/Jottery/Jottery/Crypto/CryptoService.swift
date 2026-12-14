@@ -22,7 +22,6 @@ enum CryptoService {
     // MARK: - Constants
 
     static let keyLength = 32         // 256 bits
-    static let nonceLength = 12       // 96 bits — GCM recommendation
     static let saltLength = 32        // 256 bits
     static let defaultIterations: UInt32 = 600_000
     static let minIterations: UInt32 = 100_000
@@ -185,14 +184,17 @@ enum CryptoService {
     }
 
     /// Compute content hash for conflict detection.
-    /// Must match the web client's `computeContentHash` exactly.
+    /// A version token for the note's state, compared only with the values
+    /// already in a hash chain: nothing recomputes it to check a stored one.
+    /// Each client builds its own differently (the web orders its fields
+    /// another way, the TUI uses a keyed HMAC), so it never matches another
+    /// client's value for the same note, and needn't. Changing what goes in
+    /// changes only hashes taken from then on.
     static func computeContentHash(for note: SyncableNoteFields) -> String {
-        // Build deterministic JSON matching web client structure.
-        // Use ordered keys via manual string building to match JSON.stringify output.
         var attachmentIds = note.attachmentIds
         attachmentIds.sort()
 
-        let jsonParts: [(String, Any)] = [
+        var jsonParts: [(String, Any)] = [
             ("archived", note.archived),
             ("attachments", attachmentIds),
             ("content", note.content),
@@ -203,9 +205,12 @@ enum CryptoService {
             ("tags", note.tags),
             ("wordWrap", note.wordWrap),
         ]
+        // The colour is a change too, as on the web. Only a note that has one
+        // gets the key, so a note without a colour hashes as it always did.
+        if let color = note.color {
+            jsonParts.insert(("color", color), at: 2)
+        }
 
-        // JSON.stringify produces alphabetically ordered keys for simple objects.
-        // We need to match that exactly.
         let json = buildDeterministicJSON(jsonParts)
         return hash(json)
     }

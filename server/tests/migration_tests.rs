@@ -26,7 +26,7 @@ async fn migrate_to(pool: &SqlitePool, version: i64) {
     migrator.run(pool).await.expect("migrate to old version");
 }
 
-async fn exec(pool: &SqlitePool, sql: &str, binds: &[&str]) {
+async fn exec(pool: &SqlitePool, sql: &'static str, binds: &[&str]) {
     let mut query = sqlx::query(sql);
     for bind in binds {
         query = query.bind(*bind);
@@ -35,7 +35,7 @@ async fn exec(pool: &SqlitePool, sql: &str, binds: &[&str]) {
 }
 
 async fn count(pool: &SqlitePool, table: &str) -> i64 {
-    sqlx::query(&format!("SELECT COUNT(*) AS c FROM {table}"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) AS c FROM {table}")))
         .fetch_one(pool)
         .await
         .unwrap()
@@ -384,7 +384,13 @@ async fn running_with_foreign_keys_on_rolls_back_instead_of_losing_data() {
     let seeded = seed_v15(&db.pool).await;
 
     // The plain migrator leaves foreign keys on, so DROP TABLE cascades.
-    let result = MIGRATOR.run(&db.pool).await;
+    // On its own connection, closed before going on. A failed migration's
+    // transaction is rolled back when the connection is next used, not when the
+    // error is returned, so until then it can still hold the write lock and the
+    // second attempt below gets "database is locked".
+    let mut connection = db.pool.acquire().await.unwrap();
+    let result = MIGRATOR.run(&mut *connection).await;
+    connection.close().await.unwrap();
     let error = result.expect_err("the row count guard must refuse this").to_string();
     assert!(error.contains("rows_preserved"), "unexpected error: {error}");
 
@@ -495,4 +501,16 @@ async fn upgrading_from_before_the_multi_user_migrations_keeps_notes_and_attachm
         .unwrap()
         .get(0);
     assert_eq!(owner, ADMIN_ID);
+}
+
+#[tokio::test]
+async fn the_never_used_sync_operations_table_is_gone() {
+    let db = migrated_db().await;
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'sync_op%' OR name LIKE 'idx_sync_ops%'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
 }

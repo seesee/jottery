@@ -224,4 +224,19 @@ struct CryptoServiceTests {
         let salt = Data(repeating: 0xAB, count: 32)
         return try CryptoService.deriveKey(password: "test-password", salt: salt, iterations: 100_000)
     }
+
+    /// Every field a client calls a change goes into the version token, the
+    /// colour included, as on the web (parity-09). The token is never
+    /// recomputed to check a stored one, so no existing hash changes.
+    @Test func theColourIsPartOfTheContentHash() {
+        func hash(_ color: String?) -> String {
+            HashChainService.computeContentHash(
+                encryptedContent: "c", encryptedTags: [], attachmentIds: [],
+                pinned: false, archived: false, locked: false, syntaxLanguage: nil,
+                wordWrap: true, showPreview: false, color: color
+            )
+        }
+        #expect(hash("red") != hash(nil))
+        #expect(hash("red") != hash("blue"))
+    }
 }

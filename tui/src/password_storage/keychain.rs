@@ -83,7 +83,7 @@ impl KeychainStorage {
 
             // Check if the binary has a proper signature (not ad-hoc)
             // A properly signed binary will have a TeamIdentifier
-            if let Ok(output) = std::process::Command::new("codesign")
+            if let Ok(output) = crate::child::command("codesign")
                 .args(["-dvv"])
                 .arg(&exe_path)
                 .stderr(std::process::Stdio::piped())

@@ -115,6 +115,17 @@ describe('attachment blobs', () => {
   });
 
   describe('combining notes', () => {
+    // Two tags that differ only in case are one tag: the first spelling is kept.
+    it('does not put the same tag on the combined note twice in different case', async () => {
+      const first = await noteService.createNote('first', ['Work', 'home'], { createdAt: '2025-01-01T00:00:00.000Z' });
+      const second = await noteService.createNote('second', ['work', 'Garden'], { createdAt: '2025-01-02T00:00:00.000Z' });
+      notes.set(await noteService.getAllNotes());
+
+      const combined = await combineNotes([first.id, second.id]);
+
+      expect(combined.tags).toEqual(['Work', 'home', 'Garden']);
+    });
+
     it('keeps the attachments when the originals are removed from the bin', async () => {
       const first = await noteWithAttachment('first');
       const second = await noteService.createNote('second', []);

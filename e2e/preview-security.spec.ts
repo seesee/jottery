@@ -277,10 +277,10 @@ test.describe('Note previews', () => {
     await reloadAndUnlock(page);
     await selectNote(page);
 
-    const iframe = page.locator('iframe[title="HTML Preview"]');
+    const iframe = page.locator('iframe[title="HTML preview"]');
     await expect(iframe).toBeVisible({ timeout: 10000 });
     expect(await iframe.getAttribute('sandbox')).toBe('');
-    await expect(page.frameLocator('iframe[title="HTML Preview"]').locator('#visible')).toHaveText('Visible');
+    await expect(page.frameLocator('iframe[title="HTML preview"]').locator('#visible')).toHaveText('Visible');
     expect(await pwned(page)).toBeUndefined();
   });
 
@@ -291,9 +291,9 @@ test.describe('Note previews', () => {
     await reloadAndUnlock(page);
     await selectNote(page);
 
-    await expect(page.locator('iframe[title="HTML Preview"]')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('iframe[title="HTML preview"]')).toBeVisible({ timeout: 10000 });
     const reachable = await page.evaluate(() => {
-      const frame = document.querySelector('iframe[title="HTML Preview"]') as HTMLIFrameElement;
+      const frame = document.querySelector('iframe[title="HTML preview"]') as HTMLIFrameElement;
       return frame.contentDocument !== null;
     });
     expect(reachable).toBe(false);
@@ -340,11 +340,22 @@ test.describe('Connections', () => {
     }, { name, endpoint: SERVER });
   }
 
-  test('any server can be reached until sync is configured', async ({ page }) => {
+  test('before the vault is open, a server can still be reached to set one up', async ({ page }) => {
     await answerEverything(page);
-    await new JotteryPage(page).setup(PASSWORD);
+    await page.goto('', { waitUntil: 'domcontentloaded' });
+    await expect(page.locator('#password')).toBeVisible({ timeout: 30000 });
 
     expect(await canReach(page, `${OTHER}/health`)).toBe(true);
+  });
+
+  test('with sync off, only the app itself can be reached', async ({ page }) => {
+    const hits = await answerEverything(page);
+    await new JotteryPage(page).setup(PASSWORD);
+
+    expect(await canReach(page, `${OTHER}/steal`)).toBe(false);
+    expect(await canReach(page, `${SERVER}/health`)).toBe(false);
+    expect(hits).toEqual([]);
+    expect(await canReach(page, '/version.json')).toBe(true);
   });
 
   test('after unlock, only the configured sync server can be reached', async ({ page }) => {

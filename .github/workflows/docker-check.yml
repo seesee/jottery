@@ -3,6 +3,11 @@ name: Docker Image Check
 # Builds the image and starts it, without pushing anything. The release only
 # builds the image on a tag, so this is what tests a Dockerfile change beforehand.
 # amd64 only: the arm builds run under emulation and take far longer.
+#
+# The paths are the image's own files and then what the Dockerfile's builds read
+# apart from source code: manifests, lock files, build configuration and compiler
+# versions. The Dockerfile copies files by name, so a build that starts to need a
+# new one passes everywhere else and fails here.
 on:
   pull_request:
     branches: [main]
@@ -13,6 +18,28 @@ on:
       - 'docker-compose.yml'
       - 'scripts/docker-*'
       - '.github/workflows/docker-check.yml'
+      - '.nvmrc'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'svelte.config.js'
+      - 'tailwind.config.js'
+      - 'postcss.config.js'
+      - 'tsconfig*.json'
+      - 'admin/package.json'
+      - 'admin/package-lock.json'
+      - 'admin/index.html'
+      - 'admin/vite.config.ts'
+      - 'admin/svelte.config.js'
+      - 'admin/tailwind.config.js'
+      - 'admin/postcss.config.js'
+      - 'admin/tsconfig*.json'
+      - 'server/Cargo.toml'
+      - 'server/Cargo.lock'
+      - 'server/rust-toolchain.toml'
+      - 'server/.sqlx/**'
+      - 'server/migrations/**'
   workflow_call:  # Run by manual release rehearsals, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger
 
@@ -65,6 +92,15 @@ jobs:
             --request POST --data-binary @- http://localhost:8088/api/v1/sync/push)" = 413
           # The server's own answer, not index.html from the fallback route
           test "$(curl --fail --silent --show-error http://localhost:8088/health)" = OK
+          # Caddy's configuration API is off: nothing listens on its port
+          docker exec jottery-check bash -c '! (exec 3<>/dev/tcp/127.0.0.1/2019) 2>/dev/null'
+          # Neither Caddy nor the server names itself, on a served file or a proxied route
+          for path in / /health; do
+            if curl --silent --show-error --head "http://localhost:8088$path" | grep --ignore-case '^server:'; then
+              echo "::error::$path answered with a Server header"
+              exit 1
+            fi
+          done
           for attempt in $(seq 1 30); do
             test "$(docker inspect --format '{{.State.Health.Status}}' jottery-check)" = healthy && break
             sleep 3
@@ -101,8 +137,71 @@ jobs:
           curl --fail --silent --show-error --output /dev/null http://localhost:8089/health
           test "$(docker exec jottery-upgrade stat --format '%u' /app/data/jottery.db)" = 10001
 
+      # Requests from the runner arrive from Docker's bridge address, which isn't in
+      # this list, so they are the "everyone else" the list is meant to keep out. The
+      # user portal is the dashboard's build and loads its files from /admin/assets/,
+      # so it has to keep working for them.
+      - name: Check the admin allow-list leaves the user portal working
+        run: |
+          docker run --detach --name jottery-allowlist --publish 8090:8088 \
+            --env ADMIN_ALLOWED_IPS=192.0.2.1 jottery:check
+          for attempt in $(seq 1 30); do
+            curl --fail --silent --output /dev/null http://localhost:8090/health && break
+            sleep 2
+          done
+          status() {
+            curl --silent --output /dev/null --write-out '%{http_code}' "http://localhost:8090$1"
+          }
+          expect() {
+            local got
+            got=$(status "$2")
+            if [[ "$got" != "$1" ]]; then
+              echo "::error::$2 answered $got, expected $1"
+              return 1
+            fi
+            echo "$2 answered $got"
+          }
+          page=$(curl --fail --silent --show-error http://localhost:8090/user/)
+          assets=$(grep --only-matching --extended-regexp '(src|href)="/admin/assets/[^"]+"' <<<"$page" | cut --delimiter='"' --fields=2)
+          # At least the script and the stylesheet
+          test "$(wc --lines <<<"$assets")" -ge 2
+          for asset in $assets; do
+            expect 200 "$asset"
+          done
+          # The portal's own API isn't behind the list. Whatever the server makes of
+          # a GET to its sign-in route, it isn't Caddy's 403.
+          test "$(status /api/v1/user/login)" != 403
+          expect 403 /admin/
+          expect 403 /api/v1/admin/me
+          expect 403 /api/v1/auth/login
+
+      # The image writes to its data volume and to /tmp and nowhere else, so it can
+      # run with the rest of the filesystem read-only. Nothing sets that yet:
+      # docker-compose.yml pins a released image, and gets these settings when its
+      # pin moves to an image this has tested.
+      - name: Check the image runs with a read-only root filesystem
+        run: |
+          docker run --detach --name jottery-readonly --publish 8091:8088 \
+            --read-only --tmpfs /tmp --pids-limit 1024 \
+            --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+            --security-opt no-new-privileges:true \
+            jottery:check
+          for attempt in $(seq 1 30); do
+            curl --fail --silent --output /dev/null http://localhost:8091/health && break
+            sleep 2
+          done
+          test "$(curl --fail --silent --show-error http://localhost:8091/health)" = OK
+          # Through Caddy to the server and its database, and a file Caddy serves itself
+          curl --fail --silent --show-error --output /dev/null http://localhost:8091/admin/
+          curl --fail --silent --show-error --output /dev/null http://localhost:8091/
+          docker exec --user jottery jottery-readonly jottery-admin stats
+          docker exec --user jottery jottery-readonly sh -c '! touch /app/probe 2>/dev/null'
+          test "$(docker inspect --format '{{.State.Running}}' jottery-readonly)" = true
+
       - name: Show container logs
         if: failure()
         run: |
           docker logs jottery-check || true
           docker logs jottery-upgrade || true
+          docker logs jottery-allowlist || true
+          docker logs jottery-readonly || true

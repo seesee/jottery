@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: 注重隐私的加密笔记TUI
 common:
-  loading: 加载中...
-  saving: 保存中...
-  cancel: 取消
-  confirm: 确认
   "yes": 是
   "no": 否
-  ok: 确定
-  close: 关闭
-  quit: 退出
-  back: 返回
   email: 电子邮件
+  esc_to_close: "按 Esc 关闭"
 password:
   prompt: "密码: "
   enter: 输入密码
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "这不会更改您的加密密钥:旧备份仍可用旧密码打开。"
 menu:
   notes: 笔记
-  new_note: 新建笔记
-  settings: 设置
-  help: 帮助
-  quit: 退出
-  search: 搜索
 note:
-  new: 新建笔记
-  save: 保存
-  saved: 笔记已保存
+  link_copied: "链接已复制：粘贴到另一条笔记中"
   save_failed: "保存笔记失败: %{error}"
-  delete: 删除笔记
-  deleted: 笔记已删除
   delete_failed: "删除笔记失败: %{error}"
   reload_failed: "重新加载笔记失败: %{error}"
-  pin: 固定笔记
-  unpin: 取消固定笔记
-  pinned: 已固定
   pin_failed: "更新固定状态失败: %{error}"
   no_notes: 未找到笔记
   total: "%{count} 条笔记"
-  lock: 锁定笔记
-  unlock: 解锁笔记
-  locked: 已锁定
   lock_failed: "更新锁定状态失败: %{error}"
   locked_cannot_edit: 无法编辑已锁定的笔记
   locked_cannot_delete: 无法删除已锁定的笔记
   locked_cannot_tag: 无法修改已锁定笔记的标签
-  info: 笔记信息
   info_title: 笔记信息
   untitled: "无标题"
   save_retry_hint: "q：重试保存 | e：编辑 | Esc：放弃更改"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "自动换行已开启"
   word_wrap_off: "自动换行已关闭"
   no_links: "屏幕上没有链接"
+  colour_set: "颜色：%{colour}"
+  colour_none: "已清除颜色"
+  view_hint: "Enter/e: 用 $EDITOR 编辑 | t: 标签 | q/Esc: 保存并退出"
 archive:
-  view: "查看归档"
-  title: "归档"
-  mode: "归档模式"
-  enter_mode: "进入归档模式"
-  exit_mode: "退出归档模式"
-  toggle_mode: "切换归档模式"
-  no_notes: "没有已归档的笔记"
-  archive: "归档笔记"
-  unarchive: "取消归档"
   archived: "已归档"
   unarchived: "已取消归档"
   failed: "归档笔记失败: %{error}"
-  unarchive_failed: "取消归档失败: %{error}"
-  count: "%{count} 条已归档笔记"
 
 editor:
-  title: 标题
-  content: 内容
   tags: 标签
   created: 创建时间
   modified: 修改时间
-  launch_external: 启动外部编辑器
   external_failed: "启动编辑器失败: %{error}"
   external_exit_error: 编辑器退出时出错
   temp_file_error: 创建临时文件失败
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "此计算机没有内存临时文件夹，因此打开的笔记在关闭前都保存在磁盘上。"
 attachment:
-  add: 添加附件
   add_failed: "添加附件失败: %{error}"
-  view: 查看附件
   view_failed: "查看附件失败: %{error}"
-  delete: 删除附件
   no_attachments: 无附件
-  total: "%{count} 个附件"
   press_enter: "按 Enter 继续..."
   opened: "已在默认应用程序中打开文件。"
   no_opener: "此系统没有可打开文件的程序。请改用 S 保存附件。"
@@ -146,21 +105,21 @@ attachment:
   too_large: "文件过大。上限为 %{max_mb} MB。"
   unsafe_title: "不会打开此文件"
   unsafe_body: "打开此类型的文件可能会运行发送者的代码。是否改为保存？"
+  no_note: "未选择笔记"
+  path_hint: "输入文件路径 | Enter: 附加 | Esc: 取消"
 version:
-  history: 版本历史
-  restore: 恢复版本
   restored: 已恢复版本 %{number}
   restore_failed: "恢复版本失败: %{error}"
   no_versions: 无版本历史
-  current: 当前版本
+  versions: "版本"
+  hint: "↑/↓: 版本 │ Shift+J/K: 滚动 │ Enter: 恢复 │ Esc: 关闭"
 search:
-  prompt: 搜索笔记...
   no_results: 未找到结果
   results: "%{count} 个结果"
 settings:
+  pending_count: "等待同步：%{count} 条笔记"
   title: 设置
   language: 语言
-  theme: 主题
   color_scheme: 配色方案
   auto_lock: 自动锁定超时
   minutes: 分钟
@@ -188,18 +147,12 @@ settings:
   language_auto: "跟随系统"
   default_note_type: "默认笔记类型"
 sync:
-  push: 推送到服务器
-  pull: 从服务器拉取
   pushing: 正在推送更改...
-  pulling: 正在拉取更改...
   success: 同步成功
   failed: "同步失败: %{error}"
   no_api_key: 未配置API密钥
   account_deactivated: 您的账户已被停用或正在等待管理员批准。请联系管理员。
-  invalid_key: 无效的API密钥或身份验证失败。请尝试重新注册您的设备。
-  conflict: 检测到同步冲突。某些笔记在服务器上有冲突的更改。
   request_failed: 发送同步请求失败
-  response_parse_failed: 解析同步响应失败
   disconnected: 已断开与同步服务器的连接。本地笔记已保留。
   disconnect_failed: 断开与同步服务器的连接失败
   sse_connected: "实时同步已连接"
@@ -219,7 +172,6 @@ sync:
   complete: 同步完成！已同步 %{count} %{unit}
   force_syncing: 正在强制同步所有笔记...
   force_complete: 强制同步完成！从服务器同步了 %{count} %{unit}
-  reload_failed: "同步成功但重新加载笔记失败: %{error}"
   note: 条笔记
   notes: 条笔记
   skipped_notes: "服务器上的 %{count} 项无法读取，已跳过"
@@ -265,6 +217,7 @@ inbox:
     revoked: "收件箱令牌已撤销"
     active: "收件箱令牌已激活"
     none: "未配置收件箱令牌"
+  source: "来源"
 
 register:
   title: 注册到同步服务器
@@ -290,65 +243,16 @@ register:
   pending_status: 等待审批
   password_differs: "必须与笔记密码不同。"
   insecure_endpoint: "此地址使用未加密的 HTTP，您的账户密码和设备密钥可能在传输途中被读取。请使用 https://，或再次输入此地址以接受此风险。"
-color_scheme:
-  default_dark: 默认深色
-  default_light: 默认浅色
-  monokai: Monokai
-  solarized_dark: Solarized 深色
-  solarized_light: Solarized 浅色
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox 深色
-  gruvbox_light: Gruvbox 浅色
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: 无
-  change_language: 更改语法语言
   change_failed: "更新语法语言失败: %{error}"
 error:
   generic: 发生错误
-  unexpected: 发生意外错误
-  database: "数据库错误: %{error}"
-  encryption: "加密错误: %{error}"
   network: "网络错误: %{error}"
   file_not_found: 文件未找到
-  permission_denied: 权限被拒绝
-  invalid_input: 无效输入
-  operation_failed: "操作失败: %{error}"
 help:
   title: 键盘快捷键
   subtitle: 按 ? 或 q 关闭
   general: 常规
-  notes: 笔记
-  editor: 编辑器
-  navigation: 导航
-  quit_app: 退出应用程序
-  new_note: 创建新笔记
-  save_note: 保存当前笔记
-  delete_note: 删除当前笔记
-  search_notes: 搜索笔记
-  toggle_pin: 切换固定状态
-  next_note: 下一条笔记
-  prev_note: 上一条笔记
-  scroll_up: 向上滚动
-  scroll_down: 向下滚动
-  page_up: 上一页
-  page_down: 下一页
   unlock_screen: 解锁屏幕
   note_list: 笔记列表
   search_mode: 搜索模式
@@ -380,7 +284,7 @@ help:
   n_new_desc: 创建新笔记
   i_enter_open_key: i / Enter
   i_enter_open_desc: 在 $EDITOR 中打开笔记
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: 删除选定的笔记
   j_down_key: j / ↓
   j_down_desc: 向下移动
@@ -388,8 +292,6 @@ help:
   k_up_desc: 向上移动
   question_help_key: "?"
   question_help_desc: 显示此帮助
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: 退出应用程序
   q_quit_key: q / Ctrl+q
   q_quit_desc: 退出应用程序
   type_search_key: 输入
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: 聚焦附件面板 (j/k 导航，Enter 查看，d 删除)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: 添加附件 (输入文件路径)
-  a_view_attachment_key: a + 数字
-  a_view_attachment_desc: 查看附件 (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: 浏览附件
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "复制笔记"
   o_copy_key: "o"
   o_copy_desc: "将笔记文本复制到剪贴板"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "复制笔记链接"
   w_wrap_key: "w"
   w_wrap_desc: "开启或关闭自动换行"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "上一个和下一个搜索"
   l_link_key: "l, Enter"
   l_link_desc: "在链接间移动并打开"
+  scroll_hint: "↑↓/j/k：滚动，PgUp/PgDn，q/?：关闭"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "开启或关闭记住密码"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "强制从服务器完整重新同步"
+  t_tags_key: "t"
+  t_tags_desc: "编辑标签"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "在归档中：恢复笔记"
+  x_conflict_key: "x"
+  x_conflict_desc: "解决所选笔记的同步冲突"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "输入 #标签 时：下一个和上一个建议"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "反向切换字段"
+  settings_sync_key: "y"
+  settings_sync_desc: "立即同步"
+  settings_register_key: "r"
+  settings_register_desc: "在服务器上注册，或继续注册"
+  settings_status_key: "R"
+  settings_status_desc: "检查注册是否已获批准"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "断开与服务器的连接，或取消待处理的注册"
+  settings_password_key: "P"
+  settings_password_desc: "更改密码"
+  a_attachments_key: "a"
+  a_attachments_desc: "打开附件列表"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "在附件列表中：查看该附件"
+  recycle_bin: "回收站"
+  r_restore_key: "r"
+  r_restore_desc: "恢复所选笔记"
+  E_empty_key: "E"
+  E_empty_desc: "确认后清空回收站"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "返回笔记列表"
+  version_history: "版本历史"
+  move_selection_desc: "移动选择"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "恢复所选版本"
+  conflict: "同步冲突"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "保留此设备的版本"
+  conflict_server_key: "2"
+  conflict_server_desc: "保留服务器的版本"
+  conflict_both_key: "3"
+  conflict_both_desc: "两者都保留"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "在两个版本之间切换"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "滚动"
+  inbox: "收件箱"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "将所选项目接受为笔记"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "接受所有项目"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "删除所选项目"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "删除所有项目"
+  saved_searches: "已保存的搜索"
+  saved_run_key: "Enter"
+  saved_run_desc: "运行所选搜索"
+  saved_delete_key: "d"
+  saved_delete_desc: "删除所选搜索"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "从任意位置退出"
 cli:
   # 简短命令描述（用于旧版/备用）
-  list: 列出笔记
-  show: 显示笔记
   new: 创建新笔记
-  edit: 编辑笔记
-  delete: 删除笔记
-  search: 搜索笔记
   export: 导出笔记
   import: 导入笔记
   sync: 与服务器同步
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "按标签筛选"
   limit_help: "显示的最大笔记数"
   limit_results_help: "显示的最大结果数"
-  query_help: "搜索查询"
-  id_help: "笔记 ID（支持部分匹配）"
   server_help: "服务器端点 URL"
   email_help: "用户邮箱"
   device_name_help: "设备名称"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "检查收件箱令牌是否存在"
   server_optional_help: "服务器端点 URL（如省略则使用已配置的端点）"
   # Built-in help/version
-  help_flag: "显示帮助"
-  version_flag: "显示版本"
-  help_subcommand: "显示此消息或子命令的帮助"
   # 输出消息
-  notes_count: "%{count} 条笔记"
-  results_count: "%{count} 个结果：'%{query}'"
   attach_about: "将文件附加到笔记"
   save_attachment_about: "将笔记的附件保存到文件"
   archive_about: "归档笔记"
@@ -624,6 +581,7 @@ cli:
   archived_help: "改为列出已归档的笔记"
   import_summary: "已添加 %{created} 条，已更新 %{updated} 条，%{skipped} 条已是最新"
   import_failed: "文件中有 %{count} 项无法导入"
+  import_binned: "已跳过回收站中的 %{count} 条笔记"
   password_change_required: "此账户需要先更改密码。请登录 Web 应用进行更改，然后重试。"
   insecure_endpoint: "%{endpoint} 使用未加密的 HTTP，密码可能在传输途中被读取。请使用 https://，或指定 --allow-insecure-http 接受此风险。"
   allow_insecure_http_help: "允许通过未加密的 HTTP 将密码发送到公共主机"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "检查保险库中无法打开的笔记和缺失的附件"
   doctor_repair_help: "从服务器获取缺失的附件"
 status:
-  locked: 已锁定
-  unlocked: 已解锁
   syncing: 同步中...
   synced: 已同步
-  offline: 离线
-  modified: 已修改
-  saved: 已保存
 bulk:
   tags_added: "已为 %{count} 条笔记添加标签: %{tags}"
   deleted: 已删除 %{count} 条笔记
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: 请至少选择 2 条笔记进行合并
   exported: 已将 %{count} 条笔记导出至 %{path}
   operation_failed: "批量操作失败: %{error}"
-  confirm_delete: 删除 %{count} 条笔记？ (y/n)
-  confirm_combine: 合并 %{count} 条笔记？ (y/n)
   enter_tags: "输入标签 (逗号分隔):"
   enter_export_path: "导出路径:"
   add_tags_to: 添加标签到
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "没有名为 %{colour} 的颜色"
   overwrite_title: "要替换此文件吗?"
   overwrite_message: "%{path} 已存在。替换后无法撤销。"
-time:
-  just_now: 刚刚
-  minutes_ago: "%{count} 分钟前"
-  hours_ago: "%{count} 小时前"
-  days_ago: "%{count} 天前"
-  date_format: "%Y年%m月%d日"
-  time_format: "%H:%M:%S"
-  datetime_format: "%Y年%m月%d日 %H:%M:%S"
+  delete_title: "删除笔记"
+  delete_confirm: "删除 %{count} 条笔记？"
+  delete_note: "笔记将移入回收站。"
+  combine_title: "合并笔记"
+  combine_confirm: "将 %{count} 条笔记合并为一条？"
+  combine_note: "笔记将按创建日期合并。"
+  combine_originals: "原笔记将移入回收站。"
 conflict:
   title: 同步冲突
   your_version: 您的版本
@@ -687,10 +637,13 @@ conflict:
   resolved_server: 冲突已解决 - 保留服务器版本
   resolved_both: 冲突已解决 - 保留两个版本
   resolve_failed: 解决冲突失败
-  indicator: 检测到同步冲突
   no_conflict: 此笔记没有同步冲突
   count_singular: "个冲突"
   count_plural: "个冲突"
+  note: "笔记"
+  local: "本地"
+  server: "服务器"
+  no_data: "没有冲突数据"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "正在创建备份..."
   processing: "处理中"
-  export: "正在导出..."
 
 # UI面板和标题
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "恢复版本"
   save: "保存"
   add: "添加"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "标题"
+  confirm: "确认"
 
 calc:
   line_too_long: "⚠ 此行过长，无法计算（上限 %{max} 字节）"
@@ -845,3 +793,36 @@ doctor:
   repaired: "已获取的附件:%{count}"
   repair_needs_sync: "此保险库未连接到服务器,因此无法获取缺失的附件"
   healthy: "未发现问题"
+
+info:
+  id: "ID"
+  words: "字数"
+  characters: "字符"
+  syntax: "语法"
+  colour: "颜色"
+  status: "状态"
+  locked_at: "锁定时间"
+  never: "从未"
+  close_hint: "按 Esc 或 I 关闭"
+  synced: "已同步"
+  pinned: "已固定"
+  locked: "已锁定"
+  archived: "已归档"
+  none: "无"
+  version: "版本"
+
+tags:
+  none_hint: "（无 - 按 't' 添加）"
+  edit_hint: "输入标签名 | Enter: 添加 | Backspace: 删除最后一个 | Esc: 退出"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... 还有 %{count} 项"
+  note_title: "笔记 - %{mode}"
+  mode_preview: "预览"
+  mode_tag: "标签"
+  mode_attachment: "附件"
+  settings_keys: "↑/↓: 导航 | Enter/i: 编辑 | s/q: 关闭"
+  settings_edit: "编辑"
+  settings_password: "输入密码"
+  version_history_count: "版本历史 (%{count})"

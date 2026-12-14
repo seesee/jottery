@@ -384,13 +384,6 @@ export function setDatabaseName(name: string): void {
 }
 
 /**
- * Get the current database name
- */
-export function getDatabaseName(): string {
-  return DB_NAME;
-}
-
-/**
  * Close the database connection
  */
 export function closeDB(): void {

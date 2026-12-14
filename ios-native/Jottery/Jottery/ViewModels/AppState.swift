@@ -222,6 +222,10 @@ final class AppState {
     @ObservationIgnored private var isOpeningDatabase = false
     /// Replaced by tests, to hold the database open partway.
     @ObservationIgnored var openDatabase: @Sendable () throws -> DatabaseManager = { try DatabaseManager() }
+    /// Replaced by tests, to do something while an attachment was encrypting.
+    @ObservationIgnored var attachmentWasSealed: () -> Void = {}
+    /// Where the Face ID offer's answer is kept. Replaced by tests.
+    @ObservationIgnored var defaults: UserDefaults = .standard
     /// Replaced by tests, which share the simulator's keychain.
     @ObservationIgnored var forgetEarlierInstall: () -> Void = KeychainService.deleteAll
     private(set) var versionRepo: VersionRepository?
@@ -327,11 +331,6 @@ final class AppState {
     private func rebuildAllTags() {
         let tagSets = notes.flatMap(\.tags) + archivedNotes.flatMap(\.tags)
         allTags = Array(Set(tagSets)).sorted()
-    }
-
-    var selectedNote: DecryptedNote? {
-        guard let id = selectedNoteId else { return nil }
-        return notes.first { $0.id == id }
     }
 
     // MARK: - Initialisation
@@ -450,9 +449,8 @@ final class AppState {
     func createVault(password: String, existingSalt: Data? = nil, existingIterations: UInt32? = nil) async throws {
         guard let encryptionRepo else { throw AppStateError.notInitialised }
 
-        if existingSalt != nil {
+        if let salt = existingSalt {
             // Legacy import path — use provided salt/iterations for compatibility
-            let salt = existingSalt!
             let iterations = existingIterations ?? CryptoService.defaultIterations
 
             let (keyData, verificationJSON) = try await Task.detached(priority: .userInitiated) {
@@ -615,7 +613,7 @@ final class AppState {
             guard let saltData = metadata.saltData else {
                 throw AppStateError.invalidSalt
             }
-            let iterations = UInt32(metadata.iterations)
+            guard let iterations = metadata.iterationCount else { throw AppStateError.invalidSalt }
             let verificationJSON = metadata.verification
             let db = self.db
 
@@ -783,7 +781,7 @@ final class AppState {
             }.value
         } else {
             guard let saltData = metadata.saltData else { return false }
-            let iterations = UInt32(metadata.iterations)
+            guard let iterations = metadata.iterationCount else { return false }
             let verificationJSON = metadata.verification
             let db = self.db
 
@@ -876,12 +874,20 @@ final class AppState {
 
         keyManager.lock()
         isLocked = true
-        endSelectingNotes()
         removeTemporaryFiles()
-        needsNotesPasswordForAccountKey = false
-        pendingAccountKeyMerge = nil
-        accountKeyNotice = nil
-        notesRemovedByServer = []
+        resetSessionState()
+    }
+
+    /// Everything in memory that belongs to an unlocked session: decrypted
+    /// notes, what was selected or open, and prompts raised while it ran. The
+    /// one list for `lock()` and `wipeAllData()`, which each had their own and
+    /// had drifted apart. A new property that holds anything from the vault, or
+    /// that only means something while it is open, is cleared here.
+    ///
+    /// Kept through a lock on purpose: `searchQuery` (still there on unlock),
+    /// `syncError` and `syncStatusMessage` (what happened is still true), the
+    /// settings and the repositories. A wipe clears those itself.
+    private func resetSessionState() {
         // A refresh decrypting right now holds an older ticket, so it can't put
         // what it decrypted back in memory behind the lock screen.
         lastPublishedTicket = nextLoadTicket()
@@ -893,9 +899,15 @@ final class AppState {
         noteColours = NoteColourSettings()
         pendingConflicts = []
         inboxItems = []
+        notesRemovedByServer = []
         selectedNoteId = nil
+        endSelectingNotes()
         recentSearches.clear()
         presentedSheet = nil
+        needsNotesPasswordForAccountKey = false
+        pendingAccountKeyMerge = nil
+        accountKeyNotice = nil
+        offersFaceID = false
     }
 
     /// Stop everything that talks to the server and let go of the sync objects,
@@ -912,6 +924,21 @@ final class AppState {
         syncClient = nil
         syncService = nil
         syncEnabled = false
+    }
+
+    /// End sync on this device: the credentials, the account and the setting
+    /// go, and the sync objects are let go. Notes stay. Used after the device
+    /// is unlinked and after the account is deleted; neither calls the server
+    /// from here.
+    func disconnectSyncLocally() {
+        KeychainService.deleteAPIKey()
+        KeychainService.deleteClientId()
+        try? settingsRepo?.updateSync(enabled: false, endpoint: nil)
+        try? syncRepo?.clearAccount()
+
+        settings.syncEnabled = false
+        settings.syncEndpoint = nil
+        teardownSync()
     }
 
     // MARK: - Account Key (Face ID Unlock)
@@ -1182,9 +1209,14 @@ final class AppState {
 
     /// Ids and titles for the note links in `content`. Only a note that looks
     /// like it has links pays for this, or hands the titles to a web view.
+    /// Titles are whole, so a `[[wiki link]]` to a long title still resolves; a
+    /// note with none goes by the placeholder, which a link by id shows.
     func noteTitles(linkedFrom content: String) -> [String: String] {
         guard content.contains("[[") || content.contains("(link:") || content.contains("(note:") else { return [:] }
-        return Dictionary((notes + archivedNotes).map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        return Dictionary((notes + archivedNotes).map { note in
+            let title = note.linkTitle
+            return (note.id, title.isEmpty ? L.noteUntitled : title)
+        }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Follow a note link, wherever the note is. It may have been deleted.
@@ -1395,10 +1427,22 @@ final class AppState {
 
     func archiveNote(id: String) throws {
         guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
-        try noteRepo.archive(id: id)
-        changeLists { notes.removeAll { $0.id == id } }
+        let archivedAt = try noteRepo.archive(id: id)
+        if var note = notes.first(where: { $0.id == id }) {
+            // Moved across, as the store now has it. Reloading the archive
+            // would decrypt every note in it, on the main actor, to add one.
+            note.archived = true
+            note.archivedAt = archivedAt
+            note.modifiedAt = archivedAt
+            changeLists {
+                notes.removeAll { $0.id == id }
+                archivedNotes.removeAll { $0.id == id }
+                archivedNotes.insert(note, at: 0)
+            }
+        } else {
+            try loadArchivedNotes()
+        }
         if selectedNoteId == id { selectedNoteId = nil }
-        try loadArchivedNotes()
         scheduleAutoSync()
     }
 
@@ -1479,7 +1523,34 @@ final class AppState {
         guard try noteRepo.get(id: noteId, key: key) != nil else { return nil }
         let filename = AttachmentFilename.safe(rawFilename)
 
-        // Encrypt the file data
+        let ref = try Self.storeEncryptedAttachment(
+            fileData, filename: filename, mimeType: mimeType, key: key, in: attachmentRepo
+        )
+
+        // Save with encrypted filename in the raw record
+        try noteRepo.addAttachment(noteId: noteId, ref: ref)
+
+        // Re-fetch so the in-memory copy carries the bumped modifiedAt —
+        // DecryptedNote's Equatable ignores `attachments`, so a stale
+        // modifiedAt would stop SwiftUI re-rendering the editor.
+        refreshNoteFromStore(id: noteId)
+
+        var added = ref
+        added.filename = filename
+        return added
+    }
+
+    /// The slow half of adding an attachment: encrypt the file and store the
+    /// blob. Touches nothing of the app's state, so it can run off the main
+    /// actor. The reference it returns carries the filename encrypted, and is
+    /// not yet on any note.
+    nonisolated static func storeEncryptedAttachment(
+        _ fileData: Data,
+        filename: String,
+        mimeType: String,
+        key: SymmetricKey,
+        in attachmentRepo: AttachmentRepository
+    ) throws -> AttachmentRef {
         let encrypted = try CryptoService.encrypt(fileData, key: key)
         let encryptedJSON = try CryptoService.serializeEncryptedJSON(encrypted)
         let blobData = Data(encryptedJSON.utf8)
@@ -1491,24 +1562,48 @@ final class AppState {
         // Store encrypted blob with the same ID used for the attachment ref
         try attachmentRepo.storeBlob(id: attachmentId, mimeType: mimeType, size: fileData.count, data: blobData)
 
-        // Encrypt the filename for storage
-        let encFilenameJSON = try AttachmentFilename.encrypted(filename, key: key)
-
-        // Create attachment ref (data = attachmentId so blob lookup matches)
-        let ref = AttachmentRef(
+        // data = attachmentId so blob lookup matches
+        return AttachmentRef(
             id: attachmentId,
-            filename: encFilenameJSON,
+            filename: try AttachmentFilename.encrypted(filename, key: key),
             mimeType: mimeType,
             size: fileData.count,
             data: attachmentId
         )
+    }
 
-        // Save with encrypted filename in the raw record
+    /// As `addAttachment(to:data:filename:mimeType:)`, with the encryption and
+    /// the blob write off the main actor: up to 10 MB of AES-GCM and base64 is
+    /// a hitch anyone can see. The note is looked at again afterwards, since
+    /// it can be locked or archived, or the app locked, while that runs; then
+    /// the blob is removed and nothing is added.
+    func addAttachmentOffMain(
+        to noteId: String,
+        data fileData: Data,
+        filename rawFilename: String,
+        mimeType: String
+    ) async throws -> AttachmentRef? {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return nil }
+        guard try noteRepo.get(id: noteId, key: key) != nil else { return nil }
+        let filename = AttachmentFilename.safe(rawFilename)
+
+        let ref = try await Task.detached(priority: .userInitiated) {
+            try AppState.storeEncryptedAttachment(
+                fileData, filename: filename, mimeType: mimeType, key: key, in: attachmentRepo
+            )
+        }.value
+        attachmentWasSealed()
+
+        let stillWanted = !isReKeying
+            && keyManager.masterKey.map { $0 == key } == true
+            && ((try? noteRepo.get(id: noteId, key: key)).flatMap { $0 }.map { !$0.locked && !$0.archived && !$0.deleted } ?? false)
+        guard stillWanted else {
+            try? attachmentRepo.deleteBlob(id: ref.data)
+            return nil
+        }
+
         try noteRepo.addAttachment(noteId: noteId, ref: ref)
-
-        // Re-fetch so the in-memory copy carries the bumped modifiedAt —
-        // DecryptedNote's Equatable ignores `attachments`, so a stale
-        // modifiedAt would stop SwiftUI re-rendering the editor.
         refreshNoteFromStore(id: noteId)
 
         var added = ref
@@ -1736,6 +1831,7 @@ final class AppState {
             return
         }
 
+        KeychainService.tightenAPIKey()
         let apiKey = providedKey ?? KeychainService.retrieveAPIKey()
         guard let apiKey, !apiKey.isEmpty else {
             Log.debug("[Sync] setupSync: no API key in Keychain")
@@ -2055,23 +2151,12 @@ final class AppState {
         attachmentRepo = nil
         savedSearchRepo = nil
         pendingEditorNote = nil
-        lastPublishedTicket = nextLoadTicket()
-        searchTask?.cancel()
-        notes = []
-        archivedNotes = []
-        filteredNotes = []
-        savedSearches = []
-        noteColours = NoteColourSettings()
-        pendingConflicts = []
-        pendingAccountKeyMerge = nil
-        accountKeyNotice = nil
-        notesRemovedByServer = []
-        inboxItems = []
+        resetSessionState()
         showArchive = false
-        selectedNoteId = nil
         searchQuery = ""
-        recentSearches.clear()
-        presentedSheet = nil
+        // "Not now" was an answer about the vault that's gone: the next one
+        // made on this device is offered Face ID afresh.
+        defaults.removeObject(forKey: Self.faceIDDeclinedKey)
         isSyncing = false
         lastSyncAt = nil
         syncError = nil
@@ -2087,6 +2172,14 @@ final class AppState {
     }
 
     // MARK: - Password Change
+
+    /// Whether changing the password leaves the notes under the key they have.
+    /// It does for every vault but one in the old format: the password wraps
+    /// the master key, and a change re-wraps it. Nothing is re-encrypted, so an
+    /// old copy of the vault and the old password still give that key.
+    var passwordChangeKeepsKey: Bool {
+        (try? encryptionRepo?.get())?.envelopeVersion != nil
+    }
 
     /// Change the vault password. With envelope encryption, only re-wraps the master key (fast).
     /// For legacy vaults, re-encrypts all notes, attachments, versions, and the verification token.
@@ -2165,7 +2258,7 @@ final class AppState {
             }
 
             // Verify current password
-            let currentIterations = UInt32(metadata.iterations)
+            guard let currentIterations = metadata.iterationCount else { throw AppStateError.invalidSalt }
             let currentKey = try await Task.detached(priority: .userInitiated) {
                 try CryptoService.deriveKey(password: currentPassword, salt: saltData, iterations: currentIterations)
             }.value
@@ -2181,7 +2274,7 @@ final class AppState {
 
             // Generate new salt and derive new key
             let newSalt = CryptoService.generateSalt()
-            let iterations = UInt32(metadata.iterations)
+            let iterations = currentIterations
             let newKey = try await Task.detached(priority: .userInitiated) {
                 try CryptoService.deriveKey(password: newPassword, salt: newSalt, iterations: iterations)
             }.value
@@ -2349,12 +2442,12 @@ final class AppState {
         offersFaceID = Self.shouldOfferFaceID(
             isAvailable: keyManager.isBiometricAvailable,
             isEnabled: keyManager.isBiometricEnabled,
-            wasDeclined: UserDefaults.standard.bool(forKey: Self.faceIDDeclinedKey)
+            wasDeclined: defaults.bool(forKey: Self.faceIDDeclinedKey)
         )
     }
 
     func declineFaceID() {
-        UserDefaults.standard.set(true, forKey: Self.faceIDDeclinedKey)
+        defaults.set(true, forKey: Self.faceIDDeclinedKey)
     }
 
     func updateSettings(_ newSettings: UserSettings) throws {
@@ -2383,7 +2476,7 @@ struct PendingAccountKeyMerge {
     let notesPassword: String
 }
 
-enum AppStateError: LocalizedError {
+enum AppStateError: LocalizedError, Equatable {
     case notInitialised
     case noVault
     case invalidSalt

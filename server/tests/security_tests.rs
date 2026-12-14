@@ -125,16 +125,12 @@ mod password_security {
 mod api_key_security {
     #[test]
     fn test_api_key_randomness() {
-        use rand::Rng;
-
         // Generate multiple API keys and verify uniqueness
         let mut keys = std::collections::HashSet::new();
 
         for _ in 0..100 {
-            // Simulate API key generation (32 bytes = 64 hex chars)
-            let key: String = (0..32)
-                .map(|_| format!("{:02x}", rand::thread_rng().gen::<u8>()))
-                .collect();
+            // The generator the server uses (32 bytes = 64 hex chars)
+            let key = jottery_server::utils::crypto::random_token();
 
             assert_eq!(key.len(), 64, "API key should be 64 hex characters");
             assert!(keys.insert(key.clone()), "API keys must be unique");
@@ -152,7 +148,7 @@ mod api_key_security {
 
         let mut hasher = Sha256::new();
         hasher.update(api_key.as_bytes());
-        let hashed = format!("{:x}", hasher.finalize());
+        let hashed = hex::encode(hasher.finalize());
 
         // SHA256 produces 64 hex characters
         assert_eq!(
@@ -164,7 +160,7 @@ mod api_key_security {
         // Verify hash is deterministic
         let mut hasher2 = Sha256::new();
         hasher2.update(api_key.as_bytes());
-        let hashed2 = format!("{:x}", hasher2.finalize());
+        let hashed2 = hex::encode(hasher2.finalize());
 
         assert_eq!(
             hashed, hashed2,
@@ -181,7 +177,7 @@ mod api_key_security {
 
         let mut hasher = Sha256::new();
         hasher.update(original_key.as_bytes());
-        let stored_hash = format!("{:x}", hasher.finalize());
+        let stored_hash = hex::encode(hasher.finalize());
 
         // Stored hash should not contain original key
         assert!(

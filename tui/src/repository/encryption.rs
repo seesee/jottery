@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 /// Repository for encryption metadata
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -67,6 +66,7 @@ impl<'a> EncryptionRepository<'a> {
     }
 
     /// Save legacy encryption metadata (first-time setup, pre-envelope)
+    #[allow(dead_code)] // Only tests call this
     pub fn save(&self, salt: &[u8], iterations: u32) -> Result<()> {
         let salt_hex = hex::encode(salt);
         let created_at = Utc::now().to_rfc3339();

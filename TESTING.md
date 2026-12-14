@@ -1,371 +1,127 @@
-# Jottery Testing Documentation
+# Testing
 
-This document outlines the comprehensive testing strategy for Jottery and current test coverage.
+Each component has its own suite. This page says how to run each one, what it covers and what CI runs. The counts are approximate, as measured in December 2026; they grow with every change, so treat them as a sense of scale.
 
-## Testing Stack
+Before you start: Node from `.nvmrc` (24), and rustup, which installs the compiler pinned in `server/rust-toolchain.toml` and `tui/rust-toolchain.toml` the first time you run `cargo` there.
 
-### Unit & Integration Tests
-- **Vitest** - Fast, Vite-native test runner
-- **@testing-library/svelte** - Component testing (Svelte 5 support pending)
-- **MSW (Mock Service Worker)** - HTTP request mocking
-- **fake-indexeddb** - IndexedDB mocking for repository tests
-- **happy-dom** - Lightweight DOM implementation
+## The suites
 
-### E2E Tests
-- **Playwright** - Cross-browser end-to-end testing (Chromium, Firefox, WebKit)
+| Component | Command | Tests (Dec 2026) | CI workflow |
+|---|---|---|---|
+| Web client, unit and integration | `npm run test:run` | about 2,000 | `test.yml` |
+| Web client, end to end | `npm run test:e2e` | about 290 | `test.yml` |
+| Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
+| Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 600 | `server-tests.yml` |
+| TUI | `cd tui && cargo test --no-fail-fast` | about 770 | `tui-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 1,080 | `ios-tests.yml` |
+| Android | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml` |
+| iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
-## Current Test Coverage
+### Web client
 
-### ✅ Phase 1: Foundation (Complete)
-**Test Infrastructure**
-- Vitest configuration with coverage reporting
-- Test utilities and fixtures (`src/test/db-utils.ts`)
-- MSW server setup for API mocking
-
-**Cryptography Tests** (`src/lib/services/crypto.test.ts`)
-- 37 tests passing
-- Key derivation (PBKDF2, consistency, salt variations)
-- Text encryption/decryption round-trips
-- Binary encryption for attachments
-- JSON encryption helpers
-- Edge cases: unicode, large files, tampering detection
-
-### ✅ Phase 2: Repository Layer (Complete)
-All repository tests use real IndexedDB operations (via fake-indexeddb) and encryption.
-
-**noteRepository.test.ts**
-- 49 tests (1 skipped due to fake-indexeddb boolean index limitation)
-- CRUD operations, soft delete/restore, queries, sync operations
-- Edge cases: unicode, large content, attachments
-
-**attachmentRepository.test.ts**
-- 35 tests passing
-- Blob storage, thumbnail storage, combined operations, utility functions
-
-**versionRepository.test.ts**
-- 30 tests passing
-- Version creation with deduplication, retrieval, deletion, counting
-
-**settingsRepository.test.ts**
-- 67 tests passing
-- Settings CRUD, all fields (theme, language, sync, etc.), edge cases
-
-**encryptionRepository.test.ts**
-- 56 tests passing
-- Metadata CRUD, initialization checks, encryption workflows
-
-**syncRepository.test.ts**
-- 90 tests passing
-- Global/note sync metadata, pending notes, conflict counting, batch operations
-
-### ✅ Phase 3: Sync Service (Complete)
-**syncService.test.ts**
-- 16 tests passing, 6 skipped
-- **Covered**: Registration, manual configuration, authorization, error handling
-- **Skipped** (require store/search service setup):
-  - Encrypt note content before push
-  - Handle push with no notes
-  - Pull and decrypt remote notes
-  - Concurrent sync prevention
-  - Full bidirectional sync workflow
-  - Sync timestamp updates
-
-### ⏸️ Phase 4: Component Tests (Blocked)
-**Status**: Pending Svelte 5 tooling maturity
-
-**Issue**: @testing-library/svelte does not fully support Svelte 5's new `mount()` API in test environments. Tests fail with:
-```
-Svelte error: lifecycle_function_unavailable
-`mount(...)` is not available on the server
+```bash
+npm ci
+npm run test:run          # once; `npm test` watches
+npm run test:coverage     # the same, with coverage and its thresholds
+npm run check             # svelte-check and TypeScript
+npm test -- src/lib/services/crypto.test.ts   # one file
 ```
 
-**Alternative Approaches**:
-1. **Playwright Component Testing** - Browser-based component testing (recommended for Svelte 5)
-2. **Wait for @testing-library/svelte** - Update when Svelte 5 support is stable
-3. **Manual browser testing** - Current approach for component validation
+The unit tests run in Vitest with happy-dom. Repository tests use real IndexedDB operations through fake-indexeddb, and real encryption. Components are not unit-tested; the end-to-end suite covers them.
 
-**Components Requiring Tests** (when tooling ready):
-- TagInput
-- ConfirmModal
-- Toast
-- Header
-- EditorPane (complex, many dependencies)
-- Settings tabs
-- Modals (VersionHistory, Documentation, Releases)
+**Coverage.** `vitest.config.ts` sets thresholds over every `src/**/*.ts` file: statements 72%, branches 68%, functions 71%, lines 72%. These are what the suite reached in December 2026, rounded down, so that coverage can't fall; raise them as it rises. `npm run test:coverage` fails below them. CI runs `npm run test:run`, not the coverage run, so the thresholds are only enforced when someone runs it.
 
-### ✅ Phase 5: E2E Tests (Complete)
-**Playwright Configuration**: Configured for Chromium, Firefox, WebKit (Safari)
+**End to end.** Playwright, in `e2e/`:
 
-**Authentication Tests** (`e2e/auth.spec.ts`)
-- 6 tests passing
-- ✅ Password setup screen on first visit
-- ✅ Create password and unlock app
-- ✅ Password mismatch error during setup
-- ✅ Lock and unlock app cycle
-- ✅ Remember encryption after page reload
-- ✅ Wrong password error message
+```bash
+cd admin && npm ci && cd ..      # the suite starts the dashboard's dev server too
+npx playwright install chromium
+npm run test:e2e                 # Chromium only, unless FULL_MATRIX=1
+npx playwright test e2e/smoke.spec.ts
+npx playwright test --headed
+```
 
-**Note Operations Tests** (`e2e/notes.spec.ts`)
-- 7 tests passing
-- ✅ Create a new note
-- ✅ Edit an existing note
-- ✅ Add tags to a note
-- ✅ Pin a note
-- ✅ Delete a note
-- ✅ Create multiple notes
-- ✅ Select and switch between notes
+The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only; set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
-**Smoke Tests** (`e2e/smoke.spec.ts`)
-- 6 tests passing - Fast sanity checks
-- ✅ App loads without crashing
-- ✅ Can complete basic setup and unlock flow
-- ✅ App reloads successfully
-- ✅ Basic navigation elements are present
-- ✅ JavaScript is working
-- ✅ No critical console errors on load
+**Known limitation.** fake-indexeddb can't query an index on a boolean, so one test in `noteRepository.test.ts` (`getNotesNeedingSync()`) is skipped. Real IndexedDB works.
 
-**Workflow Tests** (`e2e/workflows.spec.ts`)
-- 7 tests passing, 1 skipped
-- **Search and Filtering**:
-  - ✅ Search notes by text content
-  - ✅ Handle empty search results gracefully
-- **Tag Management**:
-  - ✅ Create note with tags and filter by tag
-  - ✅ Remove tags from note
-- **Settings**:
-  - ✅ Open settings modal
-  - ✅ Change theme setting
-  - ⏸️ Change language setting (single option in test env)
-- **Complete User Journey**:
-  - ✅ Full workflow: create, edit, search, delete
+### Admin dashboard and user portal
 
-**Bulk Operations Tests** (`e2e/bulk-operations.spec.ts`)
-- 8 tests passing
-- ✅ Select and deselect multiple notes
-- ✅ Select all and deselect all
-- ✅ Bulk pin and unpin notes
-- ✅ Bulk export to JSON
-- ✅ Bulk delete notes
-- ✅ Cancel bulk delete
-- ✅ Combine notes with tags merged by default
-- ✅ Combine notes without merging tags when checkbox unchecked
+See [admin/README.md](admin/README.md#checks): `npm test`, `npm run check` and `npm run build`, in `admin/`. One test reads `server/src` to check that every server message the dashboards translate is still sent, so a change to a server error message can fail it.
 
-**Calculator Mode Tests** (`e2e/calc.spec.ts`)
-- 8 tests passing
-- ✅ Basic arithmetic result display
-- ✅ Variables across lines
-- ✅ Math function evaluation
-- ✅ Comment handling
-- ✅ Inline error display
-- ✅ Unit conversions
-- ✅ Result updates on editing
-- ✅ Calc language persistence on note reopen
+### Sync server
 
-**Recycle Bin Tests** (`e2e/recycle-bin.spec.ts`)
-- 4 tests passing
-- ✅ Restore note and immediately show in notes list
-- ✅ Restore note and make it searchable
-- ✅ Show empty recycle bin message
-- ✅ Permanently delete note from recycle bin
+```bash
+cd server
+SQLX_OFFLINE=true cargo test --no-fail-fast
+```
 
-### ✅ Phase 6: CI/CD Integration (Complete)
-**GitHub Actions Workflow** (`.github/workflows/test.yml`)
+`SQLX_OFFLINE=true` makes the `sqlx` query macros check against the committed `.sqlx` cache, as CI and the Docker build do, instead of a database named by `DATABASE_URL` in a local `.env`. The tests build their own databases from the migrations. If you change a query, regenerate the cache as [server/README.md](server/README.md) describes.
 
-**Jobs:**
-1. **Unit & Integration Tests**
-   - Runs all Vitest tests
+### TUI
 
-2. **E2E Tests (Chromium)**
-   - Runs all Playwright E2E tests
-   - Uploads test reports on failure
+```bash
+cd tui
+cargo test --no-fail-fast
+cargo test --no-fail-fast --no-default-features --features sqlite   # the Windows release's features
+```
 
-3. **Smoke Tests (Quick)**
-   - Fast sanity checks only
-   - Catches critical breakage early
+The suite has unit tests in `src/`, and `tests/` for the CLI, integration, locales and untranslated interface strings. The SQLCipher build (`--features sqlcipher-vendored`) is what the macOS release uses.
 
-4. **Type Check**
-   - Runs svelte-check for TypeScript validation
-   - Catches type errors before merge
+### iOS
 
-**Other clients:**
-- `.github/workflows/server-tests.yml` runs `cargo test` against a database built from the migrations
-- `.github/workflows/admin-tests.yml` runs the dashboard's unit tests and type check
-- `.github/workflows/tui-tests.yml` runs `cargo test` on Linux
-- `.github/workflows/ios-tests.yml` runs `xcodebuild test` on macOS
-- `.github/workflows/android-tests.yml` runs the Android unit tests
-- Each runs on pull requests that touch that client
+See [ios-native/README.md](ios-native/README.md). From `ios-native/Jottery`:
+
+```bash
+xcodebuild test -project Jottery.xcodeproj -scheme Jottery \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -disableAutomaticPackageResolution
+```
+
+It needs Xcode 27.1 or later.
 
 **iOS on a real device:** build `-configuration Release`. Runestone, the editor
 library, stops the app on purpose in Debug builds when asked about text it hasn't
 laid out yet (`RedBlackTree.node(containingLocation:)`), which pasting and dictation
 both trigger. Release builds return nil there and carry on.
 
-**Repository and image:**
-- `.github/workflows/repo-checks.yml` fails on tracked databases, secrets and large files
-- `.github/workflows/docker-check.yml` builds and starts the image on pull requests that touch it, without pushing
-- `.github/workflows/dependency-audit.yml` runs `cargo audit` weekly
+### Editor bundles (`webview-bundles`)
 
-**Triggers:**
-- `test.yml` and `repo-checks.yml` run on every pull request to `main`
-- Every suite runs before a release: `build-multiarch.yml` calls them on `v*` tags, and nothing is published unless they all pass
-- All of them can also be started by hand
+The Markdown preview, calc and outliner pages that iOS and Android show in web views are built from `webview-bundles/` into `webview-bundles/dist`, which is committed. `npm run check:dist` fails if the committed files aren't what the lock file builds; after changing anything there, run `npm run build` and commit `dist`. Android keeps its own copies in `android-native/app/src/main/assets/`.
 
-**Test Execution Time:**
-- Smoke tests: ~10 seconds
-- Unit tests: ~5-10 seconds
-- E2E tests: ~45 seconds
-- Type check: ~10 seconds
-- **Total**: ~70 seconds
+## Shared fixtures
 
-## Running Tests
+Three contracts in `docs/` keep the clients in agreement, and each client's suite reads them from there rather than from a copy:
 
-### All Unit/Integration Tests
-```bash
-npm test
-```
+- `docs/search-query-fixture.json`: search queries and the notes each should find. Run by `src/lib/services/searchService.query.test.ts`, `tui/src/search.rs`, `JotteryTests/SearchQueryFixtureTests.swift` and Android's `SearchFixtureTest.kt`.
+- `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
+- `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
 
-### Specific Test File
-```bash
-npm test -- src/lib/services/crypto.test.ts
-```
+A change to either JSON fixture triggers the TUI, iOS and Android workflows; the web workflow runs on every pull request.
 
-### Watch Mode
-```bash
-npm test -- --watch
-```
+## Continuous integration
 
-### Coverage Report
-```bash
-npm test -- --coverage
-```
+All workflows are in `.github/workflows/` and can be started by hand.
 
-### E2E Tests
-```bash
-# All E2E tests
-npx playwright test
+| Workflow | Runs on pull requests to `main` | What it runs |
+|---|---|---|
+| `test.yml` | every one | web unit tests; end-to-end tests (Chromium); a production build, checked and smoke-tested; type check |
+| `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
+| `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
+| `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
+| `server-tests.yml` | `server/**` | `cargo test`; clippy as a report that doesn't fail the run |
+| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy as a report |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, the fixtures | `xcodebuild test` on the simulator; an unsigned Release build |
+| `codeql-swift.yml` | `ios-native/**`, plus pushes to `main` that touch it and weekly | CodeQL for Swift |
+| `android-tests.yml` | `android-native/**`, `package.json`, the fixtures | unit tests; a minified release build |
+| `webview-bundles.yml` | `webview-bundles/**`, Android's copies, `.nvmrc` | type check; committed `dist` matches the lock file; warns if Android's copies differ |
+| `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image for amd64 without pushing, and starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities |
+| `dependency-audit.yml` | lock files and `audit.toml` | `cargo audit`, and `npm audit` (high and above) over every lock file. Weekly as well, with a check of the build tools pinned in the Dockerfile and workflows; a failed weekly run opens or updates one issue |
 
-# Smoke tests only (fast sanity checks)
-npx playwright test e2e/smoke.spec.ts
+Each workflow has its own `paths` list; the table gives the main entries.
 
-# Workflow tests (search, settings, complete journeys)
-npx playwright test e2e/workflows.spec.ts
+**Releases.** A `v*` tag starts `build-multiarch.yml`, which calls every suite above and publishes nothing unless they all pass. Started by hand, it is a rehearsal: it also runs `docker-check.yml` and builds the image for amd64, arm64 and arm/v7, but publishes nothing. See [VERSIONING.md](VERSIONING.md).
 
-# Specific E2E test file
-npx playwright test e2e/auth.spec.ts
+## Manual testing
 
-# Run in headed mode (see browser)
-npx playwright test --headed
-
-# Run only Chromium (skip Firefox/Safari)
-npx playwright test --project=chromium
-```
-
-## Test Statistics
-
-**Unit/Integration Tests**: 298 passing, 7 skipped (305 total)
-**E2E Tests**: 45 tests × 3 browsers = 135 test runs
-**Test Files**: 16 (9 unit/integration + 7 E2E)
-**Coverage Goals**: 80% (lines, functions, branches, statements)
-
-### Breakdown
-
-**Unit/Integration Tests:**
-- Crypto: 37 tests
-- Note Repository: 49 tests (1 skipped)
-- Attachment Repository: 35 tests
-- Version Repository: 30 tests
-- Settings Repository: 67 tests
-- Encryption Repository: 56 tests
-- Sync Repository: 90 tests
-- Sync Service: 22 tests (6 skipped)
-
-**E2E Tests:**
-- Authentication: 6 tests
-- Note Operations: 7 tests
-- Smoke Tests: 6 tests (fast sanity checks)
-- Workflow Tests: 7 tests (1 skipped)
-- Bulk Operations: 8 tests
-- Calculator Mode: 8 tests
-- Recycle Bin: 4 tests
-
-## Known Limitations
-
-### 1. fake-indexeddb Boolean Index
-**Issue**: fake-indexeddb doesn't support queries on boolean indices
-**Impact**: 1 test skipped in noteRepository.test.ts (`getNotesNeedingSync()`)
-**Workaround**: Test skipped with explanation; real IndexedDB works correctly
-**Status**: Documented in test with `.skip()` and comment
-
-### 2. Svelte 5 Component Testing
-**Issue**: @testing-library/svelte doesn't support Svelte 5's mount() API in Node test environments
-**Impact**: Phase 4 (Component Tests) blocked
-**Workaround**: Manual browser testing, Playwright component tests (future)
-**Status**: Documented; waiting for ecosystem maturity
-
-### 3. Complex Sync Workflows
-**Issue**: Testing full sync workflows requires Svelte stores, search service, and complex async coordination
-**Impact**: 6 tests skipped in syncService.test.ts
-**Workaround**: Core sync functionality tested; complex workflows tested manually
-**Status**: Marked with `.skip()` and TODO comments
-
-## Best Practices
-
-### Test Isolation
-- Each test has independent database setup/teardown
-- No shared state between tests
-- Tests can run in any order
-
-### Encryption Testing
-- All repository tests use real encryption
-- Master key properly set up in `beforeEach`
-- Cleaned up in `afterEach`
-
-### Async Handling
-- Proper `await` for all async operations
-- No race conditions
-- Timeouts for network mocks
-
-### Mocking
-- MSW for HTTP requests (not `fetch` mocks)
-- Real IndexedDB operations (via fake-indexeddb)
-- Minimal mocking for better confidence
-
-## Future Work
-
-1. **Svelte 5 Component Testing**
-   - Monitor @testing-library/svelte updates
-   - Consider Playwright Component Testing
-   - Document migration path when ready
-
-2. **Mobile Viewport Testing**
-   - Add mobile viewport E2E tests
-   - Touch interaction testing
-   - Responsive layout verification
-
-3. **TUI Testing**
-   - Rust unit tests
-   - Integration tests
-   - CLI command testing
-   - Sync compatibility tests
-
-4. **Performance Benchmarks**
-   - Baseline performance metrics
-   - Large dataset testing
-   - Memory usage monitoring
-
-## Contributing
-
-When adding tests:
-1. Follow existing patterns (see `crypto.test.ts` for examples)
-2. Use descriptive test names
-3. Test both happy path and edge cases
-4. Add comments for complex test logic
-5. Update this document if adding new test categories
-6. Aim for 80%+ coverage on new code
-
-## References
-
-- [Vitest Documentation](https://vitest.dev/)
-- [Testing Library](https://testing-library.com/)
-- [MSW Documentation](https://mswjs.io/)
-- [Svelte Testing](https://testing-library.com/docs/svelte-testing-library/intro/)
+Step-by-step guides for what the suites can't reach, such as sync between two devices, are in [docs/manual-testing/](docs/manual-testing/README.md).

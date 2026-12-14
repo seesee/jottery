@@ -90,18 +90,8 @@ pub mod middleware {
         mut request: Request,
         next: Next,
     ) -> Result<Response, StatusCode> {
-        // Extract Authorization header
-        let auth_header = headers
-            .get("Authorization")
-            .and_then(|h| h.to_str().ok())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-
-        // Check Bearer token format
-        if !auth_header.starts_with("Bearer ") {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-
-        let api_key = &auth_header[7..]; // Remove "Bearer " prefix
+        let api_key =
+            crate::api::cookies::bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
 
         let client = authenticate_device(&state.pool, api_key).await?;
 
@@ -132,20 +122,24 @@ pub mod middleware {
         next: Next,
     ) -> Result<Response, StatusCode> {
         // Extract session token from cookie or Authorization header
-        let credential = session_credential(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+        let Some(credential) = session_credential(&headers) else {
+            return Ok(AppError::SessionExpired.into_response());
+        };
 
         if is_forgeable(&credential, request.method(), &headers) {
             return Err(StatusCode::FORBIDDEN);
         }
 
         // Validate session and get user info
-        let session = SessionRepository::validate_and_get(&state.pool, &credential.token)
+        let Some(session) = SessionRepository::validate_and_get(&state.pool, &credential.token)
             .await
             .map_err(|e| {
                 tracing::error!("Session validation failed: {}", e);
                 StatusCode::INTERNAL_SERVER_ERROR
             })?
-            .ok_or(StatusCode::UNAUTHORIZED)?;
+        else {
+            return Ok(AppError::SessionExpired.into_response());
+        };
 
         // Verify user is active (but don't check is_admin)
         let user = match sqlx::query!(
@@ -158,7 +152,7 @@ pub mod middleware {
             Ok(Some(user)) => user,
             Ok(None) => {
                 tracing::warn!("Session references non-existent user: {}", session.user_id);
-                return Err(StatusCode::UNAUTHORIZED);
+                return Ok(AppError::SessionExpired.into_response());
             }
             Err(e) => {
                 tracing::error!("Database error during user auth: {}", e);
@@ -169,14 +163,14 @@ pub mod middleware {
         // Check if user is active
         if user.is_active != 1 {
             tracing::warn!("Inactive user attempted access: {}", session.user_id);
-            return Err(StatusCode::FORBIDDEN);
+            return Ok(AppError::AccountInactive("Account deactivated").into_response());
         }
 
         // Sessions issued before an account was approved mustn't outlive that
         // rule: login refuses unapproved accounts.
         if user.approved != 1 {
             tracing::warn!("Unapproved user attempted access: {}", session.user_id);
-            return Err(StatusCode::FORBIDDEN);
+            return Ok(AppError::AccountInactive("Account pending admin approval").into_response());
         }
 
         // A session on a password that must be changed can do nothing else
@@ -207,18 +201,7 @@ pub mod middleware {
         mut request: Request,
         next: Next,
     ) -> Result<Response, StatusCode> {
-        // Extract Authorization header
-        let auth_header = headers
-            .get("Authorization")
-            .and_then(|h| h.to_str().ok())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-
-        // Check Bearer token format
-        if !auth_header.starts_with("Bearer ") {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-
-        let token = &auth_header[7..];
+        let token = crate::api::cookies::bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
 
         // Hash the token
         let hashed_token = hash_sha256(token);
@@ -234,12 +217,51 @@ pub mod middleware {
 
         match result {
             Some(user) if user.is_active == 1 && user.approved == 1 => {
-                request.extensions_mut().insert(InboxAuth {
-                    user_id: user.id,
-                });
+                request
+                    .extensions_mut()
+                    .insert(InboxAuth { user_id: user.id });
                 Ok(next.run(request).await)
             }
-            _ => Err(StatusCode::UNAUTHORIZED),
+            // As for a device: the token is good but the account may not use
+            // it, which a holder must be able to tell from a revoked token
+            Some(user) => {
+                tracing::warn!(
+                    "Inbox token refused: user {} is deactivated or unapproved",
+                    user.id
+                );
+                Err(StatusCode::FORBIDDEN)
+            }
+            None => Err(StatusCode::UNAUTHORIZED),
         }
     }
+}
+
+/// Check the password of an account that is already signed in, counting misses
+/// against the same per-address throttle as the sign-in forms. A session is not
+/// the password: whoever holds one must not be able to guess here any faster.
+pub(crate) async fn verify_account_password(
+    state: &crate::AppState,
+    user: &crate::models::User,
+    password: &str,
+    purpose: &str,
+) -> crate::error::AppResult<()> {
+    use crate::error::AppError;
+
+    state.login_throttle.check(&user.email)?;
+
+    let password_valid = crate::utils::password::verify_stored(password, &user.password_hash)
+        .await
+        .map_err(|e| {
+            tracing::error!("Password verification failed: {}", e);
+            AppError::InternalServerError
+        })?;
+
+    if !password_valid {
+        tracing::warn!("Wrong password for {}: user {}", purpose, user.id);
+        state.login_throttle.record_failure(&user.email);
+        return Err(AppError::Unauthorized);
+    }
+
+    state.login_throttle.record_success(&user.email);
+    Ok(())
 }

@@ -110,8 +110,9 @@ data produces a token that looks right and won't decrypt.
 Web writes at most 250 notes, 50 attachments or 250 versions per batch, and starts a
 new batch of attachments once one holds about 16 MB. A reader
 shouldn't depend on those sizes, or on the order of the batches. A type with nothing to
-hold can be left out. `settings` and `sync_metadata` are optional, and iOS writes
-neither.
+hold can be left out. `settings` and `sync_metadata` are optional. iOS writes
+`settings` only when a category is named or a tag coloured, and never writes
+`sync_metadata`.
 
 ## Items
 
@@ -208,6 +209,19 @@ reader takes the fields it knows. `rememberPassword`, `persistSession` and
 device, made with a warning and the password. A client that writes this batch should use those
 names, such as `language`, `theme`, `sortOrder` and `autoLockTimeout`.
 
+Category names and tag colours travel in two of these fields, in the web's shape:
+`colorPalette` maps a colour key to `{ "light", "dark", "displayName" }`, and `tagColors`
+maps a tag to a colour key. Each client takes from this batch only what it has:
+
+| Client | Writes | Takes on restore |
+| --- | --- | --- |
+| Web | its whole `UserSettings` | all of it, except the three fields above |
+| TUI | `language`, `theme`, `tuiTheme`, `sortOrder`, `autoLockTimeout`, and `colorPalette` and `tagColors` when set | the same fields, from either client's spelling |
+| iOS | only `colorPalette` and `tagColors` | only those two, laid over the vault's own: a name or tag colour the file gives wins, and the rest stay |
+
+iOS has no colour values of its own, so its `colorPalette` carries the web's default
+`light` and `dark` values beside the names.
+
 `theme` is `light`, `dark` or `auto`. The TUI's colour schemes don't fit that, so it adds
 an optional **`tuiTheme`** field holding the scheme's name, and sets `theme` to `light` or
 `dark` to match. Only the TUI acts on `tuiTheme`. Web doesn't use it, but keeps it with
@@ -232,9 +246,18 @@ count what it wrote: a mismatch means the file is treated as damaged.
 
 ## Restoring
 
-A restore replaces the vault. IndexedDB only frees space when a database is deleted, so
-web deletes first, which is why everything is checked before that happens. Clients
-should work the same way:
+The clients restore differently, and this is intended:
+
+- **Web replaces the vault**, and only offers a restore when there is no vault yet. IndexedDB
+  only frees space when a database is deleted, so web deletes first, which is why
+  everything is checked before that happens.
+- **iOS merges** the backup into the vault it is unlocked into. A note the vault already
+  has is replaced only if the backup's copy is newer. The backup's password may differ
+  from the vault's.
+- **The TUI merges** too (`jottery restore-backup`): a note the vault lacks is added, and
+  a note it already has is overwritten by the backup's copy. Notes the backup lacks stay.
+
+Web restores in these steps:
 
 1. Check the structure: the type, the version, and that every batch has a five-part
    token and a whole-number `count`.
@@ -248,9 +271,14 @@ should work the same way:
    vault and says so: the backup file is still good, but part of a vault could be
    mistaken for all of it.
 
+iOS and the TUI also check the structure and the password first, but then restore what
+they can read and report how many items they skipped, rather than stopping at the first
+item that fails. The TUI writes everything in one transaction.
+
 ## Version 2.1
 
-Web still reads this older form, and no client should write it. In place of `batches`
+Web still reads this older form, and no client should write it. Web's code still has a
+writer for it (`createBackup` in `backupService.ts`), which nothing in the app calls. In place of `batches`
 and `summary` it has `data`, an array of JWE tokens, one per record. Each token is sealed
 as above but isn't compressed, and decrypts to `{"type": "...", "data": {...}}`, where
 `type` is `note`, `attachment`, `version`, `saved_search`, `settings` or `sync_metadata`.

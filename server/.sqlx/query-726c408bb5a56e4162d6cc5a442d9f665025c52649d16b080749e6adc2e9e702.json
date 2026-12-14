@@ -6,22 +6,46 @@
       {
         "name": "wrapped_blob",
         "ordinal": 0,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wrapped_keys",
+            "name": "wrapped_blob"
+          }
+        }
       },
       {
         "name": "kdf_version",
         "ordinal": 1,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "wrapped_keys",
+            "name": "kdf_version"
+          }
+        }
       },
       {
         "name": "kdf_iterations",
         "ordinal": 2,
-        "type_info": "Integer"
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "wrapped_keys",
+            "name": "kdf_iterations"
+          }
+        }
       },
       {
         "name": "updated_at",
         "ordinal": 3,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "wrapped_keys",
+            "name": "updated_at"
+          }
+        }
       }
     ],
     "parameters": {

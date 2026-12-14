@@ -11,7 +11,7 @@ import { test, expect } from '@playwright/test';
 test.describe('Landing Page', () => {
   test('landing page is shown at root path for first-time users', async ({ page }) => {
     // Navigate to the ROOT path explicitly (not /test which is the baseURL)
-    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
 
     // Wait for app to be ready
     await page.waitForSelector('#app', { state: 'attached', timeout: 30000 });
@@ -26,7 +26,7 @@ test.describe('Landing Page', () => {
 
   test('clicking Try It Out shows password setup form', async ({ page }) => {
     // Navigate to the ROOT path explicitly
-    await page.goto('http://localhost:5173/', { waitUntil: 'domcontentloaded' });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
 
     // Wait for app to be ready
     await page.waitForSelector('#app', { state: 'attached', timeout: 30000 });
@@ -46,7 +46,7 @@ test.describe('Landing Page', () => {
 
   test('non-root path skips landing page and shows password form directly', async ({ page }) => {
     // Navigate to a non-root path (e.g., /test which is the test baseURL)
-    await page.goto('http://localhost:5173/test', { waitUntil: 'domcontentloaded' });
+    await page.goto('/test', { waitUntil: 'domcontentloaded' });
 
     // Wait for app to be ready
     await page.waitForSelector('#app', { state: 'attached', timeout: 30000 });

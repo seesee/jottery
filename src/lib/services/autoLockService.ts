@@ -12,6 +12,7 @@
  */
 
 import { get } from 'svelte/store';
+import { DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES } from '../constants';
 import { isLocked, settings as settingsStore } from '../stores/appStore';
 import { lock } from './initService';
 import { settingsRepository } from './settingsRepository';
@@ -19,7 +20,7 @@ import { hasStoredSession, hasValidSession } from './sessionStorageService';
 import { hasStoredPassword } from './passwordStorageService';
 
 let lastActivityTime: number = Date.now();
-let autoLockTimeout: number = 15 * 60 * 1000; // 15 minutes in milliseconds
+let autoLockTimeout: number = DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES * 60 * 1000;
 let checkInterval: number | null = null;
 
 // Deliberate activity only: a mouse left on a desk can drift, and that's no reason to

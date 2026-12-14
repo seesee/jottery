@@ -29,7 +29,8 @@
     "copy": "복사",
     "copyMarkdown": "문서를 Markdown으로 복사",
     "copied": "문서가 클립보드에 복사되었습니다",
-    "copyError": "문서 복사 실패"
+    "copyError": "문서 복사 실패",
+    "renderError": "문서를 표시할 수 없습니다"
   },
   "note": {
     "new": "새로 만들기",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "오류가 {count}번 연속 발생하여 중지했습니다. 계산 내용이 아닌 것 같으니 다른 구문을 사용해 보세요.",
       "totalErrors": "오류 {count}개가 발생하여 중지했습니다. 이 노트에는 다른 구문을 사용해 보세요.",
       "tooSlow": "시간이 너무 오래 걸려 중지했습니다. 아래 줄에는 결과가 없습니다."
-    }
+    },
+    "noteCopied": "노트를 클립보드에 복사했습니다"
   },
   "noteList": {
     "deleteNote": "노트 삭제",
@@ -477,6 +479,10 @@
         "disconnectFailed": "연결 해제 실패",
         "syncFailed": "동기화 실패",
         "toggleFailed": "동기화 변경 실패"
+      },
+      "reloadNeeded": {
+        "message": "동기화가 꺼져 있는 동안 Jottery는 열린 사이트에만 연결할 수 있습니다. 이 서버에 연결하려면 페이지를 다시 불러와야 하며, 다시 잠금을 해제해야 합니다.",
+        "button": "다시 불러오고 계속"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "가져오기/내보내기",
       "exportDescription": "내보내기는 메모를 다른 곳으로 옮기기 위한 암호화되지 않은 JSON 사본을 만듭니다. 파일을 가진 사람은 누구나 읽을 수 있습니다. 암호화된 사본은 백업을 사용하세요. 가져오기는 메모를 기존 메모와 병합합니다.",
+      "importStrategy": "가져오기 방식",
+      "importStrategySkip": "기존 항목 건너뛰기",
+      "importStrategyReplace": "바꾸기",
+      "importStrategyMerge": "병합(새 ID)",
+      "importStrategySkipDescription": "이미 있는 노트(ID로 확인)를 건너뜁니다.",
+      "importStrategyReplaceDescription": "기존 노트를 가져온 데이터로 덮어씁니다.",
+      "importStrategyMergeDescription": "모든 노트를 새 ID로 가져오며, 기존 노트가 중복 생성됩니다.",
       "downloadClient": "터미널/HTML 클라이언트 다운로드",
       "downloadTerminalClient": "터미널 클라이언트 다운로드",
       "clientDescription": "명령줄 액세스용 터미널 클라이언트 또는 파일 시스템에서 로컬로 실행하는 HTML 클라이언트 다운로드",
@@ -1506,5 +1519,11 @@
       "deletion": "삭제"
     },
     "scanFailed": "검사가 완료되지 않았습니다. 다시 시도하세요."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "첨부 파일을 찾을 수 없습니다",
+    "noteNotFound": "노트를 찾을 수 없습니다",
+    "noteNotFoundTitle": "노트를 찾을 수 없습니다: {ref}",
+    "htmlPreview": "HTML 미리보기"
   }
 }

@@ -1,9 +1,11 @@
 mod api;
 mod backup;
+mod child;
 mod crypto;
 mod db;
 mod doctor;
 mod export;
+mod http;
 mod models;
 mod password_storage;
 mod repository;
@@ -29,6 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::io::{self, Read, Write};
 use std::env;
 use tracing::info;
+use zeroize::{Zeroize, Zeroizing};
 
 use crypto::CryptoService;
 use db::Database;
@@ -36,6 +39,10 @@ use models::{Note, get_note_title, get_regular_tags};
 use repository::{NoteRepository, sync::SyncRepository};
 use terminal_text::{errln, outln};
 use ui::{App, EventHandler, Tui};
+
+/// A password a command was given or asked for. It is wiped when the command is done
+/// with it, rather than left in freed memory for a core dump or swap to keep.
+type Password = Zeroizing<String>;
 
 /// Detect and set locale from environment
 fn detect_locale() {
@@ -161,6 +168,7 @@ fn build_translated_cli() -> clap::Command {
         sub.about(t!("cli.backup_about").to_string())
             .mut_arg("output", |a| a.help(t!("cli.output_help").to_string()))
             .mut_arg("password", |a| a.help(t!("cli.password_help").to_string()))
+            .mut_arg("force", |a| a.help(t!("cli.export_force_help").to_string()))
     });
 
     cmd = cmd.mut_subcommand("inbox-token", |sub| {
@@ -407,6 +415,11 @@ enum Commands {
         #[arg(short, long)]
         input: PathBuf,
 
+        /// What to do with a note this vault already has: take the file's copy if it is
+        /// newer, keep the vault's (skip), take the file's (replace), or keep both (merge)
+        #[arg(long, value_enum, default_value_t = export::ImportStrategy::Newer)]
+        strategy: export::ImportStrategy,
+
         /// Password for encryption (will prompt if not provided)
         #[arg(short, long)]
         password: Option<String>,
@@ -420,6 +433,10 @@ enum Commands {
         /// Password for encryption (will prompt if not provided)
         #[arg(short, long)]
         password: Option<String>,
+
+        /// Replace the file if it's already there
+        #[arg(long)]
+        force: bool,
     },
     /// Manage inbox API token
     InboxToken {
@@ -572,15 +589,14 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for SharedLog {
 static PASSWORD_ON_STDIN: AtomicBool = AtomicBool::new(false);
 
 /// Prompt for password from stdin
-fn prompt_password() -> Result<String> {
+fn prompt_password() -> Result<Password> {
     print!("{}", t!("password.prompt"));
     io::stdout().flush()?;
-    let password = rpassword::read_password()?;
-    Ok(password)
+    Ok(Zeroizing::new(rpassword::read_password()?))
 }
 
 /// The next password piped in with --password-stdin, one per line.
-fn password_from_stdin() -> Result<Option<String>> {
+fn password_from_stdin() -> Result<Option<Password>> {
     if !PASSWORD_ON_STDIN.load(Ordering::Relaxed) {
         return Ok(None);
     }
@@ -593,32 +609,38 @@ fn password_from_stdin() -> Result<Option<String>> {
         line.push(byte[0]);
     }
 
-    let line = String::from_utf8(line).context("The password on stdin isn't valid UTF-8")?;
-    Ok(Some(line.trim_end_matches('\r').to_string()))
+    let line = Zeroizing::new(String::from_utf8(line).map_err(|error| {
+        // The bytes are in the error too
+        error.into_bytes().zeroize();
+        anyhow::anyhow!("The password on stdin isn't valid UTF-8")
+    })?);
+    Ok(Some(Zeroizing::new(line.trim_end_matches('\r').to_string())))
 }
 
 /// A password given without a prompt. On the command line it's visible in `ps` and shell
 /// history, so that still works for existing scripts but says so.
-fn supplied_password(flag: Option<String>, env_var: &str) -> Result<Option<String>> {
+fn supplied_password(flag: Option<String>, env_var: &str) -> Result<Option<Password>> {
     if let Some(password) = flag {
         errln!("⚠ {}", t!("cli.password_flag_deprecated"));
-        return Ok(Some(password));
+        return Ok(Some(Zeroizing::new(password)));
     }
 
     if let Some(password) = password_from_stdin()? {
         return Ok(Some(password));
     }
 
-    Ok(env::var(env_var).ok().filter(|password| !password.is_empty()))
+    // Not read from the environment here: it was taken out of it at start-up, so that
+    // no editor, pager or viewer inherits it
+    Ok(child::password_from_environment(env_var))
 }
 
 /// The notes password, if it was given without a prompt.
-fn supplied_notes_password(flag: Option<String>) -> Result<Option<String>> {
+fn supplied_notes_password(flag: Option<String>) -> Result<Option<Password>> {
     supplied_password(flag, "JOTTERY_PASSWORD")
 }
 
 /// The account password, from wherever it was given, or by asking.
-fn account_password(flag: Option<String>) -> Result<String> {
+fn account_password(flag: Option<String>) -> Result<Password> {
     match supplied_password(flag, "JOTTERY_ACCOUNT_PASSWORD")? {
         Some(password) => Ok(password),
         None => prompt_password(),
@@ -626,7 +648,7 @@ fn account_password(flag: Option<String>) -> Result<String> {
 }
 
 /// A password that has no stored copy to fall back on.
-fn required_password(flag: Option<String>) -> Result<String> {
+fn required_password(flag: Option<String>) -> Result<Password> {
     match supplied_notes_password(flag)? {
         Some(password) => Ok(password),
         None => prompt_password(),
@@ -637,21 +659,21 @@ fn required_password(flag: Option<String>) -> Result<String> {
 ///
 /// For CLI usage, we use file-based storage directly since keychain may not be
 /// accessible from non-interactive contexts (cron jobs, scripts, etc.)
-fn try_load_stored_password(db_path: &Path) -> Result<Option<String>> {
+fn try_load_stored_password(db_path: &Path) -> Result<Option<Password>> {
     let config_dir = db_path.parent().ok_or_else(|| anyhow::anyhow!("Invalid db path"))?;
 
     // Use file storage for CLI (keychain may not be accessible in headless mode)
     let storage = password_storage::create_file_storage(config_dir);
 
     match storage.retrieve() {
-        password_storage::RetrieveResult::Found(password) => Ok(Some(password)),
+        password_storage::RetrieveResult::Found(password) => Ok(Some(Zeroizing::new(password))),
         password_storage::RetrieveResult::NotFound => Ok(None),
         password_storage::RetrieveResult::Error(e) => Err(e),
     }
 }
 
 /// Get or prompt for password, checking stored password first
-fn get_password(password_opt: Option<String>, db_path: &Path) -> Result<String> {
+fn get_password(password_opt: Option<String>, db_path: &Path) -> Result<Password> {
     match supplied_notes_password(password_opt)? {
         Some(pwd) => Ok(pwd),
         None => {
@@ -666,8 +688,8 @@ fn get_password(password_opt: Option<String>, db_path: &Path) -> Result<String> 
 }
 
 /// Get the vault's key from its password, creating the vault if this is the first run
-fn derive_key_from_db(db: &Database, password: &str) -> Result<[u8; 32]> {
-    vault::unlock(db.connection(), &CryptoService::new(), password)
+fn derive_key_from_db(db: &Database, password: &str) -> Result<Zeroizing<[u8; 32]>> {
+    vault::unlock(db.connection(), &CryptoService::new(), password).map(Zeroizing::new)
 }
 
 /// Open $EDITOR with content and return the edited result
@@ -772,7 +794,7 @@ fn portal_session(
     login: AccountLogin,
     db_path: &Path,
     allow_insecure_http: bool,
-) -> Result<(api::SessionClient, String, String)> {
+) -> Result<(api::SessionClient, String, Password)> {
     let server = match login.server {
         Some(server) => server,
         None => {
@@ -913,7 +935,7 @@ fn run_doctor_command(db_path: &Path, password: Option<String>, repair: bool) ->
         let connected = SyncRepository::new(db.connection()).get_metadata()?
             .is_some_and(|metadata| metadata.api_key.is_some());
         if connected {
-            let app = App::headless(db_path.to_path_buf(), db, key)?;
+            let app = App::headless(db_path.to_path_buf(), db, *key)?;
             let fetched = ui::operations::sync::fetch_all_missing_blobs(&app)?;
             outln!("✓ {}", t!("doctor.repaired", count = fetched));
             let db = app.into_database().context("Database not available")?;
@@ -980,7 +1002,7 @@ fn reset_vault(db_path: &Path, confirmed: bool) -> Result<()> {
 
     // With the file gone this is the keychain, where there is one. It may be out of reach
     // from here, and that's no reason to stop: the vault itself has gone.
-    if let Err(e) = password_storage::create_storage(config_dir, false).delete() {
+    if let Err(e) = password_storage::create_storage(config_dir).delete() {
         errln!("⚠ {}: {e}", t!("cli.reset_keychain_failed"));
     }
 
@@ -1006,7 +1028,7 @@ fn open_note(db_path: &Path, password: Option<String>, id: &str) -> Result<(App,
         .context("Failed to open database. Check your password.")?;
     let key = derive_key_from_db(&db, &password)?;
 
-    let mut app = App::headless(db_path.to_path_buf(), db, key)?;
+    let mut app = App::headless(db_path.to_path_buf(), db, *key)?;
     ui::operations::notes::load_notes(&mut app)?;
 
     let note = app.all_notes().iter()
@@ -1099,6 +1121,9 @@ fn format_note_preview(note: &Note, show_content: bool) -> String {
 }
 
 fn main() {
+    // Before anything else, and before any other thread exists
+    child::take_passwords_from_environment();
+
     // Reported here, not by returning the error, because a failure can quote
     // whatever a server sent and Rust's default report would print it raw.
     let result = run();
@@ -1217,9 +1242,10 @@ fn run() -> Result<()> {
             }
 
             // Parse tags if provided
-            let note_tags: Vec<String> = tags
-                .map(|t| t.split(',').map(|s| s.trim().to_string()).collect())
-                .unwrap_or_default();
+            let mut note_tags: Vec<String> = Vec::new();
+            for tag in tags.iter().flat_map(|t| t.split(',')) {
+                models::add_tag(&mut note_tags, tag);
+            }
 
             // Create note struct
             let mut note = Note::new(content);
@@ -1236,7 +1262,7 @@ fn run() -> Result<()> {
             if let Ok(Some(metadata)) = metadata {
                 if metadata.sync_enabled {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
-                    match perform_cli_sync(&db_path, db, key) {
+                    match perform_cli_sync(&db_path, db, *key) {
                         Ok(outcome) => report_sync(&outcome),
                         Err(e) => {
                             errln!("⚠ {}: {}", t!("sync.failed", error = ""), e);
@@ -1445,10 +1471,10 @@ fn run() -> Result<()> {
                 None => {
                     print!("{}", t!("password.enter"));
                     io::stdout().flush()?;
-                    let pwd1 = rpassword::read_password()?;
+                    let pwd1 = Zeroizing::new(rpassword::read_password()?);
                     print!("{}", t!("password.confirm"));
                     io::stdout().flush()?;
-                    let pwd2 = rpassword::read_password()?;
+                    let pwd2 = Zeroizing::new(rpassword::read_password()?);
 
                     if pwd1 != pwd2 {
                         anyhow::bail!("{}", t!("password.mismatch_error"));
@@ -1639,7 +1665,7 @@ fn run() -> Result<()> {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
 
                     // Perform sync using helper function
-                    match perform_cli_sync(&db_path, db, key) {
+                    match perform_cli_sync(&db_path, db, *key) {
                         Ok(outcome) => report_sync(&outcome),
                         Err(e) => {
                             errln!("✗ {}: {}", t!("sync.failed", error = ""), e);
@@ -1667,7 +1693,7 @@ fn run() -> Result<()> {
             outln!("✓ {}: {} {}", t!("cli.export"), count, output.display());
             return Ok(());
         }
-        Some(Commands::Import { input, password }) => {
+        Some(Commands::Import { input, password, strategy }) => {
             info!("{}: {}", t!("cli.import"), input.display());
             let password = get_password(password, &db_path)?;
             let db = Database::open(&db_path, &password)
@@ -1676,19 +1702,26 @@ fn run() -> Result<()> {
             // Derive key using stored salt
             let key = derive_key_from_db(&db, &password)?;
 
-            let summary = export::import_notes(&db, &key, &input)?;
+            let summary = export::import_notes(&db, &key, &input, strategy)?;
             outln!(
                 "✓ {}: {}",
                 input.display(),
                 t!("cli.import_summary", created = summary.created, updated = summary.updated, skipped = summary.skipped),
             );
+            if summary.binned > 0 {
+                outln!("{}", t!("cli.import_binned", count = summary.binned));
+            }
             if summary.failed > 0 {
                 errln!("⚠ {}", t!("cli.import_failed", count = summary.failed));
             }
             return Ok(());
         }
-        Some(Commands::Backup { output, password }) => {
+        Some(Commands::Backup { output, password, force }) => {
             info!("{}: {}", t!("backup.created"), output.display());
+            // Said before the password is asked for and the work is done
+            if !force && output.exists() {
+                return Err(export::ExportFileExists.into());
+            }
             let password = get_password(password, &db_path)?;
             let db = Database::open(&db_path, &password)
                 .context(t!("password.unlock_failed", error = ""))?;
@@ -1707,7 +1740,7 @@ fn run() -> Result<()> {
             outln!();
 
             // Write to file
-            backup::write_backup(&backup, &output)?;
+            backup::write_backup(&backup, &output, force)?;
 
             outln!("✓ {}: {} ({} {})",
                 t!("backup.created"),

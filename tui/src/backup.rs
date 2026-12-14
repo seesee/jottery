@@ -564,14 +564,18 @@ pub fn create_backup(
     })
 }
 
-/// Write backup to file
-pub fn write_backup<P: AsRef<Path>>(backup: &BackupData, path: P) -> Result<()> {
-    let file = File::create(path.as_ref())
-        .context("Failed to create backup file")?;
-    let mut writer = BufWriter::new(file);
-    serde_json::to_writer(&mut writer, backup)?;
-    writer.flush()?;
-    Ok(())
+/// Write backup to file, readable by this user alone.
+///
+/// A backup holds every encrypted note and what's needed to try passwords against them,
+/// so it's as private as the database. It only appears under its name once it's complete,
+/// and a file already there stays unless `overwrite` says otherwise.
+pub fn write_backup<P: AsRef<Path>>(backup: &BackupData, path: P, overwrite: bool) -> Result<()> {
+    crate::export::write_private_with(path.as_ref(), overwrite, |file| {
+        let mut writer = BufWriter::new(file);
+        serde_json::to_writer(&mut writer, backup)?;
+        writer.flush()?;
+        Ok(())
+    })
 }
 
 /// Validate a backup file
@@ -1316,7 +1320,7 @@ mod tests {
 
         // Write to file
         let backup_file = NamedTempFile::new().unwrap();
-        write_backup(&backup, backup_file.path()).unwrap();
+        write_backup(&backup, backup_file.path(), true).unwrap();
 
         // Validate backup
         let validated = validate_backup(backup_file.path()).unwrap();
@@ -1409,7 +1413,7 @@ mod tests {
             .create("Cross-client work", "#work", &keys.vault_key)
             .unwrap();
 
-        write_backup(&create_backup(&db, &keys.vault_key, None).unwrap(), &path).unwrap();
+        write_backup(&create_backup(&db, &keys.vault_key, None).unwrap(), &path, false).unwrap();
     }
 
     #[test]

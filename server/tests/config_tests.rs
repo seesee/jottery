@@ -144,3 +144,52 @@ async fn a_session_lasts_as_long_as_configured() {
         assert_eq!(login_expiry_days(days).await, days);
     }
 }
+
+/// Each setting that is present but can't be used gets one warning naming it, and
+/// keeps its default. A server less protected than its `.env` says must not be
+/// silent about it.
+#[test]
+fn a_setting_that_does_not_parse_is_reported() {
+    let settings = [
+        ("ENABLE_HSTS", "1"),
+        ("ENFORCE_STORAGE_QUOTA", "yes"),
+        ("TRUSTED_PROXY_HOPS", "one"),
+        ("PORT", "eighty"),
+        ("CORS_ALLOWED_ORIGINS", "https://ok.example.com,https://bad\u{7f}.example.com"),
+    ];
+    let (config, warnings) = Config::from_lookup_reporting(|name| {
+        settings
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_string())
+    });
+
+    assert!(!config.enable_hsts);
+    assert!(!config.enforce_storage_quota);
+    assert_eq!(config.rate_limit.trusted_proxy_hops, 0);
+    for name in ["ENABLE_HSTS", "ENFORCE_STORAGE_QUOTA", "TRUSTED_PROXY_HOPS", "PORT", "CORS_ALLOWED_ORIGINS"] {
+        assert_eq!(
+            warnings.iter().filter(|warning| warning.contains(name)).count(),
+            1,
+            "{name}: {warnings:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 5, "{warnings:?}");
+}
+
+#[test]
+fn settings_that_parse_are_not_reported() {
+    let settings = [
+        ("ENABLE_HSTS", "TRUE"),
+        ("ENFORCE_STORAGE_QUOTA", "false"),
+        ("TRUSTED_PROXY_HOPS", "1"),
+        ("CORS_ALLOWED_ORIGINS", "https://ok.example.com"),
+    ];
+    let (_, warnings) = Config::from_lookup_reporting(|name| {
+        settings
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.to_string())
+    });
+    assert!(warnings.is_empty(), "{warnings:?}");
+}

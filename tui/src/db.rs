@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
@@ -90,9 +89,19 @@ impl Database {
         conn.pragma_query(None, "user_version", |_| Ok(()))
             .context("Failed to access database (wrong password or corrupted database)")?;
 
-        debug!("SQLCipher encryption enabled");
+        Self::enforce_foreign_keys(&conn)?;
+
+        debug!("Database open; file encryption (SQLCipher): {}", Self::encrypts_files());
 
         Ok(Self { conn })
+    }
+
+    /// Deleting a note takes its versions and attachments with it through `ON DELETE
+    /// CASCADE`, which SQLite only honours with this on. The bundled library is compiled
+    /// with it on by default; a system SQLite or SQLCipher usually isn't.
+    fn enforce_foreign_keys(conn: &Connection) -> Result<()> {
+        conn.pragma_update(None, "foreign_keys", true)
+            .context("Failed to turn on foreign keys")
     }
 
     /// Whether this build encrypts the database file.
@@ -106,6 +115,7 @@ impl Database {
     }
 
     /// Create an in-memory database (for testing)
+    #[cfg(test)]
     pub fn in_memory(password: &str) -> Result<Self> {
         info!("Creating in-memory database");
 
@@ -113,6 +123,7 @@ impl Database {
             .context("Failed to create in-memory database")?;
 
         conn.pragma_update(None, "key", password)?;
+        Self::enforce_foreign_keys(&conn)?;
 
         let mut db = Self { conn };
         db.run_migrations()?;
@@ -231,6 +242,7 @@ impl Database {
     }
 
     /// Get the current schema version
+    #[cfg(test)]
     pub fn schema_version(&self) -> Result<i32> {
         let version: i32 = self
             .conn
@@ -245,6 +257,7 @@ impl Database {
     }
 
     /// Check if encryption metadata exists (i.e., if setup has been completed)
+    #[cfg(test)]
     pub fn is_initialized(&self) -> Result<bool> {
         let count: i64 = self
             .conn
@@ -263,11 +276,6 @@ impl Database {
         &self.conn
     }
 
-    /// Get a mutable reference to the inner connection
-    pub fn connection_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
     /// Change the SQLCipher database password
     pub fn change_password(&self, new_password: &str) -> anyhow::Result<()> {
         // SQLCipher rekey changes the encryption key for the database
@@ -276,14 +284,8 @@ impl Database {
         Ok(())
     }
 
-    /// Close the database connection
-    pub fn close(self) -> Result<()> {
-        debug!("Closing database connection");
-        self.conn.close().map_err(|(_, err)| err)?;
-        Ok(())
-    }
-
     /// Count total notes (excluding deleted)
+    #[cfg(test)]
     pub fn count_notes(&self, include_deleted: bool) -> Result<i64> {
         let query = if include_deleted {
             "SELECT COUNT(*) FROM notes"
@@ -299,32 +301,6 @@ impl Database {
         Ok(count)
     }
 
-    /// Count attachments
-    pub fn count_attachments(&self) -> Result<i64> {
-        let count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM attachments", [], |row| row.get(0))
-            .context("Failed to count attachments")?;
-
-        Ok(count)
-    }
-
-    /// Vacuum the database to reclaim space
-    pub fn vacuum(&mut self) -> Result<()> {
-        info!("Vacuuming database...");
-        self.conn
-            .execute("VACUUM", [])
-            .context("Failed to vacuum database")?;
-        info!("Database vacuumed successfully");
-        Ok(())
-    }
-
-    /// Get database file size in bytes
-    pub fn file_size<P: AsRef<Path>>(path: P) -> Result<u64> {
-        let metadata = std::fs::metadata(path.as_ref())
-            .context("Failed to get database file metadata")?;
-        Ok(metadata.len())
-    }
 }
 
 #[cfg(test)]
@@ -425,10 +401,56 @@ mod tests {
         assert_eq!(vouched, 0);
     }
 
+    fn foreign_keys(db: &Database) -> bool {
+        db.conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0)).unwrap()
+    }
+
+    /// Whatever the SQLite library was compiled to default to. A note deleted for good
+    /// relies on this to take its versions with it.
+    #[test]
+    fn every_connection_enforces_foreign_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let password = test_password();
+
+        assert!(foreign_keys(&Database::open(&path, &password).unwrap()));
+        assert!(foreign_keys(&Database::open_another(&path, &password).unwrap()));
+        assert!(foreign_keys(&Database::in_memory(&password).unwrap()));
+    }
+
+    #[test]
+    fn deleting_a_note_takes_its_versions_with_it() {
+        let db = Database::in_memory(&test_password()).unwrap();
+        db.conn.execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO notes (id, created_at, modified_at, content, tags, attachments, version)
+                 VALUES ('n', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'c', 't', '[]', 1);",
+        ).unwrap();
+        // As a library without the compile-time default would start
+        Database::enforce_foreign_keys(&db.conn).unwrap();
+        let columns: Vec<String> = db.conn
+            .prepare("SELECT name FROM pragma_table_info('note_versions') WHERE \"notnull\" = 1 AND dflt_value IS NULL")
+            .unwrap()
+            .query_map([], |row| row.get(0)).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        let values: Vec<String> = columns.iter()
+            .map(|column| if column == "note_id" { "'n'".to_string() } else { "'1'".to_string() })
+            .collect();
+        db.conn.execute(
+            &format!("INSERT INTO note_versions ({}) VALUES ({})", columns.join(", "), values.join(", ")),
+            [],
+        ).unwrap();
+
+        db.conn.execute("DELETE FROM notes WHERE id = 'n'", []).unwrap();
+
+        let left: i64 = db.conn.query_row("SELECT COUNT(*) FROM note_versions", [], |row| row.get(0)).unwrap();
+        assert_eq!(left, 0);
+    }
+
     #[test]
     fn test_in_memory_database() {
         let db = Database::in_memory(&test_password()).unwrap();
-        assert!(db.is_initialized().unwrap() == false);
+        assert!(!db.is_initialized().unwrap());
         assert_eq!(db.schema_version().unwrap(), 26);
         assert_eq!(db.count_notes(false).unwrap(), 0);
     }

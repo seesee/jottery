@@ -4,47 +4,25 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**jottery** is a privacy-focused, self-hosted scratch pad application for capturing, organising, and searching notes with rich content, syntax highlighting, and encryption. The project is being developed in phases:
+**jottery** is a privacy-focused, self-hosted scratch pad for capturing, organising and searching notes, with syntax highlighting, attachments and client-side encryption. Every client keeps its own encrypted vault and works offline; the sync server is optional and never sees plaintext notes.
 
-- **Phase 1**: Web application (single-page application) ✅ COMPLETE
-- **Phase 2**: Enhanced features (attachments, themes, keyboard shortcuts) ✅ COMPLETE
-- **Phase 3**: Sync & server capabilities ✅ COMPLETE
-  - Multi-user authentication with admin approval workflow
-  - Session-based admin dashboard
-  - Device API key management
-- **Phase 4**: Unix TUI (terminal user interface) 🔄 IN PROGRESS
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) is the overview: components, encryption, sync, shared contracts, cross-client rules and the feature parity matrix. Read it before changing behaviour that more than one client shares. The detailed references are [SECURITY.md](SECURITY.md), [docs/sync-protocol.md](docs/sync-protocol.md), [docs/backup-format.md](docs/backup-format.md) and [TESTING.md](TESTING.md).
 
 **License**: MIT
 
-## Technology Stack
+## Components and Technology
 
-### Web Application (Phase 1)
-- **Framework**: Svelte (or Vue 3 as alternative)
-- **Build Tool**: Vite
-- **Language**: TypeScript
-- **Storage**: IndexedDB (via `idb` wrapper)
-- **Encryption**: Web Crypto API (AES-256-GCM with PBKDF2/Argon2id)
-- **Editor**: CodeMirror 6
-- **Search**: Scan of decrypted notes in memory (`searchService.ts`), no search library
-- **Styling**: TailwindCSS (or UnoCSS)
-- **i18n**: svelte-i18n or i18next
-- **Icons**: Lucide Icons or Heroicons
+| Component | Directory | Stack |
+|---|---|---|
+| Web client | `src/`, `e2e/` | Svelte 5, Vite 7, TypeScript, Tailwind CSS 3, svelte-i18n, CodeMirror 6, IndexedDB through `idb`, Web Crypto. Icons are inline SVG |
+| Sync server | `server/` | Rust, Axum 0.8, Tokio, SQLite through sqlx 0.9, Argon2id |
+| Admin dashboard and user portal | `admin/` | One Svelte 5 SPA, served by the server at `/admin` (dashboard) and `/user` (portal) |
+| TUI and CLI | `tui/` | Rust, ratatui, crossterm, SQLite through rusqlite (SQLCipher only in the macOS release), blocking `reqwest`, no async runtime of its own. Notes are edited in `$EDITOR`; there is no built-in editor |
+| iOS | `ios-native/` | Swift 6, SwiftUI, GRDB (SQLite), Runestone (editor, pinned at 0.5.2), iOS 17+ |
+| Android | `android-native/` | Kotlin, Compose, Room |
+| Editor pages for iOS and Android | `webview-bundles/` | TypeScript; `dist/` is committed |
 
-### TUI Application (Phase 4)
-- **Language**: Rust
-- **Framework**: ratatui
-- **Storage**: SQLite with SQLCipher
-- **Editor**: System $EDITOR or built-in
-- **Async Runtime**: Tokio
-
-### Sync Server (Phase 3)
-- **Language**: Rust
-- **Framework**: Axum (async web framework)
-- **Database**: SQLite with SQLx
-- **Authentication**: Argon2id for passwords, SHA-256 for API keys
-- **Sessions**: Token-based with 7-day expiry
-- **Admin UI**: Svelte (separate SPA at `/admin`)
-- **Async Runtime**: Tokio
+Each has its own README where one exists: `server/`, `admin/`, `tui/`, `ios-native/`.
 
 ## Architecture Principles
 
@@ -64,6 +42,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Instead of `confirm('Delete?')` → Use the ConfirmModal component
 - Instead of `prompt('Enter name')` → Create a custom modal with an input field
 
+This applies to the web client and to `admin/`.
+
 ### Storage Architecture
 - **Repository Pattern**: Abstract all storage logic behind repository interfaces to enable future backend changes
 - **Separate Object Stores**: Notes metadata, encrypted content, encrypted attachments, user settings, encryption metadata
@@ -72,73 +52,27 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### Security Design
 - **Encryption Algorithm**: AES-256-GCM for all sensitive data
-- **Key Derivation**: PBKDF2 (≥100,000 iterations) or Argon2id
-- **Master Key**: Password-derived, kept in memory only, never persisted
-- **Session-Based**: Key required on app load with auto-lock after timeout (default: 15 minutes)
+- **Master Key**: a random 256-bit key per vault, kept in memory only while unlocked, never stored unwrapped
+- **Key Wrapping**: the master key is wrapped with a key derived from the notes password by PBKDF2-SHA256: 600,000 iterations with a random per-device salt for the local copy, 1,000,000 with the user id as salt for the copy on the server. Changing the password re-wraps; it doesn't re-encrypt
+- **Session-Based**: Password required on app load, with auto-lock after inactivity (default: 15 minutes)
 - **No Key Recovery**: If password is lost, data cannot be recovered
-- **Encrypted Fields**: Note content, tags, attachment data
-- **Unencrypted Fields**: Note ID, timestamps, sync metadata (for sorting/filtering)
+- **Encrypted Fields**: Note content, tags, attachment data and filenames, version history content, saved search names and queries
+- **Unencrypted Fields**: Note ID, timestamps, flags (pinned, archived, locked, deleted), colour, syntax language, attachment size and MIME type, sync metadata
+- The server is untrusted for note content: never send it plaintext, and validate everything it returns. SECURITY.md lists what it can still do
 
 ### Data Model
 
-```typescript
-interface Note {
-  id: string;                    // UUID v4
-  userId?: string;               // Owner user ID (multi-user support)
-  createdAt: string;             // ISO 8601 with timezone
-  modifiedAt: string;            // ISO 8601 with timezone
-  syncedAt?: string;             // ISO 8601 with timezone
-  content: string;               // Encrypted note content
-  tags: string[];                // Encrypted array of tags
-  attachments: Attachment[];     // Array of attachment references
-  pinned: boolean;               // Pin status
-  deleted: boolean;              // Soft delete flag
-  deletedAt?: string;            // Deletion timestamp
-  syncHash?: string;             // Hash for conflict detection
-  version: number;               // Optimistic locking
-  wordWrap?: boolean;            // Editor preference
-  syntaxLanguage?: string;       // Syntax highlighting language
-}
+The types are the reference; don't copy them here:
 
-interface Attachment {
-  id: string;                   // UUID v4
-  filename: string;             // Original filename (encrypted)
-  mimeType: string;             // MIME type
-  size: number;                 // Size in bytes
-  data: string;                 // Reference to encrypted blob store
-  thumbnailData?: string;       // Optional thumbnail for images
-}
+- Web: `src/lib/types/models.ts` (`Note`, `Attachment`, `UserSettings`, `ExportData`, `DEFAULT_KEYBOARD_SHORTCUTS`)
+- On the wire: [docs/sync-protocol.md](docs/sync-protocol.md#data-shapes)
+- In a backup: [docs/backup-format.md](docs/backup-format.md)
 
-interface UserSettings {
-  language: string;             // i18n locale code
-  theme: 'light' | 'dark' | 'auto';
-  sortOrder: 'recent' | 'oldest' | 'alpha';
-  autoLockTimeout: number;      // Minutes
-  syncEnabled: boolean;
-  syncEndpoint?: string;
-  userEmail?: string;           // For multi-user systems
-  userId?: string;              // User ID from server
-  deviceName?: string;          // Registered device name
-}
-```
+Always use ISO 8601 timestamps with a timezone, and UUID v4 ids.
 
-### Conflict Resolution (Phase 3)
+### Conflict Resolution
 
-Use modular conflict resolver pattern:
-
-```typescript
-interface ConflictResolver {
-  resolve(local: Note, remote: Note): Note;
-}
-
-class LastWriteWinsResolver implements ConflictResolver {
-  resolve(local: Note, remote: Note): Note {
-    return local.modifiedAt > remote.modifiedAt ? local : remote;
-  }
-}
-```
-
-Default to last-write-wins, but design for future strategies (manual merge, CRDTs).
+Notes carry `contentHash`, `parentHash` and `hashChain`; the server accepts a push that builds on its copy and rejects the rest with its copy and, where found, the common ancestor ([docs/sync-protocol.md](docs/sync-protocol.md#how-a-note-is-accepted)). The client then resolves: web offers keep mine, keep the server's, keep both or merge (`src/lib/services/conflictService.ts`). Saved searches are last-write-wins on `modifiedAt`.
 
 ### Multi-User Architecture
 
@@ -153,13 +87,14 @@ User Account (email/password)
 **Separation of Concerns:**
 - **User Registration:** Creates user account, requires admin approval
 - **Device Registration:** Links device to approved user, issues API key
-- **Admin Sessions:** Separate authentication for dashboard access
+- **Dashboard Sessions:** The admin dashboard and the user portal each sign in with email and account password and get a session of their own
 - **Sync Operations:** Device-level authentication with API keys
 
 **Security Model:**
 - User passwords: Argon2id hashed (memory=19456, time=2, parallelism=1)
 - API keys: 32-byte random, SHA-256 hashed
-- Session tokens: UUID v4, SHA-256 hashed
+- Session tokens: 32 random bytes as 64 hex characters, SHA-256 hashed (`server/src/utils/crypto.rs`)
+- Sessions last 1 day by default (`SESSION_EXPIRY_DAYS`). With `ENABLE_HSTS=true` the dashboards keep the session in an HttpOnly cookie; otherwise as a bearer token in `sessionStorage`
 - All sensitive data encrypted client-side before sync
 
 **User Isolation:**
@@ -176,6 +111,19 @@ User Account (email/password)
 - Created by migration 003, then secured on every start by `server/src/bootstrap.rs`
 - Pre-approved and active
 
+## Cross-Client Rules
+
+Web, iOS and the TUI must agree on these (details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#cross-client-rules)). The JSON fixtures in `docs/` are the contract, and every client's test suite runs them: change the fixture and all clients together.
+
+- **Tags** keep the case they were typed in; two tags differing only in case are the same tag, so adding the second does nothing (single and bulk add).
+- **Titles** follow `docs/note-title-fixture.json`: a `t:`/`title:` tag, else the first non-empty line with leading `#`s and `**`, `__`, `*`, `_` and backticks removed. Used for wiki links (case-insensitive), alphabetical sort and display.
+- **Search** follows `docs/search-query-fixture.json` (see Search Syntax below).
+- **Import** skips entries with `deleted: true`, offers skip, replace and merge, and defaults to skip (the TUI also has `newer`, its default).
+- **Duplicating** a note never pins the copy.
+- **Colour names and tag colours** travel in JSON exports and backups as `settings.colorPalette` and `settings.tagColors`; they are not synced.
+- **Restore**: web replaces the vault (first run only); iOS and the TUI merge. Intended; don't change it.
+- Undecided: web can't select pinned or locked notes for bulk actions; iOS and the TUI can. Don't change either without the owner.
+
 ## Design Patterns to Avoid
 
 - **Direct DOM Manipulation**: Makes sync harder and breaks reactive patterns
@@ -187,47 +135,38 @@ User Account (email/password)
 ## Performance Optimizations
 
 - **Virtual Scrolling**: Use virtualized list for note list (render visible items only)
-- **Search Index Cache**: Rebuild incrementally on note changes
+- **Search**: a scan of the decrypted notes in memory (`src/lib/services/searchService.ts`); there is no search index or search library
 - **Database Indices**: Index on `modifiedAt`, `deleted`, `pinned`, compound index on `deleted + modifiedAt`
 - **In-Memory Cache**: Cache recently accessed decrypted notes (clear on lock)
 - **Lazy Load Attachments**: Only load when viewed, not on app start
 
 ## Search Syntax
 
-The search functionality supports a powerful query language:
+`docs/search-query-fixture.json` is the definition; this is a summary.
 
 ```
-# Tag filtering
-#tagname                    - Notes with this tag
-#tag1 #tag2                - Notes with both tags (AND)
-#tag1 | #tag2              - Notes with either tag (OR)
+# Tags and text (case-insensitive)
+#tagname                   - Notes with a tag containing this text
+#tag1 #tag2                - Both (AND)
+#tag1 | #tag2              - Either (OR); groups may mix tags and text
+dog                        - Contains "dog", anywhere, inside words too
+"exact phrase"             - Exact phrase
+-cat  -"phrase"  -#tag     - Exclude
+dog*  *dog  *dog*          - Word starts with, ends with, contains
 
-# Text search
-dog                        - Contains "dog"
-"exact phrase"             - Exact phrase match
-dog cat                    - Contains both words (AND)
-dog | cat                  - Contains either word (OR)
--cat                       - Does NOT contain "cat"
-
-# Wildcards
-dog*                       - Starts with "dog"
-*dog                       - Ends with "dog"
-*dog*                      - Contains "dog" anywhere
-
-# Advanced modifiers
-has:attachment             - Notes with attachments
-created:>2024-01-01        - Created after date
-created:<2024-06-30        - Created before date
-created:2024-01-01..2024-06-30  - Created in date range
-modified:>2024-01-01       - Modified after date
-words:>100                 - More than 100 words
-words:<50                  - Less than 50 words
-words:50..200              - Between 50 and 200 words
-
-# Combined
-#animals dog -cat          - Tagged #animals, contains "dog", not "cat"
-has:attachment created:>2024-01-01  - With attachments, created this year
+# Modifiers (filters: ANDed wherever they appear, never part of a | group)
+has:attachment
+created:>2024-01-01   created:<2024-06-30   created:2024-01-01..2024-06-30
+modified:>2024-01-01
+words:>100   words:<50   words:50..200
+color:red   colour:red      - Note colour or a tag with that colour; two color: terms are ORed
+color:red note / color:red tag   - Note colour only / tag colour only
+category:Work               - By category name: one word, or quoted: category:"Work Stuff"
+archived  archived:true     - Archived notes only (otherwise they are left out)
+archived:false              - Non-archived only
 ```
+
+Only the whole tokens `archived`, `archived:true` and `archived:false`, outside quotes, are the archive modifier; `archive`, `#archive`, `-archive` and quoted text are ordinary terms.
 
 ## UI Architecture
 
@@ -264,19 +203,19 @@ has:attachment created:>2024-01-01  - With attachments, created this year
 
 ## Keyboard Shortcuts
 
-### Global
+### Web (defaults, remappable in Settings; `DEFAULT_KEYBOARD_SHORTCUTS` in `src/lib/types/models.ts`)
 - `Ctrl/Cmd + K` - Focus search
-- `Ctrl/Cmd + N` - New note
-- `Ctrl/Cmd + S` - Save note
+- `Alt + N` - New note
+- `Alt + L` - Lock application
 - `Ctrl/Cmd + ,` - Settings
-- `Ctrl/Cmd + L` - Lock application
-- `Ctrl/Cmd + /` - Show keyboard shortcuts
+- `Alt + /` - Show keyboard shortcuts
+- `Ctrl/Cmd + Shift + R` - Recycle bin
+- `↑/↓` or `J/K` - Navigate notes; `Enter` - Open; `Delete` - Delete; `P` - Pin/unpin
+- `Alt + C` copy note, `Alt + H` version history, `Alt + I` note info, `Ctrl/Cmd + D` duplicate, `Ctrl/Cmd + E` export
+- `Ctrl/Cmd + F` - Find and replace in the note
+- `Esc` - Close note
 
-### Note List
-- `↑/↓` or `J/K` - Navigate notes
-- `Enter` - Open selected note
-- `Delete` - Delete selected note
-- `P` - Pin/unpin selected note
+Notes save automatically; there is no save shortcut.
 
 ### Multi-Select (Web)
 - `Ctrl/Cmd + Click` - Toggle note selection
@@ -284,23 +223,23 @@ has:attachment created:>2024-01-01  - With attachments, created this year
 - `Ctrl/Cmd + A` - Select all filtered notes
 - `Esc` - Clear selection
 
-### Multi-Select (TUI)
+### TUI
+
+Keys are fixed; the help screen (`?`, `tui/src/ui/rendering/help.rs`) is the reference. Note list: `j`/`k` to move, `p` pin. Multi-select:
 - `Space` - Toggle current note selection
 - `Shift + V` - Select range from last selected
 - `Ctrl + A` - Select all filtered notes
 - `Esc` - Clear selection
-- `t` (in multi-select) - Add tags to selected
-- `d` (in multi-select) - Delete selected (with confirmation)
-- `e` (in multi-select) - Export selected to JSON
-
-### Editor
-- `Ctrl/Cmd + F` - Find in note
-- `Ctrl/Cmd + H` - Replace in note
-- `Esc` - Close note
+- `t` / `T` - Add / remove tags on selected
+- `C` - Set the colour of selected
+- `z` - Archive selected
+- `c` - Combine selected into one note
+- `d` - Delete selected (with confirmation)
+- `e` - Export selected to JSON
 
 ## Multi-Select & Bulk Operations
 
-Both web and TUI clients support multi-select for bulk operations on notes.
+Web, iOS and the TUI support multi-select for bulk operations on notes.
 
 ### Selection Methods
 - **Toggle**: Ctrl/Cmd+click (web) or Space (TUI)
@@ -310,8 +249,8 @@ Both web and TUI clients support multi-select for bulk operations on notes.
 
 ### Bulk Operations
 When notes are selected, a toolbar appears with these actions:
-- **Add Tags**: Add comma-separated tags to all selected notes
-- **Remove Tags**: Select tags to remove from selected notes
+- **Add Tags** / **Remove Tags**
+- **Colour**, **Archive**, **Combine**
 - **Export**: Download selected notes as JSON file
 - **Delete**: Move selected notes to recycle bin (with confirmation)
 - **Select All**: Link to select all currently filtered notes
@@ -321,31 +260,10 @@ When searching, the UI displays `matches/total` (e.g., "87/456") to show how man
 
 ## Import/Export Format
 
-Export format is JSON with decrypted content:
+Two formats; don't confuse them:
 
-```json
-{
-  "version": "1.0",
-  "exportDate": "2025-03-12T17:00:00Z",
-  "notes": [
-    {
-      "id": "uuid",
-      "createdAt": "2025-01-01T10:00:00Z",
-      "modifiedAt": "2025-01-02T15:30:00Z",
-      "content": "Note content here",
-      "tags": ["tag1", "tag2"],
-      "attachments": [
-        {
-          "filename": "image.png",
-          "mimeType": "image/png",
-          "data": "base64_encoded_data"
-        }
-      ],
-      "pinned": false
-    }
-  ]
-}
-```
+- **JSON export** (`version: "1.0"`, plaintext): `{ version, exportDate, notes, settings?, skipped? }`. Each note has `id`, `createdAt`, `modifiedAt`, `content`, `tags`, `attachments` (`filename`, `mimeType`, base64 `data`), `pinned`, and optionally `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview`, `color`. The TUI also writes recycle-bin notes with `deleted: true` and `deletedAt`, which the web, iOS and TUI importers skip. `settings` holds `colorPalette` and `tagColors`. The README has an example; `ExportData` in `src/lib/types/models.ts` is the reference.
+- **Encrypted backup** (`.jottery-backup`, version 3.0): see [docs/backup-format.md](docs/backup-format.md).
 
 ## Internationalization
 
@@ -353,7 +271,7 @@ Export format is JSON with decrypted content:
 - **IMPORTANT**: Always use British English spelling and grammar in all documentation, code comments, and user-facing text (e.g., "organise" not "organize", "customisable" not "customizable", "colour" not "color")
 - Use translation keys: `t('note.create')`
 - No hardcoded strings in components
-- Translation files in `locales/` directory (e.g., `en-GB.json`, `en-US.json`)
+- Translation files: `src/locales/` (web, 15 languages), `admin/src/locales/` (15), `tui/locales/` (14, no en-US), and the String Catalogs in `ios-native/Jottery/Jottery/` (15). A new string goes into every file of its component
 - Use Intl API for date/time and number formatting
 
 ## Security Considerations
@@ -364,47 +282,14 @@ Export format is JSON with decrypted content:
 - **XSS Prevention**: Sanitize all user input, especially in editor
 - **No Key Recovery**: Users must understand data is unrecoverable without password
 
-## Development Phases
+## Testing
 
-### Phase 1: Core Web Application
-1. IndexedDB storage implementation
-2. Encryption/decryption layer
-3. Note CRUD operations
-4. Basic UI (list + editor)
-5. Syntax highlighting
-6. Tag management
-7. Search functionality
-8. Import/export (JSON)
-
-### Phase 2: Enhanced Features
-1. Attachment support
-2. Pin/star notes
-3. Soft delete + recycle bin
-4. Multiple sort options
-5. Keyboard shortcuts
-6. Dark/light theme
-7. Settings panel
-8. i18n support
-
-### Phase 3: Sync & Server
-1. Backend API server
-2. Sync protocol implementation
-3. Conflict resolution
-4. Server authentication
-5. Multi-device testing
-
-### Phase 4: TUI Application
-1. Terminal user interface
-2. Sync compatibility
-3. CLI commands
-4. System editor integration
-
-## Testing Strategy
+Every component has its own suite; [TESTING.md](TESTING.md) has the commands and what CI runs. Run the server's tests with `SQLX_OFFLINE=true`. Tests must not sleep or depend on the wall clock.
 
 - **Unit Tests**: Encryption/decryption, search query parsing, conflict resolution, data validation
 - **Integration Tests**: IndexedDB operations, import/export, sync process, encryption round-trips
-- **E2E Tests**: User workflows, cross-browser compatibility, offline functionality, large datasets
-- **Security Tests**: Encryption strength, key derivation timing, XSS vulnerabilities, CSP compliance
+- **E2E Tests**: User workflows (Playwright, Chromium in CI)
+- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite
 
 ## Git Workflow and Commit Practices
 
@@ -515,10 +400,10 @@ git commit -m "i18n: translate VersionHistoryModal component"
 
 **CI Triggers:**
 - PRs to main → CI runs (validates before merge)
-- Direct pushes to main → No CI (should not happen)
-- Tags (`v*`) → CI runs (release validation)
+- Direct pushes to main → only CodeQL runs (they should not happen)
+- Tags (`v*`) → `build-multiarch.yml` runs every suite, then publishes
 - Manual trigger available via GitHub Actions UI
-- The TUI and iOS test workflows only run on PRs that touch `tui/` or `ios-native/`
+- `test.yml`, `repo-checks.yml` and CodeQL run on every PR. The admin, server, TUI, iOS, Android, webview-bundles, Docker and audit workflows only run on PRs that touch their paths (TESTING.md lists them)
 
 **Remember: Commits are cheap. Lost work is expensive. When in doubt, commit.**
 

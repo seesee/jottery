@@ -7,6 +7,10 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 
 const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
 
+// What a server may send with a 403 when it is the account that's refused, not the request
+const SESSION_EXPIRED = 'session_expired';
+const ACCOUNT_REFUSED = ['account_inactive', 'not_admin'];
+
 /**
  * A request the server refused. `message` is the server's own English text, or empty
  * if it sent none. Pages show `describeError` from apiErrors.ts rather than this.
@@ -94,11 +98,32 @@ export class DashboardClient {
   }
 
   private handleRefusal(status: number, body: ErrorBody | null, options: RequestOptions): void {
-    if (status === 401 && !(options.checksPassword && body)) {
+    if (status === 401 && (!options.checksPassword || this.sessionIsOver(body))) {
       this.expireSession();
     } else if (status === 403 && body?.code === PASSWORD_CHANGE_REQUIRED) {
       this.passwordChangeRequired?.();
+    } else if (status === 403 && this.refusesAccount(body)) {
+      this.expireSession();
     }
+  }
+
+  /**
+   * Whether a 403 means the session's account can no longer be used here: it was
+   * deactivated, or is no longer an admin. The session middleware sends that with no
+   * body, while a route that refuses one request always says why. Every later request
+   * would fail the same way, so the session is over.
+   */
+  private refusesAccount(body: ErrorBody | null): boolean {
+    return body === null || (typeof body.code === 'string' && ACCOUNT_REFUSED.includes(body.code));
+  }
+
+  /**
+   * Whether a 401 on a route that checks a password means the session has ended, not
+   * that the password was wrong. The session middleware says so with a code; an answer
+   * with no body at all (an older server, or a proxy) can only be the session too.
+   */
+  private sessionIsOver(body: ErrorBody | null): boolean {
+    return body === null || body.code === SESSION_EXPIRED;
   }
 
   private expireSession(): void {

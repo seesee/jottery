@@ -60,6 +60,58 @@ struct AttachmentImportTests {
         #expect(note.attachments.map(\.filename) == ["a.png", "b.png", "c.png"])
     }
 
+    // MARK: - Encrypting off the main actor (ios-13)
+
+    private func blobCount(_ state: AppState) throws -> Int {
+        try #require(state.attachmentRepo).listBlobIds().count
+    }
+
+    @Test func anAttachmentAddedOffTheMainActorIsTheSameAsOneAddedOnIt() async throws {
+        let (state, noteId) = try await makeState()
+        let key = try #require(state.keyManager.masterKey)
+        let data = Data("the same bytes".utf8)
+
+        let inline = try #require(try state.addAttachment(to: noteId, data: data, filename: "a.txt", mimeType: "text/plain"))
+        let offMain = try #require(try await state.addAttachmentOffMain(to: noteId, data: data, filename: "b.txt", mimeType: "text/plain"))
+
+        let stored = try #require(try state.noteRepo?.get(id: noteId, key: key))
+        #expect(stored.attachments.map(\.id) == [inline.id, offMain.id])
+        #expect(offMain.filename == "b.txt")
+        #expect(offMain.size == inline.size)
+        #expect(offMain.data == offMain.id)
+        let blob = try #require(try state.attachmentRepo?.getBlob(id: offMain.data))
+        let opened = try CryptoService.decrypt(CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self)), key: key)
+        #expect(opened == data)
+        #expect(state.displayedNote(id: noteId)?.attachments.count == 2)
+    }
+
+    @Test func aNoteLockedWhileItsAttachmentEncryptedGetsNothingAndNothingIsLeft() async throws {
+        let (state, noteId) = try await makeState()
+        state.attachmentWasSealed = { try? state.toggleLock(id: noteId) }
+
+        let result = await state.addAttachments(
+            [IncomingAttachment(filename: "a.txt", mimeType: "text/plain", contents: .data(Data("late".utf8)))],
+            to: noteId
+        )
+
+        #expect(result.added.isEmpty)
+        #expect(result.failedCount == 1)
+        #expect(state.displayedNote(id: noteId)?.attachments.isEmpty == true)
+        #expect(try blobCount(state) == 0)
+    }
+
+    @Test func theAppLockedWhileAnAttachmentEncryptedGetsNothingAndNothingIsLeft() async throws {
+        let (state, noteId) = try await makeState()
+        state.attachmentWasSealed = { state.lock() }
+
+        let added = try await state.addAttachmentOffMain(
+            to: noteId, data: Data("late".utf8), filename: "a.txt", mimeType: "text/plain"
+        )
+
+        #expect(added == nil)
+        #expect(try blobCount(state) == 0)
+    }
+
     @Test func theThumbnailFieldStaysUnset() async throws {
         let (state, noteId) = try await makeState()
         _ = await state.addAttachments([item("a.png")], to: noteId)
@@ -259,5 +311,50 @@ struct AttachmentImportTests {
             Issue.record("Expected it to be refused")
             return
         }
+    }
+}
+
+/// Archiving one note moved it by reloading, and decrypting, the whole archive
+/// on the main actor (ios-13). It now moves the one note; what's in memory must
+/// be what a reload would have given.
+@MainActor
+struct ArchiveInPlaceTests {
+
+    @Test func theArchiveInMemoryIsWhatTheStoreHolds() async throws {
+        let state = try TestVaults.makeState()
+        try await state.createVault(password: "notes-password-correct-horse")
+        let key = try #require(state.keyManager.masterKey)
+        let first = try #require(try state.createNote(content: "first"))
+        let second = try #require(try state.createNote(content: "second"))
+        let kept = try #require(try state.createNote(content: "kept"))
+
+        try state.archiveNote(id: first.id)
+        try state.archiveNote(id: second.id)
+
+        let stored = try #require(state.noteRepo).listArchived(key: key)
+        #expect(Set(stored.map(\.id)) == [first.id, second.id])
+        #expect(Set(state.archivedNotes.map(\.id)) == [first.id, second.id])
+        #expect(state.archivedNotes.first?.id == second.id, "the newest first")
+        for note in state.archivedNotes {
+            let inStore = try #require(stored.first { $0.id == note.id })
+            #expect(note.archived)
+            #expect(note.archivedAt == inStore.archivedAt)
+            #expect(note.modifiedAt == inStore.modifiedAt)
+            #expect(note.content == inStore.content)
+            #expect(note.version == inStore.version)
+        }
+        #expect(state.notes.map(\.id) == [kept.id])
+    }
+
+    @Test func archivingTheOpenNoteClosesIt() async throws {
+        let state = try TestVaults.makeState()
+        try await state.createVault(password: "notes-password-correct-horse")
+        let note = try #require(try state.createNote(content: "open"))
+        state.selectedNoteId = note.id
+
+        try state.archiveNote(id: note.id)
+
+        #expect(state.selectedNoteId == nil)
+        #expect(state.archivedNotes.map(\.id) == [note.id])
     }
 }

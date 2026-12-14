@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -106,6 +105,7 @@ impl<'a> SyncRepository<'a> {
     }
 
     /// Update specific sync metadata fields
+    #[allow(dead_code)] // Only tests call this
     pub fn update_last_sync(&self, timestamp: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
             "UPDATE sync_metadata SET last_sync_at = ?1 WHERE id = 1",
@@ -138,94 +138,6 @@ impl<'a> SyncRepository<'a> {
             params![cursor],
         )?;
         Ok(())
-    }
-
-    /// Set API key and client ID
-    pub fn set_credentials(&self, api_key: &str, client_id: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sync_metadata SET api_key = ?1, client_id = ?2 WHERE id = 1",
-            params![api_key, client_id],
-        )?;
-        Ok(())
-    }
-
-    /// Enable/disable sync
-    pub fn set_sync_enabled(&self, enabled: bool) -> Result<()> {
-        self.conn.execute(
-            "UPDATE sync_metadata SET sync_enabled = ?1 WHERE id = 1",
-            params![enabled as i32],
-        )?;
-        Ok(())
-    }
-
-    /// Get per-note sync metadata
-    pub fn get_note_metadata(&self, note_id: &str) -> Result<Option<NoteSyncMetadata>> {
-        let result = self.conn
-            .query_row(
-                "SELECT note_id, synced_at, sync_hash, server_version, last_sync_status, error_message, conflict_data
-                 FROM note_sync_metadata WHERE note_id = ?1",
-                params![note_id],
-                |row| {
-                    let conflict_json: Option<String> = row.get(6)?;
-                    let conflict_data = conflict_json
-                        .and_then(|json| serde_json::from_str(&json).ok());
-
-                    Ok(NoteSyncMetadata {
-                        note_id: row.get(0)?,
-                        synced_at: stored_time(row, 1)?,
-                        sync_hash: row.get(2)?,
-                        server_version: row.get(3)?,
-                        last_sync_status: parse_sync_status(&row.get::<_, String>(4)?),
-                        error_message: row.get(5)?,
-                        conflict_data,
-                    })
-                },
-            )
-            .optional()?;
-
-        Ok(result)
-    }
-
-    /// Update per-note sync metadata
-    pub fn update_note_metadata(&self, metadata: &NoteSyncMetadata) -> Result<()> {
-        self.conn.execute(
-            "INSERT OR REPLACE INTO note_sync_metadata (
-                note_id, synced_at, sync_hash, server_version, last_sync_status, error_message
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                &metadata.note_id,
-                metadata.synced_at.to_rfc3339(),
-                &metadata.sync_hash,
-                metadata.server_version,
-                metadata.last_sync_status.to_string(),
-                &metadata.error_message,
-            ],
-        )?;
-
-        Ok(())
-    }
-
-    /// Get all pending notes (notes that need to sync)
-    pub fn get_pending_notes(&self) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'pending'"
-        )?;
-
-        let note_ids = stmt
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<Vec<String>, _>>()?;
-
-        Ok(note_ids)
-    }
-
-    /// Get count of notes by sync status
-    pub fn count_by_status(&self, status: SyncStatus) -> Result<i64> {
-        let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM note_sync_metadata WHERE last_sync_status = ?1",
-            params![status.to_string()],
-            |row| row.get(0),
-        )?;
-        Ok(count)
     }
 
     /// Clear all sync metadata (for re-registration)

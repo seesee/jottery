@@ -137,9 +137,8 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<()> {
                         app.input_mode = InputMode::Insert;
                     }
                 }
-                KeyCode::Char('r') => {
-                    // Start or resume registration flow (only if sync is not fully configured)
-                    if !operations::settings::is_sync_fully_configured(app) {
+                // Start or resume registration flow (only if sync is not fully configured)
+                KeyCode::Char('r') if !operations::settings::is_sync_fully_configured(app) => {
                         // Check if there's a pending registration to resume
                         match operations::settings::get_pending_registration(app) {
                             Ok(Some((endpoint, email))) => {
@@ -163,7 +162,6 @@ pub fn handle_settings_key(app: &mut App, key: KeyEvent) -> Result<()> {
                             }
                         }
                     }
-                }
                 _ => {}
             }
         }

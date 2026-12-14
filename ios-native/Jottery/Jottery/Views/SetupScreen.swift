@@ -273,7 +273,6 @@ private struct ConnectToServerView: View {
                 )
 
                 try KeychainService.storeAPIKey(response.apiKey)
-                try KeychainService.storeClientId(response.clientId)
                 try appState.settingsRepo?.updateSync(enabled: true, endpoint: normalised)
 
                 // Store userId for envelope encryption

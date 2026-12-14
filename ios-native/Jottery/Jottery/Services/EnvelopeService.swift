@@ -478,6 +478,11 @@ enum EnvelopeService {
     /// Onboard a new device by downloading the wrapped master key from the server.
     /// Returns the unwrapped master key as a SymmetricKey. Nothing is written
     /// locally unless the key could be opened.
+    ///
+    /// The app doesn't call this: its connect flow calls the two halves apart
+    /// (`fetchServerKey`, then `adoptServerKey` once a vault may be created).
+    /// It stays because its tests are the ones that run both halves together,
+    /// as a second device does.
     static func onboardFromServer(
         syncClient: SyncClient,
         encryptionRepo: EncryptionRepository,

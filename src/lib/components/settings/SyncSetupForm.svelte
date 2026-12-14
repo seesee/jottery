@@ -24,6 +24,11 @@
   export let onRegisterUser: () => void;
   export let onRegisterDevice: () => void;
   export let onResetRegistrationFlow: () => void;
+
+  // The page is limited to the servers this vault already uses, so a new one
+  // can only be reached after a reload
+  export let serverNeedsReload: boolean = false;
+  export let onReloadForServer: () => void = () => {};
 </script>
 
 <!-- Setup: Endpoint and Device Name -->
@@ -41,6 +46,21 @@
   <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
     {$_('settings.syncSetup.endpoint.help')}
   </p>
+  {#if serverNeedsReload}
+    <div class="mt-2 bg-amber-50 dark:bg-amber-900/20 border border-amber-300 dark:border-amber-700 rounded-lg p-3" role="status">
+      <p class="text-xs text-amber-900 dark:text-amber-100">
+        {$_('settings.syncSetup.reloadNeeded.message')}
+      </p>
+      <button
+        type="button"
+        on:click={onReloadForServer}
+        class="mt-2 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium rounded-md transition-colors"
+        data-testid="btn-reload-for-server"
+      >
+        {$_('settings.syncSetup.reloadNeeded.button')}
+      </button>
+    </div>
+  {/if}
 </div>
 
 <div>
@@ -204,7 +224,7 @@
                     </div>
                     <button
                       on:click={onRegisterUser}
-                      disabled={!syncEndpoint || !userEmail || !userPassword || !userPasswordConfirm || !notesPassword || userPassword !== userPasswordConfirm || registeringUser}
+                      disabled={!syncEndpoint || !userEmail || !userPassword || !userPasswordConfirm || !notesPassword || userPassword !== userPasswordConfirm || registeringUser || serverNeedsReload}
                       class="w-full px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white text-sm font-medium rounded-md transition-colors"
                     >
                       {registeringUser ? $_('settings.syncSetup.registration.registering') : $_('settings.syncSetup.registration.registerButton')}
@@ -243,7 +263,7 @@
                     </div>
                     <button
                       on:click={onRegisterDevice}
-                      disabled={registeringDevice}
+                      disabled={registeringDevice || serverNeedsReload}
                       class="w-full px-4 py-2 bg-green-600 hover:bg-green-700 disabled:bg-green-400 text-white text-sm font-medium rounded-md transition-colors"
                     >
                       {registeringDevice ? $_('settings.syncSetup.registration.completingSetup') : $_('settings.syncSetup.registration.approvedButton')}
@@ -338,7 +358,7 @@
                   </div>
                   <button
                     on:click={onRegisterDevice}
-                    disabled={!syncEndpoint || !userEmail || !userPassword || !notesPassword || !deviceName || registeringDevice}
+                    disabled={!syncEndpoint || !userEmail || !userPassword || !notesPassword || !deviceName || registeringDevice || serverNeedsReload}
                     class="w-full px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:bg-purple-400 text-white text-sm font-medium rounded-md transition-colors"
                   >
                     {registeringDevice ? $_('settings.syncSetup.existingAccount.connecting') : $_('settings.syncSetup.existingAccount.connectButton')}

@@ -149,7 +149,7 @@ mod crypto_tests {
         let encoded = general_purpose::STANDARD.encode(data);
 
         assert!(!encoded.is_empty(), "Encoded data should not be empty");
-        assert!(encoded.chars().all(|c| c.is_ascii()), "Base64 should be ASCII");
+        assert!(encoded.is_ascii(), "Base64 should be ASCII");
 
         // Decode should recover original
         let decoded = general_purpose::STANDARD.decode(&encoded).expect("Decode should succeed");
@@ -158,13 +158,13 @@ mod crypto_tests {
 
     #[test]
     fn test_nonce_uniqueness() {
-        use rand::RngCore;
+        use rand::Rng;
 
         let mut nonce1 = [0u8; 12];
         let mut nonce2 = [0u8; 12];
 
-        rand::thread_rng().fill_bytes(&mut nonce1);
-        rand::thread_rng().fill_bytes(&mut nonce2);
+        rand::rng().fill_bytes(&mut nonce1);
+        rand::rng().fill_bytes(&mut nonce2);
 
         assert_ne!(nonce1, nonce2, "Random nonces should be unique");
     }
@@ -207,12 +207,6 @@ mod search_tests {
             .count();
 
         assert_eq!(count, 3, "Should find 3 occurrences of 'test'");
-    }
-
-    #[test]
-    fn test_empty_search() {
-        let query = "";
-        assert!(query.is_empty(), "Empty query should be handled");
     }
 
     #[test]
@@ -332,9 +326,9 @@ mod calc_tests {
 
     #[test]
     fn test_result_formatting() {
-        let result = 3.14159265359_f64;
+        let result = 1.23456789_f64;
         let formatted = format!("{:.2}", result);
-        assert_eq!(formatted, "3.14");
+        assert_eq!(formatted, "1.23");
     }
 }
 
@@ -581,17 +575,13 @@ mod inbox_tests {
         assert_eq!(selected, 4);
 
         // Move up
-        if selected > 0 {
-            selected -= 1;
-        }
+        selected = selected.saturating_sub(1);
         assert_eq!(selected, 3);
 
         // Move to first item
         selected = 0;
         // Try to move before first item — should stay at 0
-        if selected > 0 {
-            selected -= 1;
-        }
+        selected = selected.saturating_sub(1);
         assert_eq!(selected, 0);
     }
 

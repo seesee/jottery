@@ -95,14 +95,42 @@ describe('Admin Translation Coverage', () => {
     });
 
     it('should not have extra keys not in primary locale', () => {
+      // A key left behind when its string was removed from en-GB
       const extraKeys = localeKeys.filter((key) => !primaryKeys.includes(key));
 
-      if (extraKeys.length > 0) {
-        console.warn(`Extra keys in ${localeFile} (not in primary): ${extraKeys.join(', ')}`);
-      }
-
-      expect(true).toBe(true);
+      expect(extraKeys).toEqual([]);
     });
+  });
+});
+
+describe('Admin translation keys in use', () => {
+  const SOURCE_DIR = path.join(__dirname, '..');
+
+  // Keys built at run time, as `prefix.${name}`
+  const DYNAMIC_PREFIXES = ['users.toast.failed.', 'users.confirm.messages.'];
+
+  function sourceFiles(dir: string): string[] {
+    return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        return entry.name === 'locales' ? [] : sourceFiles(full);
+      }
+      const isSource = /\.(svelte|ts)$/.test(entry.name) && !entry.name.includes('.test.');
+      return isSource ? [full] : [];
+    });
+  }
+
+  it('has no string that nothing shows', () => {
+    const source = sourceFiles(SOURCE_DIR)
+      .map((file) => fs.readFileSync(file, 'utf-8'))
+      .join('\n');
+    const keys = extractKeys(loadLocale(`${PRIMARY_LOCALE}.json`));
+
+    const unused = keys.filter(
+      (key) => !DYNAMIC_PREFIXES.some((prefix) => key.startsWith(prefix)) && !new RegExp(`['"\`]${key.replace(/\./g, '\\.')}['"\`]`).test(source),
+    );
+
+    expect(unused).toEqual([]);
   });
 });
 

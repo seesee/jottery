@@ -3,6 +3,7 @@
   import { describeError } from '../lib/apiErrors';
   import { toast } from '../lib/toast.svelte';
   import { _, locale } from 'svelte-i18n';
+  import { chooseLanguage, storedLanguage } from '../lib/language';
   import { AVAILABLE_LOCALES } from '../lib/services/i18nService';
 
   let currentPassword = $state('');
@@ -11,15 +12,12 @@
   let changingPassword = $state(false);
   let passwordError = $state('');
 
-  // Language setting - stored in localStorage
-  const LANGUAGE_STORAGE_KEY = 'admin_language';
-  let selectedLanguage = $state(localStorage.getItem(LANGUAGE_STORAGE_KEY) || $locale || 'en-GB');
+  let selectedLanguage = $state(storedLanguage() || $locale || 'en-GB');
 
   function handleLanguageChange(event: Event) {
     const newLocale = (event.target as HTMLSelectElement).value;
     selectedLanguage = newLocale;
-    locale.set(newLocale);
-    localStorage.setItem(LANGUAGE_STORAGE_KEY, newLocale);
+    chooseLanguage(newLocale);
   }
 
   async function handleChangePassword() {

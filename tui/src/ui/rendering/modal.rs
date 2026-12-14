@@ -11,6 +11,7 @@ use ratatui::{
 };
 
 use crate::ui::ColorScheme;
+use rust_i18n::t;
 
 /// Create a centered rectangle within the given area (absolute dimensions)
 pub fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
@@ -85,29 +86,23 @@ pub fn render_confirmation_modal(
     let mut lines = vec![Line::from("")];
     lines.extend(message_lines);
     lines.push(Line::from(""));
+    // "y: confirm | n/Esc: cancel", the form the other prompts use, so that no
+    // language has to fit its words around the keys
     lines.push(Line::from(vec![
-        Span::raw("Press "),
         Span::styled(
             "y",
             Style::default()
                 .fg(confirm_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" to confirm, "),
+        Span::raw(format!(": {} | ", t!("status_bar.confirm"))),
         Span::styled(
-            "n",
+            "n/Esc",
             Style::default()
                 .fg(color_scheme.accent)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(" or "),
-        Span::styled(
-            "Esc",
-            Style::default()
-                .fg(color_scheme.accent)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" to cancel"),
+        Span::raw(format!(": {}", t!("status_bar.cancel"))),
     ]));
 
     let modal_paragraph = Paragraph::new(lines)

@@ -414,13 +414,17 @@ struct NoteRepository: Sendable {
     }
 
     /// Archive a note.
-    func archive(id: String) throws {
-        let now = Date().iso8601
+    /// Returns the time it stored, as reading the note back would give it.
+    @discardableResult
+    func archive(id: String) throws -> Date {
+        let now = Date()
+        let stored = now.iso8601
         try db.dbPool.write { db in
             try db.execute(sql: """
                 UPDATE notes SET archived = 1, archived_at = ?, modified_at = ?, needs_sync = 1 WHERE id = ?
-            """, arguments: [now, now, id])
+            """, arguments: [stored, stored, id])
         }
+        return Date(iso8601: stored) ?? now
     }
 
     /// Archive many notes in one transaction.

@@ -1,6 +1,6 @@
 //! Input handling for the Inbox view
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 
 use crate::ui::app::App;
 use crate::ui::state::ViewMode;
@@ -80,11 +80,9 @@ pub fn handle_inbox_key(app: &mut App, key: KeyEvent) {
                 app.view_mode = ViewMode::NoteList;
             }
         }
-        KeyCode::Char('D') if key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::Char('D') => {
-            // Delete all items (with confirmation)
-            if !app.inbox_items.is_empty() {
-                app.show_inbox_delete_all_confirm = true;
-            }
+        // Delete all items (with confirmation)
+        KeyCode::Char('D') if !app.inbox_items.is_empty() => {
+            app.show_inbox_delete_all_confirm = true;
         }
         _ => {}
     }

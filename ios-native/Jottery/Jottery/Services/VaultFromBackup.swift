@@ -104,7 +104,12 @@ enum VaultFromBackup {
 
         try Task.checkCancellation()
         try staged.dbPool.close()
-        try commit(stagedAt: stagedPath, metadata: metadata, into: database)
+        try commit(
+            stagedAt: stagedPath,
+            metadata: metadata,
+            colours: result.colours.map { ($0.applied(to: NoteColourSettings()), SymmetricKey(data: masterKey)) },
+            into: database
+        )
 
         succeeded = true
         return Outcome(result: result, masterKey: masterKey)
@@ -119,6 +124,7 @@ enum VaultFromBackup {
     private static func commit(
         stagedAt path: String,
         metadata: EncryptionMetadata,
+        colours: (NoteColourSettings, SymmetricKey)?,
         into database: DatabaseManager
     ) throws {
         try database.dbPool.writeWithoutTransaction { db in
@@ -132,6 +138,9 @@ enum VaultFromBackup {
                     try db.execute(sql: "INSERT INTO main.\(table) SELECT * FROM staged.\(table)")
                 }
                 try metadata.insert(db)
+                if let (colours, key) = colours {
+                    try ColourSettingsRepository.save(colours, key: key, in: db)
+                }
                 return .commit
             }
         }

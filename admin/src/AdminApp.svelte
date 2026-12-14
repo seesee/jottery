@@ -56,6 +56,7 @@
       <nav class="flex overflow-x-auto md:block md:mt-6">
         <button
           onclick={() => navigateTo('dashboard')}
+          aria-current={currentPage === 'dashboard' ? 'page' : undefined}
           class="flex-shrink-0 md:w-full text-left px-4 md:px-6 py-3 hover:bg-gray-700 transition-colors {currentPage === 'dashboard' ? 'bg-gray-700 border-l-4 border-blue-500' : ''}"
         >
           <div class="flex items-center space-x-3">
@@ -68,6 +69,7 @@
 
         <button
           onclick={() => navigateTo('users')}
+          aria-current={currentPage === 'users' ? 'page' : undefined}
           class="flex-shrink-0 md:w-full text-left px-4 md:px-6 py-3 hover:bg-gray-700 transition-colors {currentPage === 'users' ? 'bg-gray-700 border-l-4 border-blue-500' : ''}"
         >
           <div class="flex items-center space-x-3">
@@ -80,6 +82,7 @@
 
         <button
           onclick={() => navigateTo('audit')}
+          aria-current={currentPage === 'audit' ? 'page' : undefined}
           class="flex-shrink-0 md:w-full text-left px-4 md:px-6 py-3 hover:bg-gray-700 transition-colors {currentPage === 'audit' ? 'bg-gray-700 border-l-4 border-blue-500' : ''}"
         >
           <div class="flex items-center space-x-3">
@@ -92,6 +95,7 @@
 
         <button
           onclick={() => navigateTo('settings')}
+          aria-current={currentPage === 'settings' ? 'page' : undefined}
           class="flex-shrink-0 md:w-full text-left px-4 md:px-6 py-3 hover:bg-gray-700 transition-colors {currentPage === 'settings' ? 'bg-gray-700 border-l-4 border-blue-500' : ''}"
         >
           <div class="flex items-center space-x-3">

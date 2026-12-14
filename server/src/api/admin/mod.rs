@@ -1,13 +1,13 @@
-pub mod users;
 pub mod stats;
+pub mod users;
 
 use axum::{
-    extract::{ConnectInfo, Request, State},
+    extract::{Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
     api::cookies::{is_forgeable, session_credential},
@@ -31,20 +31,24 @@ pub async fn admin_auth_middleware(
     next: Next,
 ) -> Result<Response, StatusCode> {
     // Extract session token from cookie or Authorization header
-    let credential = session_credential(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
+    let Some(credential) = session_credential(&headers) else {
+        return Ok(AppError::SessionExpired.into_response());
+    };
 
     if is_forgeable(&credential, request.method(), &headers) {
         return Err(StatusCode::FORBIDDEN);
     }
 
     // Validate session and get user info (function hashes token internally)
-    let session = SessionRepository::validate_and_get(&state.pool, &credential.token)
+    let Some(session) = SessionRepository::validate_and_get(&state.pool, &credential.token)
         .await
         .map_err(|e| {
             tracing::error!("Session validation failed: {}", e);
             StatusCode::INTERNAL_SERVER_ERROR
         })?
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    else {
+        return Ok(AppError::SessionExpired.into_response());
+    };
 
     // Verify user is admin (check in database)
     let user = match sqlx::query!(
@@ -57,7 +61,7 @@ pub async fn admin_auth_middleware(
         Ok(Some(user)) => user,
         Ok(None) => {
             tracing::warn!("Session references non-existent user: {}", session.user_id);
-            return Err(StatusCode::UNAUTHORIZED);
+            return Ok(AppError::SessionExpired.into_response());
         }
         Err(e) => {
             tracing::error!("Database error during admin auth: {}", e);
@@ -68,13 +72,13 @@ pub async fn admin_auth_middleware(
     // Check if user is admin
     if user.is_admin != 1 {
         tracing::warn!("Non-admin user attempted admin access: {}", session.user_id);
-        return Err(StatusCode::FORBIDDEN);
+        return Ok(AppError::NotAdmin.into_response());
     }
 
     // Check if user is active
     if user.is_active != 1 {
         tracing::warn!("Inactive user attempted admin access: {}", session.user_id);
-        return Err(StatusCode::FORBIDDEN);
+        return Ok(AppError::AccountInactive("Account deactivated").into_response());
     }
 
     // A session on a password that must be changed can do nothing else
@@ -88,10 +92,7 @@ pub async fn admin_auth_middleware(
     request.extensions_mut().insert(session.user_id.clone());
 
     // Only as far as the trusted proxies allow: anything else is client input
-    let peer = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip());
+    let peer = crate::api::extractors::peer_ip(request.extensions());
     let actor = AuditActor {
         admin_user_id: Some(session.user_id.clone()),
         ip_address: client_ip(&headers, peer, state.config.rate_limit.trusted_proxy_hops)

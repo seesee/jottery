@@ -81,24 +81,3 @@ export function getInitialLocale(userLocale?: string): string {
 
   return DEFAULT_LOCALE;
 }
-
-/**
- * Get the detected browser locale (for display purposes)
- */
-export function getDetectedBrowserLocale(): string {
-  const browserLocale = getLocaleFromNavigator();
-  if (browserLocale && AVAILABLE_LOCALES.some(l => l.code === browserLocale)) {
-    return browserLocale;
-  }
-
-  // Try to match just the language part
-  if (browserLocale) {
-    const langPart = browserLocale.split('-')[0];
-    const matchingLocale = AVAILABLE_LOCALES.find(l => l.code.startsWith(langPart + '-') || l.code === langPart);
-    if (matchingLocale) {
-      return matchingLocale.code;
-    }
-  }
-
-  return DEFAULT_LOCALE;
-}

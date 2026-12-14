@@ -10,6 +10,9 @@ enum ExportService {
         let version: String
         let exportDate: String
         let notes: [ExportNote]
+        /// Category names and tag colours, as the web writes them. Absent from
+        /// older files and from a TUI export.
+        var settings: ColourSettingsTransfer?
     }
 
     struct ExportNote: Codable {
@@ -26,6 +29,10 @@ enum ExportService {
         let syntaxLanguage: String?
         let showPreview: Bool?
         let color: String?
+        /// Read, never written: a TUI export carries the recycle bin, marked
+        /// with this, and an importer skips those entries. iOS exports hold no
+        /// deleted notes, so it's left out of what iOS writes.
+        let deleted: Bool?
 
         init(
             id: String,
@@ -40,7 +47,8 @@ enum ExportService {
             wordWrap: Bool?,
             syntaxLanguage: String?,
             showPreview: Bool?,
-            color: String?
+            color: String?,
+            deleted: Bool? = nil
         ) {
             self.id = id
             self.createdAt = createdAt
@@ -55,6 +63,7 @@ enum ExportService {
             self.syntaxLanguage = syntaxLanguage
             self.showPreview = showPreview
             self.color = color
+            self.deleted = deleted
         }
 
         /// The documented cross-platform export format (CLAUDE.md) omits keys
@@ -82,6 +91,7 @@ enum ExportService {
             syntaxLanguage = try container.decodeIfPresent(String.self, forKey: .syntaxLanguage)
             showPreview = try container.decodeIfPresent(Bool.self, forKey: .showPreview)
             color = try container.decodeIfPresent(String.self, forKey: .color)
+            deleted = try container.decodeIfPresent(Bool.self, forKey: .deleted)
         }
     }
 
@@ -102,6 +112,7 @@ enum ExportService {
         to url: URL,
         attachmentRepo: AttachmentRepository?,
         key: SymmetricKey,
+        colours: NoteColourSettings? = nil,
         progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) throws {
         let handle = try FileHandle(forWritingTo: url)
@@ -137,7 +148,14 @@ enum ExportService {
             }
             progress?(index + 1, notes.count)
         }
-        try handle.write(contentsOf: Data("\n]\n}\n".utf8))
+        try handle.write(contentsOf: Data("\n]".utf8))
+        if let transfer = colours.map(ColourSettingsTransfer.init), !transfer.isEmpty {
+            // As the web writes it, so a web import picks the names up too. Not
+            // written when there are none: the web would take that as "no colours".
+            try handle.write(contentsOf: Data(",\n\"settings\": ".utf8))
+            try handle.write(contentsOf: encoder.encode(transfer))
+        }
+        try handle.write(contentsOf: Data("\n}\n".utf8))
     }
 
     /// `writeExport` into a new temporary file, for the share sheet. The caller
@@ -146,13 +164,16 @@ enum ExportService {
         notes: [DecryptedNote],
         attachmentRepo: AttachmentRepository?,
         key: SymmetricKey,
+        colours: NoteColourSettings? = nil,
         files: TemporaryFiles = .shared,
         progress: (@Sendable (_ completed: Int, _ total: Int) -> Void)? = nil
     ) async throws -> URL {
         let url = try files.createFile(named: defaultFilename())
         do {
             try await offMainActor {
-                try writeExport(notes: notes, to: url, attachmentRepo: attachmentRepo, key: key, progress: progress)
+                try writeExport(
+                    notes: notes, to: url, attachmentRepo: attachmentRepo, key: key, colours: colours, progress: progress
+                )
             }
             return url
         } catch {

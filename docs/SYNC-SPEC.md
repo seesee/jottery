@@ -1,620 +1,190 @@
-# Jottery Sync Protocol Specification
+# Writing a Jottery sync client
 
-**Version**: 1.1
-**Last Updated**: February 2026
+**Version**: 2.0
+**Last Updated**: December 2026
 
-This document specifies the Jottery sync protocol, enabling third-party clients to synchronise notes with a Jottery server while maintaining end-to-end encryption.
+This document is for anyone writing their own client for a Jottery server. It covers what
+the API reference doesn't: how notes are encrypted so that the official clients (web, iOS,
+TUI) can read what yours writes and the other way round, and the order of steps for a new
+device.
 
-> [sync-protocol.md](sync-protocol.md) is the reference for how the API behaves today, including the pull cursor, authoritative attachment lists and rejected deletions. Where the two disagree, it is correct.
+Every route, field, status code and limit is in [sync-protocol.md](sync-protocol.md), the
+API reference. The inbox is in [INBOX-API.md](INBOX-API.md). This document doesn't repeat
+them; where it seems to disagree with them, they are right.
 
 ## Overview
 
-Jottery uses a client-side encrypted sync model where:
-
-- All note content and tags are encrypted **before** leaving the client
-- The server stores only encrypted payloads and cannot read note content
-- Each user can have multiple devices (clients)
-- Sync uses a push/pull model with server-side versioning
-- Conflicts are resolved using Last-Write-Wins based on `modifiedAt` timestamps
-
-## Architecture
+- Note content, tags and attachments are encrypted on the client before they leave it. The
+  server stores and returns ciphertext and can't read it.
+- All of an account's devices share one random **master key**. The server keeps a copy
+  wrapped with a key derived from the user's **notes password**, so a new device can fetch it.
+- Each user can have many devices. Each device has its own API key.
+- Sync is push and pull. Each note carries a chain of content hashes, so the server can tell
+  an edit made on top of its copy (accepted) from a conflicting one (rejected, for the client
+  to merge). Timestamps decide only when neither chain helps. See "How a note is accepted"
+  in the reference.
 
 ```
 ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
-│   Web Client    │     │   TUI Client    │     │  Third-Party    │
-│  (JavaScript)   │     │    (Rust)       │     │    Client       │
+│   Web Client    │     │ iOS / TUI Client│     │  Your Client    │
 └────────┬────────┘     └────────┬────────┘     └────────┬────────┘
          │                       │                       │
          │  HTTPS/JSON           │  HTTPS/JSON           │
-         │                       │                       │
          └───────────────────────┼───────────────────────┘
-                                 │
                                  ▼
                     ┌─────────────────────────┐
                     │    Jottery Server       │
-                    │   (Stores encrypted     │
-                    │    payloads only)       │
+                    │ (stores ciphertext only)│
                     └─────────────────────────┘
 ```
 
-## Authentication
+## Two passwords
 
-### User Registration
+A user has two passwords, and they must not be confused:
 
-Users must first create an account, which requires admin approval:
+- The **account password** signs in to the server: registration, device registration, the
+  user portal. The server sees it in plaintext over TLS, and stores an Argon2id hash.
+- The **notes password** encrypts the notes. It never leaves the device. The master key
+  on the server is wrapped with it.
 
-```http
-POST /api/v1/auth/register-user
-Content-Type: application/json
-
-{
-  "email": "user@example.com",
-  "password": "secure-password-min-12-chars"
-}
-```
-
-**Response** (201 Created):
-```json
-{
-  "userId": "uuid-v4",
-  "email": "user@example.com",
-  "status": "pending_approval",
-  "message": "Account created. Awaiting admin approval."
-}
-```
-
-### Device Registration
-
-Once approved, register each device to obtain an API key:
-
-```http
-POST /api/v1/auth/register-device
-Content-Type: application/json
-
-{
-  "email": "user@example.com",
-  "password": "user-password",
-  "deviceName": "My Laptop",
-  "deviceType": "cli"
-}
-```
-
-**Device Types**: `web`, `cli`
-
-**Response** (201 Created):
-```json
-{
-  "clientId": "uuid-v4",
-  "apiKey": "64-character-hex-string",
-  "userId": "uuid-v4",
-  "deviceName": "My Laptop"
-}
-```
-
-> ⚠️ **Important**: The `apiKey` is only returned once. Store it securely.
-
-### API Authentication
-
-All sync endpoints require the API key in the Authorization header:
-
-```http
-Authorization: Bearer <api-key>
-```
-
-## Data Models
-
-### Note
-
-```typescript
-interface Note {
-  id: string;                    // UUID v4
-  createdAt: string;             // ISO 8601 (e.g., "2025-01-01T10:00:00Z")
-  modifiedAt: string;            // ISO 8601 - used for conflict resolution
-  content: string;               // Encrypted JSON string (see Encryption)
-  tags: string[];                // Array of encrypted tag strings
-  attachments: Attachment[];     // Attachment references
-  pinned: boolean;               // Pin status (unencrypted)
-  deleted: boolean;              // Soft delete flag
-  deletedAt?: string;            // ISO 8601 (if deleted)
-  version: number;               // Client version counter
-  wordWrap?: boolean;            // Editor preference
-  syntaxLanguage?: string;       // Syntax highlighting language
-}
-```
-
-### Attachment Reference
-
-```typescript
-interface Attachment {
-  id: string;                    // UUID v4
-  filename: string;              // Encrypted filename
-  mimeType: string;              // MIME type (unencrypted)
-  size: number;                  // Size in bytes
-  data: string;                  // Reference ID for blob storage
-}
-```
-
-### Attachment Data
-
-```typescript
-interface AttachmentData {
-  id: string;                    // Matches Attachment.id
-  data: string;                  // Base64-encoded encrypted blob
-}
-```
+Never wrap the master key with the account password: the server operator could then open
+it. The official clients only ever wrap and unwrap it with the notes password.
 
 ## Encryption
 
-### Key Derivation
+### Algorithms
 
-Clients must derive an encryption key from the user's password:
+| Item | Algorithm |
+|---|---|
+| Master key | 32 random bytes, used as an AES-256-GCM key |
+| Wrapping key (`kdfVersion` 1) | PBKDF2-HMAC-SHA256 of the notes password (UTF-8), with the account's `userId` (the UUID string from registration, as UTF-8 bytes) as the salt, `kdfIterations` iterations (1,000,000 today), 256-bit output |
+| Every encryption | AES-256-GCM, a fresh random 12-byte IV each time, no additional data, the 16-byte tag appended to the ciphertext (as Web Crypto does) |
 
-1. **PBKDF2** (minimum 100,000 iterations) or **Argon2id** (recommended)
-2. Use a unique salt per user (stored locally, not synced)
-3. Derive a 256-bit key for AES-256-GCM
+### The encrypted value
 
-**Web Client Example (PBKDF2)**:
-```javascript
-const salt = crypto.getRandomValues(new Uint8Array(16));
-const keyMaterial = await crypto.subtle.importKey(
-  "raw",
-  new TextEncoder().encode(password),
-  "PBKDF2",
-  false,
-  ["deriveBits", "deriveKey"]
-);
-const key = await crypto.subtle.deriveKey(
-  {
-    name: "PBKDF2",
-    salt: salt,
-    iterations: 100000,
-    hash: "SHA-256"
-  },
-  keyMaterial,
-  { name: "AES-GCM", length: 256 },
-  false,
-  ["encrypt", "decrypt"]
-);
+Every encrypted field is a JSON object, serialised to a string:
+
+```json
+{"ciphertext":"<base64 of ciphertext with tag appended>","iv":"<base64 of the 12-byte IV>"}
 ```
 
-### Encryption Format
+Base64 is the standard alphabet with padding. Call this an `EncryptedValue` below.
 
-All encrypted data uses AES-256-GCM with a unique IV per encryption:
+### What is encrypted, and how
 
-```typescript
-interface EncryptedData {
-  iv: string;         // Base64-encoded 12-byte IV
-  data: string;       // Base64-encoded ciphertext
-  tag: string;        // Base64-encoded 16-byte auth tag (optional, may be appended to data)
+| Field | Holds |
+|---|---|
+| `note.content` | `EncryptedValue` of the note text (UTF-8) |
+| `note.tags[]` | One `EncryptedValue` per tag. The plaintext is the tag as a JSON string, quotes included: the tag `work` is encrypted as the 6 bytes `"work"` |
+| `attachment.filename` | `EncryptedValue` of the file name |
+| attachment blob (`attachments[].data` on push and pull) | Base64 of the UTF-8 bytes of an `EncryptedValue` whose plaintext is the file's bytes. It is base64 twice over: once inside the JSON, once around it |
+| versions | `content` and `tags` as for a note |
+| saved search `name` and `query` | `EncryptedValue` of the text |
+| wrapped master key (`blob` on `/auth/wrapped-key`) | `EncryptedValue` of the 32 master-key bytes, encrypted with the wrapping key |
+
+Not encrypted, because the server needs them: ids, timestamps, `pinned`, `archived`,
+`locked`, `deleted`, `version`, editor preferences (`wordWrap`, `syntaxLanguage`,
+`showPreview`, `color`), the content hashes, an attachment's `mimeType` and `size`.
+Inbox items are plaintext on the server until a client accepts them and encrypts them as a
+note.
+
+### Content hashes
+
+`contentHash`, `parentHash` and `hashChain` let the server detect conflicts. A
+`contentHash` is an opaque version token: any string that changes when the note changes
+and stays the same when it doesn't. The official clients each compute it differently, and
+nothing ever recomputes one to compare it. What matters is the chain: when you change a
+note, put the new hash at the front of `hashChain` and set `parentHash` to the previous
+one. The reference says what the server does with them.
+
+### Example (JavaScript, Web Crypto)
+
+```javascript
+const enc = new TextEncoder();
+const b64 = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)));
+const unb64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+
+async function wrappingKey(notesPassword, userId, iterations) {
+  const material = await crypto.subtle.importKey(
+    'raw', enc.encode(notesPassword), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(userId), iterations },
+    material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
 }
-```
 
-**JSON Serialisation**: Encrypted fields are stored as JSON-stringified `EncryptedData` objects.
-
-### What Gets Encrypted
-
-| Field | Encrypted | Notes |
-|-------|-----------|-------|
-| `note.content` | ✅ Yes | Full note text |
-| `note.tags[]` | ✅ Yes | Each tag encrypted separately |
-| `attachment.filename` | ✅ Yes | Original filename |
-| `attachment.data` | ✅ Yes | Binary content |
-| `note.id` | ❌ No | Required for indexing |
-| `note.createdAt` | ❌ No | Required for ordering |
-| `note.modifiedAt` | ❌ No | Required for conflict resolution |
-| `note.pinned` | ❌ No | Required for sorting |
-| `note.deleted` | ❌ No | Required for filtering |
-| `attachment.mimeType` | ❌ No | Required for content-type handling |
-| `attachment.size` | ❌ No | Required for quota management |
-
-### Encryption Example
-
-```javascript
-async function encryptText(plaintext, key) {
+async function encryptBytes(bytes, key) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const encoded = new TextEncoder().encode(plaintext);
-
-  const ciphertext = await crypto.subtle.encrypt(
-    { name: "AES-GCM", iv },
-    key,
-    encoded
-  );
-
-  return JSON.stringify({
-    iv: btoa(String.fromCharCode(...iv)),
-    data: btoa(String.fromCharCode(...new Uint8Array(ciphertext)))
-  });
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes);
+  return JSON.stringify({ ciphertext: b64(ciphertext), iv: b64(iv) });
 }
 
-async function decryptText(encryptedJson, key) {
-  const { iv, data } = JSON.parse(encryptedJson);
-
-  const ivBytes = Uint8Array.from(atob(iv), c => c.charCodeAt(0));
-  const dataBytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
-
-  const plaintext = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: ivBytes },
-    key,
-    dataBytes
-  );
-
-  return new TextDecoder().decode(plaintext);
-}
-```
-
-## Sync Protocol
-
-### Sync Flow
-
-1. **Check Status**: Get server state to determine if sync is needed
-2. **Pull Changes**: Fetch notes modified since last sync
-3. **Merge Locally**: Apply remote changes, handling conflicts
-4. **Push Changes**: Send local modifications to server
-5. **Update Timestamps**: Store `syncedAt` for next sync
-
-### 1. Get Sync Status
-
-```http
-GET /api/v1/sync/status
-Authorization: Bearer <api-key>
-```
-
-**Response**:
-```json
-{
-  "clientId": "uuid-v4",
-  "serverLastModified": "2025-03-12T10:30:00Z",
-  "noteCount": 42,
-  "lastSyncedAt": "2025-03-12T10:00:00Z"
-}
-```
-
-### 2. Pull Changes
-
-```http
-POST /api/v1/sync/pull
-Authorization: Bearer <api-key>
-Content-Type: application/json
-
-{
-  "lastSyncAt": "2025-03-12T10:00:00Z",
-  "knownNoteIds": ["note-uuid-1", "note-uuid-2"],
-  "knownAttachmentIds": ["attachment-uuid-1"]
-}
-```
-
-**Response**:
-```json
-{
-  "notes": [
-    {
-      "id": "note-uuid",
-      "createdAt": "2025-03-12T10:00:00Z",
-      "modifiedAt": "2025-03-12T10:30:00Z",
-      "content": "{\"iv\":\"...\",\"data\":\"...\"}",
-      "tags": ["{\"iv\":\"...\",\"data\":\"...\"}"],
-      "attachments": [],
-      "pinned": false,
-      "deleted": false,
-      "version": 2,
-      "wordWrap": true,
-      "syntaxLanguage": "markdown"
-    }
-  ],
-  "deletions": [
-    {
-      "id": "deleted-note-uuid",
-      "deletedAt": "2025-03-12T10:25:00Z"
-    }
-  ],
-  "attachments": [
-    {
-      "id": "attachment-uuid",
-      "data": "base64-encoded-encrypted-blob"
-    }
-  ],
-  "versions": [
-    {
-      "versionKey": "note-uuid:1",
-      "noteId": "note-uuid",
-      "version": 1,
-      "createdAt": "2025-03-12T09:00:00Z",
-      "syncedAt": "2025-03-12T10:30:00Z",
-      "content": "{\"iv\":\"...\",\"data\":\"...\"}",
-      "tags": [],
-      "attachments": [],
-      "syntaxLanguage": "markdown",
-      "wordWrap": true,
-      "reason": "sync"
-    }
-  ],
-  "syncedAt": "2025-03-12T10:35:00Z"
-}
-```
-
-### 3. Push Changes
-
-```http
-POST /api/v1/sync/push
-Authorization: Bearer <api-key>
-Content-Type: application/json
-
-{
-  "notes": [
-    {
-      "id": "note-uuid",
-      "createdAt": "2025-03-12T10:00:00Z",
-      "modifiedAt": "2025-03-12T10:30:00Z",
-      "content": "{\"iv\":\"...\",\"data\":\"...\"}",
-      "tags": ["{\"iv\":\"...\",\"data\":\"...\"}"],
-      "attachments": [],
-      "pinned": false,
-      "deleted": false,
-      "version": 1
-    }
-  ],
-  "attachments": [
-    {
-      "id": "attachment-uuid",
-      "data": "base64-encoded-encrypted-blob"
-    }
-  ],
-  "versions": []
-}
-```
-
-**Response**:
-```json
-{
-  "accepted": [
-    {
-      "id": "note-uuid",
-      "serverVersion": 1,
-      "syncedAt": "2025-03-12T10:30:00Z"
-    }
-  ],
-  "rejected": [
-    {
-      "id": "another-note-uuid",
-      "reason": "Server version is newer",
-      "serverModifiedAt": "2025-03-12T10:35:00Z",
-      "serverContent": "{encrypted content}",
-      "serverTags": ["{encrypted tag 1}", "{encrypted tag 2}"],
-      "serverVersion": 3,
-      "serverAttachments": [
-        {
-          "id": "attachment-uuid",
-          "filename": "{encrypted filename}",
-          "mimeType": "image/png",
-          "size": 12345,
-          "data": "attachment-uuid"
-        }
-      ],
-      "serverPinned": false,
-      "serverSyntaxLanguage": "markdown",
-      "serverWordWrap": true
-    }
-  ],
-  "errors": []
-}
-```
-
-### 4. Delete Note (Permanent)
-
-```http
-DELETE /api/v1/sync/notes/:id
-Authorization: Bearer <api-key>
-```
-
-**Response**: 204 No Content
-
-## Conflict Resolution
-
-Jottery uses **Last-Write-Wins** (LWW) conflict resolution:
-
-1. Compare `modifiedAt` timestamps
-2. The note with the later timestamp wins
-3. Server rejects pushes if `serverModifiedAt > clientModifiedAt`
-4. Rejected notes must be re-pulled and merged locally
-
-### Handling Rejected Pushes
-
-When a push is rejected, the server includes the complete server note data in the rejection response. This enables clients to show a diff/comparison view for manual conflict resolution without requiring a separate pull.
-
-**Resolution options:**
-
-| Option | Description |
-|--------|-------------|
-| Keep Mine | Discard server version, push local with updated `modifiedAt` |
-| Keep Server | Replace local with server version, clear conflict |
-| Merge | Open editor with both versions, save merged result |
-| Keep Both | Create duplicate note from server version with new ID |
-
-**Client implementation:**
-
-1. Store server version data from rejection response
-2. Mark note with `lastSyncStatus: 'conflict'`
-3. Show conflict indicator in UI
-4. Present diff/comparison modal with resolution options
-5. Apply chosen resolution and clear conflict status
-6. Push resolved version on next sync
-
-## Version History
-
-The server maintains version history for notes. Each version includes:
-
-- Full snapshot of encrypted content
-- Timestamp of creation
-- Reason: `sync` (automatic) or `manual-sync` (user-triggered)
-
-Clients should create a version before restoring an older version.
-
-## Health Check
-
-```http
-GET /health
-```
-
-**Response**: `OK` (200)
-
-## Error Codes
-
-| Status | Meaning |
-|--------|---------|
-| 200 | Success |
-| 201 | Created |
-| 204 | No Content (success, no body) |
-| 400 | Bad Request (validation error) |
-| 401 | Unauthorized (invalid/missing API key) |
-| 403 | Forbidden (user not approved or deactivated) |
-| 404 | Not Found |
-| 409 | Conflict (e.g., email already registered) |
-| 500 | Internal Server Error |
-
-## Sync Credentials Sharing
-
-Clients may share sync credentials between devices using a base64-encoded JSON payload:
-
-```typescript
-interface SyncCredentials {
-  endpoint: string;    // Server URL (e.g., "https://sync.example.com")
-  apiKey: string;      // Device API key
-  clientId: string;    // Device UUID
-  salt?: string;       // Optional encryption salt (for web clients)
+async function decryptBytes(value, key) {
+  const { ciphertext, iv } = JSON.parse(value);
+  return new Uint8Array(
+    await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(iv) }, key, unb64(ciphertext)));
 }
 
-// Encode
-const encoded = btoa(JSON.stringify(credentials));
+const encryptText = (text, key) => encryptBytes(enc.encode(text), key);
+const encryptTag = (tag, key) => encryptText(JSON.stringify(tag), key);
 
-// Decode
-const credentials = JSON.parse(atob(encoded));
+// The master key itself, once unwrapped:
+const masterKey = (bytes) =>
+  crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt', 'decrypt']);
 ```
 
-> **Note**: Each device should register separately for better security and audit trails. Credential sharing is provided for convenience during initial setup.
+## A new device, step by step
 
-## Implementation Checklist
+1. **Account.** `POST /api/v1/auth/register-user` with the account password, then wait for an
+   admin to approve it. Poll `POST /api/v1/user/status` with the address and password; it
+   reports `isApproved`.
+2. **Device.** `POST /api/v1/auth/register-device` with the account password, a device name
+   and a short `deviceType`. Keep the `apiKey` and `userId` it returns: the key is shown only
+   once, and the `userId` is the wrapping salt. A device that already has a key can set up
+   another with `POST /api/v1/auth/clone-device`; never let two devices share one key.
+3. **Master key.** `GET /api/v1/auth/wrapped-key` with the device's key.
+   - If it returns a blob, derive the wrapping key from the notes password, `userId` and the
+     returned `kdfIterations` (refuse a `kdfVersion` you don't know), and decrypt the blob.
+     If it won't open, the notes password is wrong.
+   - If it returns 404, this is the account's first device: generate 32 random bytes and
+     `PUT` them wrapped, with `"replace": false`. A 409 means another device got there
+     first: GET again and unwrap that one.
+   - Keep the master key on the device however you like (the official clients wrap it with
+     a key derived from the notes password and a local salt). Don't send that local form
+     anywhere.
+4. **Sync.** Pull in cursor mode until `hasMore` is false, apply what you get, then push
+   your changes. The reference describes both, how a push can be rejected, how deletions
+   work, and what to do with `rejectedDeletions` and `skippedDeleted`. Its last section,
+   "What each client needs to do", is the checklist.
+5. **Live updates (optional).** Ask for a short-lived token and open the event stream; pull
+   when it says something changed.
 
-For a compliant Jottery client:
+When the user changes their notes password, re-wrap the same master key with the new one and
+`PUT` it with `"replace": true`. Notes don't need re-encrypting, and other devices go on
+working; they need the new password only to unwrap the key again.
 
-- [ ] User registration and device registration
-- [ ] Secure key derivation (PBKDF2 100k+ iterations or Argon2id)
-- [ ] AES-256-GCM encryption/decryption
-- [ ] Encrypt content and tags before push
-- [ ] Decrypt content and tags after pull
-- [ ] Track `lastSyncAt` for incremental sync
-- [ ] Handle rejected pushes with re-pull
-- [ ] Support soft delete (deleted flag)
-- [ ] Support attachments (optional)
-- [ ] Support version history (optional)
-- [ ] Implement auto-sync with configurable interval (recommended: 1 minute)
-- [ ] Handle network errors gracefully
-- [ ] Store encryption salt securely (never sync the salt)
+## Security considerations
 
-## Security Considerations
-
-1. **Never transmit plaintext**: All sensitive data must be encrypted client-side
-2. **Unique IVs**: Generate a new IV for each encryption operation
-3. **Secure storage**: Store the encryption key only in memory during session
-4. **Auto-lock**: Clear key after inactivity timeout (recommended: 15 minutes)
-5. **HTTPS only**: Always use TLS in production
-6. **Salt isolation**: Each client should have its own salt, never synced
-7. **Password requirements**: Minimum 12 characters recommended
-
-## Example: Full Sync Cycle
-
-```javascript
-async function syncNotes() {
-  // 1. Check status
-  const status = await fetch('/api/v1/sync/status', {
-    headers: { 'Authorization': `Bearer ${apiKey}` }
-  }).then(r => r.json());
-
-  // 2. Pull changes since last sync
-  const pullResponse = await fetch('/api/v1/sync/pull', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify({
-      lastSyncAt: localStorage.getItem('lastSyncAt'),
-      knownNoteIds: localNotes.map(n => n.id),
-      knownAttachmentIds: localAttachments.map(a => a.id)
-    })
-  }).then(r => r.json());
-
-  // 3. Decrypt and merge pulled notes
-  for (const note of pullResponse.notes) {
-    note.content = await decryptText(note.content, encryptionKey);
-    note.tags = await Promise.all(note.tags.map(t => decryptText(t, encryptionKey)));
-    mergeNote(note);
-  }
-
-  // 4. Push local changes
-  const localChanges = getUnsynced();
-  const pushPayload = {
-    notes: await Promise.all(localChanges.map(async note => ({
-      ...note,
-      content: await encryptText(note.content, encryptionKey),
-      tags: await Promise.all(note.tags.map(t => encryptText(t, encryptionKey)))
-    }))),
-    attachments: [],
-    versions: []
-  };
-
-  const pushResponse = await fetch('/api/v1/sync/push', {
-    method: 'POST',
-    headers: {
-      'Authorization': `Bearer ${apiKey}`,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(pushPayload)
-  }).then(r => r.json());
-
-  // 5. Handle results
-  for (const accepted of pushResponse.accepted) {
-    markSynced(accepted.id, accepted.syncedAt);
-  }
-
-  for (const rejected of pushResponse.rejected) {
-    // Re-pull and merge conflicting note
-    handleConflict(rejected);
-  }
-
-  // 6. Update sync timestamp
-  localStorage.setItem('lastSyncAt', pullResponse.syncedAt);
-}
-```
-
-## Inbox API
-
-The server also provides an **Inbox API** for submitting notes programmatically without the encryption password. Inbox items are stored unencrypted on the server and included in the sync pull response for client-side review. Users can accept (encrypt into the main note corpus) or delete inbox items.
-
-The inbox uses a separate authentication token with limited scope (submit only). For full documentation, see [INBOX-API.md](INBOX-API.md).
-
-**Key endpoints:**
-
-| Endpoint | Auth | Description |
-|----------|------|-------------|
-| `POST /api/v1/inbox` | Inbox token | Submit an item to the inbox |
-| `GET /api/v1/inbox` | Device API key | List inbox items (used during sync pull) |
-| `DELETE /api/v1/inbox/:id` | Device API key | Delete a single inbox item |
-| `DELETE /api/v1/inbox` | Device API key | Delete all inbox items |
-| `GET /api/v1/inbox/status` | Device API key | Get inbox quota usage |
+1. Never send plaintext note data, tags, file names or attachment bytes.
+2. Use a fresh random IV for every encryption.
+3. Keep the master key in memory only while unlocked, and clear it after a period of
+   inactivity (the official clients default to 15 minutes).
+4. Use TLS for anything but a server on the same machine.
+5. Treat a 403 from a device route as "account suspended or not yet approved", not "device
+   removed": keep the key.
 
 ## Changelog
 
+### 2.0 (December 2026)
+- Rewritten as a guide to encryption and device setup. Routes, fields and limits now live
+  only in [sync-protocol.md](sync-protocol.md).
+- Envelope encryption: a shared random master key, wrapped with the notes password and
+  stored through `/api/v1/auth/wrapped-key` (in the clients since v1.1.0). The old scheme,
+  a key derived straight from the password with a per-device salt, can't read their notes.
+- Conflicts are detected with hash chains, not last-write-wins.
+- Credentials are no longer shared between devices: use `clone-device`.
+
 ### 1.1 (February 2026)
 - Added Inbox API for programmatic note submission
-- Inbox items included in sync pull response
-- Inbox token management endpoints (generate, revoke, status)
-- Per-user inbox quotas (item count and size)
 
 ### 1.0 (January 2026)
 - Initial specification
-- Multi-user support with admin approval
-- Device-based API key authentication
-- AES-256-GCM encryption
-- Push/pull sync with LWW conflict resolution
-- Version history support
-- Attachment support

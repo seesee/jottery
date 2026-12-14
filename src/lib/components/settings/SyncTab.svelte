@@ -47,6 +47,8 @@
   export let onRegisterUser: () => void;
   export let onRegisterDevice: () => void;
   export let onResetRegistrationFlow: () => void;
+  export let serverNeedsReload: boolean = false;
+  export let onReloadForServer: () => void = () => {};
   export let onSyncNow: () => void;
   export let onFullSync: () => void;
   export let onAccountLogin: () => void;
@@ -128,6 +130,8 @@
         {onRegisterUser}
         {onRegisterDevice}
         {onResetRegistrationFlow}
+        {serverNeedsReload}
+        {onReloadForServer}
       />
     {:else}
       <!-- Sync Status Panel -->

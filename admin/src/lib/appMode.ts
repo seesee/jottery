@@ -21,8 +21,5 @@ export function getAppMode(): AppMode {
  */
 export const appMode = getAppMode();
 
-/**
- * Convenience flags
- */
+/** True when this page is the user portal, not the admin dashboard */
 export const isUserPortal = appMode === 'user';
-export const isAdminPortal = appMode === 'admin';

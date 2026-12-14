@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
@@ -346,6 +345,7 @@ impl<'a> NoteVersionRepository<'a> {
     }
 
     /// Delete all versions for a note (cascade delete when note is permanently deleted)
+    #[allow(dead_code)] // Only tests call this
     pub fn delete_versions_for_note(&self, note_id: &str) -> Result<usize> {
         let deleted = self.conn.execute(
             "DELETE FROM note_versions WHERE note_id = ?1",
@@ -357,6 +357,7 @@ impl<'a> NoteVersionRepository<'a> {
     }
 
     /// Count total versions for a note
+    #[allow(dead_code)] // Only tests call this
     pub fn count_versions_for_note(&self, note_id: &str) -> Result<i32> {
         let count: i32 = self.conn.query_row(
             "SELECT COUNT(*) FROM note_versions WHERE note_id = ?1",

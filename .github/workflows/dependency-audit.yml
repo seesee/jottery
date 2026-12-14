@@ -1,13 +1,31 @@
 name: Dependency Audit
 
-# Scheduled rather than on PRs: a new advisory shouldn't fail unrelated work.
+# Weekly, because a new advisory shouldn't fail unrelated work. A failing weekly run
+# opens or updates one issue, so it's seen somewhere other than the Actions tab.
+# On a pull request it runs only when a lock file changes, to show what a dependency
+# change fixes or brings in. It isn't a required check.
 on:
   schedule:
     - cron: '0 6 * * 1'  # Weekly on Mondays
+  pull_request:
+    branches: [main]
+    paths:
+      - '**/Cargo.lock'
+      - '**/package-lock.json'
+      - '**/.cargo/audit.toml'
+      - 'scripts/check-tool-pins.py'
+      - '.github/workflows/dependency-audit.yml'
   workflow_dispatch:  # Manual trigger
 
 permissions:
   contents: read
+
+# Named, so that run: steps get pipefail. GitHub's default for an unnamed shell is
+# bash -e without it, and then "cargo audit | tee" would pass whatever cargo audit
+# found, because tee succeeds.
+defaults:
+  run:
+    shell: bash
 
 jobs:
   cargo-audit:
@@ -26,8 +44,153 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked --version 0.22.0
+        run: cargo install cargo-audit --locked --version 0.23.0
 
+      # Advisories accepted on purpose are listed, with a reason each, in the
+      # crate's .cargo/audit.toml, so that a failure here is something new.
       - name: Audit
         working-directory: ${{ matrix.project }}
-        run: cargo audit
+        run: cargo audit 2>&1 | tee "$RUNNER_TEMP/audit.txt"
+
+      - name: Keep the output for the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-cargo-${{ matrix.project }}
+          path: ${{ runner.temp }}/audit.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Every tracked package-lock.json, found rather than listed so that a new package
+  # can't be left out. npm reads the lock file alone: nothing is installed or run.
+  # Development packages are included, because they build what is shipped.
+  npm-audit:
+    name: npm Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Audit
+        run: |
+          failed=0
+          while IFS= read -r lock; do
+            dir=$(dirname "$lock")
+            echo "::group::npm audit in $dir"
+            echo "== $dir" >> "$RUNNER_TEMP/audit.txt"
+            if ! (cd "$dir" && npm audit --audit-level=high) 2>&1 | tee -a "$RUNNER_TEMP/audit.txt"; then
+              failed=1
+              echo "::error::npm audit found a high or critical advisory in $dir"
+            fi
+            echo "::endgroup::"
+          done < <(git ls-files -- package-lock.json '*/package-lock.json')
+          exit "$failed"
+
+      - name: Keep the output for the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-npm
+          path: ${{ runner.temp }}/audit.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Build tools pinned inside a RUN or run: line, where Dependabot can't see them.
+  # Weekly only: a tool falling behind is no reason to fail a pull request.
+  tool-pins:
+    name: Pinned Build Tools
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the pins with the newest releases
+        run: python3 -I scripts/check-tool-pins.py 2>&1 | tee "$RUNNER_TEMP/audit.txt"
+
+      - name: Keep the output for the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-tool-pins
+          path: ${{ runner.temp }}/audit.txt
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The only job that can write, and it runs no project or third-party code: it reads
+  # the other jobs' results and their saved output. Not on pull requests, and a manual
+  # run reports only from the default branch.
+  report:
+    name: Report to the Tracking Issue
+    needs: [cargo-audit, npm-audit, tool-pins]
+    if: >-
+      always() && (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The weekly dependency audit is failing
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+
+    steps:
+      - name: Fetch the audit output
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: audit-*
+          path: audit-output
+
+      - name: Open, update or close the issue
+        run: |
+          # Only an issue this workflow opened: anyone can open one with the same title
+          issue=$(gh issue list --state open --limit 200 --json number,title,author \
+            --jq 'map(select(.title == env.TITLE and .author.is_bot)) | .[0].number // empty')
+          today=$(date --utc +%Y-%m-%d)
+
+          if [[ "$FAILED" != true ]]; then
+            if [[ -n "$issue" ]]; then
+              gh issue close "$issue" --comment "The audit passed on $today: $RUN_URL"
+            fi
+            exit 0
+          fi
+
+          {
+            echo "The scheduled dependency audit failed on $today. Run: $RUN_URL"
+            echo
+            echo "Fix it by upgrading the package, or, where an advisory is accepted on purpose,"
+            echo "by listing it with a reason in the crate's \`.cargo/audit.toml\`. A pinned build"
+            echo "tool that is behind is changed in the file named beside it. This issue is"
+            echo "rewritten by each failing run and closed by the first one that passes."
+            for file in audit-output/*/audit.txt; do
+              [[ -f "$file" ]] || continue
+              name=$(basename "$(dirname "$file")")
+              echo
+              echo "### ${name#audit-}"
+              echo
+              # A code block, so that nothing in the output is read as a mention
+              echo '````text'
+              tail --bytes=12000 "$file" | sed 's/\x1b\[[0-9;]*m//g; s/````/` ` ` `/g'
+              echo '````'
+            done
+          } > body.md
+
+          if [[ -n "$issue" ]]; then
+            gh issue edit "$issue" --body-file body.md
+            gh issue comment "$issue" --body "Still failing on $today: $RUN_URL"
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi

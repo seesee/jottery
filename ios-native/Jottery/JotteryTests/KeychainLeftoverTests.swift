@@ -54,23 +54,86 @@ struct KeychainLeftoverTests {
     }
 }
 
-/// The one test that touches the real Keychain, so it runs by itself.
+/// The tests that touch the real Keychain, so they run one at a time.
 @Suite(.serialized)
 struct KeychainDeleteAllTests {
 
+    /// An item as an earlier version stored it, which today's code no longer does.
+    private func addItem(_ value: String, account: String, accessible: CFString) throws {
+        KeychainService.delete(account: account)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: KeychainService.service,
+            kSecAttrAccount as String: account,
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: accessible,
+        ]
+        #expect(SecItemAdd(query as CFDictionary, nil) == errSecSuccess)
+    }
+
     @Test func deleteAllTakesEverythingTheAppStored() throws {
         let earlierKey = KeychainService.retrieveAPIKey()
-        let earlierClient = KeychainService.retrieveClientId()
         defer {
             if let earlierKey { try? KeychainService.storeAPIKey(earlierKey) }
-            if let earlierClient { try? KeychainService.storeClientId(earlierClient) }
         }
         try KeychainService.storeAPIKey("left-by-an-earlier-install")
-        try KeychainService.storeClientId("left-by-an-earlier-install")
+        // Versions before 1.3.2 kept the client id here too.
+        try addItem("left-by-an-earlier-install", account: "sync-client-id", accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
 
         KeychainService.deleteAll()
 
         #expect(KeychainService.retrieveAPIKey() == nil)
-        #expect(KeychainService.retrieveClientId() == nil)
+        #expect(KeychainService.retrieve(account: "sync-client-id") == nil)
+    }
+
+    // MARK: - Protection (ios-10, ios-17)
+
+    /// Nothing reads the API key while the phone is locked: sync needs the
+    /// vault open. And no item may leave the device in a backup.
+    @Test func anItemCanOnlyBeReadWhileTheDeviceIsUnlockedAndNeverLeavesIt() throws {
+        let account = "test-\(UUID().uuidString)"
+        defer { KeychainService.delete(account: account) }
+
+        try KeychainService.store(data: Data("secret".utf8), account: account)
+
+        #expect(KeychainService.accessibility(account: account) == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        #expect(KeychainService.retrieve(account: account) == Data("secret".utf8))
+    }
+
+    @Test func anItemStoredByAnEarlierVersionIsMovedAndKeepsItsValue() throws {
+        let account = "test-\(UUID().uuidString)"
+        defer { KeychainService.delete(account: account) }
+        try addItem("kept", account: account, accessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
+
+        KeychainService.tighten(account: account)
+
+        #expect(KeychainService.accessibility(account: account) == kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+        #expect(KeychainService.retrieve(account: account) == Data("kept".utf8))
+    }
+
+    @Test func tighteningWhatIsNotThereAddsNothing() {
+        let account = "test-\(UUID().uuidString)"
+
+        KeychainService.tighten(account: account)
+
+        #expect(KeychainService.accessibility(account: account) == nil)
+    }
+
+    /// The access control itself can't be read back, only described. Each
+    /// weaker one describes differently, so matching the right one means the
+    /// stored master key still needs a passcode, this device, and the faces
+    /// enrolled when it was stored.
+    @Test func theFaceIDKeyNeedsThisDeviceAPasscodeAndTheEnrolledFaces() throws {
+        func describe(_ accessible: CFString, _ flags: SecAccessControlCreateFlags) throws -> String {
+            String(describing: try #require(SecAccessControlCreateWithFlags(nil, accessible, flags, nil)))
+        }
+        let used = String(describing: try #require(KeychainService.biometricAccessControl()))
+        let right = try describe(kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet)
+
+        #expect(used == right)
+        #expect(right != (try describe(kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryAny)), "any later face")
+        #expect(right != (try describe(kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence)), "the passcode alone")
+        #expect(right != (try describe(kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .biometryCurrentSet)), "no passcode")
+        #expect(right != (try describe(kSecAttrAccessibleWhenUnlocked, .biometryCurrentSet)), "restored to another device")
     }
 }

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { _, locale } from 'svelte-i18n';
   import { onMount } from 'svelte';
+  import { CAROUSEL_INTERVAL_MS } from '../constants';
   import ScreenshotPlaceholder from './ScreenshotPlaceholder.svelte';
   import LanguagePicker from './LanguagePicker.svelte';
 
@@ -97,7 +98,7 @@
 
   function startCarousel() {
     // Auto-advance every 10 seconds
-    carouselInterval = setInterval(nextCarouselSlide, 10000);
+    carouselInterval = setInterval(nextCarouselSlide, CAROUSEL_INTERVAL_MS);
   }
 
   function stopCarousel() {

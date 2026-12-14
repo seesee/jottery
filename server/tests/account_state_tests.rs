@@ -84,7 +84,7 @@ async fn assert_device_refused(f: &Fixture, expected: StatusCode) {
 }
 
 async fn set_flag(pool: &SqlitePool, column: &str, user_id: &str, value: i64) {
-    sqlx::query(&format!("UPDATE users SET {column} = ? WHERE id = ?"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE users SET {column} = ? WHERE id = ?")))
         .bind(value)
         .bind(user_id)
         .execute(pool)
@@ -375,4 +375,109 @@ async fn a_large_push_is_still_allowed() {
     )
     .await;
     assert_eq!(response["accepted"].as_array().unwrap().len(), 1);
+}
+
+// A 403 that ends a session says why, so a dashboard can sign out instead of
+// showing every panel failing.
+
+#[tokio::test]
+async fn a_portal_session_of_a_deactivated_account_is_refused_with_a_code() {
+    let f = setup().await;
+    let session = session_for(&f).await;
+    set_flag(&f.db.pool, "is_active", &f.user_id, 0).await;
+
+    let (status, body) = call(&f.app, "GET", "/api/v1/user/account", Some(&session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_inactive");
+    assert_eq!(body["error"], "Account deactivated");
+}
+
+#[tokio::test]
+async fn a_portal_session_of_an_unapproved_account_is_refused_with_a_code() {
+    let f = setup().await;
+    let session = session_for(&f).await;
+    set_flag(&f.db.pool, "approved", &f.user_id, 0).await;
+
+    let (status, body) = call(&f.app, "GET", "/api/v1/user/account", Some(&session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_inactive");
+    assert_eq!(body["error"], "Account pending admin approval");
+}
+
+#[tokio::test]
+async fn an_admin_session_of_a_demoted_admin_is_refused_with_a_code() {
+    let f = setup().await;
+    sqlx::query("UPDATE users SET is_admin = 0 WHERE id = (SELECT user_id FROM sessions LIMIT 1)")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (status, body) =
+        call(&f.app, "GET", "/api/v1/admin/stats", Some(&f.admin_session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "not_admin");
+    assert_eq!(body["error"], "Admin access required");
+}
+
+#[tokio::test]
+async fn an_admin_session_of_a_deactivated_admin_is_refused_with_a_code() {
+    let f = setup().await;
+    sqlx::query("UPDATE users SET is_active = 0 WHERE id = (SELECT user_id FROM sessions LIMIT 1)")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let (status, body) =
+        call(&f.app, "GET", "/api/v1/admin/stats", Some(&f.admin_session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["code"], "account_inactive");
+    assert_eq!(body["error"], "Account deactivated");
+}
+
+#[tokio::test]
+async fn the_admin_user_list_counts_active_devices_and_live_notes() {
+    let f = setup().await;
+    let (_, second_key) = create_device(&f.db.pool, &f.user_id).await;
+    let (revoked, _) = create_device(&f.db.pool, &f.user_id).await;
+    sqlx::query("UPDATE clients SET is_active = 0 WHERE id = ?")
+        .bind(&revoked)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+
+    let mut binned = note(&new_id(), "binned", "2026-06-01T00:00:00Z");
+    binned["deleted"] = json!(true);
+    binned["deletedAt"] = json!("2026-06-01T00:00:00Z");
+    push(
+        &f.app,
+        &f.api_key,
+        json!({ "notes": [
+            note(&new_id(), "one", "2026-06-01T00:00:00Z"),
+            note(&new_id(), "two", "2026-06-01T00:00:00Z"),
+            binned,
+        ] }),
+    )
+    .await;
+    push(&f.app, &second_key, json!({ "notes": [note(&new_id(), "three", "2026-06-01T00:00:00Z")] })).await;
+
+    let (status, body) = call(&f.app, "GET", "/api/v1/admin/users", Some(&f.admin_session), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let user = body["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["id"] == f.user_id)
+        .unwrap();
+    assert_eq!(user["deviceCount"], 2);
+    assert_eq!(user["noteCount"], 3);
+
+    // The admin has no devices and no notes
+    let admin = body["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|user| user["id"] != f.user_id)
+        .unwrap();
+    assert_eq!(admin["deviceCount"], 0);
+    assert_eq!(admin["noteCount"], 0);
 }

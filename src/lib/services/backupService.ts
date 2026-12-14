@@ -51,6 +51,8 @@ import { attachmentRepository } from './attachmentRepository';
 import { settingsRepository } from './settingsRepository';
 import { encryptionRepository } from './encryptionRepository';
 import { syncRepository } from './syncRepository';
+import { versionRepository } from './versionRepository';
+import { savedSearchRepository } from './savedSearchRepository';
 import { getDB, STORES } from './db';
 import { cryptoService } from './crypto';
 import { keyManager } from './keyManager';
@@ -313,11 +315,10 @@ export async function createBackup(onProgress?: BackupProgressCallback): Promise
   // Count total items first
   const notes = await noteRepository.getAll();
   const attachmentIds = await attachmentRepository.listAllIds();
-  const db = getDB();
-  const versions = await db.getAll(STORES.NOTE_VERSIONS);
+  const versions = await versionRepository.getAll();
   let savedSearches: unknown[] = [];
   try {
-    savedSearches = await db.getAll(STORES.SAVED_SEARCHES);
+    savedSearches = await savedSearchRepository.getAllStored();
   } catch {
     console.warn('[backupService] Could not read saved searches');
   }
@@ -438,11 +439,10 @@ async function writeBatches(
   // Gather all data
   const notes = await noteRepository.getAll();
   const attachmentIds = await attachmentRepository.listAllIds();
-  const db = getDB();
-  const versions = await db.getAll(STORES.NOTE_VERSIONS);
+  const versions = await versionRepository.getAll();
   let savedSearches: SavedSearch[] = [];
   try {
-    savedSearches = await db.getAll(STORES.SAVED_SEARCHES);
+    savedSearches = await savedSearchRepository.getAllStored();
   } catch {
     console.warn('[backupService] Could not read saved searches');
   }

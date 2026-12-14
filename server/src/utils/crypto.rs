@@ -7,9 +7,14 @@ use sha2::{Digest, Sha256};
 /// Used for hashing API keys, session tokens, and SSE tokens for storage.
 /// The input is never stored; only the hash is persisted.
 pub fn hash_sha256(data: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(Sha256::digest(data.as_bytes()))
+}
+
+/// A new secret for a client to present: an API key, a session token, an inbox
+/// token or an event-stream token. 32 random bytes as 64 lowercase hex characters.
+/// Only its SHA-256 is ever stored.
+pub fn random_token() -> String {
+    hex::encode(rand::random::<[u8; 32]>())
 }
 
 /// A short stand-in for an email address in logs. It lets someone reading them see
@@ -33,6 +38,15 @@ mod tests {
         assert_ne!(id, log_id("someone.else@example.com"));
         assert_eq!(id.len(), 12);
         assert!(!id.contains("someone"));
+    }
+
+    #[test]
+    fn a_token_is_64_hex_characters_and_never_repeats() {
+        let token = random_token();
+
+        assert_eq!(token.len(), 64);
+        assert!(token.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        assert_ne!(token, random_token());
     }
 
     #[test]

@@ -100,6 +100,25 @@ pub fn validate_device_name(name: &str, config: &Config) -> Result<(), AppError>
     Ok(())
 }
 
+/// The longest device type. Clients send a short word (`web`, `ios`, `tui`).
+pub const MAX_DEVICE_TYPE_LENGTH: usize = 32;
+
+/// Validate a device type: a short plain word (letters, digits, `-`, `_`, `.`,
+/// spaces), which is all any client sends. It may be empty.
+pub fn validate_device_type(device_type: &str) -> Result<(), AppError> {
+    if device_type.len() > MAX_DEVICE_TYPE_LENGTH {
+        return Err(AppError::BadRequest(format!(
+            "Device type exceeds maximum length of {} characters",
+            MAX_DEVICE_TYPE_LENGTH
+        )));
+    }
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ');
+    if !device_type.chars().all(plain) {
+        return Err(AppError::BadRequest("Device type contains invalid characters".to_string()));
+    }
+    Ok(())
+}
+
 /// Validate inbox content size
 pub fn validate_inbox_content(content: &str, config: &Config) -> Result<(), AppError> {
     if content.trim().is_empty() {
@@ -152,8 +171,9 @@ pub fn validate_tags(tags: &[String], config: &Config) -> Result<(), AppError> {
     for tag in tags {
         if tag.len() > config.max_tag_length {
             return Err(AppError::BadRequest(format!(
-                "Tag '{}...' exceeds maximum length of {} characters",
-                &tag[..20.min(tag.len())],
+                "Tag '{}...' exceeds maximum length of {} bytes",
+                // By character: a byte slice panics when it cuts one in half.
+                tag.chars().take(20).collect::<String>(),
                 config.max_tag_length
             )));
         }
@@ -191,6 +211,7 @@ mod tests {
             max_tags_per_note: 50,
             enforce_storage_quota: false,
             sse_recheck_secs: 60,
+            admin_dist_dir: crate::config::default_admin_dist_dir(),
         }
     }
 

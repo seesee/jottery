@@ -1,13 +1,13 @@
 use axum::{
-    extract::{ConnectInfo, State},
+    extract::State,
     http::StatusCode,
     Json,
 };
-use rand::Rng;
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::{
+    api::extractors::PeerAddr,
     api::cookies::{grant_session, CookieScope},
     db::{SessionRepository, UserRepository},
     error::AppResult,
@@ -17,7 +17,7 @@ use crate::{
         RegisterUserResponse, UserInfo,
     },
     utils::{
-        crypto::{hash_sha256, log_id},
+        crypto::{hash_sha256, log_id, random_token},
         password::{hash_for_storage, validate_password_strength, verify_sign_in},
         validation,
     },
@@ -90,6 +90,7 @@ pub async fn register_device(
 ) -> AppResult<(StatusCode, Json<RegisterDeviceResponse>)> {
     // Validate device name
     validation::validate_device_name(&req.device_name, &state.config)?;
+    validation::validate_device_type(&req.device_type)?;
 
     state.login_throttle.check(&req.email)?;
 
@@ -141,7 +142,7 @@ pub async fn register_device(
     let client_id = Uuid::new_v4().to_string();
 
     // Generate random API key
-    let api_key = generate_api_key();
+    let api_key = random_token();
 
     // Hash API key for storage
     let hashed_key = hash_sha256(&api_key);
@@ -192,6 +193,7 @@ pub async fn clone_device(
 ) -> AppResult<(StatusCode, Json<CloneDeviceResponse>)> {
     // Validate device name
     validation::validate_device_name(&req.device_name, &state.config)?;
+    validation::validate_device_type(&req.device_type)?;
 
     // Hash the provided API key to look up the source device
     let hashed_key = hash_sha256(&req.api_key);
@@ -250,7 +252,7 @@ pub async fn clone_device(
 
     // Generate new client ID and API key for the new device
     let client_id = Uuid::new_v4().to_string();
-    let api_key = generate_api_key();
+    let api_key = random_token();
 
     // Hash new API key for storage
     let new_hashed_key = hash_sha256(&api_key);
@@ -296,7 +298,7 @@ pub async fn clone_device(
 /// Creates a session for admin dashboard access
 pub async fn login(
     State(state): State<Arc<AppState>>,
-    peer: Option<ConnectInfo<SocketAddr>>,
+    PeerAddr(peer): PeerAddr,
     headers: axum::http::HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> AppResult<(StatusCode, axum::http::HeaderMap, Json<LoginResponse>)> {
@@ -309,7 +311,7 @@ pub async fn login(
     // Only as far as the trusted proxies allow: anything else is client input
     let ip_address = crate::rate_limit::client_ip(
         &headers,
-        peer.map(|ConnectInfo(address)| address.ip()),
+        peer,
         state.config.rate_limit.trusted_proxy_hops,
     )
     .map(|address| address.to_string());
@@ -363,7 +365,7 @@ pub async fn login(
     }
 
     // Generate session token
-    let session_token = generate_session_token();
+    let session_token = random_token();
 
     // Calculate expiry (configurable, default 1 day)
     let expires_at = chrono::Utc::now() + chrono::Duration::days(state.config.session_expiry_days);
@@ -606,16 +608,6 @@ async fn put_wrapped_key_for_user(
 
 // Helper functions
 
-fn generate_api_key() -> String {
-    let mut rng = rand::thread_rng();
-    let bytes: Vec<u8> = (0..32).map(|_| rng.gen()).collect();
-    hex::encode(bytes)
-}
-
-fn generate_session_token() -> String {
-    Uuid::new_v4().to_string()
-}
-
 /// Maximum email length per RFC 5321
 const MAX_EMAIL_LENGTH: usize = 254;
 
@@ -672,23 +664,5 @@ mod tests {
         let long_domain = format!("{}.example.com", "b".repeat(180));
         let too_long_email = format!("{}@{}", long_local, long_domain);
         assert!(!is_valid_email(&too_long_email));
-    }
-
-    #[test]
-    fn test_api_key_generation() {
-        let key1 = generate_api_key();
-        let key2 = generate_api_key();
-
-        assert_eq!(key1.len(), 64); // 32 bytes = 64 hex chars
-        assert_ne!(key1, key2); // Should be unique
-    }
-
-    #[test]
-    fn test_session_token_generation() {
-        let token1 = generate_session_token();
-        let token2 = generate_session_token();
-
-        assert_eq!(token1.len(), 36); // UUID format
-        assert_ne!(token1, token2); // Should be unique
     }
 }

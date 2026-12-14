@@ -1,3 +1,5 @@
+> Historical: the original specification, kept for reference. It does not describe the current code; see [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 "Jottery" Notes Application - Technical Specification
 
 1. Project Overview

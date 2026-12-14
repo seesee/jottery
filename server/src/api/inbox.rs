@@ -38,6 +38,10 @@ pub async fn create_item(
         validation::validate_inbox_source(source)?;
     }
 
+    // The quota check and the insert are one write transaction, so submissions
+    // sent together can't all pass the check before any of them is stored.
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+
     // Get user quota limits and current usage in a single query
     let quota_and_usage = sqlx::query!(
         r#"
@@ -53,7 +57,7 @@ pub async fn create_item(
         "#,
         auth.user_id
     )
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         tracing::error!("Failed to fetch quota and usage: {}", e);
@@ -106,12 +110,14 @@ pub async fn create_item(
         req.source,
         new_size
     )
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await
     .map_err(|e| {
         tracing::error!("Failed to insert inbox item: {}", e);
         AppError::InternalServerError
     })?;
+
+    tx.commit().await?;
 
     tracing::info!(
         "Inbox item created: id={}, user={}, size={}B",

@@ -23,13 +23,16 @@
         // Cast through unknown to use our minimal interface
         pdfjsLib = await import('pdfjs-dist') as unknown as PdfJsLib;
 
-        // Set worker source to local file (bundled in public directory to avoid CSP issues)
-        pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+        // The worker is copied from the pdfjs-dist package by the build (vite.config.ts),
+        // so it always matches the library. It sits beside index.html, which is not
+        // the site root when the app is served from a subpath or opened from disk.
+        pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', document.baseURI).href;
         loadingLibrary = false;
       }
 
       // Load the PDF document
-      const loadingTask = pdfjsLib.getDocument(pdfUrl);
+      // pdf.js 6 takes its source as an object, and rejects a bare URL string
+      const loadingTask = pdfjsLib.getDocument({ url: pdfUrl });
       pdfDoc = await loadingTask.promise;
       totalPages = pdfDoc!.numPages;
 

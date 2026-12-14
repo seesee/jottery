@@ -225,7 +225,9 @@ struct SettingsView: View {
             }
             .sheet(isPresented: $showDeleteAccount) {
                 DeleteAccountView(onDeleted: {
-                    Task { await disconnectLocallyAfterAccountDeletion() }
+                    // No revoke call: the account is gone, so the device's
+                    // credentials are dead already. Notes stay on the device.
+                    appState.disconnectSyncLocally()
                 })
             }
             .sheet(isPresented: $showSyncSetup) {
@@ -371,6 +373,7 @@ struct SettingsView: View {
                     notes: allNotes,
                     attachmentRepo: appState.attachmentRepo,
                     key: key,
+                    colours: appState.noteColours,
                     progress: { completed, total in
                         Task { @MainActor in
                             if exportProgress != nil { exportProgress = (completed, total) }
@@ -384,22 +387,6 @@ struct SettingsView: View {
                 exportError = L.errorCouldntExport
             }
         }
-    }
-
-    /// Clear local sync state after the server account has been deleted.
-    ///
-    /// No revoke call: the account is gone, so the device credentials are dead
-    /// already and the request would only fail. Notes stay on the device — the
-    /// user deleted their sync account, not their notes.
-    private func disconnectLocallyAfterAccountDeletion() async {
-        KeychainService.deleteAPIKey()
-        KeychainService.deleteClientId()
-        try? appState.settingsRepo?.updateSync(enabled: false, endpoint: nil)
-        try? appState.syncRepo?.clearAccount()
-
-        appState.settings.syncEnabled = false
-        appState.settings.syncEndpoint = nil
-        appState.teardownSync()
     }
 
     /// Unlink this device, server-side first and then locally.
@@ -425,14 +412,7 @@ struct SettingsView: View {
             }
         }
 
-        KeychainService.deleteAPIKey()
-        KeychainService.deleteClientId()
-        try? appState.settingsRepo?.updateSync(enabled: false, endpoint: nil)
-        try? appState.syncRepo?.clearAccount()
-
-        appState.settings.syncEnabled = false
-        appState.settings.syncEndpoint = nil
-        appState.teardownSync()
+        appState.disconnectSyncLocally()
     }
 }
 

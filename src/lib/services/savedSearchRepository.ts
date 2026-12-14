@@ -198,6 +198,16 @@ export async function getStoredById(id: string): Promise<SavedSearch | undefined
   return await getDB().get(STORES.SAVED_SEARCHES, id);
 }
 
+/** Every row exactly as stored, deleted ones included, without decrypting: for backups */
+export async function getAllStored(): Promise<SavedSearch[]> {
+  return await getDB().getAll(STORES.SAVED_SEARCHES);
+}
+
+/** Write a row exactly as given, already encrypted: for one taken from a server */
+export async function putStored(savedSearch: SavedSearch): Promise<void> {
+  await getDB().put(STORES.SAVED_SEARCHES, savedSearch);
+}
+
 /**
  * Update a saved search
  */
@@ -313,6 +323,8 @@ export const savedSearchRepository = {
   encryptLegacyRows,
   getAll,
   getStoredById,
+  getAllStored,
+  putStored,
   isReadable,
   getById,
   update,

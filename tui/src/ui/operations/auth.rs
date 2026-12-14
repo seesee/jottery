@@ -256,33 +256,6 @@ pub fn unlock(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-/// Enable/disable remember password feature
-/// When enabling, encrypts and stores the current password
-#[allow(dead_code)]
-pub fn toggle_remember_password(app: &mut App) -> Result<()> {
-    if app.settings.remember_password {
-        // Disable: clear stored password using the storage backend
-        app.settings.remember_password = false;
-
-        // Delete stored password
-        let _ = app.password_storage.delete();
-
-        // Save settings
-        if let Some(db) = &app.db {
-            let settings_repo = SettingsRepository::new(db.connection());
-            settings_repo.update(&app.settings)?;
-        }
-
-        app.sync_status = Some(t!("password.remember_disabled").to_string());
-        app.sync_status_set_at = Some(Instant::now());
-    } else {
-        // Enable: this should be done through a confirmation flow
-        app.sync_status = Some("Feature not yet fully implemented - use settings".to_string());
-        app.sync_status_set_at = Some(Instant::now());
-    }
-    Ok(())
-}
-
 /// Store password for auto-unlock (call after successful unlock when user confirms)
 pub fn store_password_for_autounlock(app: &mut App, password: &str) -> Result<()> {
     // Store password using the storage backend (keychain or file). A keychain that

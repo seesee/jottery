@@ -20,10 +20,16 @@ from pathlib import Path
 root = Path(sys.argv[1] if len(sys.argv) > 1 else '.')
 config = (root / 'server/src/config.rs').read_text()
 
-names = set(re.findall(r'\b(?:var|lookup)\(\s*"([A-Z0-9_]+)"\s*\)', config))
-defaults = dict(re.findall(r'\bvar\("([A-Z0-9_]+)"\)\s*\.unwrap_or_else\(\|_\| "([^"]*)"', config))
-# parsed_or's default is a Rust expression, so only a plain literal can be compared
-defaults |= dict(re.findall(r'parsed_or\(\s*lookup\("([A-Z0-9_]+)"\),\s*([a-z0-9]+)\s*,?\s*\)', config))
+# A setting is read with `setting!("NAME", default)` (anything parsed), `text("NAME", "default")`
+# or a bare `lookup("NAME")` (no default, or one worked out in code).
+names = set(re.findall(r'(?:\bsetting!|\btext|\blookup)\(\s*"([A-Z0-9_]+)"', config))
+defaults = dict(re.findall(r'\btext\(\s*"([A-Z0-9_]+)"\s*,\s*"([^"]*)"', config))
+# setting!'s default is a Rust expression, so only a plain literal can be compared.
+# Rust allows 104_857_600; the documents write 104857600.
+defaults |= {
+    name: value.replace('_', '') if value[0].isdigit() else value
+    for name, value in re.findall(r'\bsetting!\(\s*"([A-Z0-9_]+)"\s*,\s*([a-z0-9_]+)\s*,?\s*\)', config)
+}
 
 if len(names) < 20 or len(defaults) < 15:
     sys.exit(f'Found only {len(names)} settings and {len(defaults)} defaults: has config.rs changed shape?')

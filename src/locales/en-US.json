@@ -29,7 +29,8 @@
     "copy": "Copy",
     "copyMarkdown": "Copy documentation as Markdown",
     "copied": "Documentation copied to clipboard",
-    "copyError": "Failed to copy documentation"
+    "copyError": "Failed to copy documentation",
+    "renderError": "Could not show the documentation"
   },
   "note": {
     "new": "New",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Stopped after {count} errors in a row. This doesn't look like calculations, so try a different syntax.",
       "totalErrors": "Stopped after {count} errors. Try a different syntax for this note.",
       "tooSlow": "Stopped because this was taking too long. Lines below here have no results."
-    }
+    },
+    "noteCopied": "Note copied to clipboard"
   },
   "noteList": {
     "deleteNote": "Delete note",
@@ -464,6 +466,10 @@
         "disconnectFailed": "Failed to disconnect",
         "syncFailed": "Sync failed",
         "toggleFailed": "Failed to change sync"
+      },
+      "reloadNeeded": {
+        "message": "While sync is off, Jottery can only connect to the site it was opened from. To reach this server the page has to reload, and you will need to unlock again.",
+        "button": "Reload and continue"
       }
     },
     "editorTab": {
@@ -622,6 +628,13 @@
     "advancedTab": {
       "importExport": "Import/Export",
       "exportDescription": "Export makes an unencrypted JSON copy for moving notes elsewhere: anyone with the file can read it. For an encrypted copy, use Backup. Import merges notes with what's already here.",
+      "importStrategy": "Import Strategy",
+      "importStrategySkip": "Skip existing",
+      "importStrategyReplace": "Replace",
+      "importStrategyMerge": "Merge (new IDs)",
+      "importStrategySkipDescription": "Skip notes that already exist (matched by ID).",
+      "importStrategyReplaceDescription": "Overwrite existing notes with imported data.",
+      "importStrategyMergeDescription": "Import all notes with new IDs, creating duplicates of existing notes.",
       "downloadClient": "Download Terminal/HTML Client",
       "downloadTerminalClient": "Download Terminal Client",
       "clientDescription": "Download the terminal client for command-line access, or the HTML client to run locally from the filesystem",
@@ -1492,5 +1505,11 @@
       "deletion": "Deletion"
     },
     "scanFailed": "The scan didn't finish. Try again."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Attachment not found",
+    "noteNotFound": "Note not found",
+    "noteNotFoundTitle": "Note not found: {ref}",
+    "htmlPreview": "HTML preview"
   }
 }

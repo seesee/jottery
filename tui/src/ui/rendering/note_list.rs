@@ -31,13 +31,8 @@ fn note_list_item(app: &App, note: &Note) -> ListItem<'static> {
     // Line 4: Date + Tags
     // Line 5: Blank separator
 
-    // Extract title using custom t: tag or first non-empty line
-    let title_raw = get_note_title(&note.content, &note.tags);
-    let title_content = if note.syntax_language == SyntaxLanguage::Markdown {
-        strip_markdown(&title_raw)
-    } else {
-        title_raw
-    };
+    // The shared title rule: a t: tag, or the first line without its Markdown markers
+    let title_content = get_note_title(&note.content, &note.tags);
 
     // Get content lines for preview (excluding first line if no custom title)
     let content_lines: Vec<&str> = note.content.lines()
@@ -487,7 +482,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
         // Show tags (or n/a if none)
         // Also calculate tag positions for click detection
-        let tags_prefix = "Tags: ";
+        let tags_prefix = &format!("{}: ", t!("editor.tags"));
         let preview_inner_x = preview_area.x + 1; // Account for border
         let preview_inner_y = preview_area.y + 1; // Account for title bar
         let scroll_offset = app.preview_scroll_offset;
@@ -552,7 +547,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         if let Some(mut tag_spans) = tags_spans {
             metadata_spans.append(&mut tag_spans);
         } else {
-            metadata_spans.push(Span::raw("Tags: "));
+            metadata_spans.push(Span::raw(format!("{}: ", t!("editor.tags"))));
             metadata_spans.push(Span::raw("n/a"));
         }
 
@@ -581,11 +576,15 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
         // The terminal cell a tab lands on depends on where it is, and a paragraph drops them
         let content = crate::ui::helpers::expand_tabs(&note.content);
+        // A wiki link names a note by its title, ignoring case; a note without one can't be named
         let content = crate::ui::helpers::resolve_wiki_links(&content, &|reference: &str| {
+            let wanted = reference.to_lowercase();
             app.notes.iter()
-                .find(|other| other.id == reference
-                    || crate::models::get_note_title(&other.content, &other.tags).eq_ignore_ascii_case(reference))
-                .map(|other| (other.id.clone(), crate::models::get_note_title(&other.content, &other.tags)))
+                .find(|other| other.id == reference || {
+                    let title = crate::models::note_title(&other.content, &other.tags);
+                    !title.is_empty() && title.to_lowercase() == wanted
+                })
+                .map(|other| (other.id.clone(), get_note_title(&other.content, &other.tags)))
         }).into_owned();
 
         // For markdown, render it cleanly; for other types, use syntax highlighting
@@ -594,13 +593,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
             let note_title_lookup = |note_id: &str| -> Option<String> {
                 app.notes.iter()
                     .find(|n| n.id == note_id)
-                    .map(|n| {
-                        // Get first non-empty line as title
-                        n.content.lines()
-                            .find(|line| !line.trim().is_empty())
-                            .map(strip_markdown)
-                            .unwrap_or_else(|| "Untitled".to_string())
-                    })
+                    .map(|n| get_note_title(&n.content, &n.tags))
             };
 
             // Render markdown with inline formatting and code block highlighting
@@ -840,7 +833,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
             if app.path_completions.len() > 10 {
                 lines.push(Line::styled(
-                    format!("  ... and {} more", app.path_completions.len() - 10),
+                    t!("screen.more_completions", count = app.path_completions.len() - 10).to_string(),
                     Style::default().fg(app.color_scheme.muted)
                 ));
             }
@@ -943,10 +936,9 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         // Check if we have valid data to show
         let has_note = !filtered.is_empty() && app.selected_note < filtered.len();
         let note = if has_note { Some(filtered[app.selected_note]) } else { None };
-        let has_attachments = note.map(|n| !n.attachments.is_empty()).unwrap_or(false);
+        let note_with_attachments = note.filter(|n| !n.attachments.is_empty());
 
-        if has_attachments {
-            let note = note.unwrap();
+        if let Some(note) = note_with_attachments {
 
             // Render modal with attachments
             let modal_block = Block::default()
@@ -1007,16 +999,16 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
                 .style(Style::default().bg(app.color_scheme.background));
 
             let error_text = if !has_note {
-                "No note selected"
+                t!("attachment.no_note").to_string()
             } else {
-                "No attachments in this note"
+                t!("attachment.no_attachments").to_string()
             };
 
             let modal_lines = vec![
                 Line::from(""),
                 Line::styled(error_text, Style::default().fg(app.color_scheme.error)),
                 Line::from(""),
-                Line::styled("Press Esc to close", Style::default().fg(app.color_scheme.muted)),
+                Line::styled(t!("common.esc_to_close").to_string(), Style::default().fg(app.color_scheme.muted)),
             ];
 
             let modal_paragraph = Paragraph::new(modal_lines)
@@ -1036,11 +1028,11 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         render_confirmation_modal(
             frame,
             size,
-            " Delete Notes ",
+            &format!(" {} ", t!("bulk.delete_title")),
             vec![
-                Line::from(format!("Delete {} notes?", count))
+                Line::from(t!("bulk.delete_confirm", count = count).to_string())
                     .style(Style::default().fg(app.color_scheme.foreground)),
-                Line::from("Notes will be moved to recycle bin.")
+                Line::from(t!("bulk.delete_note").to_string())
                     .style(Style::default().fg(app.color_scheme.muted)),
             ],
             app.color_scheme.error,
@@ -1056,13 +1048,13 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         render_confirmation_modal(
             frame,
             size,
-            " Combine Notes ",
+            &format!(" {} ", t!("bulk.combine_title")),
             vec![
-                Line::from(format!("Combine {} notes into one?", count))
+                Line::from(t!("bulk.combine_confirm", count = count).to_string())
                     .style(Style::default().fg(app.color_scheme.foreground)),
-                Line::from("Notes will be merged by creation date.")
+                Line::from(t!("bulk.combine_note").to_string())
                     .style(Style::default().fg(app.color_scheme.muted)),
-                Line::from("Original notes will be moved to recycle bin.")
+                Line::from(t!("bulk.combine_originals").to_string())
                     .style(Style::default().fg(app.color_scheme.muted)),
             ],
             app.color_scheme.accent,
@@ -1290,7 +1282,8 @@ mod tests {
     #[test]
     fn a_wiki_link_shows_as_the_note_it_points_at() {
         let target = Note::new("Project Plan".to_string());
-        let mut app = app_showing("See [[project plan]] for more");
+        // The title line is shown as typed in the list, so the link is on the next line
+        let mut app = app_showing("Links\nSee [[project plan]] for more");
         app.notes.push(target.clone());
         app.invalidate_filter_cache();
         app.selected_note = app.filtered_notes().iter().position(|note| note.content.contains("[[")).unwrap();
@@ -1299,6 +1292,35 @@ mod tests {
 
         assert!(!shown.contains("[[project plan]]"), "{shown}");
         assert_eq!(app.note_link_positions[0].0, target.id);
+    }
+
+    /// The title rule strips the heading and emphasis, so a link names the words
+    #[test]
+    fn a_wiki_link_finds_a_note_that_starts_with_a_heading() {
+        let target = Note::new("# **Project** Plan\nbody".to_string());
+        let mut app = app_showing("See [[project plan]] for more");
+        app.notes.push(target.clone());
+        app.invalidate_filter_cache();
+        app.selected_note = app.filtered_notes().iter().position(|note| note.content.contains("[[")).unwrap();
+
+        screen(&mut app);
+
+        assert_eq!(app.note_link_positions[0].0, target.id);
+    }
+
+    /// A heading sorts under its first letter, not ahead of everything under "#"
+    #[test]
+    fn the_a_to_z_order_goes_by_the_title_rule() {
+        let mut app = test_app();
+        app.settings.sort_order = crate::models::SortOrder::Alpha;
+        for content in ["Zebra", "# Apple", "**Mango**"] {
+            app.notes.push(Note::new(content.to_string()));
+        }
+        app.invalidate_filter_cache();
+
+        let order: Vec<String> = app.filtered_notes().iter().map(|note| note.content.clone()).collect();
+
+        assert_eq!(order, ["# Apple", "**Mango**", "Zebra"]);
     }
 
     #[test]

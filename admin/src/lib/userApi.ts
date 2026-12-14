@@ -2,27 +2,7 @@
 
 import { ApiError, DashboardClient } from './dashboardClient';
 import type { RequestOptions } from './dashboardClient';
-
-const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
-
-interface LoginRequest {
-  email: string;
-  password: string;
-}
-
-interface LoginResponse {
-  // Absent when the server keeps the session in an HttpOnly cookie
-  sessionId?: string;
-  cookieSession?: boolean;
-  expiresAt: string;
-  user: {
-    id: string;
-    email: string;
-    isAdmin: boolean;
-  };
-  // Older servers don't send this
-  mustChangePassword?: boolean;
-}
+import type { Device, LoginResponse } from './types';
 
 interface InboxAccountInfo {
   itemCount: number;
@@ -45,15 +25,6 @@ interface UserAccountInfo {
 
 interface InboxTokenResponse {
   token: string;
-}
-
-interface Device {
-  id: string;
-  name: string;
-  type: string;
-  createdAt: string;
-  lastSeenAt: string | null;
-  isActive: boolean;
 }
 
 interface UserStatusResponse {
@@ -87,7 +58,7 @@ class UserApiClient {
     const response = await this.request<LoginResponse>('POST', '/api/v1/user/login', {
       email,
       password,
-      // Servers without cookie sessions ignore this and return a token
+      // A server that isn't set up for cookie sessions returns a token instead
       cookieSession: true,
     }, { checksPassword: true });
 
@@ -128,17 +99,10 @@ class UserApiClient {
     }, { checksPassword: true });
   }
 
-  // Delete all notes (keep account). Older servers ignore the password. Current ones
-  // refuse these three requests without it, unless the session is minutes old.
+  // Delete all notes (keep account). The server refuses this and deleting the account
+  // without the password, unless the session is minutes old.
   async deleteAllNotes(currentPassword: string): Promise<void> {
     return this.request('DELETE', '/api/v1/user/notes', { currentPassword }, { checksPassword: true });
-  }
-
-  // Deactivate account (can re-register with admin approval)
-  async deactivateAccount(currentPassword: string): Promise<void> {
-    await this.request('DELETE', '/api/v1/user/account?mode=deactivate', { currentPassword }, { checksPassword: true });
-    // Clear local session since account is now inactive
-    this.session.clear();
   }
 
   // Permanently delete account and all data
@@ -166,45 +130,17 @@ class UserApiClient {
     return this.request('DELETE', '/api/v1/user/inbox-token');
   }
 
-  async getInboxTokenStatus(): Promise<{ hasToken: boolean }> {
-    return this.request('GET', '/api/v1/user/inbox-token/status');
-  }
-
   /**
    * Where an account stands, for someone who holds its password. A pending account
-   * can't sign in, so this is how its owner finds out. Older servers only have the
-   * GET, which answers for any address and doesn't need the password.
+   * can't sign in, so this is how its owner finds out.
    */
   async checkStatus(email: string, password: string): Promise<UserStatusResponse> {
-    try {
-      return await this.request<UserStatusResponse>(
-        'POST',
-        '/api/v1/user/status',
-        { email, password },
-        { checksPassword: true },
-      );
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 405)) {
-        return this.checkStatusWithoutPassword(email);
-      }
-      throw err;
-    }
-  }
-
-  private async checkStatusWithoutPassword(email: string): Promise<UserStatusResponse> {
-    const response = await fetch(`${API_BASE}/api/v1/user/status?email=${encodeURIComponent(email)}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    });
-
-    if (!response.ok) {
-      const errorData = await response.json().catch(() => null);
-      throw new ApiError(response.status, errorData?.error ?? '');
-    }
-
-    return response.json();
+    return this.request<UserStatusResponse>(
+      'POST',
+      '/api/v1/user/status',
+      { email, password },
+      { checksPassword: true },
+    );
   }
 }
 

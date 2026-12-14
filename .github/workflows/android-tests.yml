@@ -6,6 +6,7 @@ on:
     paths:
       - 'android-native/**'
       - 'package.json'  # Android reads its version from here
+      - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
       - '.github/workflows/android-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger

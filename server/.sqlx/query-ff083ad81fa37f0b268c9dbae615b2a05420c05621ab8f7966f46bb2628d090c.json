@@ -6,7 +6,13 @@
       {
         "name": "modified_at",
         "ordinal": 0,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "notes",
+            "name": "modified_at"
+          }
+        }
       }
     ],
     "parameters": {

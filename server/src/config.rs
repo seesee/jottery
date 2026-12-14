@@ -26,12 +26,6 @@ impl Default for RateLimitConfig {
     }
 }
 
-fn parsed_or<T: std::str::FromStr>(value: Option<String>, default: T) -> T {
-    value
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
-
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
@@ -80,134 +74,167 @@ pub struct Config {
 
     /// How often an open event stream checks that its device may still have one.
     pub sse_recheck_secs: u64,
+
+    /// Where the built admin dashboard and user portal are (`admin/dist`).
+    pub admin_dist_dir: std::path::PathBuf,
+}
+
+/// Where `admin/dist` is in the source tree this binary was built from. Right in
+/// the Docker image and in a checkout; anywhere else, set `ADMIN_DIST_DIR`.
+pub fn default_admin_dist_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("admin/dist")
 }
 
 impl Config {
-    pub fn from_env() -> Result<Self, env::VarError> {
+    pub fn from_env() -> Self {
         dotenvy::dotenv().ok();
 
-        Ok(Self::from_lookup(|name| env::var(name).ok()))
+        Self::from_lookup(|name| env::var(name).ok())
     }
 
     /// Build a configuration from named settings, which is `from_env` without the
-    /// process environment. A value that doesn't parse falls back to the default.
+    /// process environment. A value that doesn't parse falls back to the default,
+    /// with a warning in the log.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
-        let var = |name: &str| lookup(name).ok_or(env::VarError::NotPresent);
+        let (config, warnings) = Self::from_lookup_reporting(lookup);
+        for warning in warnings {
+            tracing::warn!("{warning}");
+        }
+        config
+    }
+
+    /// As `from_lookup`, returning the warnings rather than logging them: one for
+    /// each setting that is present but can't be used as it is.
+    pub fn from_lookup_reporting(lookup: impl Fn(&str) -> Option<String>) -> (Self, Vec<String>) {
+        let warnings = std::cell::RefCell::new(Vec::new());
+        let warn = |message: String| warnings.borrow_mut().push(message);
+
+        // A number or a true/false: the default when absent or unparsable.
+        macro_rules! setting {
+            ($name:expr, $default:expr) => {
+                parsed_setting(&lookup, &warn, $name, $default)
+            };
+        }
+        let text = |name: &str, default: &str| lookup(name).unwrap_or_else(|| default.to_string());
 
         // Parse CORS allowed origins from comma-separated list
-        let cors_allowed_origins = lookup("CORS_ALLOWED_ORIGINS")
-            .map(|origins| {
-                origins
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            });
+        let cors_allowed_origins: Option<Vec<String>> = lookup("CORS_ALLOWED_ORIGINS").map(|origins| {
+            origins
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        });
+        if let Some(origins) = &cors_allowed_origins {
+            let unusable: Vec<&String> = origins
+                .iter()
+                .filter(|origin| axum::http::HeaderValue::from_str(origin).is_err())
+                .collect();
+            if !unusable.is_empty() {
+                warn(format!(
+                    "CORS_ALLOWED_ORIGINS: ignoring {unusable:?}, which can't be an origin"
+                ));
+            }
+        }
 
-        Config {
-            database_url: var("DATABASE_URL")
-                .unwrap_or_else(|_| "sqlite:jottery.db".to_string()),
-            port: var("PORT")
-                .unwrap_or_else(|_| "3030".to_string())
-                .parse()
-                .unwrap_or(3030),
-            max_payload_size: var("MAX_PAYLOAD_SIZE")
-                .unwrap_or_else(|_| "104857600".to_string())
-                .parse()
-                .unwrap_or(104_857_600), // 100MB global limit (per-user limits checked in handlers)
+        // Exactly "true" in any case turns it on, as it always has. Anything
+        // other than true or false is reported, because it leaves HSTS off.
+        let enable_hsts = match lookup("ENABLE_HSTS") {
+            None => false,
+            Some(value) => match value.to_lowercase().as_str() {
+                "true" => true,
+                "false" => false,
+                _ => {
+                    warn(format!(
+                        "ENABLE_HSTS={value:?} is not true or false: HSTS and cookie sessions stay off"
+                    ));
+                    false
+                }
+            },
+        };
+
+        let rate_limit = {
+            let defaults = RateLimitConfig::default();
+            RateLimitConfig {
+                enabled: setting!("RATE_LIMIT_ENABLED", defaults.enabled),
+                trusted_proxy_hops: setting!("TRUSTED_PROXY_HOPS", defaults.trusted_proxy_hops),
+                auth_per_minute: setting!("RATE_LIMIT_AUTH_PER_MINUTE", defaults.auth_per_minute),
+                register_per_hour: setting!("RATE_LIMIT_REGISTER_PER_HOUR", defaults.register_per_hour),
+                status_per_minute: setting!("RATE_LIMIT_STATUS_PER_MINUTE", defaults.status_per_minute),
+            }
+        };
+
+        let config = Config {
+            database_url: text("DATABASE_URL", "sqlite:jottery.db"),
+            port: setting!("PORT", 3030),
+            // 100MB global limit (per-user limits checked in handlers)
+            max_payload_size: setting!("MAX_PAYLOAD_SIZE", 104_857_600),
             cors_allowed_origins,
 
             // Security settings
-            session_expiry_days: var("SESSION_EXPIRY_DAYS")
-                .unwrap_or_else(|_| "1".to_string())
-                .parse()
-                .unwrap_or(1),
-            default_admin_email: var("DEFAULT_ADMIN_EMAIL")
-                .unwrap_or_else(|_| "admin@localhost".to_string()),
-            default_admin_password: var("DEFAULT_ADMIN_PASSWORD")
-                .ok()
+            session_expiry_days: setting!("SESSION_EXPIRY_DAYS", 1),
+            default_admin_email: text("DEFAULT_ADMIN_EMAIL", "admin@localhost"),
+            default_admin_password: lookup("DEFAULT_ADMIN_PASSWORD")
                 .filter(|password| !password.is_empty()),
 
             // Password hashing (Argon2id parameters)
-            argon2_m_cost: var("ARGON2_M_COST")
-                .unwrap_or_else(|_| "19456".to_string())
-                .parse()
-                .unwrap_or(19456), // 19 MiB
-            argon2_t_cost: var("ARGON2_T_COST")
-                .unwrap_or_else(|_| "2".to_string())
-                .parse()
-                .unwrap_or(2),
-            argon2_p_cost: var("ARGON2_P_COST")
-                .unwrap_or_else(|_| "1".to_string())
-                .parse()
-                .unwrap_or(1),
+            argon2_m_cost: setting!("ARGON2_M_COST", 19456), // 19 MiB
+            argon2_t_cost: setting!("ARGON2_T_COST", 2),
+            argon2_p_cost: setting!("ARGON2_P_COST", 1),
 
             // User settings
-            default_storage_quota_mb: var("DEFAULT_STORAGE_QUOTA_MB")
-                .unwrap_or_else(|_| "1000".to_string())
-                .parse()
-                .unwrap_or(1000),
-            default_max_upload_size_mb: var("DEFAULT_MAX_UPLOAD_SIZE_MB")
-                .unwrap_or_else(|_| "5".to_string())
-                .parse()
-                .unwrap_or(5),
-            default_inbox_max_items: var("DEFAULT_INBOX_MAX_ITEMS")
-                .unwrap_or_else(|_| "100".to_string())
-                .parse()
-                .unwrap_or(100),
-            default_inbox_max_size_mb: var("DEFAULT_INBOX_MAX_SIZE_MB")
-                .unwrap_or_else(|_| "10".to_string())
-                .parse()
-                .unwrap_or(10),
+            default_storage_quota_mb: setting!("DEFAULT_STORAGE_QUOTA_MB", 1000),
+            default_max_upload_size_mb: setting!("DEFAULT_MAX_UPLOAD_SIZE_MB", 5),
+            default_inbox_max_items: setting!("DEFAULT_INBOX_MAX_ITEMS", 100),
+            default_inbox_max_size_mb: setting!("DEFAULT_INBOX_MAX_SIZE_MB", 10),
 
             // Password complexity: none, basic, standard (default), strong
-            password_complexity: var("PASSWORD_COMPLEXITY")
-                .unwrap_or_else(|_| "standard".to_string())
-                .to_lowercase(),
+            password_complexity: text("PASSWORD_COMPLEXITY", "standard").to_lowercase(),
 
             // HSTS: Enable only for HTTPS deployments (default: false for dev compatibility)
-            enable_hsts: var("ENABLE_HSTS")
-                .unwrap_or_else(|_| "false".to_string())
-                .to_lowercase()
-                == "true",
+            enable_hsts,
 
-            rate_limit: {
-                let defaults = RateLimitConfig::default();
-                RateLimitConfig {
-                    enabled: parsed_or(lookup("RATE_LIMIT_ENABLED"), defaults.enabled),
-                    trusted_proxy_hops: parsed_or(lookup("TRUSTED_PROXY_HOPS"), defaults.trusted_proxy_hops),
-                    auth_per_minute: parsed_or(lookup("RATE_LIMIT_AUTH_PER_MINUTE"), defaults.auth_per_minute),
-                    register_per_hour: parsed_or(lookup("RATE_LIMIT_REGISTER_PER_HOUR"), defaults.register_per_hour,
-                    ),
-                    status_per_minute: parsed_or(lookup("RATE_LIMIT_STATUS_PER_MINUTE"), defaults.status_per_minute,
-                    ),
-                }
-            },
+            rate_limit,
 
-            // Input validation limits
-            max_device_name_length: var("MAX_DEVICE_NAME_LENGTH")
-                .unwrap_or_else(|_| "255".to_string())
-                .parse()
-                .unwrap_or(255),
-            max_inbox_content_size: var("MAX_INBOX_CONTENT_SIZE")
-                .unwrap_or_else(|_| "1048576".to_string()) // 1MB
-                .parse()
-                .unwrap_or(1_048_576),
-            max_note_content_size: var("MAX_NOTE_CONTENT_SIZE")
-                .unwrap_or_else(|_| "10485760".to_string()) // 10MB
-                .parse()
-                .unwrap_or(10_485_760),
-            max_tag_length: var("MAX_TAG_LENGTH")
-                .unwrap_or_else(|_| "100".to_string())
-                .parse()
-                .unwrap_or(100),
-            max_tags_per_note: var("MAX_TAGS_PER_NOTE")
-                .unwrap_or_else(|_| "50".to_string())
-                .parse()
-                .unwrap_or(50),
+            // Input validation limits. The two tag limits apply to inbox
+            // submissions: a note's tags are encrypted, so the server can't see them.
+            max_device_name_length: setting!("MAX_DEVICE_NAME_LENGTH", 255),
+            max_inbox_content_size: setting!("MAX_INBOX_CONTENT_SIZE", 1_048_576), // 1MB
+            max_note_content_size: setting!("MAX_NOTE_CONTENT_SIZE", 10_485_760),  // 10MB
+            max_tag_length: setting!("MAX_TAG_LENGTH", 100),
+            max_tags_per_note: setting!("MAX_TAGS_PER_NOTE", 50),
 
-            enforce_storage_quota: parsed_or(lookup("ENFORCE_STORAGE_QUOTA"), false),
-            sse_recheck_secs: parsed_or(lookup("SSE_RECHECK_SECS"), 60),
-        }
+            enforce_storage_quota: setting!("ENFORCE_STORAGE_QUOTA", false),
+            sse_recheck_secs: setting!("SSE_RECHECK_SECS", 60),
+            admin_dist_dir: lookup("ADMIN_DIST_DIR")
+                .filter(|dir| !dir.trim().is_empty())
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(default_admin_dist_dir),
+        };
+
+        (config, warnings.into_inner())
+    }
+}
+
+/// The value of setting `name`, or `default` when it is absent or doesn't parse.
+/// The second case is reported through `warn`.
+fn parsed_setting<T: std::str::FromStr + std::fmt::Display>(
+    lookup: &impl Fn(&str) -> Option<String>,
+    warn: &impl Fn(String),
+    name: &str,
+    default: T,
+) -> T {
+    match lookup(name) {
+        None => default,
+        Some(value) => match value.parse() {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                warn(format!("{name}={value:?} can't be used: using the default, {default}"));
+                default
+            }
+        },
     }
 }

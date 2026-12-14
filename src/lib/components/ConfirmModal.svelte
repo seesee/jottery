@@ -3,10 +3,11 @@
   import { modal, createBackdropHandler } from '../actions';
 
   export let show: boolean = false;
-  export let title: string = 'Confirm';
+  // Left out, these read Confirm and Cancel in the user's language
+  export let title: string | undefined = undefined;
   export let message: string;
-  export let confirmText: string = 'Confirm';
-  export let cancelText: string = 'Cancel';
+  export let confirmText: string | undefined = undefined;
+  export let cancelText: string | undefined = undefined;
   export let confirmClass: string = 'bg-red-600 hover:bg-red-700';
   export let requireTextMatch: string | null = null; // e.g., "DELETE"
   export let onConfirm: () => void;
@@ -53,7 +54,7 @@
     <div class="bg-white dark:bg-gray-800 rounded-lg shadow-xl max-w-md w-full">
       <!-- Header -->
       <div class="border-b border-gray-200 dark:border-gray-700 p-4">
-        <h2 class="text-xl font-bold text-gray-900 dark:text-white">{title}</h2>
+        <h2 class="text-xl font-bold text-gray-900 dark:text-white">{title ?? $_('common.confirm')}</h2>
       </div>
 
       <!-- Content -->
@@ -85,14 +86,14 @@
           on:click={handleCancel}
           class="px-4 py-2.5 min-h-11 text-gray-700 dark:text-gray-300 active:bg-gray-100 dark:active:bg-gray-700 rounded-md transition-colors"
         >
-          {cancelText}
+          {cancelText ?? $_('common.cancel')}
         </button>
         <button
           on:click={handleConfirm}
           disabled={!canConfirm}
           class="{confirmClass.replace('hover:', 'active:')} px-4 py-2.5 min-h-11 text-white font-medium rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          {confirmText}
+          {confirmText ?? $_('common.confirm')}
         </button>
       </div>
     </div>

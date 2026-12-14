@@ -1,0 +1,204 @@
+# Architecture
+
+An overview for contributors: what the parts are, how they fit, and the rules they share. Each component's README has the detail; the documents linked from each section are the reference.
+
+## Components
+
+```
+   Web client            iOS app              TUI                Android
+   (browser,             (SwiftUI,            (Rust, ratatui,    (Kotlin,
+    IndexedDB)            GRDB/SQLite)         SQLite)            Room)
+        │                     │                   │                  │
+        └─────────────────────┴─────── sync ──────┴──────────────────┘
+                     HTTPS, /api/v1, a device API key per device
+                                      │
+   ┌──────────────────── Docker image, port 8088 ─────────────────────┐
+   │ Caddy ── serves the web client (dist/)                           │
+   │   └── proxies /api, /admin, /user, /health ──▶ jottery-server    │
+   │                                                (Axum, SQLite,     │
+   │                                                 port 3030)        │
+   │       jottery-server also serves admin/dist at /admin (admin      │
+   │       dashboard) and /user (user portal)                          │
+   └──────────────────────────────────────────────────────────────────┘
+```
+
+Every client works offline against its own encrypted vault; the server is optional and only syncs. The server stores what the clients send, encrypted, and never holds the key to decrypt it.
+
+| Component | Directory | Language | Local store | Tests | Ships as |
+|---|---|---|---|---|---|
+| Web client | `src/`, `e2e/` | TypeScript, Svelte 5 | IndexedDB (`src/lib/services/db.ts`) | Vitest, Playwright | In the Docker image at `/`, and an offline ZIP on each GitHub release |
+| Sync server | `server/` | Rust, Axum, sqlx | SQLite | `cargo test` | Docker image (`ghcr.io/seesee/jottery`); `jottery-admin` recovery tool inside it |
+| Admin dashboard and user portal | `admin/` | TypeScript, Svelte 5 | none (session only) | Vitest | Built into the image, served by the server at `/admin` and `/user` |
+| TUI and CLI | `tui/` | Rust, ratatui | SQLite (SQLCipher in the macOS release) | `cargo test` | Binaries for Linux, macOS and Windows on each GitHub release |
+| iOS | `ios-native/` | Swift, SwiftUI | SQLite through GRDB | Swift Testing (`xcodebuild test`) | App Store (not yet submitted) |
+| Android | `android-native/` | Kotlin, Compose | Room (SQLite) | JUnit (`gradlew`) | Not part of the release workflow |
+| Editor bundles | `webview-bundles/` | TypeScript | none | `typecheck`, `check:dist` | `dist/` committed and embedded by iOS; copied into Android's assets |
+
+READMEs: [server](../server/README.md), [admin and portal](../admin/README.md), [TUI](../tui/README.md), [iOS](../ios-native/README.md).
+
+Some details worth knowing early:
+
+- The dashboard and portal are **one Svelte build**. Paths under `/user` show the portal, everything else the dashboard (`admin/src/lib/appMode.ts`). Both load their files from `/admin/assets/`.
+- The server finds that build at `admin/dist` in the tree it was compiled from, or at `ADMIN_DIST_DIR` (`server/src/config.rs`). Without it, `/admin` and `/user` answer 404.
+- iOS and Android show the Markdown preview, calc and outliner notes in web views. Those pages come from `webview-bundles/`, not from the web client's code.
+- The **inbox** is the one place plaintext reaches the server on purpose: a script submits a note with an inbox token, the server holds it unencrypted, and a client encrypts it when the user accepts it ([INBOX-API.md](INBOX-API.md)).
+
+## Encryption
+
+Every client uses the same envelope, so a vault can be opened by any of them ([SECURITY.md](../SECURITY.md) has the full detail).
+
+```
+notes password + device salt ──PBKDF2-SHA256, 600,000──▶ device key  ──AES-GCM──▶ wrapped master key, on this device
+notes password + user id     ──PBKDF2-SHA256, 1,000,000─▶ wrapping key ─AES-GCM─▶ wrapped master key, on the server
+random 256-bit master key ──AES-256-GCM, random 96-bit nonce──▶ every encrypted field
+```
+
+- The **master key** is random, made once per vault, and kept in memory only while the vault is unlocked. Web: `src/lib/services/initService.ts` and `crypto.ts`; iOS: `Crypto/CryptoService.swift` and `KeyManager.swift`; TUI: `tui/src/crypto/service.rs`.
+- A **new device** signs in to the account, downloads the server's wrapped copy (`GET /api/v1/auth/wrapped-key`) and unwraps it with the notes password.
+- **Changing the notes password** re-wraps the master key on the device and on the server. It does not replace the master key, so nothing is re-encrypted.
+- Vaults from before v1.1.0 derive the key straight from the password; they move to the envelope when sync is turned on.
+
+**Encrypted:** note content, tags (one encrypted JSON list per note), attachment data and filenames, the same fields in version history, and saved search names and queries. Backups are encrypted whole, batch by batch ([backup-format.md](backup-format.md)).
+
+**Not encrypted**, so the server can read them: ids, creation, modification and deletion times, the pinned, archived, locked and deleted flags, note colour, syntax language, word wrap and preview settings, attachment sizes and MIME types, version numbers and content hashes ([sync-protocol.md](sync-protocol.md#data-shapes)). Account email, device names and inbox items are plaintext too.
+
+### What the server can and can't do
+
+The server never receives the notes password or the master key, so it can't read note content, tags, attachments or saved searches. It does receive the **account password** at every sign-in, which is why the clients refuse a notes password that matches the account password when either is chosen, and warn about an existing match.
+
+It is trusted for more than it should be. These are known, open limits (listed in SECURITY.md): it can change or delete the plaintext metadata above, mark notes deleted, move an encrypted field from one note to another (fields aren't bound to their record), and choose the user id that salts the wrapping key. A password change doesn't rotate the master key.
+
+## Sync
+
+Each device registers with an approved account (email and account password) and gets its own API key. It pushes its changed notes, attachments, versions, saved searches and permanent deletions in one transaction, and pulls everything changed since its cursor. Conflicts are found with content hashes: each note carries its own hash, its parent's and a chain of ancestors, and a push is accepted when it builds on the server's copy. Anything else comes back as a rejection carrying the server's copy and, where one is found, the common ancestor, and the client merges or asks the user (web: `src/lib/services/conflictService.ts`). An edit beats an older deletion. A Server-Sent Events stream tells the other devices to pull. [sync-protocol.md](sync-protocol.md) is the reference; [SYNC-SPEC.md](SYNC-SPEC.md) explains encryption and device set-up for someone writing a client.
+
+Settings (themes, colour names, shortcuts) are not synced.
+
+## Shared contracts
+
+Three files in `docs/` define behaviour every client must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
+
+| Contract | What it fixes | Run by |
+|---|---|---|
+| [search-query-fixture.json](search-query-fixture.json) | The search language: text, tags, `\|`, exclusions, wildcards and every modifier | web `searchService.query.test.ts`, TUI `src/search.rs`, iOS `SearchQueryFixtureTests.swift`, Android `SearchFixtureTest.kt` |
+| [note-title-fixture.json](note-title-fixture.json) | A note's title | web `noteTitle.fixture.test.ts`, TUI `src/models/virtual_tags.rs`, iOS `NoteTitleFixtureTests.swift` |
+| [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
+
+Change behaviour in one client and you change the contract: update the fixture, and make every client pass it.
+
+## Cross-client rules
+
+Decided in December 2026 so that the clients agree:
+
+- **Tags** keep the case they were typed in. Two tags that differ only in case are the same tag: adding one when the other is there does nothing, for a single add and a bulk add.
+- **Titles.** A `t:` or `title:` tag gives the title. Otherwise it is the first non-empty line, with leading `#`s and every `**`, `__`, `*`, `_` and backtick removed, trimmed. The same title is used for `[[wiki links]]` (matched ignoring case), alphabetical sort and display. iOS may cut it to 80 characters for display only.
+- **Search modifiers.** `category:` takes one word, or a quoted name (`category:"Work Stuff"`). Two `color:` terms are ORed. Only the whole tokens `archived`, `archived:true` and `archived:false`, outside quotes, are the archive modifier; `archive`, `#archive`, `-archive` and quoted text are ordinary search terms. Modifiers never join a `|` group.
+- **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`).
+- **Duplicating** a note never pins the copy.
+- **Colour names and tag colours** travel in JSON exports (`settings.colorPalette` and `settings.tagColors`, in the web's shape) and in backups' `settings` batch, between all three clients. They are not synced through the server.
+- **Restoring a backup**: web replaces the vault, and only when there isn't one yet; iOS and the TUI merge into the vault they open. This difference is intended.
+
+Still different, waiting for a decision: web can't select pinned or locked notes for bulk actions, while iOS and the TUI can.
+
+## Feature parity
+
+Web, iOS and TUI, as of December 2026. Android is not covered. `✓` works, `partial` says what is missing, `✗` absent. "By design" means the gap is intended.
+
+| Feature | Web | iOS | TUI | Notes |
+|---|---|---|---|---|
+| **Notes and editing** | | | | |
+| Create, edit, auto-save | ✓ | ✓ | ✓ through `$EDITOR` | |
+| Title from `t:` tag or first line | ✓ | partial: no title editor | partial: edited as a tag | One rule, from the fixture |
+| Pin, colour, lock | ✓ | ✓ | ✓ | Same eight colour keys everywhere |
+| Archive, unarchive | ✓ | ✓ | ✓ | iOS pin, lock and archive don't advance the content hash, so an edit elsewhere can undo them |
+| Duplicate | ✓ | ✓ | ✓ | The copy is never pinned |
+| Recycle bin, 30-day purge | ✓ | ✓ | ✓ | Purged at unlock, by the device's clock |
+| Version history, restore | ✓ | ✓ | ✓ | |
+| Note info | ✓ | ✓ | ✓ | |
+| Copy content | ✓ | ✓ | ✓ `o`, OSC 52 | TUI refuses notes over 100,000 bytes |
+| Copy link `[](link:UUID)` | ✓ | ✓ | ✓ `Shift+O` | |
+| Export one note | ✓ | ✓ share sheet | partial: `jottery show`, or `e` on a selection | By design |
+| Print | ✓ | ✓ | ✗ | By design: `jottery show ID \| lp` |
+| Undo, redo; find and replace | ✓ | ✓ (undo by system gestures) | `$EDITOR` | |
+| Word wrap | ✓ | ✓ | ✓ | |
+| Font size | ✓ | ✓ pinch | ✗ | By design |
+| Default note type | ✓ | ✓ | ✓ | |
+| Quick commands (`/now` etc.) | ✓ user-editable | partial: five fixed | ✗ | By design |
+| Vim mode, WYSIWYG | ✓ | ✗ (formatting bar) | `$EDITOR` | By design |
+| **Note types and preview** | | | | |
+| Syntax highlighting | ✓ 45 types | partial: 13 types | partial: 14 types | By design; no client loses an unknown type |
+| Markdown preview, note links `[[Title]]` | ✓ | ✓ | ✓ | |
+| Inline attachment images | ✓ | ✓ | partial: chafa or system viewer | By design |
+| HTML/XML preview | ✓ | partial: as Markdown | ✗ source only | By design |
+| Calc notes | ✓ math.js | ✓ shared bundle | partial: `evalexpr` | By design |
+| Outliner | ✓ | ✓ | partial: tree view, edited as text | By design |
+| **Tags and organisation** | | | | |
+| Add, remove, autocomplete | ✓ | ✓ | ✓ | Case kept; duplicates compared ignoring case |
+| Filter by a tag | ✓ | ✓ | ✓ | |
+| Tag browser with counts | partial: top 20 in About | ✓ | partial: `jottery list --tag` | |
+| Tag colours, category names | ✓ | ✓ | partial: CLI only (`jottery colours`) | Travel in exports and backups |
+| Custom palette | ✓ | ✗ fixed | partial: honoured, can't be set | By design |
+| Sort orders (recent, oldest, alpha, created) | ✓ | ✓ | ✓ | Pinned first; alpha sorts on the shared title |
+| **Search** | | | | |
+| Text, tags, OR, phrase, wildcards, exclusions, modifiers | ✓ | ✓ | ✓ | All pass `search-query-fixture.json` |
+| Match count, recent searches, tag suggestions, "N in Archive" hint | ✓ | ✓ | ✓ | |
+| Saved searches | ✓ create, edit, reorder, sync | ✓ | partial: no rename or reorder | |
+| Search help | ✓ | partial: ten tappable examples | ✓ | |
+| CLI search | n/a | n/a | ✓ same parser | |
+| **Attachments** | | | | |
+| Add, preview, save, delete | ✓ | ✓ | ✓ (preview through chafa or the system app) | |
+| Several at once, thumbnails, copy Markdown reference | ✓ | ✓ | ✗ | By design |
+| Size limit | 10 MB | 10 MB | 10 MB | No client limits count or type |
+| **Multi-select and bulk** | | | | |
+| Select, range, all, clear | ✓ | ✓ | ✓ | Web can't select pinned or locked notes; the others can |
+| Add/remove tags, colour, archive, export, delete, combine | ✓ | ✓ | ✓ | Combine separator is `\n\n---\n\n` in all three |
+| **Data** | | | | |
+| Export all (JSON 1.0) | ✓ | ✓ | ✓ CLI | TUI includes binned notes; importers skip them |
+| Import with a strategy | ✓ skip, replace, merge | ✓ skip, replace, merge | ✓ newer, skip, replace, merge | Default skip, skip, newer |
+| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | |
+| Restore at first run | ✓ | ✓ | ✓ CLI | |
+| Restore into an existing vault | ✗ | ✓ merges | ✓ CLI, merges | |
+| Colour settings in a backup | ✓ all settings | ✓ names and tag colours | ✓ | |
+| Backup reminders | ✓ | ✓ | ✗ | By design: cron |
+| Automatic backup download | ✓ | ✗ | ✗ | By design |
+| Vault health and repair | ✓ | ✓ | ✓ `jottery doctor` | |
+| **Security and account** | | | | |
+| Set up, unlock, manual lock | ✓ | ✓ | ✓ | |
+| Auto-lock | ✓ 1–1440 min | ✓ to "never"; any touch counts | ✓ 1–1440 min | Default 15 everywhere |
+| Change password | ✓ Settings, General | ✓ | ✓ | |
+| Remember password, persist session | ✓ | ✗ | partial: remember only | iOS by design: biometrics |
+| Biometric unlock | ✗ | ✓ | n/a | Web by design |
+| Delete all local data | ✓ | ✓ | ✓ `--reset` | |
+| Create account | ✓ | ✓ | ✓ | |
+| Delete account | partial: link to the user portal | ✓ | ✓ CLI | By design |
+| Usage, quota, delete server notes | ✓ | ✓ | ✓ CLI | |
+| **Sync** | | | | |
+| Push, pull, live updates | ✓ | ✓ | ✓ | |
+| Sync now, force full sync | ✓ | ✓ | ✓ `y`, `Y` | |
+| Conflict resolution with ancestor | ✓ | ✓ | ✓ | Same pull rules |
+| Inbox, inbox token | ✓ | ✓ | ✓ | |
+| Status: device, pending count | ✓ | ✓ | ✓ | |
+| Disconnect revokes the device | ✓ | ✓ | ✓ | |
+| Settings sync | ✗ | ✗ | ✗ | Not supported by any client or the server |
+| **Settings, language, shortcuts** | | | | |
+| Theme | ✓ light, dark, auto | ✓ | ✓ 11 schemes | |
+| Language | ✓ 15 | ✓ 15 | ✓ 14 plus auto | TUI lacks en-US |
+| Keyboard shortcuts | ✓ remappable | ✓ fixed | ✓ fixed | |
+| Command palette, in-app documentation | ✓ | partial: support and privacy links | partial: help screen `?` | |
+| Home screen quick actions, share extension | ✗ | ✓ | ✗ | By design |
+| CLI | ✗ | ✗ | ✓ | By design |
+
+## Tests and CI
+
+| Component | Tests | Workflow |
+|---|---|---|
+| Web client | `src/**/*.test.ts`, `e2e/` | `.github/workflows/test.yml` |
+| Dashboard and portal | `admin/src/**/*.test.ts` | `admin-tests.yml` |
+| Server | `server/src/`, `server/tests/` | `server-tests.yml` |
+| TUI | `tui/src/`, `tui/tests/` | `tui-tests.yml` |
+| iOS | `ios-native/Jottery/JotteryTests/` | `ios-tests.yml`, `codeql-swift.yml` |
+| Android | `android-native/app/src/test/` | `android-tests.yml` |
+| Editor bundles | `webview-bundles/` | `webview-bundles.yml` |
+| Image, repository, dependencies | | `docker-check.yml`, `repo-checks.yml`, `dependency-audit.yml`, `codeql.yml` |
+
+A `v*` tag runs `build-multiarch.yml`, which calls every test workflow and publishes nothing unless all pass. [TESTING.md](../TESTING.md) has the commands and the triggers.

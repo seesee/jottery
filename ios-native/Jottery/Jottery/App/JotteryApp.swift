@@ -231,6 +231,8 @@ struct MainView: View {
         }
         .environment(\.hasVerticalBar, hasVerticalBar)
         .background { VerticalBarReader(hasVerticalBar: $hasVerticalBar) }
+        // Any touch counts as using the app, so auto-lock waits for it to stop.
+        .background { ActivityWatcher { appState.keyManager.recordActivity() } }
         .onChange(of: appState.selectedNoteId) { _, _ in
             appState.keyManager.recordActivity()
         }

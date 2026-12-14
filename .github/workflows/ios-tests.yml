@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'ios-native/**'
+      - 'webview-bundles/**'  # The app ships webview-bundles/dist, and tests load it
+      - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
       - '.github/workflows/ios-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger
@@ -44,3 +46,27 @@ jobs:
           name: ios-test-results
           path: ios-native/Jottery/TestResults.xcresult
           retention-days: 7
+
+  # The tests only ever build Debug. Release compiles the #if DEBUG code the other
+  # way and optimises, and it is what goes to the App Store, so a break in it would
+  # otherwise first show while archiving. For a device, unsigned.
+  ios-release-build:
+    name: iOS Release Build
+    runs-on: xcode-27
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the Release configuration
+        working-directory: ios-native/Jottery
+        run: |
+          xcodebuild build \
+            -project Jottery.xcodeproj \
+            -scheme Jottery \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO

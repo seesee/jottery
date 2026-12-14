@@ -174,8 +174,6 @@ fn highlighted_note(app: &App) -> Option<&Note> {
 
 /// Copy the highlighted note's text to the clipboard.
 pub fn copy_selected(app: &mut App) -> Result<()> {
-    use std::io::Write as _;
-
     let Some(note) = highlighted_note(app) else {
         return Ok(());
     };
@@ -185,12 +183,36 @@ pub fn copy_selected(app: &mut App) -> Result<()> {
         return Ok(());
     }
 
-    let sequence = clipboard_sequence(&note.content);
-    let mut stdout = std::io::stdout();
-    stdout.write_all(sequence.as_bytes())?;
-    stdout.flush()?;
-
+    let content = note.content.clone();
+    write_to_clipboard(&content)?;
     app.notify(t!("note.copied").to_string());
+    Ok(())
+}
+
+/// A link to a note, as every client writes one: it shows the note's title
+pub fn note_link(id: &str) -> String {
+    format!("[](link:{id})")
+}
+
+/// Copy a link to the highlighted note, to paste into another
+pub fn copy_link_to_selected(app: &mut App) -> Result<()> {
+    let Some(note) = highlighted_note(app) else {
+        return Ok(());
+    };
+
+    let link = note_link(&note.id);
+    write_to_clipboard(&link)?;
+    app.notify(t!("note.link_copied").to_string());
+    Ok(())
+}
+
+/// Hand text to the terminal's clipboard through OSC 52
+fn write_to_clipboard(text: &str) -> Result<()> {
+    use std::io::Write as _;
+
+    let mut stdout = std::io::stdout();
+    stdout.write_all(clipboard_sequence(text).as_bytes())?;
+    stdout.flush()?;
     Ok(())
 }
 
@@ -223,7 +245,7 @@ pub fn toggle_word_wrap(app: &mut App) -> Result<()> {
 
 /// Make a new note out of the highlighted one, with everything but its history. The two
 /// share attachments, as notes can. A locked original gives an unlocked copy, which is
-/// the way to change what it says.
+/// the way to change what it says, and a pinned one an unpinned copy, as on the web.
 pub fn duplicate_selected(app: &mut App) -> Result<()> {
     let Some(original) = highlighted_note(app).cloned() else {
         return Ok(());
@@ -233,7 +255,6 @@ pub fn duplicate_selected(app: &mut App) -> Result<()> {
     copy.tags = original.tags.clone();
     copy.attachments = original.attachments.clone();
     copy.attachments_complete = true;
-    copy.pinned = original.pinned;
     copy.word_wrap = original.word_wrap;
     copy.show_preview = original.show_preview;
     copy.syntax_language = original.syntax_language;
@@ -633,6 +654,21 @@ mod tests {
         assert!(!follow_focused_link(&mut app));
     }
 
+    /// The form the Markdown renderer and the other clients read as a note link
+    #[test]
+    fn a_copied_link_is_one_the_renderer_follows() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = Note::new("Target".to_string());
+        let rendered = crate::ui::helpers::render_markdown_for_terminal(
+            &note_link(&target.id),
+            &crate::ui::syntax::SyntaxHighlighter::new(),
+            &None,
+            Some(|_: &str| Some("Target".to_string())),
+        );
+        assert_eq!(rendered.note_links[0].0, target.id);
+        assert_eq!(note_link(&id), format!("[](link:{id})"));
+    }
+
     #[test]
     fn the_clipboard_sequence_is_what_terminals_expect() {
         assert_eq!(clipboard_sequence("hi"), "\x1b]52;c;aGk=\x07");
@@ -647,6 +683,7 @@ mod tests {
         app.notes[0].color = Some("red".to_string());
         app.notes[0].word_wrap = false;
         app.notes[0].locked = true;
+        app.notes[0].pinned = true;
 
         duplicate_selected(&mut app).unwrap();
 
@@ -660,6 +697,30 @@ mod tests {
         assert_eq!(stored.color.as_deref(), Some("red"));
         assert!(!stored.word_wrap);
         assert!(!stored.locked);
+        // As on the other clients, a copy is never pinned
+        assert!(!stored.pinned);
+    }
+
+    /// An archive is a change like any other: it moves the content hash on, so another
+    /// device's edit made from the old hash is refused by the server rather than quietly
+    /// undoing the archive
+    #[test]
+    fn archiving_and_unarchiving_move_the_hash_on() {
+        let mut app = unlocked_app();
+        let id = app.notes[0].id.clone();
+        let before = stored_note(&app, &id);
+
+        set_archived(&mut app, &id, true).unwrap();
+        let archived = stored_note(&app, &id);
+        assert!(archived.archived && archived.archived_at.is_some() && archived.needs_sync);
+        assert_ne!(archived.content_hash, before.content_hash);
+        assert_eq!(archived.parent_hash, before.content_hash);
+
+        set_archived(&mut app, &id, false).unwrap();
+        let unarchived = stored_note(&app, &id);
+        assert!(!unarchived.archived && unarchived.archived_at.is_none());
+        assert_eq!(unarchived.parent_hash, archived.content_hash);
+        assert_eq!(unarchived.hash_chain.map(|chain| chain.len()), before.hash_chain.map(|chain| chain.len() + 2));
     }
 
     #[test]

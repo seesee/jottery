@@ -29,7 +29,8 @@
     "copy": "Kopieren",
     "copyMarkdown": "Dokumentation als Markdown kopieren",
     "copied": "Dokumentation in Zwischenablage kopiert",
-    "copyError": "Dokumentation konnte nicht kopiert werden"
+    "copyError": "Dokumentation konnte nicht kopiert werden",
+    "renderError": "Die Dokumentation konnte nicht angezeigt werden"
   },
   "note": {
     "new": "Neu",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Nach {count} Fehlern in Folge angehalten. Das sieht nicht nach Berechnungen aus. Versuchen Sie eine andere Syntax.",
       "totalErrors": "Nach {count} Fehlern angehalten. Versuchen Sie für diese Notiz eine andere Syntax.",
       "tooSlow": "Angehalten, weil es zu lange gedauert hat. Die Zeilen darunter haben kein Ergebnis."
-    }
+    },
+    "noteCopied": "Notiz in die Zwischenablage kopiert"
   },
   "noteList": {
     "deleteNote": "Notiz löschen",
@@ -477,6 +479,10 @@
         "disconnectFailed": "Fehler beim Trennen der Verbindung",
         "syncFailed": "Synchronisierung fehlgeschlagen",
         "toggleFailed": "Fehler beim Ändern der Synchronisierung"
+      },
+      "reloadNeeded": {
+        "message": "Solange die Synchronisierung aus ist, kann Jottery sich nur mit der Website verbinden, von der es geöffnet wurde. Um diesen Server zu erreichen, muss die Seite neu geladen werden, und Sie müssen erneut entsperren.",
+        "button": "Neu laden und fortfahren"
       }
     },
     "editorTab": {
@@ -649,6 +655,13 @@
     "advancedTab": {
       "importExport": "Importieren/Exportieren",
       "exportDescription": "Der Export erstellt eine unverschlüsselte JSON-Kopie, um Notizen anderswohin zu übertragen: Jeder mit der Datei kann sie lesen. Für eine verschlüsselte Kopie nutzen Sie die Datensicherung. Der Import führt Notizen mit den vorhandenen zusammen.",
+      "importStrategy": "Importstrategie",
+      "importStrategySkip": "Vorhandene überspringen",
+      "importStrategyReplace": "Ersetzen",
+      "importStrategyMerge": "Zusammenführen (neue IDs)",
+      "importStrategySkipDescription": "Bereits vorhandene Notizen überspringen (Abgleich über die ID).",
+      "importStrategyReplaceDescription": "Vorhandene Notizen mit den importierten Daten überschreiben.",
+      "importStrategyMergeDescription": "Alle Notizen mit neuen IDs importieren; vorhandene Notizen werden dabei dupliziert.",
       "downloadClient": "Terminal-/HTML-Client herunterladen",
       "downloadTerminalClient": "Terminal-Client herunterladen",
       "clientDescription": "Laden Sie den Terminal-Client für Befehlszeilenzugriff herunter oder den HTML-Client, um ihn lokal vom Dateisystem auszuführen",
@@ -1506,5 +1519,11 @@
       "deletion": "Löschung"
     },
     "scanFailed": "Die Prüfung wurde nicht abgeschlossen. Versuchen Sie es erneut."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Anhang nicht gefunden",
+    "noteNotFound": "Notiz nicht gefunden",
+    "noteNotFoundTitle": "Notiz nicht gefunden: {ref}",
+    "htmlPreview": "HTML-Vorschau"
   }
 }

@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: Un TUI de prise de notes chiffré axé sur la confidentialité
 common:
-  loading: Chargement...
-  saving: Enregistrement...
-  cancel: Annuler
-  confirm: Confirmer
   "yes": Oui
   "no": Non
-  ok: OK
-  close: Fermer
-  quit: Quitter
-  back: Retour
   email: E-mail
+  esc_to_close: "Esc pour fermer"
 password:
   prompt: "Mot de passe : "
   enter: Entrez le mot de passe
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "Votre clé de chiffrement ne change pas : les anciennes sauvegardes s'ouvrent toujours avec l'ancien mot de passe."
 menu:
   notes: Notes
-  new_note: Nouvelle note
-  settings: Paramètres
-  help: Aide
-  quit: Quitter
-  search: Rechercher
 note:
-  new: Nouvelle note
-  save: Enregistrer
-  saved: Note enregistrée
+  link_copied: "Lien copié : collez-le dans une autre note"
   save_failed: "Échec de l'enregistrement de la note : %{error}"
-  delete: Supprimer la note
-  deleted: Note supprimée
   delete_failed: "Échec de la suppression de la note : %{error}"
   reload_failed: "Échec du rechargement des notes : %{error}"
-  pin: Épingler la note
-  unpin: Désépingler la note
-  pinned: Épinglé
   pin_failed: "Échec de la mise à jour du statut d'épinglage : %{error}"
   no_notes: Aucune note trouvée
   total: "%{count} notes"
-  lock: Verrouiller la note
-  unlock: Déverrouiller la note
-  locked: Verrouillée
   lock_failed: "Échec du verrouillage : %{error}"
   locked_cannot_edit: Impossible de modifier une note verrouillée
   locked_cannot_delete: Impossible de supprimer une note verrouillée
   locked_cannot_tag: Impossible de modifier les étiquettes d'une note verrouillée
-  info: Info de note
   info_title: Informations sur la note
   untitled: "Sans titre"
   save_retry_hint: "q : réessayer d'enregistrer | e : modifier | Esc : abandonner les modifications"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "Retour à la ligne activé"
   word_wrap_off: "Retour à la ligne désactivé"
   no_links: "Aucun lien à l'écran"
+  colour_set: "Couleur : %{colour}"
+  colour_none: "Couleur retirée"
+  view_hint: "Enter/e : modifier avec $EDITOR | t : étiquettes | q/Esc : enregistrer et quitter"
 archive:
-  view: "Voir les archives"
-  title: "Archives"
-  mode: "Mode archive"
-  enter_mode: "Entrer en mode archive"
-  exit_mode: "Quitter le mode archive"
-  toggle_mode: "Basculer le mode archive"
-  no_notes: "Aucune note archivée"
-  archive: "Archiver la note"
-  unarchive: "Désarchiver la note"
   archived: "Archivée"
   unarchived: "Désarchivée"
   failed: "Échec de l'archivage de la note : %{error}"
-  unarchive_failed: "Échec de la désarchivage de la note : %{error}"
-  count: "%{count} notes archivées"
 
 editor:
-  title: Titre
-  content: Contenu
   tags: Étiquettes
   created: Créé
   modified: Modifié
-  launch_external: Lancer l'éditeur externe
   external_failed: "Échec du lancement de l'éditeur : %{error}"
   external_exit_error: L'éditeur s'est terminé avec un code d'erreur
   temp_file_error: Échec de la création du fichier temporaire
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Cette machine n'a pas de dossier temporaire en mémoire : une note ouverte reste sur le disque jusqu'à sa fermeture."
 attachment:
-  add: Ajouter une pièce jointe
   add_failed: "Échec de l'ajout de la pièce jointe : %{error}"
-  view: Voir la pièce jointe
   view_failed: "Échec de l'affichage de la pièce jointe : %{error}"
-  delete: Supprimer la pièce jointe
   no_attachments: Aucune pièce jointe
-  total: "%{count} pièces jointes"
   press_enter: "Appuyez sur Entrée pour continuer..."
   opened: "Fichier ouvert dans l'application par défaut."
   no_opener: "Aucun programme pour ouvrir des fichiers sur ce système. Enregistrez plutôt la pièce jointe avec S."
@@ -146,21 +105,21 @@ attachment:
   too_large: "Le fichier est trop volumineux. La limite est de %{max_mb} Mo."
   unsafe_title: "Ce fichier ne sera pas ouvert"
   unsafe_body: "Ouvrir ce type de fichier pourrait exécuter du code de son expéditeur. L'enregistrer plutôt ?"
+  no_note: "Aucune note sélectionnée"
+  path_hint: "Saisir le chemin du fichier | Enter : joindre | Esc : annuler"
 version:
-  history: Historique des versions
-  restore: Restaurer la version
   restored: Version %{number} restaurée
   restore_failed: "Échec de la restauration de la version : %{error}"
   no_versions: Aucun historique de version
-  current: Version actuelle
+  versions: "Versions"
+  hint: "↑/↓ : versions │ Shift+J/K : défiler │ Enter : restaurer │ Esc : fermer"
 search:
-  prompt: Rechercher des notes...
   no_results: Aucun résultat trouvé
   results: "%{count} résultats"
 settings:
+  pending_count: "En attente de synchronisation : %{count} notes"
   title: Paramètres
   language: Langue
-  theme: Thème
   color_scheme: Schéma de couleurs
   auto_lock: Délai de verrouillage automatique
   minutes: minutes
@@ -188,24 +147,17 @@ settings:
   language_auto: "Comme le système"
   default_note_type: "Type de note par défaut"
 sync:
-  push: Pousser vers le serveur
-  pull: Tirer du serveur
   pushing: Envoi des modifications...
-  pulling: Récupération des modifications...
   success: Synchronisation réussie
   failed: "Échec de la synchronisation : %{error}"
   no_api_key: Aucune clé API configurée
   account_deactivated: Votre compte a été désactivé ou est en attente d'approbation de l'administrateur. Veuillez contacter l'administrateur.
-  invalid_key: Clé API invalide ou échec de l'authentification. Essayez de réenregistrer votre appareil.
-  conflict: Conflit de synchronisation détecté. Certaines notes ont des modifications conflictuelles sur le serveur.
   request_failed: Échec de l'envoi de la demande de synchronisation
-  response_parse_failed: Échec de l'analyse de la réponse de synchronisation
   not_enabled: Synchronisation non activée. Appuyez sur 's' pour configurer dans les paramètres.
   endpoint_not_configured: Point de terminaison de synchronisation non configuré. Configurez dans la table des paramètres de la base de données.
   complete: Synchronisation terminée ! %{count} %{unit} synchronisées
   force_syncing: Synchronisation forcée de toutes les notes...
   force_complete: Synchronisation forcée terminée ! %{count} %{unit} synchronisées depuis le serveur
-  reload_failed: "Synchronisation réussie mais échec du rechargement des notes : %{error}"
   note: note
   notes: notes
   disconnected: Déconnecté du serveur de synchronisation. Les notes locales sont conservées.
@@ -265,6 +217,7 @@ inbox:
     revoked: "Jeton de boîte de réception révoqué"
     active: "Le jeton de boîte de réception est actif"
     none: "Aucun jeton de boîte de réception configuré"
+  source: "Source"
 
 register:
   title: S'inscrire auprès du Serveur de Synchronisation
@@ -290,65 +243,16 @@ register:
   pending_status: En attente d'approbation
   password_differs: "Il doit être différent du mot de passe de vos notes."
   insecure_endpoint: "Cette adresse utilise HTTP en clair : votre mot de passe de compte et la clé de l'appareil pourraient être lus en chemin. Utilisez https://, ou saisissez à nouveau cette adresse pour l'accepter."
-color_scheme:
-  default_dark: Sombre par défaut
-  default_light: Clair par défaut
-  monokai: Monokai
-  solarized_dark: Solarized sombre
-  solarized_light: Solarized clair
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox sombre
-  gruvbox_light: Gruvbox clair
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Aucun
-  change_language: Changer la langue de syntaxe
   change_failed: "Échec de la mise à jour de la langue de syntaxe : %{error}"
 error:
   generic: Une erreur s'est produite
-  unexpected: Une erreur inattendue s'est produite
-  database: "Erreur de base de données : %{error}"
-  encryption: "Erreur de chiffrement : %{error}"
   network: "Erreur réseau : %{error}"
   file_not_found: Fichier introuvable
-  permission_denied: Permission refusée
-  invalid_input: Entrée invalide
-  operation_failed: "L'opération a échoué : %{error}"
 help:
   title: Raccourcis clavier
   subtitle: Appuyez sur ? ou q pour fermer
   general: Général
-  notes: Notes
-  editor: Éditeur
-  navigation: Navigation
-  quit_app: Quitter l'application
-  new_note: Créer une nouvelle note
-  save_note: Enregistrer la note actuelle
-  delete_note: Supprimer la note actuelle
-  search_notes: Rechercher des notes
-  toggle_pin: Basculer le statut d'épinglage
-  next_note: Note suivante
-  prev_note: Note précédente
-  scroll_up: Faire défiler vers le haut
-  scroll_down: Faire défiler vers le bas
-  page_up: Page précédente
-  page_down: Page suivante
   unlock_screen: ÉCRAN DE DÉVERROUILLAGE
   note_list: LISTE DES NOTES
   search_mode: MODE RECHERCHE
@@ -380,7 +284,7 @@ help:
   n_new_desc: Créer une nouvelle note
   i_enter_open_key: i / Entrée
   i_enter_open_desc: Ouvrir la note dans $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Supprimer la note sélectionnée
   j_down_key: j / ↓
   j_down_desc: Descendre
@@ -388,8 +292,6 @@ help:
   k_up_desc: Monter
   question_help_key: "?"
   question_help_desc: Afficher cette aide
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Quitter l'application
   q_quit_key: q / Ctrl+q
   q_quit_desc: Quitter l'application
   type_search_key: Taper
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: Focuser le panneau des pièces jointes (j/k pour naviguer, Entrée pour afficher, d pour supprimer)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Ajouter une pièce jointe (entrez le chemin du fichier)
-  a_view_attachment_key: a + numéro
-  a_view_attachment_desc: Voir la pièce jointe (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Naviguer dans les pièces jointes
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "Dupliquer la note"
   o_copy_key: "o"
   o_copy_desc: "Copier le texte de la note dans le presse-papiers"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Copier un lien vers la note"
   w_wrap_key: "w"
   w_wrap_desc: "Activer ou désactiver le retour à la ligne"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "Recherches précédentes et suivantes"
   l_link_key: "l, Entrée"
   l_link_desc: "Parcourir les liens et en suivre un"
+  scroll_hint: "↑↓/j/k : défiler, PgUp/PgDn, q/? : fermer"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Activer ou désactiver la mémorisation du mot de passe"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Forcer une resynchronisation complète depuis le serveur"
+  t_tags_key: "t"
+  t_tags_desc: "Modifier les étiquettes"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "Dans les archives : restaurer la note"
+  x_conflict_key: "x"
+  x_conflict_desc: "Résoudre un conflit de synchronisation sur la note sélectionnée"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "En saisissant une #étiquette : suggestion suivante et précédente"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Parcourir un champ en sens inverse"
+  settings_sync_key: "y"
+  settings_sync_desc: "Synchroniser maintenant"
+  settings_register_key: "r"
+  settings_register_desc: "S'inscrire sur un serveur ou reprendre une inscription"
+  settings_status_key: "R"
+  settings_status_desc: "Vérifier si l'inscription a été approuvée"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Se déconnecter du serveur ou annuler une inscription en attente"
+  settings_password_key: "P"
+  settings_password_desc: "Changer le mot de passe"
+  a_attachments_key: "a"
+  a_attachments_desc: "Ouvrir la liste des pièces jointes"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "Dans la liste des pièces jointes : afficher cette pièce jointe"
+  recycle_bin: "CORBEILLE"
+  r_restore_key: "r"
+  r_restore_desc: "Restaurer la note sélectionnée"
+  E_empty_key: "E"
+  E_empty_desc: "Vider la corbeille, après confirmation"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Retour à la liste des notes"
+  version_history: "HISTORIQUE DES VERSIONS"
+  move_selection_desc: "Déplacer la sélection"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Restaurer la version sélectionnée"
+  conflict: "CONFLIT DE SYNCHRONISATION"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Conserver la version de cet appareil"
+  conflict_server_key: "2"
+  conflict_server_desc: "Conserver la version du serveur"
+  conflict_both_key: "3"
+  conflict_both_desc: "Conserver les deux"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Basculer entre les deux versions"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Défiler"
+  inbox: "BOÎTE DE RÉCEPTION"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Accepter l'élément sélectionné comme note"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Accepter tous les éléments"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Supprimer l'élément sélectionné"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Supprimer tous les éléments"
+  saved_searches: "RECHERCHES ENREGISTRÉES"
+  saved_run_key: "Enter"
+  saved_run_desc: "Lancer la recherche sélectionnée"
+  saved_delete_key: "d"
+  saved_delete_desc: "Supprimer la recherche sélectionnée"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Quitter depuis n'importe où"
 cli:
   # Alt (utilisé à certains endroits)
-  list: Lister les notes
-  show: Afficher la note
   new: Créer une nouvelle note
-  edit: Modifier la note
-  delete: Supprimer la note
-  search: Rechercher des notes
   export: Exporter des notes
   import: Importer des notes
   sync: Synchroniser avec le serveur
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "Filtrer par étiquette"
   limit_help: "Nombre maximum de notes à afficher"
   limit_results_help: "Nombre maximum de résultats à afficher"
-  query_help: "Requête de recherche"
-  id_help: "ID de la note (correspondance partielle prise en charge)"
   server_help: "URL du point de terminaison du serveur"
   email_help: "E-mail de l'utilisateur"
   device_name_help: "Nom de l'appareil"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "Vérifier si un jeton de boîte de réception existe"
   server_optional_help: "URL du point de terminaison du serveur (utilise le point de terminaison configuré si omis)"
   # Built-in help/version
-  help_flag: "Afficher l'aide"
-  version_flag: "Afficher la version"
-  help_subcommand: "Afficher ce message ou l'aide des sous-commandes"
   # Messages de sortie
-  notes_count: "%{count} notes"
-  results_count: "%{count} résultats : '%{query}'"
   attach_about: "Joindre un fichier à une note"
   save_attachment_about: "Enregistrer la pièce jointe d'une note dans un fichier"
   archive_about: "Archiver une note"
@@ -624,6 +581,7 @@ cli:
   archived_help: "Lister plutôt les notes archivées"
   import_summary: "%{created} ajoutées, %{updated} mises à jour, %{skipped} déjà à jour"
   import_failed: "%{count} éléments du fichier n'ont pas pu être importés"
+  import_binned: "%{count} notes de la corbeille ont été ignorées"
   password_change_required: "Ce compte doit d'abord changer son mot de passe. Connectez-vous à l'application web pour le faire, puis réessayez."
   insecure_endpoint: "%{endpoint} utilise HTTP en clair : le mot de passe pourrait être lu en chemin. Utilisez https://, ou passez --allow-insecure-http pour l'accepter."
   allow_insecure_http_help: "Autoriser l'envoi d'un mot de passe en HTTP clair vers un hôte public"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "Vérifier le coffre : notes illisibles et pièces jointes manquantes"
   doctor_repair_help: "Récupérer les pièces jointes manquantes depuis le serveur"
 status:
-  locked: Verrouillé
-  unlocked: Déverrouillé
   syncing: Synchronisation...
   synced: Synchronisé
-  offline: Hors ligne
-  modified: Modifié
-  saved: Enregistré
 bulk:
   tags_added: "Étiquettes ajoutées à %{count} notes : %{tags}"
   deleted: "%{count} notes supprimées"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: Sélectionnez au moins 2 notes à combiner
   exported: "%{count} notes exportées vers %{path}"
   operation_failed: "L'opération en masse a échoué : %{error}"
-  confirm_delete: Supprimer %{count} notes ? (o/n)
-  confirm_combine: Combiner %{count} notes ? (o/n)
   enter_tags: "Entrez les étiquettes (séparées par des virgules) :"
   enter_export_path: "Chemin d'exportation :"
   add_tags_to: Ajouter des étiquettes à
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "Aucune couleur ne s'appelle %{colour}"
   overwrite_title: "Remplacer ce fichier ?"
   overwrite_message: "%{path} existe déjà. Son remplacement est irréversible."
-time:
-  just_now: à l'instant
-  minutes_ago: il y a %{count} minutes
-  hours_ago: il y a %{count} heures
-  days_ago: il y a %{count} jours
-  date_format: "%d/%m/%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d/%m/%Y %H:%M:%S"
+  delete_title: "Supprimer les notes"
+  delete_confirm: "Supprimer %{count} notes ?"
+  delete_note: "Les notes seront déplacées dans la corbeille."
+  combine_title: "Fusionner les notes"
+  combine_confirm: "Fusionner %{count} notes en une seule ?"
+  combine_note: "Les notes seront fusionnées par date de création."
+  combine_originals: "Les notes d'origine seront déplacées dans la corbeille."
 conflict:
   title: Conflit de synchronisation
   your_version: Votre version
@@ -687,10 +637,13 @@ conflict:
   resolved_server: Conflit résolu - version du serveur conservée
   resolved_both: Conflit résolu - les deux versions conservées
   resolve_failed: Échec de la résolution du conflit
-  indicator: Conflit de synchronisation détecté
   no_conflict: Cette note n'a pas de conflit de synchronisation
   count_singular: "conflit"
   count_plural: "conflits"
+  note: "Note"
+  local: "Local"
+  server: "Serveur"
+  no_data: "Aucune donnée de conflit disponible"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "Création de la sauvegarde..."
   processing: "Traitement"
-  export: "Exportation..."
 
 # Panneaux et titres de l'interface
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "Restaurer la version"
   save: "enregistrer"
   add: "ajouter"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "titre"
+  confirm: "confirmer"
 
 calc:
   line_too_long: "⚠ Ligne trop longue pour être calculée (limite %{max} octets)"
@@ -845,3 +793,36 @@ doctor:
   repaired: "Pièces jointes récupérées : %{count}"
   repair_needs_sync: "Ce coffre n'est connecté à aucun serveur, les pièces jointes manquantes ne peuvent donc pas être récupérées"
   healthy: "Aucun problème trouvé"
+
+info:
+  id: "ID"
+  words: "Mots"
+  characters: "Caractères"
+  syntax: "Syntaxe"
+  colour: "Couleur"
+  status: "État"
+  locked_at: "Verrouillée le"
+  never: "Jamais"
+  close_hint: "Esc ou I pour fermer"
+  synced: "Synchronisé"
+  pinned: "Épinglé"
+  locked: "Verrouillée"
+  archived: "Archivée"
+  none: "Aucun"
+  version: "Version"
+
+tags:
+  none_hint: "(aucune - 't' pour en ajouter)"
+  edit_hint: "Saisir une étiquette | Enter : ajouter | Backspace : retirer la dernière | Esc : quitter"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... et %{count} de plus"
+  note_title: "Note - %{mode}"
+  mode_preview: "APERÇU"
+  mode_tag: "ÉTIQUETTE"
+  mode_attachment: "PIÈCE JOINTE"
+  settings_keys: "↑/↓ : naviguer | Enter/i : modifier | s/q : fermer"
+  settings_edit: "MODIFIER"
+  settings_password: "SAISIR LE MOT DE PASSE"
+  version_history_count: "Historique des versions (%{count})"

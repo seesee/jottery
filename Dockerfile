@@ -4,11 +4,16 @@
 # -----------------------------
 # Stage 1: Build the Svelte web client
 # -----------------------------
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS web-builder
+# The two Node stages only produce static files, so they run on the build machine's
+# own architecture ($BUILDPLATFORM) whatever the image is for. That is what lets them
+# use a Node image with no linux/arm/v7 build, and it keeps npm out of emulation.
+# The major has to match .nvmrc, which every test job uses, so that the release is
+# built by the Node that was tested. scripts/check-node-version.sh checks it.
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS web-builder
 WORKDIR /app
 
-# Registry fetches are slow under QEMU emulation (arm builds) and intermittently
-# time out; raise npm's fetch timeouts/retries and retry the install once.
+# Registry fetches intermittently time out; raise npm's fetch timeouts/retries and
+# retry the install once.
 ENV npm_config_fetch_retries=5 \
     npm_config_fetch_retry_mintimeout=20000 \
     npm_config_fetch_retry_maxtimeout=120000 \
@@ -36,7 +41,7 @@ RUN npm run build
 # -----------------------------
 # Stage 2: Build the Admin Dashboard
 # -----------------------------
-FROM node:20-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS admin-builder
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS admin-builder
 WORKDIR /app/admin
 
 # Same npm network hardening as the web-builder stage (see above)
@@ -52,6 +57,7 @@ RUN npm ci --ignore-scripts || npm ci --ignore-scripts
 # Copy rest of admin dashboard source
 COPY admin/src ./src
 COPY admin/index.html .
+COPY admin/tsconfig.json .
 COPY admin/svelte.config.js .
 COPY admin/tailwind.config.js .
 COPY admin/postcss.config.js .
@@ -63,13 +69,15 @@ RUN npm run build
 # Stage 3: Build the Rust server (using cargo-chef for dependency caching)
 # -----------------------------
 # The version has to match server/rust-toolchain.toml, so that the tests run on the
-# compiler that builds the release. scripts/check-rust-toolchain.sh checks it.
+# compiler that builds the release, and tui/rust-toolchain.toml, so that the project
+# has one compiler. scripts/check-rust-toolchain.sh checks both.
 # bookworm, to match the runtime image below: a newer distribution's glibc would stop
 # the binaries starting there.
-FROM rust:1.99.1-bookworm@sha256:e6f2cff35d0f309acf8433b4f05878ed77092602c5065cc81801177da0bb3a9c AS chef
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS chef
 WORKDIR /app
-# Pinned, with its lock file, so that a release can be rebuilt
-RUN cargo install cargo-chef --locked --version 0.1.75
+# Pinned, with its lock file, so that a release can be rebuilt. Dependabot can't see
+# this version: scripts/check-tool-pins.py reports when it falls behind.
+RUN cargo install cargo-chef --locked --version 0.1.78
 
 FROM chef AS planner
 WORKDIR /app/server
@@ -77,6 +85,10 @@ COPY server/ .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS server-builder
+# The server finds the dashboard at CARGO_MANIFEST_DIR/../admin/dist, a path fixed at
+# compile time (server/src/app.rs). Compiled in /app/server, that is /app/admin/dist,
+# where the runtime stage copies the dashboard: move both or neither. docker-check
+# fails if they disagree.
 WORKDIR /app/server
 
 # Tell SQLx to run in offline mode during compile
@@ -95,7 +107,7 @@ RUN cargo build --release --locked --bin jottery-server --bin jottery-admin
 # -----------------------------
 # Taken from the official image because Debian's package is frozen at 2.6.2 from
 # 2022. The binary is static, so it runs on bookworm-slim on all three platforms.
-FROM caddy:2.11.8-alpine@sha256:3db3a09e418f86a8fce8de4bc0026fccd2b4cd925aef00cc7d843d9fdc75e442 AS caddy
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS caddy
 # Copying the contents leaves behind the official binary's file capability, which
 # it only needs to bind low ports. This image listens on 8088.
 RUN cat /usr/bin/caddy > /tmp/caddy && chmod 0755 /tmp/caddy
@@ -103,7 +115,15 @@ RUN cat /usr/bin/caddy > /tmp/caddy && chmod 0755 /tmp/caddy
 # -----------------------------
 # Stage 5: Final unified runtime image (Caddy + Server)
 # -----------------------------
-FROM debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+# source ties the package on ghcr.io to this repository, which shows the
+# repository's README and visibility there.
+LABEL org.opencontainers.image.source="https://github.com/seesee/jottery" \
+      org.opencontainers.image.title="Jottery" \
+      org.opencontainers.image.description="Privacy-focused, self-hosted notes: the sync server, web client and dashboards" \
+      org.opencontainers.image.licenses="MIT"
+
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -124,6 +144,8 @@ COPY --from=server-builder /app/server/target/release/jottery-server /usr/local/
 # The supported way back in if the dashboard can't be used: see "Recovering access" in the README
 COPY --from=server-builder /app/server/target/release/jottery-admin /usr/local/bin/jottery-admin
 COPY --from=web-builder    /app/dist ./dist
+# /app/admin/dist: where the server, compiled in /app/server, looks for it (see
+# server-builder)
 COPY --from=admin-builder  /app/admin/dist ./admin/dist
 
 # -----------------------------

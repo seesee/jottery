@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use tracing::warn;
@@ -128,6 +127,9 @@ pub struct NoteRepository<'a> {
     crypto: CryptoService,
 }
 
+/// A note's content hash, parent hash and hash chain, as stored in its row
+type HashFields = (Option<String>, Option<String>, Option<Vec<String>>);
+
 impl<'a> NoteRepository<'a> {
     /// Create a new note repository
     pub fn new(conn: &'a Connection) -> Self {
@@ -251,7 +253,7 @@ impl<'a> NoteRepository<'a> {
     /// The stored hash fields, with this version of the note added on top if it differs.
     ///
     /// These come from the row, not from `note`, which may be an older copy from memory.
-    fn advance_hash_chain(&self, note: &Note, key: &[u8; 32]) -> Result<(Option<String>, Option<String>, Option<Vec<String>>)> {
+    fn advance_hash_chain(&self, note: &Note, key: &[u8; 32]) -> Result<HashFields> {
         let stored: Option<(Option<String>, Option<String>, Option<String>)> = self.conn
             .query_row(
                 "SELECT content_hash, parent_hash, hash_chain FROM notes WHERE id = ?1",
@@ -352,6 +354,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Hard delete a note (records deletion for sync)
+    #[allow(dead_code)] // Only tests call this
     pub fn hard_delete(&self, id: &str) -> Result<()> {
         let now = Utc::now();
 
@@ -389,6 +392,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Get notes modified after a specific timestamp (for sync)
+    #[allow(dead_code)] // Only tests call this
     pub fn get_modified_after(
         &self,
         timestamp: DateTime<Utc>,
@@ -412,6 +416,18 @@ impl<'a> NoteRepository<'a> {
             [],
             key,
         )
+    }
+
+    /// How many notes [`get_pending`](Self::get_pending) would return, without reading them
+    pub fn count_pending(&self) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM notes WHERE needs_sync = 1 AND id NOT IN (
+                SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict'
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     /// The server has this note as `pushed`. If it changed again since being read for
@@ -496,6 +512,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Count notes (excluding deleted and archived by default)
+    #[allow(dead_code)] // Only tests call this
     pub fn count(&self, include_deleted: bool) -> Result<i64> {
         let query = if include_deleted {
             "SELECT COUNT(*) FROM notes"
@@ -515,26 +532,6 @@ impl<'a> NoteRepository<'a> {
     /// Get only archived notes
     pub fn get_archived(&self, key: &[u8; 32]) -> Result<Vec<Note>> {
         Ok(self.query_notes("WHERE archived = 1 AND deleted = 0 ORDER BY archived_at DESC", [], key)?.notes)
-    }
-
-    /// Archive a note
-    pub fn archive(&self, id: &str) -> Result<()> {
-        let now = Utc::now();
-        self.conn.execute(
-            "UPDATE notes SET archived = 1, archived_at = ?1, modified_at = ?2, needs_sync = 1 WHERE id = ?3",
-            params![now.to_rfc3339(), now.to_rfc3339(), id],
-        )?;
-        Ok(())
-    }
-
-    /// Unarchive a note
-    pub fn unarchive(&self, id: &str) -> Result<()> {
-        let now = Utc::now();
-        self.conn.execute(
-            "UPDATE notes SET archived = 0, archived_at = NULL, modified_at = ?1, needs_sync = 1 WHERE id = ?2",
-            params![now.to_rfc3339(), id],
-        )?;
-        Ok(())
     }
 
     /// Permanently delete all notes in recycle bin (records deletions for sync)
@@ -755,15 +752,6 @@ impl<'a> NoteRepository<'a> {
         )?)
     }
 
-    /// Clean up old synced deletions (older than 30 days)
-    pub fn cleanup_old_deletions(&self) -> Result<usize> {
-        let thirty_days_ago = (Utc::now() - chrono::Duration::days(30)).to_rfc3339();
-        let count = self.conn.execute(
-            "DELETE FROM note_deletions WHERE synced = 1 AND deleted_at < ?1",
-            params![thirty_days_ago],
-        )?;
-        Ok(count)
-    }
 }
 
 #[cfg(test)]
@@ -949,6 +937,21 @@ mod tests {
         repo.mark_pushed(&sent, Utc::now()).unwrap();
 
         assert!(!repo.get(&sent.id, &key).unwrap().unwrap().needs_sync);
+    }
+
+    #[test]
+    fn the_pending_count_is_what_the_next_push_would_send() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        assert_eq!(repo.count_pending().unwrap(), 0);
+
+        repo.create(&Note::new("One".to_string()), &key).unwrap();
+        repo.create(&Note::new("Two".to_string()), &key).unwrap();
+        assert_eq!(repo.count_pending().unwrap(), 2);
+
+        let sent = repo.get_pending(&key).unwrap().notes.remove(0);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        assert_eq!(repo.count_pending().unwrap(), 1);
     }
 
     fn binned_note(repo: &NoteRepository<'_>, key: &[u8; 32], deleted_at: DateTime<Utc>) -> Note {
@@ -1249,27 +1252,6 @@ mod tests {
     // ===== Archive Operations =====
 
     #[test]
-    fn test_archive_unarchive() {
-        let (db, key) = setup_test_db();
-        let repo = NoteRepository::new(db.connection());
-
-        let note = Note::new("Test".to_string());
-        repo.create(&note, &key).unwrap();
-
-        assert!(!repo.get(&note.id, &key).unwrap().unwrap().archived);
-
-        repo.archive(&note.id).unwrap();
-        let archived = repo.get(&note.id, &key).unwrap().unwrap();
-        assert!(archived.archived);
-        assert!(archived.archived_at.is_some());
-
-        repo.unarchive(&note.id).unwrap();
-        let unarchived = repo.get(&note.id, &key).unwrap().unwrap();
-        assert!(!unarchived.archived);
-        assert!(unarchived.archived_at.is_none());
-    }
-
-    #[test]
     fn test_get_archived() {
         let (db, key) = setup_test_db();
         let repo = NoteRepository::new(db.connection());
@@ -1279,7 +1261,10 @@ mod tests {
 
         repo.create(&note1, &key).unwrap();
         repo.create(&note2, &key).unwrap();
-        repo.archive(&note2.id).unwrap();
+        let mut stored = repo.get(&note2.id, &key).unwrap().unwrap();
+        stored.archived = true;
+        stored.archived_at = Some(Utc::now());
+        repo.update(&stored, &key).unwrap();
 
         let archived = repo.get_archived(&key).unwrap();
         assert_eq!(archived.len(), 1);

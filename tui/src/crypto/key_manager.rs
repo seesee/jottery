@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, ZeroizeOnDrop};
@@ -25,19 +24,11 @@ impl MasterKey {
     }
 
     /// Get the key bytes
+    #[allow(dead_code)] // Only tests call this
     pub fn key(&self) -> &[u8; KEY_LENGTH] {
         &self.key
     }
 
-    /// Get the time when the key was derived
-    pub fn derived_at(&self) -> Instant {
-        self.derived_at
-    }
-
-    /// Get the age of the key
-    pub fn age(&self) -> Duration {
-        self.derived_at.elapsed()
-    }
 }
 
 /// Key manager for in-memory master key storage
@@ -66,6 +57,7 @@ impl KeyManager {
     }
 
     /// Get the current master key (if unlocked)
+    #[allow(dead_code)] // Only tests call this
     pub fn get_master_key(&self) -> Option<MasterKey> {
         let mut inner = self.inner.lock().unwrap();
 
@@ -100,6 +92,7 @@ impl KeyManager {
     }
 
     /// Check if the application is locked
+    #[allow(dead_code)] // Only tests call this
     pub fn is_locked(&self) -> bool {
         self.get_master_key().is_none()
     }
@@ -123,19 +116,8 @@ impl KeyManager {
         }
     }
 
-    /// Get auto-lock timeout in minutes
-    pub fn get_auto_lock_minutes(&self) -> Option<u64> {
-        let inner = self.inner.lock().unwrap();
-        inner.auto_lock_duration.map(|d| d.as_secs() / 60)
-    }
-
-    /// Get time since last activity
-    pub fn time_since_activity(&self) -> Duration {
-        let inner = self.inner.lock().unwrap();
-        inner.last_activity.elapsed()
-    }
-
     /// Get time until auto-lock (if enabled)
+    #[allow(dead_code)] // Only tests call this
     pub fn time_until_lock(&self) -> Option<Duration> {
         let inner = self.inner.lock().unwrap();
         if let Some(duration) = inner.auto_lock_duration {

@@ -2,7 +2,7 @@
  * Imported files are untrusted: they can come from another app or another person,
  * and one bad value used to blank the whole note list on every load.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { importNotes } from './exportService';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
@@ -50,6 +50,79 @@ describe('importing notes', () => {
     expect(note.pinned).toBe(true);
     expect(note.syntaxLanguage).toBe('python');
     expect(note.color).toBe('red');
+  });
+
+  describe('replacing a note that is already here', () => {
+    it('keeps the old note when the new one cannot be written', async () => {
+      await importNotes(file([exported({ content: 'the original' })]), 'skip');
+      const original = await imported();
+      // As when storage fills up, or the vault auto-locks part-way through a long import
+      const create = vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('storage is full'));
+
+      const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+      create.mockRestore();
+
+      expect(result.imported).toBe(0);
+      expect(result.errors).toHaveLength(1);
+      expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
+    });
+
+    it('leaves a locked note alone', async () => {
+      await importNotes(file([exported({ content: 'the original', locked: true })]), 'skip');
+      const original = await imported();
+
+      const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+
+      expect(result.imported).toBe(0);
+      expect(result.skipped).toBe(1);
+      expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
+    });
+
+    it('replaces an unlocked one', async () => {
+      await importNotes(file([exported({ content: 'the original' })]), 'skip');
+
+      const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+
+      expect(result.imported).toBe(1);
+      expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
+      expect(await noteRepository.getAll()).toHaveLength(1);
+    });
+  });
+
+  describe('a note from the recycle bin', () => {
+    // A TUI export holds binned notes, marked `deleted: true`. Every client skips them.
+    const BINNED_ID = 'a0000000-0000-4000-8000-000000000031';
+
+    it('is skipped, not brought back as a live note', async () => {
+      const result = await importNotes(file([
+        exported(),
+        exported({ id: BINNED_ID, content: 'binned', deleted: true, deletedAt: DATE }),
+      ]), 'skip');
+
+      expect(result.imported).toBe(1);
+      expect(result.skipped).toBe(1);
+      expect(result.errors).toEqual([]);
+      const notes = await noteRepository.getAll();
+      expect(notes.map(note => note.id)).toEqual([GOOD_ID]);
+      expect(await noteRepository.getById(BINNED_ID)).toBeFalsy();
+    });
+
+    it('is skipped whatever the strategy', async () => {
+      for (const strategy of ['merge', 'replace', 'skip'] as const) {
+        const result = await importNotes(file([exported({ id: BINNED_ID, deleted: true })]), strategy);
+        expect(result.imported).toBe(0);
+      }
+      expect(await noteRepository.getAll()).toEqual([]);
+    });
+
+    it('is imported when deleted is false or not a boolean true', async () => {
+      const result = await importNotes(file([
+        exported({ deleted: false }),
+        exported({ id: BINNED_ID, deleted: 'true' }),
+      ]), 'skip');
+
+      expect(result.imported).toBe(2);
+    });
   });
 
   describe('dates', () => {

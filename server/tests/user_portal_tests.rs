@@ -13,7 +13,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use std::sync::Arc;
@@ -62,6 +61,7 @@ async fn create_test_app() -> (Router, SqlitePool) {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -118,7 +118,7 @@ async fn create_approved_user_with_session(pool: &SqlitePool, email: &str, passw
         .collect();
 
     let session_id = uuid::Uuid::new_v4().to_string();
-    let token_hash = format!("{:x}", Sha256::digest(session_token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&session_token);
     let expires_at = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
 
     sqlx::query!(
