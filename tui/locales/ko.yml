@@ -2,6 +2,7 @@ common:
   "yes": "예"
   "no": "아니오"
   email: "이메일"
+  esc_to_close: "Esc: 닫기"
 password:
   prompt: "비밀번호: "
   enter: "비밀번호 입력"
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "자동 줄 바꿈 켜짐"
   word_wrap_off: "자동 줄 바꿈 꺼짐"
   no_links: "화면에 링크가 없습니다"
+  colour_set: "색상: %{colour}"
+  colour_none: "색상을 지웠습니다"
+  view_hint: "Enter/e: $EDITOR로 편집 | t: 태그 | q/Esc: 저장 후 나가기"
 archive:
   archived: "보관됨"
   unarchived: "보관 해제됨"
@@ -100,10 +104,14 @@ attachment:
   too_large: "파일이 너무 큽니다. 제한은 %{max_mb}MB입니다."
   unsafe_title: "이 파일은 열지 않습니다"
   unsafe_body: "이 유형의 파일을 열면 보낸 사람의 코드가 실행될 수 있습니다. 대신 저장할까요?"
+  no_note: "선택한 노트가 없습니다"
+  path_hint: "파일 경로 입력 | Enter: 첨부 | Esc: 취소"
 version:
   restored: "버전 %{number} 복원됨"
   restore_failed: "버전 복원 실패: %{error}"
   no_versions: "버전 히스토리 없음"
+  versions: "버전"
+  hint: "↑/↓: 버전 │ Shift+J/K: 스크롤 │ Enter: 복원 │ Esc: 닫기"
 search:
   no_results: "결과를 찾을 수 없습니다"
   results: "%{count}개의 결과"
@@ -207,6 +215,7 @@ inbox:
     revoked: "받은편지함 토큰 취소됨"
     active: "받은편지함 토큰이 활성화되어 있습니다"
     none: "받은편지함 토큰이 구성되지 않았습니다"
+  source: "출처"
 
 register:
   title: "동기화 서버에 등록"
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "%{colour}(이)라는 색상이 없습니다"
   overwrite_title: "이 파일을 바꿀까요?"
   overwrite_message: "%{path}이(가) 이미 있습니다. 바꾸면 되돌릴 수 없습니다."
+  delete_title: "노트 삭제"
+  delete_confirm: "노트 %{count}개를 삭제할까요?"
+  delete_note: "노트가 휴지통으로 이동합니다."
+  combine_title: "노트 합치기"
+  combine_confirm: "노트 %{count}개를 하나로 합칠까요?"
+  combine_note: "노트는 만든 날짜순으로 합쳐집니다."
+  combine_originals: "원래 노트는 휴지통으로 이동합니다."
 conflict:
   title: "동기화 충돌"
   your_version: "내 버전"
@@ -619,6 +635,10 @@ conflict:
   no_conflict: "이 노트에는 동기화 충돌이 없습니다"
   count_singular: "개 충돌"
   count_plural: "개 충돌"
+  note: "노트"
+  local: "로컬"
+  server: "서버"
+  no_data: "충돌 데이터가 없습니다"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "버전 복원"
   save: "저장"
   add: "추가"
+  confirm: "확인"
 
 calc:
   line_too_long: "⚠ 줄이 너무 길어 계산할 수 없습니다 (제한 %{max}바이트)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "가져온 첨부 파일: %{count}"
   repair_needs_sync: "이 보관함은 서버에 연결되어 있지 않아 누락된 첨부 파일을 가져올 수 없습니다"
   healthy: "문제가 없습니다"
+
+info:
+  id: "ID"
+  words: "단어"
+  characters: "문자"
+  syntax: "구문"
+  colour: "색상"
+  status: "상태"
+  locked_at: "잠금 시각"
+  never: "안 함"
+  close_hint: "Esc 또는 I: 닫기"
+  synced: "동기화됨"
+  pinned: "고정됨"
+  locked: "잠김"
+  archived: "보관됨"
+  none: "없음"
+  version: "버전"
+
+tags:
+  none_hint: "(없음 - 't'로 추가)"
+  edit_hint: "태그 이름 입력 | Enter: 추가 | Backspace: 마지막 삭제 | Esc: 나가기"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... 외 %{count}개"
+  note_title: "노트 - %{mode}"
+  mode_preview: "미리보기"
+  mode_tag: "태그"
+  mode_attachment: "첨부 파일"
+  settings_keys: "↑/↓: 이동 | Enter/i: 편집 | s/q: 닫기"
+  settings_edit: "편집"
+  settings_password: "비밀번호 입력"
+  version_history_count: "버전 기록 (%{count})"

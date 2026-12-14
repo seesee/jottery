@@ -2,6 +2,7 @@ common:
   "yes": Sì
   "no": "No"
   email: Email
+  esc_to_close: "Premi Esc per chiudere"
 password:
   prompt: "Password: "
   enter: Inserisci password
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "A capo automatico attivo"
   word_wrap_off: "A capo automatico disattivo"
   no_links: "Nessun link sullo schermo"
+  colour_set: "Colore: %{colour}"
+  colour_none: "Colore rimosso"
+  view_hint: "Enter/e: modifica con $EDITOR | t: tag | q/Esc: salva ed esci"
 archive:
   archived: "Archiviata"
   unarchived: "Ripristinata"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Il file è troppo grande. Il limite è %{max_mb} MB."
   unsafe_title: "Questo file non verrà aperto"
   unsafe_body: "Aprire questo tipo di file potrebbe eseguire codice del mittente. Salvarlo invece?"
+  no_note: "Nessuna nota selezionata"
+  path_hint: "Digita il percorso del file | Enter: allega | Esc: annulla"
 version:
   restored: Versione %{number} ripristinata
   restore_failed: "Ripristino versione fallito: %{error}"
   no_versions: Nessuna cronologia versioni
+  versions: "Versioni"
+  hint: "↑/↓: versioni │ Shift+J/K: scorri │ Enter: ripristina │ Esc: chiudi"
 search:
   no_results: Nessun risultato trovato
   results: "%{count} risultati"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Token inbox revocato"
     active: "Token inbox attivo"
     none: "Nessun token inbox configurato"
+  source: "Origine"
 
 register:
   title: Registrati al Server di Sincronizzazione
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Non esiste un colore chiamato %{colour}"
   overwrite_title: "Sostituire questo file?"
   overwrite_message: "%{path} esiste già. La sostituzione non può essere annullata."
+  delete_title: "Elimina note"
+  delete_confirm: "Eliminare %{count} note?"
+  delete_note: "Le note verranno spostate nel cestino."
+  combine_title: "Unisci note"
+  combine_confirm: "Unire %{count} note in una?"
+  combine_note: "Le note verranno unite per data di creazione."
+  combine_originals: "Le note originali verranno spostate nel cestino."
 conflict:
   title: Conflitto di Sincronizzazione
   your_version: La Tua Versione
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Questa nota non ha conflitti di sincronizzazione
   count_singular: "conflitto"
   count_plural: "conflitti"
+  note: "Nota"
+  local: "Locale"
+  server: "Server"
+  no_data: "Nessun dato sul conflitto disponibile"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Ripristina versione"
   save: "salva"
   add: "aggiungi"
+  confirm: "conferma"
 
 calc:
   line_too_long: "⚠ Riga troppo lunga da calcolare (limite %{max} byte)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Allegati recuperati: %{count}"
   repair_needs_sync: "Questo archivio non è collegato a un server, quindi gli allegati mancanti non possono essere recuperati"
   healthy: "Nessun problema trovato"
+
+info:
+  id: "ID"
+  words: "Parole"
+  characters: "Caratteri"
+  syntax: "Sintassi"
+  colour: "Colore"
+  status: "Stato"
+  locked_at: "Bloccata il"
+  never: "Mai"
+  close_hint: "Premi Esc o I per chiudere"
+  synced: "Sincronizzato"
+  pinned: "Fissata"
+  locked: "Bloccata"
+  archived: "Archiviata"
+  none: "Nessuno"
+  version: "Versione"
+
+tags:
+  none_hint: "(nessuno - premi 't' per aggiungere)"
+  edit_hint: "Digita il tag | Enter: aggiungi | Backspace: rimuovi l'ultimo | Esc: esci"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... e altri %{count}"
+  note_title: "Nota - %{mode}"
+  mode_preview: "ANTEPRIMA"
+  mode_tag: "TAG"
+  mode_attachment: "ALLEGATO"
+  settings_keys: "↑/↓: naviga | Enter/i: modifica | s/q: chiudi"
+  settings_edit: "MODIFICA"
+  settings_password: "INSERISCI PASSWORD"
+  version_history_count: "Cronologia versioni (%{count})"

@@ -11,6 +11,8 @@ use ratatui::{
     Frame,
 };
 
+use rust_i18n::t;
+
 use crate::ui::app::App;
 use crate::ui::rendering::modal::centered_rect;
 use crate::ui::state::ViewMode;
@@ -44,7 +46,7 @@ pub fn render_version_history(app: &App, frame: &mut Frame, size: Rect) {
 fn render_version_list_with_preview(app: &App, frame: &mut Frame, modal_area: Rect) {
     // Create two-pane layout (version list | preview)
     let modal_block = Block::default()
-        .title(format!(" Version History ({}) ", app.loaded_versions.len()))
+        .title(format!(" {} ", t!("screen.version_history_count", count = app.loaded_versions.len())))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(app.color_scheme.accent))
         .style(Style::default().bg(app.color_scheme.background));
@@ -95,7 +97,7 @@ fn render_version_list(app: &App, frame: &mut Frame, area: Rect) {
     }
 
     let version_list_block = Block::default()
-        .title(" Versions ")
+        .title(format!(" {} ", t!("version.versions")))
         .borders(Borders::RIGHT);
 
     let version_list = Paragraph::new(version_lines)
@@ -119,26 +121,26 @@ fn render_version_preview(app: &App, frame: &mut Frame, area: Rect) {
 
     // Content area with scrollable preview
     let preview_block = Block::default()
-        .title(" Preview ")
+        .title(format!(" {} ", t!("ui.preview")))
         .borders(Borders::NONE);
 
     let mut preview_lines = vec![];
 
     // Metadata section
     preview_lines.push(Line::styled(
-        format!("Version: {}", version.version),
+        format!("{}: {}", t!("info.version"), version.version),
         Style::default().fg(app.color_scheme.accent).add_modifier(Modifier::BOLD)
     ));
     preview_lines.push(Line::styled(
-        format!("Created: {}", version.created_at.format("%Y-%m-%d %H:%M:%S")),
+        format!("{}: {}", t!("editor.created"), version.created_at.format("%Y-%m-%d %H:%M:%S")),
         Style::default().fg(app.color_scheme.foreground)
     ));
     preview_lines.push(Line::styled(
-        format!("Synced:  {}", version.synced_at.format("%Y-%m-%d %H:%M:%S")),
+        format!("{}: {}", t!("info.synced"), version.synced_at.format("%Y-%m-%d %H:%M:%S")),
         Style::default().fg(app.color_scheme.foreground)
     ));
     preview_lines.push(Line::styled(
-        format!("Characters: {}", version.content.len()),
+        format!("{}: {}", t!("info.characters"), version.content.len()),
         Style::default().fg(app.color_scheme.foreground)
     ));
 
@@ -149,7 +151,7 @@ fn render_version_preview(app: &App, frame: &mut Frame, area: Rect) {
             .collect::<Vec<_>>()
             .join(" ");
         preview_lines.push(Line::styled(
-            format!("Tags: {}", tags_str),
+            format!("{}: {}", t!("editor.tags"), tags_str),
             Style::default().fg(app.color_scheme.accent_secondary)
         ));
     }
@@ -175,7 +177,7 @@ fn render_version_preview(app: &App, frame: &mut Frame, area: Rect) {
 
     // Fixed help text at bottom
     let help_text = Line::styled(
-        "↑/↓: versions │ Shift+J/K: scroll │ Enter: restore │ Esc: close",
+        t!("version.hint").to_string(),
         Style::default().fg(app.color_scheme.muted)
     );
     let help_paragraph = Paragraph::new(help_text)
@@ -187,16 +189,16 @@ fn render_version_preview(app: &App, frame: &mut Frame, area: Rect) {
 /// Render empty state when no versions are available
 fn render_empty_state(app: &App, frame: &mut Frame, modal_area: Rect) {
     let modal_block = Block::default()
-        .title(" Version History ")
+        .title(format!(" {} ", t!("ui.version_history")))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(app.color_scheme.error))
         .style(Style::default().bg(app.color_scheme.background));
 
     let modal_lines = vec![
         Line::from(""),
-        Line::styled("No version history", Style::default().fg(app.color_scheme.error)),
+        Line::styled(t!("version.no_versions").to_string(), Style::default().fg(app.color_scheme.error)),
         Line::from(""),
-        Line::styled("Press Esc to close", Style::default().fg(app.color_scheme.muted)),
+        Line::styled(t!("common.esc_to_close").to_string(), Style::default().fg(app.color_scheme.muted)),
     ];
 
     let modal_paragraph = Paragraph::new(modal_lines)

@@ -2,6 +2,7 @@ common:
   "yes": Да
   "no": Нет
   email: Эл. почта
+  esc_to_close: "Esc — закрыть"
 password:
   prompt: "Пароль: "
   enter: Введите пароль
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Перенос строк включён"
   word_wrap_off: "Перенос строк выключен"
   no_links: "На экране нет ссылок"
+  colour_set: "Цвет: %{colour}"
+  colour_none: "Цвет убран"
+  view_hint: "Enter/e: править в $EDITOR | t: теги | q/Esc: сохранить и выйти"
 archive:
   archived: "Архивировано"
   unarchived: "Разархивировано"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Файл слишком большой. Предел — %{max_mb} МБ."
   unsafe_title: "Этот файл не будет открыт"
   unsafe_body: "Открытие файла такого типа может запустить код отправителя. Сохранить его вместо этого?"
+  no_note: "Заметка не выбрана"
+  path_hint: "Введите путь к файлу | Enter: прикрепить | Esc: отмена"
 version:
   restored: Версия %{number} восстановлена
   restore_failed: "Не удалось восстановить версию: %{error}"
   no_versions: Нет истории версий
+  versions: "Версии"
+  hint: "↑/↓: версии │ Shift+J/K: прокрутка │ Enter: восстановить │ Esc: закрыть"
 search:
   no_results: Результаты не найдены
   results: "%{count} результатов"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Токен входящих отозван"
     active: "Токен входящих активен"
     none: "Токен входящих не настроен"
+  source: "Источник"
 
 register:
   title: Регистрация на Сервере Синхронизации
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Цвета с названием %{colour} нет"
   overwrite_title: "Заменить этот файл?"
   overwrite_message: "%{path} уже существует. Замену нельзя отменить."
+  delete_title: "Удалить заметки"
+  delete_confirm: "Удалить заметки (%{count})?"
+  delete_note: "Заметки будут перемещены в корзину."
+  combine_title: "Объединить заметки"
+  combine_confirm: "Объединить заметки (%{count}) в одну?"
+  combine_note: "Заметки будут объединены по дате создания."
+  combine_originals: "Исходные заметки будут перемещены в корзину."
 conflict:
   title: Конфликт синхронизации
   your_version: Ваша версия
@@ -619,6 +635,10 @@ conflict:
   no_conflict: У этой заметки нет конфликта синхронизации
   count_singular: "конфликт"
   count_plural: "конфликтов"
+  note: "Заметка"
+  local: "Локальная"
+  server: "Сервер"
+  no_data: "Нет данных о конфликте"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "восстановить версию"
   save: "сохранить"
   add: "добавить"
+  confirm: "подтвердить"
 
 calc:
   line_too_long: "⚠ Строка слишком длинная для вычисления (предел %{max} байт)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Загружено вложений: %{count}"
   repair_needs_sync: "Хранилище не подключено к серверу, поэтому отсутствующие вложения загрузить нельзя"
   healthy: "Проблем не найдено"
+
+info:
+  id: "ID"
+  words: "Слова"
+  characters: "Символы"
+  syntax: "Синтаксис"
+  colour: "Цвет"
+  status: "Состояние"
+  locked_at: "Заблокирована"
+  never: "Никогда"
+  close_hint: "Esc или I — закрыть"
+  synced: "Синхронизировано"
+  pinned: "Закреплено"
+  locked: "Заблокировано"
+  archived: "Архивировано"
+  none: "Нет"
+  version: "Версия"
+
+tags:
+  none_hint: "(нет — нажмите 't', чтобы добавить)"
+  edit_hint: "Введите тег | Enter: добавить | Backspace: убрать последний | Esc: выход"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... и ещё %{count}"
+  note_title: "Заметка - %{mode}"
+  mode_preview: "ПРОСМОТР"
+  mode_tag: "ТЕГ"
+  mode_attachment: "ВЛОЖЕНИЕ"
+  settings_keys: "↑/↓: навигация | Enter/i: изменить | s/q: закрыть"
+  settings_edit: "ИЗМЕНЕНИЕ"
+  settings_password: "ВВОД ПАРОЛЯ"
+  version_history_count: "История версий (%{count})"

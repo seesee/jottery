@@ -2,6 +2,7 @@ common:
   "yes": Oui
   "no": Non
   email: E-mail
+  esc_to_close: "Esc pour fermer"
 password:
   prompt: "Mot de passe : "
   enter: Entrez le mot de passe
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Retour à la ligne activé"
   word_wrap_off: "Retour à la ligne désactivé"
   no_links: "Aucun lien à l'écran"
+  colour_set: "Couleur : %{colour}"
+  colour_none: "Couleur retirée"
+  view_hint: "Enter/e : modifier avec $EDITOR | t : étiquettes | q/Esc : enregistrer et quitter"
 archive:
   archived: "Archivée"
   unarchived: "Désarchivée"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Le fichier est trop volumineux. La limite est de %{max_mb} Mo."
   unsafe_title: "Ce fichier ne sera pas ouvert"
   unsafe_body: "Ouvrir ce type de fichier pourrait exécuter du code de son expéditeur. L'enregistrer plutôt ?"
+  no_note: "Aucune note sélectionnée"
+  path_hint: "Saisir le chemin du fichier | Enter : joindre | Esc : annuler"
 version:
   restored: Version %{number} restaurée
   restore_failed: "Échec de la restauration de la version : %{error}"
   no_versions: Aucun historique de version
+  versions: "Versions"
+  hint: "↑/↓ : versions │ Shift+J/K : défiler │ Enter : restaurer │ Esc : fermer"
 search:
   no_results: Aucun résultat trouvé
   results: "%{count} résultats"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Jeton de boîte de réception révoqué"
     active: "Le jeton de boîte de réception est actif"
     none: "Aucun jeton de boîte de réception configuré"
+  source: "Source"
 
 register:
   title: S'inscrire auprès du Serveur de Synchronisation
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Aucune couleur ne s'appelle %{colour}"
   overwrite_title: "Remplacer ce fichier ?"
   overwrite_message: "%{path} existe déjà. Son remplacement est irréversible."
+  delete_title: "Supprimer les notes"
+  delete_confirm: "Supprimer %{count} notes ?"
+  delete_note: "Les notes seront déplacées dans la corbeille."
+  combine_title: "Fusionner les notes"
+  combine_confirm: "Fusionner %{count} notes en une seule ?"
+  combine_note: "Les notes seront fusionnées par date de création."
+  combine_originals: "Les notes d'origine seront déplacées dans la corbeille."
 conflict:
   title: Conflit de synchronisation
   your_version: Votre version
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Cette note n'a pas de conflit de synchronisation
   count_singular: "conflit"
   count_plural: "conflits"
+  note: "Note"
+  local: "Local"
+  server: "Serveur"
+  no_data: "Aucune donnée de conflit disponible"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Restaurer la version"
   save: "enregistrer"
   add: "ajouter"
+  confirm: "confirmer"
 
 calc:
   line_too_long: "⚠ Ligne trop longue pour être calculée (limite %{max} octets)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Pièces jointes récupérées : %{count}"
   repair_needs_sync: "Ce coffre n'est connecté à aucun serveur, les pièces jointes manquantes ne peuvent donc pas être récupérées"
   healthy: "Aucun problème trouvé"
+
+info:
+  id: "ID"
+  words: "Mots"
+  characters: "Caractères"
+  syntax: "Syntaxe"
+  colour: "Couleur"
+  status: "État"
+  locked_at: "Verrouillée le"
+  never: "Jamais"
+  close_hint: "Esc ou I pour fermer"
+  synced: "Synchronisé"
+  pinned: "Épinglé"
+  locked: "Verrouillée"
+  archived: "Archivée"
+  none: "Aucun"
+  version: "Version"
+
+tags:
+  none_hint: "(aucune - 't' pour en ajouter)"
+  edit_hint: "Saisir une étiquette | Enter : ajouter | Backspace : retirer la dernière | Esc : quitter"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... et %{count} de plus"
+  note_title: "Note - %{mode}"
+  mode_preview: "APERÇU"
+  mode_tag: "ÉTIQUETTE"
+  mode_attachment: "PIÈCE JOINTE"
+  settings_keys: "↑/↓ : naviguer | Enter/i : modifier | s/q : fermer"
+  settings_edit: "MODIFIER"
+  settings_password: "SAISIR LE MOT DE PASSE"
+  version_history_count: "Historique des versions (%{count})"

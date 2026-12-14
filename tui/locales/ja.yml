@@ -2,6 +2,7 @@ common:
   "yes": はい
   "no": いいえ
   email: メールアドレス
+  esc_to_close: "Esc で閉じる"
 password:
   prompt: "パスワード: "
   enter: パスワードを入力
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "折り返しオン"
   word_wrap_off: "折り返しオフ"
   no_links: "画面にリンクはありません"
+  colour_set: "色: %{colour}"
+  colour_none: "色を解除しました"
+  view_hint: "Enter/e: $EDITOR で編集 | t: タグ | q/Esc: 保存して終了"
 archive:
   archived: "アーカイブ済み"
   unarchived: "アーカイブから復元済み"
@@ -100,10 +104,14 @@ attachment:
   too_large: "ファイルが大きすぎます。上限は %{max_mb} MB です。"
   unsafe_title: "このファイルは開きません"
   unsafe_body: "この種類のファイルを開くと、送信者のコードが実行される可能性があります。代わりに保存しますか？"
+  no_note: "ノートが選択されていません"
+  path_hint: "ファイルのパスを入力 | Enter: 添付 | Esc: キャンセル"
 version:
   restored: バージョン %{number} を復元しました
   restore_failed: "バージョンの復元に失敗: %{error}"
   no_versions: バージョン履歴なし
+  versions: "バージョン"
+  hint: "↑/↓: バージョン │ Shift+J/K: スクロール │ Enter: 復元 │ Esc: 閉じる"
 search:
   no_results: 結果が見つかりません
   results: "%{count} 件の結果"
@@ -207,6 +215,7 @@ inbox:
     revoked: "受信トレイトークンを無効化しました"
     active: "受信トレイトークンは有効です"
     none: "受信トレイトークンが設定されていません"
+  source: "送信元"
 
 register:
   title: 同期サーバーに登録
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "%{colour} という色はありません"
   overwrite_title: "このファイルを置き換えますか?"
   overwrite_message: "%{path} は既に存在します。置き換えると元に戻せません。"
+  delete_title: "ノートを削除"
+  delete_confirm: "%{count} 件のノートを削除しますか？"
+  delete_note: "ノートはごみ箱に移動されます。"
+  combine_title: "ノートを結合"
+  combine_confirm: "%{count} 件のノートを 1 つに結合しますか？"
+  combine_note: "ノートは作成日順に結合されます。"
+  combine_originals: "元のノートはごみ箱に移動されます。"
 conflict:
   title: 同期競合
   your_version: あなたのバージョン
@@ -619,6 +635,10 @@ conflict:
   no_conflict: このノートには同期競合がありません
   count_singular: "件の競合"
   count_plural: "件の競合"
+  note: "ノート"
+  local: "ローカル"
+  server: "サーバー"
+  no_data: "競合データがありません"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "バージョンを復元"
   save: "保存"
   add: "追加"
+  confirm: "確認"
 
 calc:
   line_too_long: "⚠ 行が長すぎて計算できません（上限 %{max} バイト）"
@@ -767,3 +788,36 @@ doctor:
   repaired: "取得した添付ファイル: %{count}"
   repair_needs_sync: "この保管庫はサーバーに接続されていないため、欠けている添付ファイルを取得できません"
   healthy: "問題は見つかりませんでした"
+
+info:
+  id: "ID"
+  words: "単語数"
+  characters: "文字数"
+  syntax: "構文"
+  colour: "色"
+  status: "状態"
+  locked_at: "ロック日時"
+  never: "なし"
+  close_hint: "Esc または I で閉じる"
+  synced: "同期済み"
+  pinned: "固定済み"
+  locked: "ロック済み"
+  archived: "アーカイブ済み"
+  none: "なし"
+  version: "バージョン"
+
+tags:
+  none_hint: "(なし - 't' で追加)"
+  edit_hint: "タグ名を入力 | Enter: 追加 | Backspace: 最後を削除 | Esc: 終了"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... ほか %{count} 件"
+  note_title: "ノート - %{mode}"
+  mode_preview: "プレビュー"
+  mode_tag: "タグ"
+  mode_attachment: "添付ファイル"
+  settings_keys: "↑/↓: 移動 | Enter/i: 編集 | s/q: 閉じる"
+  settings_edit: "編集"
+  settings_password: "パスワード入力"
+  version_history_count: "バージョン履歴 (%{count})"

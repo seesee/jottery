@@ -2,6 +2,7 @@ common:
   "yes": Ja
   "no": Nee
   email: E-mail
+  esc_to_close: "Druk op Esc om te sluiten"
 password:
   prompt: "Wachtwoord: "
   enter: Voer wachtwoord in
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Regelafbreking aan"
   word_wrap_off: "Regelafbreking uit"
   no_links: "Geen koppelingen op het scherm"
+  colour_set: "Kleur: %{colour}"
+  colour_none: "Kleur verwijderd"
+  view_hint: "Enter/e: bewerken met $EDITOR | t: tags | q/Esc: opslaan en sluiten"
 archive:
   archived: "Gearchiveerd"
   unarchived: "Uit archief gehaald"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Het bestand is te groot. De limiet is %{max_mb} MB."
   unsafe_title: "Dit bestand wordt niet geopend"
   unsafe_body: "Dit type bestand openen kan code van de afzender uitvoeren. In plaats daarvan opslaan?"
+  no_note: "Geen notitie geselecteerd"
+  path_hint: "Typ het bestandspad | Enter: bijvoegen | Esc: annuleren"
 version:
   restored: Versie %{number} hersteld
   restore_failed: "Herstellen versie mislukt: %{error}"
   no_versions: Geen versiegeschiedenis
+  versions: "Versies"
+  hint: "↑/↓: versies │ Shift+J/K: scrollen │ Enter: herstellen │ Esc: sluiten"
 search:
   no_results: Geen resultaten gevonden
   results: "%{count} resultaten"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Postvak IN-token ingetrokken"
     active: "Postvak IN-token is actief"
     none: "Geen postvak IN-token geconfigureerd"
+  source: "Bron"
 
 register:
   title: Registreren bij Synchronisatieserver
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Er is geen kleur met de naam %{colour}"
   overwrite_title: "Dit bestand vervangen?"
   overwrite_message: "%{path} bestaat al. Vervangen kan niet ongedaan worden gemaakt."
+  delete_title: "Notities verwijderen"
+  delete_confirm: "%{count} notities verwijderen?"
+  delete_note: "De notities worden naar de prullenbak verplaatst."
+  combine_title: "Notities samenvoegen"
+  combine_confirm: "%{count} notities samenvoegen tot één?"
+  combine_note: "De notities worden samengevoegd op aanmaakdatum."
+  combine_originals: "De oorspronkelijke notities worden naar de prullenbak verplaatst."
 conflict:
   title: Synchronisatieconflict
   your_version: Uw versie
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Deze notitie heeft geen synchronisatieconflict
   count_singular: "conflict"
   count_plural: "conflicten"
+  note: "Notitie"
+  local: "Lokaal"
+  server: "Server"
+  no_data: "Geen conflictgegevens beschikbaar"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Versie herstellen"
   save: "opslaan"
   add: "toevoegen"
+  confirm: "bevestigen"
 
 calc:
   line_too_long: "⚠ Regel te lang om te berekenen (limiet %{max} bytes)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Opgehaalde bijlagen: %{count}"
   repair_needs_sync: "Deze kluis is niet met een server verbonden, dus ontbrekende bijlagen kunnen niet worden opgehaald"
   healthy: "Geen problemen gevonden"
+
+info:
+  id: "ID"
+  words: "Woorden"
+  characters: "Tekens"
+  syntax: "Syntaxis"
+  colour: "Kleur"
+  status: "Status"
+  locked_at: "Vergrendeld op"
+  never: "Nooit"
+  close_hint: "Druk op Esc of I om te sluiten"
+  synced: "Gesynchroniseerd"
+  pinned: "Vastgemaakt"
+  locked: "Vergrendeld"
+  archived: "Gearchiveerd"
+  none: "Geen"
+  version: "Versie"
+
+tags:
+  none_hint: "(geen - druk op 't' om toe te voegen)"
+  edit_hint: "Typ een tagnaam | Enter: toevoegen | Backspace: laatste verwijderen | Esc: sluiten"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... en nog %{count}"
+  note_title: "Notitie - %{mode}"
+  mode_preview: "VOORBEELD"
+  mode_tag: "TAG"
+  mode_attachment: "BIJLAGE"
+  settings_keys: "↑/↓: navigeren | Enter/i: bewerken | s/q: sluiten"
+  settings_edit: "BEWERKEN"
+  settings_password: "WACHTWOORD INVOEREN"
+  version_history_count: "Versiegeschiedenis (%{count})"

@@ -2,6 +2,7 @@ common:
   "yes": Evet
   "no": Hayır
   email: E-posta
+  esc_to_close: "Kapatmak için Esc"
 password:
   prompt: "Şifre: "
   enter: Şifre girin
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Sözcük kaydırma açık"
   word_wrap_off: "Sözcük kaydırma kapalı"
   no_links: "Ekranda bağlantı yok"
+  colour_set: "Renk: %{colour}"
+  colour_none: "Renk kaldırıldı"
+  view_hint: "Enter/e: $EDITOR ile düzenle | t: etiketler | q/Esc: kaydet ve çık"
 archive:
   archived: "Arşivlendi"
   unarchived: "Arşivden çıkarıldı"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Dosya çok büyük. Sınır %{max_mb} MB."
   unsafe_title: "Bu dosya açılmayacak"
   unsafe_body: "Bu tür bir dosyayı açmak gönderenin kodunu çalıştırabilir. Bunun yerine kaydedilsin mi?"
+  no_note: "Seçili not yok"
+  path_hint: "Dosya yolunu yazın | Enter: ekle | Esc: iptal"
 version:
   restored: Sürüm %{number} geri yüklendi
   restore_failed: "Sürüm geri yükleme başarısız: %{error}"
   no_versions: Sürüm geçmişi yok
+  versions: "Sürümler"
+  hint: "↑/↓: sürümler │ Shift+J/K: kaydır │ Enter: geri yükle │ Esc: kapat"
 search:
   no_results: Sonuç bulunamadı
   results: "%{count} sonuç"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Gelen kutusu jetonu iptal edildi"
     active: "Gelen kutusu jetonu aktif"
     none: "Gelen kutusu jetonu yapılandırılmadı"
+  source: "Kaynak"
 
 register:
   title: Senkronizasyon Sunucusuna Kayıt Ol
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "%{colour} adında bir renk yok"
   overwrite_title: "Bu dosya değiştirilsin mi?"
   overwrite_message: "%{path} zaten var. Değiştirme işlemi geri alınamaz."
+  delete_title: "Notları sil"
+  delete_confirm: "%{count} not silinsin mi?"
+  delete_note: "Notlar geri dönüşüm kutusuna taşınacak."
+  combine_title: "Notları birleştir"
+  combine_confirm: "%{count} not tek notta birleştirilsin mi?"
+  combine_note: "Notlar oluşturulma tarihine göre birleştirilecek."
+  combine_originals: "Özgün notlar geri dönüşüm kutusuna taşınacak."
 conflict:
   title: Senkronizasyon Çakışması
   your_version: Sizin Sürümünüz
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Bu notun senkronizasyon çakışması yok
   count_singular: "çakışma"
   count_plural: "çakışma"
+  note: "Not"
+  local: "Yerel"
+  server: "Sunucu"
+  no_data: "Çakışma verisi yok"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Sürümü geri yükle"
   save: "kaydet"
   add: "ekle"
+  confirm: "onayla"
 
 calc:
   line_too_long: "⚠ Satır hesaplamak için çok uzun (sınır %{max} bayt)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Alınan ekler: %{count}"
   repair_needs_sync: "Bu kasa bir sunucuya bağlı değil, bu yüzden eksik ekler alınamıyor"
   healthy: "Sorun bulunamadı"
+
+info:
+  id: "ID"
+  words: "Kelime"
+  characters: "Karakter"
+  syntax: "Sözdizimi"
+  colour: "Renk"
+  status: "Durum"
+  locked_at: "Kilitlenme"
+  never: "Hiç"
+  close_hint: "Kapatmak için Esc veya I"
+  synced: "Senkronize edildi"
+  pinned: "Sabitlendi"
+  locked: "Kilitli"
+  archived: "Arşivlendi"
+  none: "Yok"
+  version: "Sürüm"
+
+tags:
+  none_hint: "(yok - eklemek için 't')"
+  edit_hint: "Etiket adı yazın | Enter: ekle | Backspace: sonuncuyu kaldır | Esc: çık"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... ve %{count} tane daha"
+  note_title: "Not - %{mode}"
+  mode_preview: "ÖNİZLEME"
+  mode_tag: "ETİKET"
+  mode_attachment: "EK"
+  settings_keys: "↑/↓: gezin | Enter/i: düzenle | s/q: kapat"
+  settings_edit: "DÜZENLE"
+  settings_password: "PAROLA GİRİN"
+  version_history_count: "Sürüm geçmişi (%{count})"

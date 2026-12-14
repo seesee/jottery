@@ -3,6 +3,7 @@ common:
   "yes": "Yes"
   "no": "No"
   email: "Email"
+  esc_to_close: "Press Esc to close"
 
 # Password and authentication
 password:
@@ -69,6 +70,9 @@ note:
   bin_emptied: "Permanently deleted %{count} notes"
   locked_cannot_archive: "Cannot archive locked note"
   unreadable: "%{count} notes in this vault can't be read"
+  colour_set: "Colour: %{colour}"
+  colour_none: "Colour removed"
+  view_hint: "Enter/e: edit with $EDITOR | t: tags | q/Esc: save & quit"
 
 # Archive operations
   duplicated: "Note duplicated"
@@ -112,12 +116,16 @@ attachment:
   too_large: "File is too large. The limit is %{max_mb} MB."
   unsafe_title: "This file won't be opened"
   unsafe_body: "Opening this type of file could run code from whoever sent it. Save it instead?"
+  no_note: "No note selected"
+  path_hint: "Type file path | Enter: attach | Esc: cancel"
 
 # Version history
 version:
   restored: "Restored version %{number}"
   restore_failed: "Failed to restore version: %{error}"
   no_versions: "No version history"
+  versions: "Versions"
+  hint: "↑/↓: versions │ Shift+J/K: scroll │ Enter: restore │ Esc: close"
 
 # Search
 search:
@@ -227,6 +235,7 @@ inbox:
     revoked: "Inbox token revoked"
     active: "Inbox token is active"
     none: "No inbox token configured"
+  source: "Source"
 
 # Registration flow
 register:
@@ -268,6 +277,10 @@ conflict:
   no_conflict: "This note has no sync conflict"
   count_singular: "conflict"
   count_plural: "conflicts"
+  note: "Note"
+  local: "Local"
+  server: "Server"
+  no_data: "No conflict data available"
 
 # Syntax languages
 syntax:
@@ -652,6 +665,13 @@ bulk:
   colour_of: "Set the colour of %{count} notes"
   colour_set: "Colour changed on %{count} notes"
   unknown_colour: "There's no colour called %{colour}"
+  delete_title: "Delete Notes"
+  delete_confirm: "Delete %{count} notes?"
+  delete_note: "Notes will be moved to recycle bin."
+  combine_title: "Combine Notes"
+  combine_confirm: "Combine %{count} notes into one?"
+  combine_note: "Notes will be merged by creation date."
+  combine_originals: "Original notes will be moved to recycle bin."
 
 # Date and time formatting
   overwrite_title: "Replace this file?"
@@ -748,6 +768,7 @@ status_bar:
   restore_version: "restore version"
   save: "save"
   add: "add"
+  confirm: "confirm"
 
 calc:
   line_too_long: "⚠ Line too long to calculate (limit %{max} bytes)"
@@ -803,3 +824,36 @@ doctor:
   repaired: "Attachments fetched: %{count}"
   repair_needs_sync: "This vault isn't connected to a server, so missing attachments can't be fetched"
   healthy: "No problems found"
+
+info:
+  id: "ID"
+  words: "Words"
+  characters: "Characters"
+  syntax: "Syntax"
+  colour: "Colour"
+  status: "Status"
+  locked_at: "Locked at"
+  never: "Never"
+  close_hint: "Press Esc or I to close"
+  synced: "Synced"
+  pinned: "Pinned"
+  locked: "Locked"
+  archived: "Archived"
+  none: "None"
+  version: "Version"
+
+tags:
+  none_hint: "(none - press 't' to add)"
+  edit_hint: "Type tag name | Enter: add | Backspace: remove last | Esc: exit"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... and %{count} more"
+  note_title: "Note - %{mode}"
+  mode_preview: "PREVIEW"
+  mode_tag: "TAG"
+  mode_attachment: "ATTACHMENT"
+  settings_keys: "↑/↓: navigate | Enter/i: edit | s/q: close"
+  settings_edit: "EDIT"
+  settings_password: "ENTER PASSWORD"
+  version_history_count: "Version History (%{count})"

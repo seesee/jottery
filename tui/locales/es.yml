@@ -2,6 +2,7 @@ common:
   "yes": Sí
   "no": "No"
   email: Correo electrónico
+  esc_to_close: "Pulsa Esc para cerrar"
 password:
   prompt: "Contraseña: "
   enter: Introducir contraseña
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Ajuste de línea activado"
   word_wrap_off: "Ajuste de línea desactivado"
   no_links: "No hay enlaces en pantalla"
+  colour_set: "Color: %{colour}"
+  colour_none: "Color quitado"
+  view_hint: "Enter/e: editar con $EDITOR | t: etiquetas | q/Esc: guardar y salir"
 archive:
   archived: "Archivada"
   unarchived: "Desarchivada"
@@ -100,10 +104,14 @@ attachment:
   too_large: "El archivo es demasiado grande. El límite es %{max_mb} MB."
   unsafe_title: "Este archivo no se abrirá"
   unsafe_body: "Abrir este tipo de archivo podría ejecutar código de quien lo envió. ¿Guardarlo en su lugar?"
+  no_note: "No hay ninguna nota seleccionada"
+  path_hint: "Escribe la ruta del archivo | Enter: adjuntar | Esc: cancelar"
 version:
   restored: Versión %{number} restaurada
   restore_failed: "Error al restaurar la versión: %{error}"
   no_versions: Sin historial de versiones
+  versions: "Versiones"
+  hint: "↑/↓: versiones │ Shift+J/K: desplazar │ Enter: restaurar │ Esc: cerrar"
 search:
   no_results: No se encontraron resultados
   results: "%{count} resultados"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Token de bandeja de entrada revocado"
     active: "Token de bandeja de entrada activo"
     none: "No hay token de bandeja de entrada configurado"
+  source: "Origen"
 
 register:
   title: Registrarse en Servidor de Sincronización
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "No hay ningún color llamado %{colour}"
   overwrite_title: "¿Reemplazar este archivo?"
   overwrite_message: "%{path} ya existe. Reemplazarlo no se puede deshacer."
+  delete_title: "Eliminar notas"
+  delete_confirm: "¿Eliminar %{count} notas?"
+  delete_note: "Las notas se moverán a la papelera."
+  combine_title: "Combinar notas"
+  combine_confirm: "¿Combinar %{count} notas en una?"
+  combine_note: "Las notas se combinarán por fecha de creación."
+  combine_originals: "Las notas originales se moverán a la papelera."
 conflict:
   title: Conflicto de sincronización
   your_version: Su versión
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Esta nota no tiene conflicto de sincronización
   count_singular: "conflicto"
   count_plural: "conflictos"
+  note: "Nota"
+  local: "Local"
+  server: "Servidor"
+  no_data: "No hay datos del conflicto"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Restaurar versión"
   save: "guardar"
   add: "añadir"
+  confirm: "confirmar"
 
 calc:
   line_too_long: "⚠ Línea demasiado larga para calcular (límite %{max} bytes)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Adjuntos obtenidos: %{count}"
   repair_needs_sync: "Esta bóveda no está conectada a un servidor, así que no se pueden obtener los adjuntos que faltan"
   healthy: "No se han encontrado problemas"
+
+info:
+  id: "ID"
+  words: "Palabras"
+  characters: "Caracteres"
+  syntax: "Sintaxis"
+  colour: "Color"
+  status: "Estado"
+  locked_at: "Bloqueada el"
+  never: "Nunca"
+  close_hint: "Pulsa Esc o I para cerrar"
+  synced: "Sincronizado"
+  pinned: "Fijada"
+  locked: "Bloqueada"
+  archived: "Archivada"
+  none: "Ninguno"
+  version: "Versión"
+
+tags:
+  none_hint: "(ninguna: pulsa 't' para añadir)"
+  edit_hint: "Escribe la etiqueta | Enter: añadir | Backspace: quitar la última | Esc: salir"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... y %{count} más"
+  note_title: "Nota - %{mode}"
+  mode_preview: "VISTA PREVIA"
+  mode_tag: "ETIQUETA"
+  mode_attachment: "ADJUNTO"
+  settings_keys: "↑/↓: navegar | Enter/i: editar | s/q: cerrar"
+  settings_edit: "EDITAR"
+  settings_password: "INTRODUCIR CONTRASEÑA"
+  version_history_count: "Historial de versiones (%{count})"

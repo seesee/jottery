@@ -2,6 +2,7 @@ common:
   "yes": 是
   "no": 否
   email: 电子邮件
+  esc_to_close: "按 Esc 关闭"
 password:
   prompt: "密码: "
   enter: 输入密码
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "自动换行已开启"
   word_wrap_off: "自动换行已关闭"
   no_links: "屏幕上没有链接"
+  colour_set: "颜色：%{colour}"
+  colour_none: "已清除颜色"
+  view_hint: "Enter/e: 用 $EDITOR 编辑 | t: 标签 | q/Esc: 保存并退出"
 archive:
   archived: "已归档"
   unarchived: "已取消归档"
@@ -100,10 +104,14 @@ attachment:
   too_large: "文件过大。上限为 %{max_mb} MB。"
   unsafe_title: "不会打开此文件"
   unsafe_body: "打开此类型的文件可能会运行发送者的代码。是否改为保存？"
+  no_note: "未选择笔记"
+  path_hint: "输入文件路径 | Enter: 附加 | Esc: 取消"
 version:
   restored: 已恢复版本 %{number}
   restore_failed: "恢复版本失败: %{error}"
   no_versions: 无版本历史
+  versions: "版本"
+  hint: "↑/↓: 版本 │ Shift+J/K: 滚动 │ Enter: 恢复 │ Esc: 关闭"
 search:
   no_results: 未找到结果
   results: "%{count} 个结果"
@@ -207,6 +215,7 @@ inbox:
     revoked: "收件箱令牌已撤销"
     active: "收件箱令牌已激活"
     none: "未配置收件箱令牌"
+  source: "来源"
 
 register:
   title: 注册到同步服务器
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "没有名为 %{colour} 的颜色"
   overwrite_title: "要替换此文件吗?"
   overwrite_message: "%{path} 已存在。替换后无法撤销。"
+  delete_title: "删除笔记"
+  delete_confirm: "删除 %{count} 条笔记？"
+  delete_note: "笔记将移入回收站。"
+  combine_title: "合并笔记"
+  combine_confirm: "将 %{count} 条笔记合并为一条？"
+  combine_note: "笔记将按创建日期合并。"
+  combine_originals: "原笔记将移入回收站。"
 conflict:
   title: 同步冲突
   your_version: 您的版本
@@ -619,6 +635,10 @@ conflict:
   no_conflict: 此笔记没有同步冲突
   count_singular: "个冲突"
   count_plural: "个冲突"
+  note: "笔记"
+  local: "本地"
+  server: "服务器"
+  no_data: "没有冲突数据"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "恢复版本"
   save: "保存"
   add: "添加"
+  confirm: "确认"
 
 calc:
   line_too_long: "⚠ 此行过长，无法计算（上限 %{max} 字节）"
@@ -767,3 +788,36 @@ doctor:
   repaired: "已获取的附件:%{count}"
   repair_needs_sync: "此保险库未连接到服务器,因此无法获取缺失的附件"
   healthy: "未发现问题"
+
+info:
+  id: "ID"
+  words: "字数"
+  characters: "字符"
+  syntax: "语法"
+  colour: "颜色"
+  status: "状态"
+  locked_at: "锁定时间"
+  never: "从未"
+  close_hint: "按 Esc 或 I 关闭"
+  synced: "已同步"
+  pinned: "已固定"
+  locked: "已锁定"
+  archived: "已归档"
+  none: "无"
+  version: "版本"
+
+tags:
+  none_hint: "（无 - 按 't' 添加）"
+  edit_hint: "输入标签名 | Enter: 添加 | Backspace: 删除最后一个 | Esc: 退出"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... 还有 %{count} 项"
+  note_title: "笔记 - %{mode}"
+  mode_preview: "预览"
+  mode_tag: "标签"
+  mode_attachment: "附件"
+  settings_keys: "↑/↓: 导航 | Enter/i: 编辑 | s/q: 关闭"
+  settings_edit: "编辑"
+  settings_password: "输入密码"
+  version_history_count: "版本历史 (%{count})"

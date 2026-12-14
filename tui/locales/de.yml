@@ -2,6 +2,7 @@ common:
   "yes": Ja
   "no": Nein
   email: E-Mail
+  esc_to_close: "Esc zum Schließen"
 password:
   prompt: "Passwort: "
   enter: Passwort eingeben
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Zeilenumbruch ein"
   word_wrap_off: "Zeilenumbruch aus"
   no_links: "Keine Links auf dem Bildschirm"
+  colour_set: "Farbe: %{colour}"
+  colour_none: "Farbe entfernt"
+  view_hint: "Enter/e: mit $EDITOR bearbeiten | t: Tags | q/Esc: speichern und schließen"
 archive:
   archived: "Archiviert"
   unarchived: "Aus Archiv geholt"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Die Datei ist zu groß. Die Grenze liegt bei %{max_mb} MB."
   unsafe_title: "Diese Datei wird nicht geöffnet"
   unsafe_body: "Beim Öffnen dieses Dateityps könnte Code des Absenders ausgeführt werden. Stattdessen speichern?"
+  no_note: "Keine Notiz ausgewählt"
+  path_hint: "Dateipfad eingeben | Enter: anhängen | Esc: abbrechen"
 version:
   restored: Version %{number} wiederhergestellt
   restore_failed: "Fehler beim Wiederherstellen der Version: %{error}"
   no_versions: Keine Versionshistorie
+  versions: "Versionen"
+  hint: "↑/↓: Versionen │ Shift+J/K: blättern │ Enter: wiederherstellen │ Esc: schließen"
 search:
   no_results: Keine Ergebnisse gefunden
   results: "%{count} Ergebnisse"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Posteingang-Token widerrufen"
     active: "Posteingang-Token ist aktiv"
     none: "Kein Posteingang-Token konfiguriert"
+  source: "Quelle"
 
 register:
   title: Bei Sync-Server registrieren
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Es gibt keine Farbe namens %{colour}"
   overwrite_title: "Diese Datei ersetzen?"
   overwrite_message: "%{path} existiert bereits. Das Ersetzen kann nicht rückgängig gemacht werden."
+  delete_title: "Notizen löschen"
+  delete_confirm: "%{count} Notizen löschen?"
+  delete_note: "Die Notizen werden in den Papierkorb verschoben."
+  combine_title: "Notizen zusammenführen"
+  combine_confirm: "%{count} Notizen zu einer zusammenführen?"
+  combine_note: "Die Notizen werden nach Erstellungsdatum zusammengeführt."
+  combine_originals: "Die ursprünglichen Notizen werden in den Papierkorb verschoben."
 conflict:
   title: Synchronisationskonflikt
   your_version: Ihre Version
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Diese Notiz hat keinen Synchronisationskonflikt
   count_singular: "Konflikt"
   count_plural: "Konflikte"
+  note: "Notiz"
+  local: "Lokal"
+  server: "Server"
+  no_data: "Keine Konfliktdaten vorhanden"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Version wiederherstellen"
   save: "speichern"
   add: "hinzufügen"
+  confirm: "bestätigen"
 
 calc:
   line_too_long: "⚠ Zeile zu lang zum Berechnen (Grenze %{max} Byte)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Abgerufene Anhänge: %{count}"
   repair_needs_sync: "Dieser Tresor ist mit keinem Server verbunden, daher können fehlende Anhänge nicht abgerufen werden"
   healthy: "Keine Probleme gefunden"
+
+info:
+  id: "ID"
+  words: "Wörter"
+  characters: "Zeichen"
+  syntax: "Syntax"
+  colour: "Farbe"
+  status: "Status"
+  locked_at: "Gesperrt am"
+  never: "Nie"
+  close_hint: "Esc oder I zum Schließen"
+  synced: "Synchronisiert"
+  pinned: "Angeheftet"
+  locked: "Gesperrt"
+  archived: "Archiviert"
+  none: "Keine"
+  version: "Version"
+
+tags:
+  none_hint: "(keine – mit 't' hinzufügen)"
+  edit_hint: "Tag-Namen eingeben | Enter: hinzufügen | Backspace: letzten entfernen | Esc: beenden"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... und %{count} weitere"
+  note_title: "Notiz - %{mode}"
+  mode_preview: "VORSCHAU"
+  mode_tag: "TAG"
+  mode_attachment: "ANHANG"
+  settings_keys: "↑/↓: navigieren | Enter/i: bearbeiten | s/q: schließen"
+  settings_edit: "BEARBEITEN"
+  settings_password: "PASSWORT EINGEBEN"
+  version_history_count: "Versionshistorie (%{count})"

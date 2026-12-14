@@ -2,6 +2,7 @@ common:
   "yes": Tak
   "no": Nie
   email: E-mail
+  esc_to_close: "Naciśnij Esc, aby zamknąć"
 password:
   prompt: "Hasło: "
   enter: Wprowadź hasło
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Zawijanie wierszy włączone"
   word_wrap_off: "Zawijanie wierszy wyłączone"
   no_links: "Brak linków na ekranie"
+  colour_set: "Kolor: %{colour}"
+  colour_none: "Usunięto kolor"
+  view_hint: "Enter/e: edytuj w $EDITOR | t: tagi | q/Esc: zapisz i wyjdź"
 archive:
   archived: "Zarchiwizowano"
   unarchived: "Przywrócono z archiwum"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Plik jest za duży. Limit to %{max_mb} MB."
   unsafe_title: "Ten plik nie zostanie otwarty"
   unsafe_body: "Otwarcie pliku tego typu może uruchomić kod nadawcy. Zapisać go zamiast tego?"
+  no_note: "Nie wybrano notatki"
+  path_hint: "Wpisz ścieżkę pliku | Enter: załącz | Esc: anuluj"
 version:
   restored: Wersja %{number} przywrócona
   restore_failed: "Przywracanie wersji nie powiodło się: %{error}"
   no_versions: Brak historii wersji
+  versions: "Wersje"
+  hint: "↑/↓: wersje │ Shift+J/K: przewijanie │ Enter: przywróć │ Esc: zamknij"
 search:
   no_results: Nie znaleziono wyników
   results: "%{count} wyników"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Token skrzynki odbiorczej unieważniony"
     active: "Token skrzynki odbiorczej jest aktywny"
     none: "Nie skonfigurowano tokenu skrzynki odbiorczej"
+  source: "Źródło"
 
 register:
   title: Zarejestruj się na Serwerze Synchronizacji
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Nie ma koloru o nazwie %{colour}"
   overwrite_title: "Zastąpić ten plik?"
   overwrite_message: "%{path} już istnieje. Zastąpienia nie można cofnąć."
+  delete_title: "Usuń notatki"
+  delete_confirm: "Usunąć notatki (%{count})?"
+  delete_note: "Notatki zostaną przeniesione do kosza."
+  combine_title: "Połącz notatki"
+  combine_confirm: "Połączyć notatki (%{count}) w jedną?"
+  combine_note: "Notatki zostaną połączone według daty utworzenia."
+  combine_originals: "Oryginalne notatki zostaną przeniesione do kosza."
 conflict:
   title: Konflikt synchronizacji
   your_version: Twoja wersja
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Ta notatka nie ma konfliktu synchronizacji
   count_singular: "konflikt"
   count_plural: "konfliktów"
+  note: "Notatka"
+  local: "Lokalna"
+  server: "Serwer"
+  no_data: "Brak danych o konflikcie"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "Przywróć wersję"
   save: "zapisz"
   add: "dodaj"
+  confirm: "potwierdź"
 
 calc:
   line_too_long: "⚠ Wiersz jest za długi do obliczenia (limit %{max} bajtów)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Pobrane załączniki: %{count}"
   repair_needs_sync: "Ten sejf nie jest połączony z serwerem, więc nie można pobrać brakujących załączników"
   healthy: "Nie znaleziono problemów"
+
+info:
+  id: "ID"
+  words: "Słowa"
+  characters: "Znaki"
+  syntax: "Składnia"
+  colour: "Kolor"
+  status: "Stan"
+  locked_at: "Zablokowano"
+  never: "Nigdy"
+  close_hint: "Naciśnij Esc lub I, aby zamknąć"
+  synced: "Zsynchronizowane"
+  pinned: "Przypięta"
+  locked: "Zablokowana"
+  archived: "Zarchiwizowano"
+  none: "Brak"
+  version: "Wersja"
+
+tags:
+  none_hint: "(brak - naciśnij 't', aby dodać)"
+  edit_hint: "Wpisz nazwę tagu | Enter: dodaj | Backspace: usuń ostatni | Esc: wyjdź"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... i %{count} więcej"
+  note_title: "Notatka - %{mode}"
+  mode_preview: "PODGLĄD"
+  mode_tag: "TAG"
+  mode_attachment: "ZAŁĄCZNIK"
+  settings_keys: "↑/↓: nawigacja | Enter/i: edycja | s/q: zamknij"
+  settings_edit: "EDYCJA"
+  settings_password: "WPISZ HASŁO"
+  version_history_count: "Historia wersji (%{count})"

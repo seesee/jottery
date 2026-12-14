@@ -16,13 +16,13 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
     let size = frame.area();
 
     let mode_text = match app.input_mode {
-        InputMode::SettingsEdit => " [EDIT]",
-        InputMode::PasswordVerify => " [ENTER PASSWORD]",
-        _ => "",
+        InputMode::SettingsEdit => format!(" [{}]", t!("screen.settings_edit")),
+        InputMode::PasswordVerify => format!(" [{}]", t!("screen.settings_password")),
+        _ => String::new(),
     };
 
     let block = Block::default()
-        .title(format!("Settings{} - ↑/↓: navigate | Enter/i: edit | s/q: close", mode_text))
+        .title(format!("{}{} - {}", t!("settings.title"), mode_text, t!("screen.settings_keys")))
         .borders(Borders::ALL)
         .style(Style::default().fg(app.color_scheme.success));
 
@@ -34,7 +34,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
 
         let display_value = if password_verify && index == 7 {
             // Show masked password input for remember password verification
-            format!("{}_{}", "*".repeat(app.setting_input.len()), if app.setting_input.is_empty() { " (enter password)" } else { "" })
+            format!("{}_{}", "*".repeat(app.setting_input.len()), if app.setting_input.is_empty() { format!(" ({})", t!("password.enter")) } else { String::new() })
         } else if editing && (index == 0 || index == 3 || index == 5 || index == 6) {
             // Show input buffer for editable fields (language, auto-lock, sync endpoint, auto-sync interval)
             format!("{}_", app.setting_input)

@@ -2,6 +2,7 @@ common:
   "yes": Ναι
   "no": Όχι
   email: Email
+  esc_to_close: "Esc για κλείσιμο"
 password:
   prompt: "Κωδικός: "
   enter: Εισαγάγετε κωδικό
@@ -68,6 +69,9 @@ note:
   word_wrap_on: "Αναδίπλωση λέξεων ενεργή"
   word_wrap_off: "Αναδίπλωση λέξεων ανενεργή"
   no_links: "Δεν υπάρχουν σύνδεσμοι στην οθόνη"
+  colour_set: "Χρώμα: %{colour}"
+  colour_none: "Το χρώμα αφαιρέθηκε"
+  view_hint: "Enter/e: επεξεργασία με $EDITOR | t: ετικέτες | q/Esc: αποθήκευση και έξοδος"
 archive:
   archived: "Αρχειοθετήθηκε"
   unarchived: "Επαναφέρθηκε από αρχείο"
@@ -100,10 +104,14 @@ attachment:
   too_large: "Το αρχείο είναι πολύ μεγάλο. Το όριο είναι %{max_mb} MB."
   unsafe_title: "Αυτό το αρχείο δεν θα ανοίξει"
   unsafe_body: "Το άνοιγμα αυτού του τύπου αρχείου θα μπορούσε να εκτελέσει κώδικα του αποστολέα. Αποθήκευση αντί γι’ αυτό;"
+  no_note: "Δεν έχει επιλεγεί σημείωση"
+  path_hint: "Πληκτρολογήστε διαδρομή αρχείου | Enter: επισύναψη | Esc: ακύρωση"
 version:
   restored: Η έκδοση %{number} επαναφέρθηκε
   restore_failed: "Αποτυχία επαναφοράς έκδοσης: %{error}"
   no_versions: Χωρίς ιστορικό εκδόσεων
+  versions: "Εκδόσεις"
+  hint: "↑/↓: εκδόσεις │ Shift+J/K: κύλιση │ Enter: επαναφορά │ Esc: κλείσιμο"
 search:
   no_results: Δεν βρέθηκαν αποτελέσματα
   results: "%{count} αποτελέσματα"
@@ -207,6 +215,7 @@ inbox:
     revoked: "Το token εισερχομένων ανακλήθηκε"
     active: "Το token εισερχομένων είναι ενεργό"
     none: "Δεν έχει ρυθμιστεί token εισερχομένων"
+  source: "Πηγή"
 
 register:
   title: Εγγραφή σε Διακομιστή Συγχρονισμού
@@ -606,6 +615,13 @@ bulk:
   unknown_colour: "Δεν υπάρχει χρώμα με όνομα %{colour}"
   overwrite_title: "Αντικατάσταση αυτού του αρχείου;"
   overwrite_message: "Το %{path} υπάρχει ήδη. Η αντικατάσταση δεν αναιρείται."
+  delete_title: "Διαγραφή σημειώσεων"
+  delete_confirm: "Διαγραφή %{count} σημειώσεων;"
+  delete_note: "Οι σημειώσεις θα μεταφερθούν στον κάδο ανακύκλωσης."
+  combine_title: "Συνένωση σημειώσεων"
+  combine_confirm: "Συνένωση %{count} σημειώσεων σε μία;"
+  combine_note: "Οι σημειώσεις θα συνενωθούν κατά ημερομηνία δημιουργίας."
+  combine_originals: "Οι αρχικές σημειώσεις θα μεταφερθούν στον κάδο ανακύκλωσης."
 conflict:
   title: Σύγκρουση Συγχρονισμού
   your_version: Η Έκδοσή Σας
@@ -619,6 +635,10 @@ conflict:
   no_conflict: Αυτή η σημείωση δεν έχει σύγκρουση συγχρονισμού
   count_singular: "σύγκρουση"
   count_plural: "συγκρούσεις"
+  note: "Σημείωση"
+  local: "Τοπικό"
+  server: "Διακομιστής"
+  no_data: "Δεν υπάρχουν δεδομένα σύγκρουσης"
 
 # Backup functionality
 backup:
@@ -712,6 +732,7 @@ status_bar:
   restore_version: "επαναφορά έκδοσης"
   save: "αποθήκευση"
   add: "προσθήκη"
+  confirm: "επιβεβαίωση"
 
 calc:
   line_too_long: "⚠ Η γραμμή είναι πολύ μεγάλη για υπολογισμό (όριο %{max} byte)"
@@ -767,3 +788,36 @@ doctor:
   repaired: "Συνημμένα που ανακτήθηκαν: %{count}"
   repair_needs_sync: "Αυτό το θησαυροφυλάκιο δεν είναι συνδεδεμένο με διακομιστή, οπότε τα συνημμένα που λείπουν δεν μπορούν να ανακτηθούν"
   healthy: "Δεν βρέθηκαν προβλήματα"
+
+info:
+  id: "ID"
+  words: "Λέξεις"
+  characters: "Χαρακτήρες"
+  syntax: "Σύνταξη"
+  colour: "Χρώμα"
+  status: "Κατάσταση"
+  locked_at: "Κλειδώθηκε"
+  never: "Ποτέ"
+  close_hint: "Esc ή I για κλείσιμο"
+  synced: "Συγχρονισμένο"
+  pinned: "Καρφιτσωμένο"
+  locked: "Κλειδωμένο"
+  archived: "Αρχειοθετήθηκε"
+  none: "Καμία"
+  version: "Έκδοση"
+
+tags:
+  none_hint: "(καμία - πατήστε 't' για προσθήκη)"
+  edit_hint: "Πληκτρολογήστε ετικέτα | Enter: προσθήκη | Backspace: αφαίρεση τελευταίας | Esc: έξοδος"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... και %{count} ακόμη"
+  note_title: "Σημείωση - %{mode}"
+  mode_preview: "ΠΡΟΕΠΙΣΚΟΠΗΣΗ"
+  mode_tag: "ΕΤΙΚΕΤΑ"
+  mode_attachment: "ΣΥΝΗΜΜΕΝΟ"
+  settings_keys: "↑/↓: πλοήγηση | Enter/i: επεξεργασία | s/q: κλείσιμο"
+  settings_edit: "ΕΠΕΞΕΡΓΑΣΙΑ"
+  settings_password: "ΕΙΣΑΓΩΓΗ ΚΩΔΙΚΟΥ"
+  version_history_count: "Ιστορικό εκδόσεων (%{count})"

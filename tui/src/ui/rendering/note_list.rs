@@ -487,7 +487,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
         // Show tags (or n/a if none)
         // Also calculate tag positions for click detection
-        let tags_prefix = "Tags: ";
+        let tags_prefix = &format!("{}: ", t!("editor.tags"));
         let preview_inner_x = preview_area.x + 1; // Account for border
         let preview_inner_y = preview_area.y + 1; // Account for title bar
         let scroll_offset = app.preview_scroll_offset;
@@ -552,7 +552,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         if let Some(mut tag_spans) = tags_spans {
             metadata_spans.append(&mut tag_spans);
         } else {
-            metadata_spans.push(Span::raw("Tags: "));
+            metadata_spans.push(Span::raw(format!("{}: ", t!("editor.tags"))));
             metadata_spans.push(Span::raw("n/a"));
         }
 
@@ -599,7 +599,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
                         n.content.lines()
                             .find(|line| !line.trim().is_empty())
                             .map(strip_markdown)
-                            .unwrap_or_else(|| "Untitled".to_string())
+                            .unwrap_or_else(|| t!("note.untitled").to_string())
                     })
             };
 
@@ -840,7 +840,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
             if app.path_completions.len() > 10 {
                 lines.push(Line::styled(
-                    format!("  ... and {} more", app.path_completions.len() - 10),
+                    t!("screen.more_completions", count = app.path_completions.len() - 10).to_string(),
                     Style::default().fg(app.color_scheme.muted)
                 ));
             }
@@ -1007,16 +1007,16 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
                 .style(Style::default().bg(app.color_scheme.background));
 
             let error_text = if !has_note {
-                "No note selected"
+                t!("attachment.no_note").to_string()
             } else {
-                "No attachments in this note"
+                t!("attachment.no_attachments").to_string()
             };
 
             let modal_lines = vec![
                 Line::from(""),
                 Line::styled(error_text, Style::default().fg(app.color_scheme.error)),
                 Line::from(""),
-                Line::styled("Press Esc to close", Style::default().fg(app.color_scheme.muted)),
+                Line::styled(t!("common.esc_to_close").to_string(), Style::default().fg(app.color_scheme.muted)),
             ];
 
             let modal_paragraph = Paragraph::new(modal_lines)
@@ -1036,11 +1036,11 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         render_confirmation_modal(
             frame,
             size,
-            " Delete Notes ",
+            &format!(" {} ", t!("bulk.delete_title")),
             vec![
-                Line::from(format!("Delete {} notes?", count))
+                Line::from(t!("bulk.delete_confirm", count = count).to_string())
                     .style(Style::default().fg(app.color_scheme.foreground)),
-                Line::from("Notes will be moved to recycle bin.")
+                Line::from(t!("bulk.delete_note").to_string())
                     .style(Style::default().fg(app.color_scheme.muted)),
             ],
             app.color_scheme.error,
@@ -1056,13 +1056,13 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         render_confirmation_modal(
             frame,
             size,
-            " Combine Notes ",
+            &format!(" {} ", t!("bulk.combine_title")),
             vec![
-                Line::from(format!("Combine {} notes into one?", count))
+                Line::from(t!("bulk.combine_confirm", count = count).to_string())
                     .style(Style::default().fg(app.color_scheme.foreground)),
-                Line::from("Notes will be merged by creation date.")
+                Line::from(t!("bulk.combine_note").to_string())
                     .style(Style::default().fg(app.color_scheme.muted)),
-                Line::from("Original notes will be moved to recycle bin.")
+                Line::from(t!("bulk.combine_originals").to_string())
                     .style(Style::default().fg(app.color_scheme.muted)),
             ],
             app.color_scheme.accent,
