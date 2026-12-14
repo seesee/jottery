@@ -414,8 +414,13 @@ created:2024-01-01..2024-06-30  # Created in a date range
 modified:>2024-01-01        # The same for the modified date
 words:>100                  # More than 100 words (also words:<50, words:50..200)
 color:red                   # This colour on the note or a tag (add note or tag to narrow it)
+color:red color:blue        # Either colour
 category:important          # The same, by a colour's name
+category:"Work Stuff"       # A name with spaces goes in quotes
 ```
+
+The archive modifier is only the whole word `archived`, `archived:true` or `archived:false`.
+The word `archive`, `#archive`, `-archive` and anything in quotes are searched for as text.
 
 ### Combined Queries
 ```
