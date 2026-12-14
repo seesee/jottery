@@ -175,9 +175,33 @@ jobs:
           expect 403 /api/v1/admin/me
           expect 403 /api/v1/auth/login
 
+      # The image writes to its data volume and to /tmp and nowhere else, so it can
+      # run with the rest of the filesystem read-only. Nothing sets that yet:
+      # docker-compose.yml pins a released image, and gets these settings when its
+      # pin moves to an image this has tested.
+      - name: Check the image runs with a read-only root filesystem
+        run: |
+          docker run --detach --name jottery-readonly --publish 8091:8088 \
+            --read-only --tmpfs /tmp --pids-limit 1024 \
+            --cap-drop ALL --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+            --security-opt no-new-privileges:true \
+            jottery:check
+          for attempt in $(seq 1 30); do
+            curl --fail --silent --output /dev/null http://localhost:8091/health && break
+            sleep 2
+          done
+          test "$(curl --fail --silent --show-error http://localhost:8091/health)" = OK
+          # Through Caddy to the server and its database, and a file Caddy serves itself
+          curl --fail --silent --show-error --output /dev/null http://localhost:8091/admin/
+          curl --fail --silent --show-error --output /dev/null http://localhost:8091/
+          docker exec --user jottery jottery-readonly jottery-admin stats
+          docker exec --user jottery jottery-readonly sh -c '! touch /app/probe 2>/dev/null'
+          test "$(docker inspect --format '{{.State.Running}}' jottery-readonly)" = true
+
       - name: Show container logs
         if: failure()
         run: |
           docker logs jottery-check || true
           docker logs jottery-upgrade || true
           docker logs jottery-allowlist || true
+          docker logs jottery-readonly || true
