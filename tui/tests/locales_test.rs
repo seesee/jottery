@@ -137,7 +137,7 @@ fn test_locale_key_structure() {
     let primary = load_locale(PRIMARY_LOCALE);
 
     // Verify expected top-level sections exist
-    let expected_sections = ["app", "common", "password", "menu", "note", "settings", "sync"];
+    let expected_sections = ["common", "password", "menu", "note", "settings", "sync"];
 
     for section in &expected_sections {
         assert!(
@@ -425,4 +425,54 @@ fn test_translation_quality() {
         "Critical translation issues (>50% untranslated):\n{}",
         critical_failures.join("\n\n")
     );
+}
+
+/// Every `.rs` file under `dir`, as one string.
+fn source_under(dir: &std::path::Path, into: &mut String) {
+    for entry in fs::read_dir(dir).expect("Failed to read source directory") {
+        let path = entry.expect("Failed to read a directory entry").path();
+        if path.is_dir() {
+            source_under(&path, into);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+            into.push_str(&fs::read_to_string(&path).expect("Failed to read a source file"));
+        }
+    }
+}
+
+/// A string nobody shows is still a string thirteen translators are asked for. Every key
+/// is looked up by its full name written out in the source, so one that appears nowhere
+/// in `src/` is unused.
+#[test]
+fn test_every_key_is_used_by_the_program() {
+    let mut source = String::new();
+    source_under(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src"), &mut source);
+
+    let unused: Vec<String> = extract_keys(&load_locale(PRIMARY_LOCALE), "")
+        .into_iter()
+        .filter(|key| !source.contains(&format!("\"{key}\"")))
+        .collect();
+
+    assert!(
+        unused.is_empty(),
+        "{} keys in {PRIMARY_LOCALE}.yml are not used anywhere in src/. Remove them from every locale file:\n{}",
+        unused.len(),
+        unused.join("\n"),
+    );
+}
+
+/// `yes` and `no` are booleans to a YAML 1.1 reader (Ruby, PyYAML, most linters), which
+/// then sees a locale with keys `true` and `false`. Quoted, they are strings to everyone.
+#[test]
+fn test_keys_that_yaml_reads_as_booleans_are_quoted() {
+    for locale in get_locale_files() {
+        let path = get_locales_dir().join(format!("{locale}.yml"));
+        for (number, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let key = line.trim_start().split(':').next().unwrap_or("");
+            let reads_as_boolean = matches!(
+                key.to_ascii_lowercase().as_str(),
+                "yes" | "no" | "on" | "off" | "y" | "n" | "true" | "false"
+            );
+            assert!(!reads_as_boolean, "{locale}.yml:{}: quote the key `{key}`", number + 1);
+        }
+    }
 }

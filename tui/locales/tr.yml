@@ -1,17 +1,6 @@
-app:
-  name: Jottery
-  description: Gizlilik odaklı, şifreli not alma TUI'si
 common:
-  loading: Yükleniyor...
-  saving: Kaydediliyor...
-  cancel: İptal
-  confirm: Onayla
   "yes": Evet
   "no": Hayır
-  ok: Tamam
-  close: Kapat
-  quit: Çık
-  back: Geri
   email: E-posta
 password:
   prompt: "Şifre: "
@@ -53,34 +42,17 @@ password:
   change_keeps_key: "Şifreleme anahtarınız değişmez: eski yedekler eski parolayla açılmaya devam eder."
 menu:
   notes: Notlar
-  new_note: Yeni not
-  settings: Ayarlar
-  help: Yardım
-  quit: Çık
-  search: Ara
 note:
-  new: Yeni not
-  save: Kaydet
-  saved: Not kaydedildi
   save_failed: "Not kaydetme başarısız: %{error}"
-  delete: Notu sil
-  deleted: Not silindi
   delete_failed: "Not silme başarısız: %{error}"
   reload_failed: "Notları yeniden yükleme başarısız: %{error}"
-  pin: Notu sabitle
-  unpin: Notu sabitlemeyi kaldır
-  pinned: Sabitlendi
   pin_failed: "Sabitleme durumu güncelleme başarısız: %{error}"
   no_notes: Not bulunamadı
   total: "%{count} not"
-  lock: Notu kilitle
-  unlock: Not kilidini aç
-  locked: Kilitli
   lock_failed: "Kilit durumu güncelleme başarısız: %{error}"
   locked_cannot_edit: Kilitli not düzenlenemez
   locked_cannot_delete: Kilitli not silinemez
   locked_cannot_tag: Kilitli notun etiketleri değiştirilemez
-  info: Not bilgisi
   info_title: Not Bilgileri
   untitled: "Başlıksız"
   save_retry_hint: "q: yeniden kaydetmeyi dene | e: düzenle | Esc: değişiklikleri at"
@@ -97,28 +69,14 @@ note:
   word_wrap_off: "Sözcük kaydırma kapalı"
   no_links: "Ekranda bağlantı yok"
 archive:
-  view: "Arşivi görüntüle"
-  title: "Arşiv"
-  mode: "Arşiv modu"
-  enter_mode: "Arşiv moduna gir"
-  exit_mode: "Arşiv modundan çık"
-  toggle_mode: "Arşiv modunu değiştir"
-  no_notes: "Arşivlenmiş not yok"
-  archive: "Notu arşivle"
-  unarchive: "Notu arşivden çıkar"
   archived: "Arşivlendi"
   unarchived: "Arşivden çıkarıldı"
   failed: "Not arşivleme başarısız: %{error}"
-  unarchive_failed: "Notu arşivden çıkarma başarısız: %{error}"
-  count: "%{count} arşivlenmiş not"
 
 editor:
-  title: Başlık
-  content: İçerik
   tags: Etiketler
   created: Oluşturuldu
   modified: Değiştirildi
-  launch_external: Harici düzenleyiciyi başlat
   external_failed: "Düzenleyici başlatma başarısız: %{error}"
   external_exit_error: Düzenleyici hata koduyla çıktı
   temp_file_error: Geçici dosya oluşturma başarısız
@@ -127,13 +85,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Bu makinede bellek tabanlı geçici klasör yok, bu yüzden açık bir not siz kapatana kadar diskte durur."
 attachment:
-  add: Ek ekle
   add_failed: "Ek ekleme başarısız: %{error}"
-  view: Ek görüntüle
   view_failed: "Ek görüntüleme başarısız: %{error}"
-  delete: Ek sil
   no_attachments: Ek yok
-  total: "%{count} ek"
   press_enter: "Devam etmek için Enter tuşuna basın..."
   opened: "Dosya varsayılan uygulamada açıldı."
   no_opener: "Bu sistemde dosya açacak bir program yok. Bunun yerine eki S ile kaydedin."
@@ -147,20 +101,15 @@ attachment:
   unsafe_title: "Bu dosya açılmayacak"
   unsafe_body: "Bu tür bir dosyayı açmak gönderenin kodunu çalıştırabilir. Bunun yerine kaydedilsin mi?"
 version:
-  history: Sürüm geçmişi
-  restore: Sürümü geri yükle
   restored: Sürüm %{number} geri yüklendi
   restore_failed: "Sürüm geri yükleme başarısız: %{error}"
   no_versions: Sürüm geçmişi yok
-  current: Mevcut sürüm
 search:
-  prompt: Notları ara...
   no_results: Sonuç bulunamadı
   results: "%{count} sonuç"
 settings:
   title: Ayarlar
   language: Dil
-  theme: Tema
   color_scheme: Renk şeması
   auto_lock: Otomatik kilitleme zaman aşımı
   minutes: dakika
@@ -188,18 +137,12 @@ settings:
   language_auto: "Sistemle aynı"
   default_note_type: "Varsayılan not türü"
 sync:
-  push: Sunucuya gönder
-  pull: Sunucudan çek
   pushing: Değişiklikler gönderiliyor...
-  pulling: Değişiklikler çekiliyor...
   success: Senkronizasyon başarılı
   failed: "Senkronizasyon başarısız: %{error}"
   no_api_key: API anahtarı yapılandırılmamış
   account_deactivated: Hesabınız devre dışı bırakılmış veya yönetici onayı bekliyor. Lütfen yöneticiyle iletişime geçin.
-  invalid_key: Geçersiz API anahtarı veya kimlik doğrulama başarısız. Cihazınızı yeniden kaydetmeyi deneyin.
-  conflict: Senkronizasyon çakışması algılandı. Bazı notların sunucuda çakışan değişiklikleri var.
   request_failed: Senkronizasyon isteği gönderme başarısız
-  response_parse_failed: Senkronizasyon yanıtını ayrıştırma başarısız
   disconnected: Senkronizasyon sunucusundan bağlantı kesildi. Yerel notlar korundu.
   disconnect_failed: Senkronizasyon sunucusundan bağlantı kesilmesi başarısız
   sse_connected: "Gerçek zamanlı senkronizasyon bağlandı"
@@ -219,7 +162,6 @@ sync:
   complete: Senkronizasyon tamamlandı! %{count} %{unit} senkronize edildi
   force_syncing: Tüm notlar zorla senkronize ediliyor...
   force_complete: Zorunlu senkronizasyon tamamlandı! %{count} %{unit} sunucudan alındı
-  reload_failed: "Senkronizasyon başarılı ancak notlar yeniden yüklenemedi: %{error}"
   note: not
   notes: not
   skipped_notes: "Sunucudan gelen %{count} öğe okunamadı ve atlandı"
@@ -290,65 +232,16 @@ register:
   pending_status: Onay bekleniyor
   password_differs: "Not parolanızdan farklı olmalıdır."
   insecure_endpoint: "Bu adres şifresiz HTTP kullanıyor, bu yüzden hesap parolanız ve cihaz anahtarınız yolda okunabilir. https:// kullanın veya bunu kabul etmek için bu adresi yeniden girin."
-color_scheme:
-  default_dark: Varsayılan koyu
-  default_light: Varsayılan açık
-  monokai: Monokai
-  solarized_dark: Solarized koyu
-  solarized_light: Solarized açık
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox koyu
-  gruvbox_light: Gruvbox açık
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Yok
-  change_language: Sözdizimi dilini değiştir
   change_failed: "Sözdizimi dilini güncelleme başarısız: %{error}"
 error:
   generic: Bir hata oluştu
-  unexpected: Beklenmeyen bir hata oluştu
-  database: "Veritabanı hatası: %{error}"
-  encryption: "Şifreleme hatası: %{error}"
   network: "Ağ hatası: %{error}"
   file_not_found: Dosya bulunamadı
-  permission_denied: İzin reddedildi
-  invalid_input: Geçersiz giriş
-  operation_failed: "İşlem başarısız: %{error}"
 help:
   title: Klavye kısayolları
   subtitle: Kapatmak için ? veya q tuşuna basın
   general: Genel
-  notes: Notlar
-  editor: Düzenleyici
-  navigation: Gezinme
-  quit_app: Uygulamadan çık
-  new_note: Yeni not oluştur
-  save_note: Mevcut notu kaydet
-  delete_note: Mevcut notu sil
-  search_notes: Notları ara
-  toggle_pin: Sabitleme durumunu değiştir
-  next_note: Sonraki not
-  prev_note: Önceki not
-  scroll_up: Yukarı kaydır
-  scroll_down: Aşağı kaydır
-  page_up: Sayfa yukarı
-  page_down: Sayfa aşağı
   unlock_screen: KİLİDİ AÇMA EKRANI
   note_list: NOT LİSTESİ
   search_mode: ARAMA MODU
@@ -388,8 +281,6 @@ help:
   k_up_desc: Yukarı taşı
   question_help_key: "?"
   question_help_desc: Bu yardımı göster
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Uygulamadan çık
   q_quit_key: q / Ctrl+q
   q_quit_desc: Uygulamadan çık
   type_search_key: Yaz
@@ -618,12 +509,7 @@ help:
   ctrl_c_quit_desc: "Her yerden çık"
 cli:
   # Eski (bazı yerlerde kullanılıyor)
-  list: Notları listele
-  show: Not göster
   new: Yeni not oluştur
-  edit: Not düzenle
-  delete: Not sil
-  search: Notları ara
   export: Notları dışa aktar
   import: Notları içe aktar
   sync: Sunucuyla senkronize et
@@ -656,8 +542,6 @@ cli:
   tag_filter_help: "Etikete göre filtrele"
   limit_help: "Gösterilecek maksimum not sayısı"
   limit_results_help: "Gösterilecek maksimum sonuç sayısı"
-  query_help: "Arama sorgusu"
-  id_help: "Not ID'si (kısmi eşleşme desteklenir)"
   server_help: "Sunucu uç nokta URL'si"
   email_help: "Kullanıcı e-postası"
   device_name_help: "Cihaz adı"
@@ -673,12 +557,7 @@ cli:
   inbox_status_about: "Gelen kutusu jetonu olup olmadığını kontrol et"
   server_optional_help: "Sunucu uç nokta URL'si (belirtilmezse yapılandırılmış uç noktayı kullanır)"
   # Built-in help/version
-  help_flag: "Yardımı göster"
-  version_flag: "Sürümü göster"
-  help_subcommand: "Bu mesajı veya alt komut yardımını göster"
   # Çıktı mesajları
-  notes_count: "%{count} not"
-  results_count: "%{count} sonuç: '%{query}'"
   attach_about: "Nota dosya ekle"
   save_attachment_about: "Bir notun ekini dosyaya kaydet"
   archive_about: "Bir notu arşivle"
@@ -705,13 +584,8 @@ cli:
   doctor_about: "Kasada açılmayan notları ve eksik ekleri denetle"
   doctor_repair_help: "Eksik ekleri sunucudan al"
 status:
-  locked: Kilitli
-  unlocked: Kilitsiz
   syncing: Senkronize ediliyor...
   synced: Senkronize edildi
-  offline: Çevrimdışı
-  modified: Değiştirildi
-  saved: Kaydedildi
 bulk:
   tags_added: "%{count} nota etiket eklendi: %{tags}"
   deleted: "%{count} not silindi"
@@ -719,8 +593,6 @@ bulk:
   combine_requires_two: Birleştirmek için en az 2 not seçin
   exported: "%{count} not %{path} konumuna dışa aktarıldı"
   operation_failed: "Toplu işlem başarısız: %{error}"
-  confirm_delete: "%{count} notu silmek istiyor musunuz? (e/h)"
-  confirm_combine: "%{count} notu birleştirmek istiyor musunuz? (e/h)"
   enter_tags: "Etiketleri girin (virgülle ayrılmış):"
   enter_export_path: "Dışa aktarma yolu:"
   add_tags_to: Etiket ekle
@@ -734,14 +606,6 @@ bulk:
   unknown_colour: "%{colour} adında bir renk yok"
   overwrite_title: "Bu dosya değiştirilsin mi?"
   overwrite_message: "%{path} zaten var. Değiştirme işlemi geri alınamaz."
-time:
-  just_now: az önce
-  minutes_ago: "%{count} dakika önce"
-  hours_ago: "%{count} saat önce"
-  days_ago: "%{count} gün önce"
-  date_format: "%d.%m.%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d.%m.%Y %H:%M:%S"
 conflict:
   title: Senkronizasyon Çakışması
   your_version: Sizin Sürümünüz
@@ -752,7 +616,6 @@ conflict:
   resolved_server: Çakışma çözüldü - sunucu sürümü korundu
   resolved_both: Çakışma çözüldü - her iki sürüm de korundu
   resolve_failed: Çakışma çözme başarısız
-  indicator: Senkronizasyon çakışması algılandı
   no_conflict: Bu notun senkronizasyon çakışması yok
   count_singular: "çakışma"
   count_plural: "çakışma"
@@ -775,7 +638,6 @@ backup:
 progress:
   backup: "Yedek oluşturuluyor..."
   processing: "İşleniyor"
-  export: "Dışa aktarılıyor..."
 
 # UI panelleri ve başlıklar
 ui:
@@ -850,11 +712,6 @@ status_bar:
   restore_version: "Sürümü geri yükle"
   save: "kaydet"
   add: "ekle"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "başlık"
 
 calc:
   line_too_long: "⚠ Satır hesaplamak için çok uzun (sınır %{max} bayt)"

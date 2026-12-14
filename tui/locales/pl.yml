@@ -1,17 +1,6 @@
-app:
-  name: Jottery
-  description: Zorientowany na prywatność, zaszyfrowany TUI do notatek
 common:
-  loading: Ładowanie...
-  saving: Zapisywanie...
-  cancel: Anuluj
-  confirm: Potwierdź
   "yes": Tak
   "no": Nie
-  ok: OK
-  close: Zamknij
-  quit: Wyjdź
-  back: Wstecz
   email: E-mail
 password:
   prompt: "Hasło: "
@@ -53,34 +42,17 @@ password:
   change_keeps_key: "Klucz szyfrowania się nie zmienia: stare kopie zapasowe nadal otworzysz starym hasłem."
 menu:
   notes: Notatki
-  new_note: Nowa notatka
-  settings: Ustawienia
-  help: Pomoc
-  quit: Wyjdź
-  search: Szukaj
 note:
-  new: Nowa notatka
-  save: Zapisz
-  saved: Notatka zapisana
   save_failed: "Zapisywanie notatki nie powiodło się: %{error}"
-  delete: Usuń notatkę
-  deleted: Notatka usunięta
   delete_failed: "Usuwanie notatki nie powiodło się: %{error}"
   reload_failed: "Ponowne ładowanie notatek nie powiodło się: %{error}"
-  pin: Przypnij notatkę
-  unpin: Odepnij notatkę
-  pinned: Przypięta
   pin_failed: "Aktualizacja statusu przypięcia nie powiodła się: %{error}"
   no_notes: Nie znaleziono notatek
   total: "%{count} notatek"
-  lock: Zablokuj notatkę
-  unlock: Odblokuj notatkę
-  locked: Zablokowana
   lock_failed: "Aktualizacja stanu blokady nie powiodła się: %{error}"
   locked_cannot_edit: Zablokowanej notatki nie można edytować
   locked_cannot_delete: Zablokowanej notatki nie można usunąć
   locked_cannot_tag: Tagów zablokowanej notatki nie można modyfikować
-  info: Info o notatce
   info_title: Informacje o notatce
   untitled: "Bez tytułu"
   save_retry_hint: "q: spróbuj zapisać ponownie | e: edytuj | Esc: odrzuć zmiany"
@@ -97,28 +69,14 @@ note:
   word_wrap_off: "Zawijanie wierszy wyłączone"
   no_links: "Brak linków na ekranie"
 archive:
-  view: "Wyświetl archiwum"
-  title: "Archiwum"
-  mode: "Tryb archiwum"
-  enter_mode: "Wejdź w tryb archiwum"
-  exit_mode: "Wyjdź z trybu archiwum"
-  toggle_mode: "Przełącz tryb archiwum"
-  no_notes: "Brak zarchiwizowanych notatek"
-  archive: "Zarchiwizuj notatkę"
-  unarchive: "Przywróć notatkę z archiwum"
   archived: "Zarchiwizowano"
   unarchived: "Przywrócono z archiwum"
   failed: "Archiwizacja notatki nie powiodła się: %{error}"
-  unarchive_failed: "Przywrócenie notatki z archiwum nie powiodło się: %{error}"
-  count: "%{count} zarchiwizowanych notatek"
 
 editor:
-  title: Tytuł
-  content: Treść
   tags: Tagi
   created: Utworzono
   modified: Zmodyfikowano
-  launch_external: Uruchom zewnętrzny edytor
   external_failed: "Uruchomienie edytora nie powiodło się: %{error}"
   external_exit_error: Edytor zakończył się kodem błędu
   temp_file_error: Utworzenie pliku tymczasowego nie powiodło się
@@ -127,13 +85,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Ten komputer nie ma folderu tymczasowego w pamięci, więc otwarta notatka jest na dysku do czasu jej zamknięcia."
 attachment:
-  add: Dodaj załącznik
   add_failed: "Dodawanie załącznika nie powiodło się: %{error}"
-  view: Wyświetl załącznik
   view_failed: "Wyświetlanie załącznika nie powiodło się: %{error}"
-  delete: Usuń załącznik
   no_attachments: Brak załączników
-  total: "%{count} załączników"
   press_enter: "Naciśnij Enter, aby kontynuować..."
   opened: "Plik otwarto w domyślnej aplikacji."
   no_opener: "W tym systemie nie ma programu do otwierania plików. Zapisz załącznik klawiszem S."
@@ -147,20 +101,15 @@ attachment:
   unsafe_title: "Ten plik nie zostanie otwarty"
   unsafe_body: "Otwarcie pliku tego typu może uruchomić kod nadawcy. Zapisać go zamiast tego?"
 version:
-  history: Historia wersji
-  restore: Przywróć wersję
   restored: Wersja %{number} przywrócona
   restore_failed: "Przywracanie wersji nie powiodło się: %{error}"
   no_versions: Brak historii wersji
-  current: Aktualna wersja
 search:
-  prompt: Szukaj notatek...
   no_results: Nie znaleziono wyników
   results: "%{count} wyników"
 settings:
   title: Ustawienia
   language: Język
-  theme: Motyw
   color_scheme: Schemat kolorów
   auto_lock: Limit czasu autoblokady
   minutes: minut
@@ -188,18 +137,12 @@ settings:
   language_auto: "Jak w systemie"
   default_note_type: "Domyślny typ notatki"
 sync:
-  push: Wyślij na serwer
-  pull: Pobierz z serwera
   pushing: Wysyłanie zmian...
-  pulling: Pobieranie zmian...
   success: Synchronizacja powiodła się
   failed: "Synchronizacja nie powiodła się: %{error}"
   no_api_key: Nie skonfigurowano klucza API
   account_deactivated: Twoje konto zostało dezaktywowane lub oczekuje na zatwierdzenie administratora. Skontaktuj się z administratorem.
-  invalid_key: Nieprawidłowy klucz API lub uwierzytelnianie nie powiodło się. Spróbuj ponownie zarejestrować urządzenie.
-  conflict: Wykryto konflikt synchronizacji. Niektóre notatki mają konfliktujące zmiany na serwerze.
   request_failed: Wysłanie żądania synchronizacji nie powiodło się
-  response_parse_failed: Analiza odpowiedzi synchronizacji nie powiodła się
   disconnected: Rozłączono z serwerem synchronizacji. Lokalne notatki zachowane.
   disconnect_failed: Nie udało się rozłączyć z serwerem synchronizacji
   sse_connected: "Połączono synchronizację w czasie rzeczywistym"
@@ -219,7 +162,6 @@ sync:
   complete: Synchronizacja zakończona! Zsynchronizowano %{count} %{unit}
   force_syncing: Wymuszanie synchronizacji wszystkich notatek...
   force_complete: Wymuszona synchronizacja zakończona! Pobrano %{count} %{unit} z serwera
-  reload_failed: "Synchronizacja powiodła się, ale ponowne załadowanie notatek nie powiodło się: %{error}"
   note: notatka
   notes: notatek
   skipped_notes: "Nie udało się odczytać elementów z serwera (%{count}) i zostały pominięte"
@@ -290,65 +232,16 @@ register:
   pending_status: Oczekuje na zatwierdzenie
   password_differs: "Musi się różnić od hasła notatek."
   insecure_endpoint: "Ten adres używa niezaszyfrowanego HTTP, więc hasło do konta i klucz urządzenia mogą zostać odczytane po drodze. Użyj https:// albo wpisz ten adres ponownie, aby to zaakceptować."
-color_scheme:
-  default_dark: Domyślny ciemny
-  default_light: Domyślny jasny
-  monokai: Monokai
-  solarized_dark: Solarized ciemny
-  solarized_light: Solarized jasny
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox ciemny
-  gruvbox_light: Gruvbox jasny
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Brak
-  change_language: Zmień język składni
   change_failed: "Aktualizacja języka składni nie powiodła się: %{error}"
 error:
   generic: Wystąpił błąd
-  unexpected: Wystąpił nieoczekiwany błąd
-  database: "Błąd bazy danych: %{error}"
-  encryption: "Błąd szyfrowania: %{error}"
   network: "Błąd sieci: %{error}"
   file_not_found: Nie znaleziono pliku
-  permission_denied: Odmowa dostępu
-  invalid_input: Nieprawidłowe dane wejściowe
-  operation_failed: "Operacja nie powiodła się: %{error}"
 help:
   title: Skróty klawiszowe
   subtitle: Naciśnij ? lub q, aby zamknąć
   general: Ogólne
-  notes: Notatki
-  editor: Edytor
-  navigation: Nawigacja
-  quit_app: Zamknij aplikację
-  new_note: Utwórz nową notatkę
-  save_note: Zapisz bieżącą notatkę
-  delete_note: Usuń bieżącą notatkę
-  search_notes: Szukaj notatek
-  toggle_pin: Przełącz status przypięcia
-  next_note: Następna notatka
-  prev_note: Poprzednia notatka
-  scroll_up: Przewiń w górę
-  scroll_down: Przewiń w dół
-  page_up: Strona w górę
-  page_down: Strona w dół
   unlock_screen: EKRAN ODBLOKOWYWANIA
   note_list: LISTA NOTATEK
   search_mode: TRYB WYSZUKIWANIA
@@ -388,8 +281,6 @@ help:
   k_up_desc: Przesuń w górę
   question_help_key: "?"
   question_help_desc: Pokaż tę pomoc
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Zamknij aplikację
   q_quit_key: q / Ctrl+q
   q_quit_desc: Zamknij aplikację
   type_search_key: Wpisz
@@ -618,12 +509,7 @@ help:
   ctrl_c_quit_desc: "Zakończ z dowolnego miejsca"
 cli:
   # Alternatywne (używane w niektórych miejscach)
-  list: Wyświetl notatki
-  show: Pokaż notatkę
   new: Utwórz nową notatkę
-  edit: Edytuj notatkę
-  delete: Usuń notatkę
-  search: Szukaj notatek
   export: Eksportuj notatki
   import: Importuj notatki
   sync: Synchronizuj z serwerem
@@ -656,8 +542,6 @@ cli:
   tag_filter_help: "Filtruj według tagu"
   limit_help: "Maksymalna liczba notatek do wyświetlenia"
   limit_results_help: "Maksymalna liczba wyników do wyświetlenia"
-  query_help: "Zapytanie wyszukiwania"
-  id_help: "ID notatki (obsługiwane częściowe dopasowanie)"
   server_help: "URL punktu końcowego serwera"
   email_help: "E-mail użytkownika"
   device_name_help: "Nazwa urządzenia"
@@ -673,12 +557,7 @@ cli:
   inbox_status_about: "Sprawdź, czy token skrzynki odbiorczej istnieje"
   server_optional_help: "URL punktu końcowego serwera (używa skonfigurowanego punktu końcowego, jeśli pominięto)"
   # Built-in help/version
-  help_flag: "Wyświetl pomoc"
-  version_flag: "Wyświetl wersję"
-  help_subcommand: "Wyświetl tę wiadomość lub pomoc podpoleceń"
   # Komunikaty wyjściowe
-  notes_count: "%{count} notatek"
-  results_count: "%{count} wyników: '%{query}'"
   attach_about: "Dołącz plik do notatki"
   save_attachment_about: "Zapisz załącznik notatki do pliku"
   archive_about: "Zarchiwizuj notatkę"
@@ -705,13 +584,8 @@ cli:
   doctor_about: "Sprawdź sejf pod kątem notatek, których nie da się otworzyć, i brakujących załączników"
   doctor_repair_help: "Pobierz brakujące załączniki z serwera"
 status:
-  locked: Zablokowane
-  unlocked: Odblokowane
   syncing: Synchronizowanie...
   synced: Zsynchronizowane
-  offline: Offline
-  modified: Zmodyfikowane
-  saved: Zapisane
 bulk:
   tags_added: "Dodano tagi do %{count} notatek: %{tags}"
   deleted: Usunięto %{count} notatek
@@ -719,8 +593,6 @@ bulk:
   combine_requires_two: Wybierz co najmniej 2 notatki do połączenia
   exported: Wyeksportowano %{count} notatek do %{path}
   operation_failed: "Operacja masowa nie powiodła się: %{error}"
-  confirm_delete: Usunąć %{count} notatek? (t/n)
-  confirm_combine: Połączyć %{count} notatek? (t/n)
   enter_tags: "Wprowadź tagi (rozdzielone przecinkami):"
   enter_export_path: "Ścieżka eksportu:"
   add_tags_to: Dodaj tagi do
@@ -734,14 +606,6 @@ bulk:
   unknown_colour: "Nie ma koloru o nazwie %{colour}"
   overwrite_title: "Zastąpić ten plik?"
   overwrite_message: "%{path} już istnieje. Zastąpienia nie można cofnąć."
-time:
-  just_now: przed chwilą
-  minutes_ago: "%{count} minut temu"
-  hours_ago: "%{count} godzin temu"
-  days_ago: "%{count} dni temu"
-  date_format: "%d.%m.%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d.%m.%Y %H:%M:%S"
 conflict:
   title: Konflikt synchronizacji
   your_version: Twoja wersja
@@ -752,7 +616,6 @@ conflict:
   resolved_server: Konflikt rozwiązany - zachowano wersję serwera
   resolved_both: Konflikt rozwiązany - zachowano obie wersje
   resolve_failed: Rozwiązanie konfliktu nie powiodło się
-  indicator: Wykryto konflikt synchronizacji
   no_conflict: Ta notatka nie ma konfliktu synchronizacji
   count_singular: "konflikt"
   count_plural: "konfliktów"
@@ -775,7 +638,6 @@ backup:
 progress:
   backup: "Tworzenie kopii zapasowej..."
   processing: "Przetwarzanie"
-  export: "Eksportowanie..."
 
 # Panele i tytuły UI
 ui:
@@ -850,11 +712,6 @@ status_bar:
   restore_version: "Przywróć wersję"
   save: "zapisz"
   add: "dodaj"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "tytuł"
 
 calc:
   line_too_long: "⚠ Wiersz jest za długi do obliczenia (limit %{max} bajtów)"

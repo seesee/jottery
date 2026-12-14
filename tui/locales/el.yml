@@ -1,17 +1,6 @@
-app:
-  name: Jottery
-  description: Ένα TUI σημειώσεων με κρυπτογράφηση και έμφαση στην ιδιωτικότητα
 common:
-  loading: Φόρτωση...
-  saving: Αποθήκευση...
-  cancel: Ακύρωση
-  confirm: Επιβεβαίωση
   "yes": Ναι
   "no": Όχι
-  ok: ΟΚ
-  close: Κλείσιμο
-  quit: Έξοδος
-  back: Πίσω
   email: Email
 password:
   prompt: "Κωδικός: "
@@ -53,34 +42,17 @@ password:
   change_keeps_key: "Το κλειδί κρυπτογράφησής σας δεν αλλάζει: τα παλιά αντίγραφα ασφαλείας ανοίγουν ακόμη με τον παλιό κωδικό."
 menu:
   notes: Σημειώσεις
-  new_note: Νέα σημείωση
-  settings: Ρυθμίσεις
-  help: Βοήθεια
-  quit: Έξοδος
-  search: Αναζήτηση
 note:
-  new: Νέα σημείωση
-  save: Αποθήκευση
-  saved: Η σημείωση αποθηκεύτηκε
   save_failed: "Αποτυχία αποθήκευσης σημείωσης: %{error}"
-  delete: Διαγραφή σημείωσης
-  deleted: Η σημείωση διαγράφηκε
   delete_failed: "Αποτυχία διαγραφής σημείωσης: %{error}"
   reload_failed: "Αποτυχία επαναφόρτωσης σημειώσεων: %{error}"
-  pin: Καρφίτσωμα σημείωσης
-  unpin: Αποκαρφίτσωμα σημείωσης
-  pinned: Καρφιτσωμένο
   pin_failed: "Αποτυχία ενημέρωσης κατάστασης καρφιτσώματος: %{error}"
   no_notes: Δεν βρέθηκαν σημειώσεις
   total: "%{count} σημειώσεις"
-  lock: Κλείδωμα σημείωσης
-  unlock: Ξεκλείδωμα σημείωσης
-  locked: Κλειδωμένο
   lock_failed: "Αποτυχία ενημέρωσης κατάστασης κλειδώματος: %{error}"
   locked_cannot_edit: Δεν είναι δυνατή η επεξεργασία κλειδωμένης σημείωσης
   locked_cannot_delete: Δεν είναι δυνατή η διαγραφή κλειδωμένης σημείωσης
   locked_cannot_tag: Δεν είναι δυνατή η τροποποίηση ετικετών κλειδωμένης σημείωσης
-  info: Πληροφορίες σημείωσης
   info_title: Πληροφορίες Σημείωσης
   untitled: "Χωρίς τίτλο"
   save_retry_hint: "q: νέα προσπάθεια αποθήκευσης | e: επεξεργασία | Esc: απόρριψη αλλαγών"
@@ -97,28 +69,14 @@ note:
   word_wrap_off: "Αναδίπλωση λέξεων ανενεργή"
   no_links: "Δεν υπάρχουν σύνδεσμοι στην οθόνη"
 archive:
-  view: "Προβολή αρχείου"
-  title: "Αρχείο"
-  mode: "Λειτουργία αρχειοθέτησης"
-  enter_mode: "Είσοδος σε λειτουργία αρχειοθέτησης"
-  exit_mode: "Έξοδος από λειτουργία αρχειοθέτησης"
-  toggle_mode: "Εναλλαγή λειτουργίας αρχειοθέτησης"
-  no_notes: "Δεν υπάρχουν αρχειοθετημένες σημειώσεις"
-  archive: "Αρχειοθέτηση σημείωσης"
-  unarchive: "Επαναφορά από αρχείο"
   archived: "Αρχειοθετήθηκε"
   unarchived: "Επαναφέρθηκε από αρχείο"
   failed: "Αποτυχία αρχειοθέτησης σημείωσης: %{error}"
-  unarchive_failed: "Αποτυχία επαναφοράς σημείωσης: %{error}"
-  count: "%{count} αρχειοθετημένες σημειώσεις"
 
 editor:
-  title: Τίτλος
-  content: Περιεχόμενο
   tags: Ετικέτες
   created: Δημιουργήθηκε
   modified: Τροποποιήθηκε
-  launch_external: Εκκίνηση εξωτερικού επεξεργαστή
   external_failed: "Αποτυχία εκκίνησης επεξεργαστή: %{error}"
   external_exit_error: Ο επεξεργαστής έκλεισε με κωδικό σφάλματος
   temp_file_error: Αποτυχία δημιουργίας προσωρινού αρχείου
@@ -127,13 +85,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Αυτό το μηχάνημα δεν έχει φάκελο προσωρινών στη μνήμη, οπότε μια ανοιχτή σημείωση βρίσκεται στον δίσκο μέχρι να την κλείσετε."
 attachment:
-  add: Προσθήκη συνημμένου
   add_failed: "Αποτυχία προσθήκης συνημμένου: %{error}"
-  view: Προβολή συνημμένου
   view_failed: "Αποτυχία προβολής συνημμένου: %{error}"
-  delete: Διαγραφή συνημμένου
   no_attachments: Χωρίς συνημμένα
-  total: "%{count} συνημμένα"
   press_enter: "Πατήστε Enter για να συνεχίσετε..."
   opened: "Το αρχείο άνοιξε στην προεπιλεγμένη εφαρμογή."
   no_opener: "Δεν υπάρχει πρόγραμμα ανοίγματος αρχείων σε αυτό το σύστημα. Αποθηκεύστε το συνημμένο με το S."
@@ -147,20 +101,15 @@ attachment:
   unsafe_title: "Αυτό το αρχείο δεν θα ανοίξει"
   unsafe_body: "Το άνοιγμα αυτού του τύπου αρχείου θα μπορούσε να εκτελέσει κώδικα του αποστολέα. Αποθήκευση αντί γι’ αυτό;"
 version:
-  history: Ιστορικό εκδόσεων
-  restore: Επαναφορά έκδοσης
   restored: Η έκδοση %{number} επαναφέρθηκε
   restore_failed: "Αποτυχία επαναφοράς έκδοσης: %{error}"
   no_versions: Χωρίς ιστορικό εκδόσεων
-  current: Τρέχουσα έκδοση
 search:
-  prompt: Αναζήτηση σημειώσεων...
   no_results: Δεν βρέθηκαν αποτελέσματα
   results: "%{count} αποτελέσματα"
 settings:
   title: Ρυθμίσεις
   language: Γλώσσα
-  theme: Θέμα
   color_scheme: Χρωματικός συνδυασμός
   auto_lock: Χρονικό όριο αυτόματου κλειδώματος
   minutes: λεπτά
@@ -188,18 +137,12 @@ settings:
   language_auto: "Όπως στο σύστημα"
   default_note_type: "Προεπιλεγμένος τύπος σημείωσης"
 sync:
-  push: Αποστολή στον διακομιστή
-  pull: Λήψη από τον διακομιστή
   pushing: Αποστολή αλλαγών...
-  pulling: Λήψη αλλαγών...
   success: Ο συγχρονισμός ολοκληρώθηκε
   failed: "Αποτυχία συγχρονισμού: %{error}"
   no_api_key: Δεν έχει ρυθμιστεί κλειδί API
   account_deactivated: Ο λογαριασμός σας έχει απενεργοποιηθεί ή εκκρεμεί έγκριση διαχειριστή. Επικοινωνήστε με τον διαχειριστή.
-  invalid_key: Μη έγκυρο κλειδί API ή αποτυχία ελέγχου ταυτότητας. Δοκιμάστε να εγγράψετε ξανά τη συσκευή σας.
-  conflict: Ανιχνεύθηκε σύγκρουση συγχρονισμού. Ορισμένες σημειώσεις έχουν αντικρουόμενες αλλαγές στον διακομιστή.
   request_failed: Αποτυχία αποστολής αιτήματος συγχρονισμού
-  response_parse_failed: Αποτυχία ανάλυσης απόκρισης συγχρονισμού
   disconnected: Αποσυνδέθηκε από τον διακομιστή συγχρονισμού. Οι τοπικές σημειώσεις διατηρήθηκαν.
   disconnect_failed: Αποτυχία αποσύνδεσης από τον διακομιστή συγχρονισμού
   sse_connected: "Συνδέθηκε η συγχρονισμός σε πραγματικό χρόνο"
@@ -219,7 +162,6 @@ sync:
   complete: Ο συγχρονισμός ολοκληρώθηκε! %{count} %{unit} συγχρονίστηκαν
   force_syncing: Αναγκαστικός συγχρονισμός όλων των σημειώσεων...
   force_complete: Ο αναγκαστικός συγχρονισμός ολοκληρώθηκε! %{count} %{unit} συγχρονίστηκαν από τον διακομιστή
-  reload_failed: "Ο συγχρονισμός πέτυχε αλλά απέτυχε η επαναφόρτωση σημειώσεων: %{error}"
   note: σημείωση
   notes: σημειώσεις
   skipped_notes: "%{count} στοιχεία από τον διακομιστή δεν διαβάστηκαν και παραλείφθηκαν"
@@ -290,65 +232,16 @@ register:
   pending_status: Αναμονή έγκρισης
   password_differs: "Πρέπει να διαφέρει από τον κωδικό των σημειώσεών σας."
   insecure_endpoint: "Αυτή η διεύθυνση χρησιμοποιεί απλό HTTP, οπότε ο κωδικός λογαριασμού και το κλειδί συσκευής μπορούν να διαβαστούν καθ' οδόν. Χρησιμοποιήστε https:// ή εισαγάγετε ξανά αυτή τη διεύθυνση για να το αποδεχτείτε."
-color_scheme:
-  default_dark: Προεπιλεγμένο σκούρο
-  default_light: Προεπιλεγμένο φωτεινό
-  monokai: Monokai
-  solarized_dark: Solarized σκούρο
-  solarized_light: Solarized φωτεινό
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox σκούρο
-  gruvbox_light: Gruvbox φωτεινό
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Καμία
-  change_language: Αλλαγή γλώσσας σύνταξης
   change_failed: "Αποτυχία ενημέρωσης γλώσσας σύνταξης: %{error}"
 error:
   generic: Προέκυψε σφάλμα
-  unexpected: Προέκυψε απροσδόκητο σφάλμα
-  database: "Σφάλμα βάσης δεδομένων: %{error}"
-  encryption: "Σφάλμα κρυπτογράφησης: %{error}"
   network: "Σφάλμα δικτύου: %{error}"
   file_not_found: Το αρχείο δεν βρέθηκε
-  permission_denied: Άρνηση άδειας
-  invalid_input: Μη έγκυρη εισαγωγή
-  operation_failed: "Η λειτουργία απέτυχε: %{error}"
 help:
   title: Συντομεύσεις πληκτρολογίου
   subtitle: Πατήστε ? ή q για κλείσιμο
   general: Γενικά
-  notes: Σημειώσεις
-  editor: Επεξεργαστής
-  navigation: Πλοήγηση
-  quit_app: Έξοδος από την εφαρμογή
-  new_note: Δημιουργία νέας σημείωσης
-  save_note: Αποθήκευση τρέχουσας σημείωσης
-  delete_note: Διαγραφή τρέχουσας σημείωσης
-  search_notes: Αναζήτηση σημειώσεων
-  toggle_pin: Εναλλαγή κατάστασης καρφιτσώματος
-  next_note: Επόμενη σημείωση
-  prev_note: Προηγούμενη σημείωση
-  scroll_up: Κύλιση πάνω
-  scroll_down: Κύλιση κάτω
-  page_up: Σελίδα πάνω
-  page_down: Σελίδα κάτω
   unlock_screen: ΟΘΟΝΗ ΞΕΚΛΕΙΔΩΜΑΤΟΣ
   note_list: ΛΙΣΤΑ ΣΗΜΕΙΩΣΕΩΝ
   search_mode: ΛΕΙΤΟΥΡΓΙΑ ΑΝΑΖΗΤΗΣΗΣ
@@ -388,8 +281,6 @@ help:
   k_up_desc: Μετακίνηση πάνω
   question_help_key: "?"
   question_help_desc: Εμφάνιση αυτής της βοήθειας
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Έξοδος από την εφαρμογή
   q_quit_key: q / Ctrl+q
   q_quit_desc: Έξοδος από την εφαρμογή
   type_search_key: Πληκτρολόγηση
@@ -618,12 +509,7 @@ help:
   ctrl_c_quit_desc: "Έξοδος από οπουδήποτε"
 cli:
   # Εναλλακτικό (χρησιμοποιείται σε ορισμένα σημεία)
-  list: Λίστα σημειώσεων
-  show: Εμφάνιση σημείωσης
   new: Δημιουργία νέας σημείωσης
-  edit: Επεξεργασία σημείωσης
-  delete: Διαγραφή σημείωσης
-  search: Αναζήτηση σημειώσεων
   export: Εξαγωγή σημειώσεων
   import: Εισαγωγή σημειώσεων
   sync: Συγχρονισμός με διακομιστή
@@ -656,8 +542,6 @@ cli:
   tag_filter_help: "Φιλτράρισμα κατά ετικέτα"
   limit_help: "Μέγιστος αριθμός σημειώσεων προς εμφάνιση"
   limit_results_help: "Μέγιστος αριθμός αποτελεσμάτων προς εμφάνιση"
-  query_help: "Ερώτημα αναζήτησης"
-  id_help: "ID σημείωσης (υποστηρίζεται μερική αντιστοίχιση)"
   server_help: "URL τελικού σημείου διακομιστή"
   email_help: "Email χρήστη"
   device_name_help: "Όνομα συσκευής"
@@ -673,12 +557,7 @@ cli:
   inbox_status_about: "Έλεγχος αν υπάρχει token εισερχομένων"
   server_optional_help: "URL τελικού σημείου διακομιστή (χρησιμοποιεί το ρυθμισμένο τελικό σημείο αν παραλειφθεί)"
   # Built-in help/version
-  help_flag: "Εμφάνιση βοήθειας"
-  version_flag: "Εμφάνιση έκδοσης"
-  help_subcommand: "Εμφάνιση αυτού του μηνύματος ή βοήθειας υποεντολών"
   # Μηνύματα εξόδου
-  notes_count: "%{count} σημειώσεις"
-  results_count: "%{count} αποτελέσματα: '%{query}'"
   attach_about: "Επισύναψη αρχείου σε σημείωση"
   save_attachment_about: "Αποθήκευση συνημμένου σημείωσης σε αρχείο"
   archive_about: "Αρχειοθέτηση σημείωσης"
@@ -705,13 +584,8 @@ cli:
   doctor_about: "Έλεγχος του θησαυροφυλακίου για σημειώσεις που δεν ανοίγουν και συνημμένα που λείπουν"
   doctor_repair_help: "Λήψη των συνημμένων που λείπουν από τον διακομιστή"
 status:
-  locked: Κλειδωμένο
-  unlocked: Ξεκλείδωτο
   syncing: Συγχρονισμός...
   synced: Συγχρονισμένο
-  offline: Εκτός σύνδεσης
-  modified: Τροποποιήθηκε
-  saved: Αποθηκεύτηκε
 bulk:
   tags_added: "Προστέθηκαν ετικέτες σε %{count} σημειώσεις: %{tags}"
   deleted: Διαγράφηκαν %{count} σημειώσεις
@@ -719,8 +593,6 @@ bulk:
   combine_requires_two: Επιλέξτε τουλάχιστον 2 σημειώσεις για συνδυασμό
   exported: Εξήχθησαν %{count} σημειώσεις στο %{path}
   operation_failed: "Η μαζική λειτουργία απέτυχε: %{error}"
-  confirm_delete: Διαγραφή %{count} σημειώσεων; (y/n)
-  confirm_combine: Συνδυασμός %{count} σημειώσεων; (y/n)
   enter_tags: "Εισαγάγετε ετικέτες (διαχωρισμένες με κόμμα):"
   enter_export_path: "Διαδρομή εξαγωγής:"
   add_tags_to: Προσθήκη ετικετών σε
@@ -734,14 +606,6 @@ bulk:
   unknown_colour: "Δεν υπάρχει χρώμα με όνομα %{colour}"
   overwrite_title: "Αντικατάσταση αυτού του αρχείου;"
   overwrite_message: "Το %{path} υπάρχει ήδη. Η αντικατάσταση δεν αναιρείται."
-time:
-  just_now: μόλις τώρα
-  minutes_ago: πριν από %{count} λεπτά
-  hours_ago: πριν από %{count} ώρες
-  days_ago: πριν από %{count} ημέρες
-  date_format: "%d/%m/%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d/%m/%Y %H:%M:%S"
 conflict:
   title: Σύγκρουση Συγχρονισμού
   your_version: Η Έκδοσή Σας
@@ -752,7 +616,6 @@ conflict:
   resolved_server: Η σύγκρουση επιλύθηκε - διατηρήθηκε η έκδοση του διακομιστή
   resolved_both: Η σύγκρουση επιλύθηκε - διατηρήθηκαν και οι δύο εκδόσεις
   resolve_failed: Αποτυχία επίλυσης σύγκρουσης
-  indicator: Ανιχνεύθηκε σύγκρουση συγχρονισμού
   no_conflict: Αυτή η σημείωση δεν έχει σύγκρουση συγχρονισμού
   count_singular: "σύγκρουση"
   count_plural: "συγκρούσεις"
@@ -775,7 +638,6 @@ backup:
 progress:
   backup: "Δημιουργία αντιγράφου ασφαλείας..."
   processing: "Επεξεργασία"
-  export: "Εξαγωγή..."
 
 # Πάνελ και τίτλοι UI
 ui:
@@ -850,11 +712,6 @@ status_bar:
   restore_version: "επαναφορά έκδοσης"
   save: "αποθήκευση"
   add: "προσθήκη"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "τίτλος"
 
 calc:
   line_too_long: "⚠ Η γραμμή είναι πολύ μεγάλη για υπολογισμό (όριο %{max} byte)"

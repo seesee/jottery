@@ -1,17 +1,6 @@
-app:
-  name: Jottery
-  description: Ориентированный на конфиденциальность зашифрованный TUI для заметок
 common:
-  loading: Загрузка...
-  saving: Сохранение...
-  cancel: Отмена
-  confirm: Подтвердить
   "yes": Да
   "no": Нет
-  ok: ОК
-  close: Закрыть
-  quit: Выход
-  back: Назад
   email: Эл. почта
 password:
   prompt: "Пароль: "
@@ -53,34 +42,17 @@ password:
   change_keeps_key: "Ключ шифрования не меняется: старые резервные копии по-прежнему открываются старым паролем."
 menu:
   notes: Заметки
-  new_note: Новая заметка
-  settings: Настройки
-  help: Справка
-  quit: Выход
-  search: Поиск
 note:
-  new: Новая заметка
-  save: Сохранить
-  saved: Заметка сохранена
   save_failed: "Не удалось сохранить заметку: %{error}"
-  delete: Удалить заметку
-  deleted: Заметка удалена
   delete_failed: "Не удалось удалить заметку: %{error}"
   reload_failed: "Не удалось перезагрузить заметки: %{error}"
-  pin: Закрепить заметку
-  unpin: Открепить заметку
-  pinned: Закреплено
   pin_failed: "Не удалось обновить статус закрепления: %{error}"
   no_notes: Заметки не найдены
   total: "%{count} заметок"
-  lock: Заблокировать заметку
-  unlock: Разблокировать заметку
-  locked: Заблокировано
   lock_failed: "Не удалось обновить статус блокировки: %{error}"
   locked_cannot_edit: Заблокированную заметку нельзя редактировать
   locked_cannot_delete: Заблокированную заметку нельзя удалить
   locked_cannot_tag: Теги заблокированной заметки нельзя изменить
-  info: Информация о заметке
   info_title: Информация о заметке
   untitled: "Без заголовка"
   save_retry_hint: "q: сохранить ещё раз | e: редактировать | Esc: отменить изменения"
@@ -97,28 +69,14 @@ note:
   word_wrap_off: "Перенос строк выключен"
   no_links: "На экране нет ссылок"
 archive:
-  view: "Просмотр архива"
-  title: "Архив"
-  mode: "Режим архива"
-  enter_mode: "Войти в режим архива"
-  exit_mode: "Выйти из режима архива"
-  toggle_mode: "Переключить режим архива"
-  no_notes: "Нет архивированных заметок"
-  archive: "Архивировать заметку"
-  unarchive: "Разархивировать заметку"
   archived: "Архивировано"
   unarchived: "Разархивировано"
   failed: "Не удалось архивировать заметку: %{error}"
-  unarchive_failed: "Не удалось разархивировать заметку: %{error}"
-  count: "%{count} архивированных заметок"
 
 editor:
-  title: Заголовок
-  content: Содержимое
   tags: Теги
   created: Создано
   modified: Изменено
-  launch_external: Запустить внешний редактор
   external_failed: "Не удалось запустить редактор: %{error}"
   external_exit_error: Редактор завершился с кодом ошибки
   temp_file_error: Не удалось создать временный файл
@@ -127,13 +85,9 @@ editor:
   default_editor: vi
   temp_on_disk: "На этом компьютере нет временной папки в памяти, поэтому открытая заметка хранится на диске, пока вы её не закроете."
 attachment:
-  add: Добавить вложение
   add_failed: "Не удалось добавить вложение: %{error}"
-  view: Просмотреть вложение
   view_failed: "Не удалось просмотреть вложение: %{error}"
-  delete: Удалить вложение
   no_attachments: Нет вложений
-  total: "%{count} вложений"
   press_enter: "Нажмите Enter, чтобы продолжить..."
   opened: "Файл открыт в приложении по умолчанию."
   no_opener: "В этой системе нет программы для открытия файлов. Сохраните вложение клавишей S."
@@ -147,20 +101,15 @@ attachment:
   unsafe_title: "Этот файл не будет открыт"
   unsafe_body: "Открытие файла такого типа может запустить код отправителя. Сохранить его вместо этого?"
 version:
-  history: История версий
-  restore: Восстановить версию
   restored: Версия %{number} восстановлена
   restore_failed: "Не удалось восстановить версию: %{error}"
   no_versions: Нет истории версий
-  current: Текущая версия
 search:
-  prompt: Поиск заметок...
   no_results: Результаты не найдены
   results: "%{count} результатов"
 settings:
   title: Настройки
   language: Язык
-  theme: Тема
   color_scheme: Цветовая схема
   auto_lock: Таймаут автоблокировки
   minutes: минут
@@ -188,18 +137,12 @@ settings:
   language_auto: "Как в системе"
   default_note_type: "Тип заметки по умолчанию"
 sync:
-  push: Отправить на сервер
-  pull: Получить с сервера
   pushing: Отправка изменений...
-  pulling: Получение изменений...
   success: Синхронизация выполнена
   failed: "Синхронизация не удалась: %{error}"
   no_api_key: Ключ API не настроен
   account_deactivated: Ваша учётная запись деактивирована или ожидает одобрения администратора. Свяжитесь с администратором.
-  invalid_key: Недействительный ключ API или ошибка аутентификации. Попробуйте перерегистрировать устройство.
-  conflict: Обнаружен конфликт синхронизации. Некоторые заметки имеют конфликтующие изменения на сервере.
   request_failed: Не удалось отправить запрос синхронизации
-  response_parse_failed: Не удалось разобрать ответ синхронизации
   disconnected: Отключено от сервера синхронизации. Локальные заметки сохранены.
   disconnect_failed: Не удалось отключиться от сервера синхронизации
   sse_connected: "Синхронизация в реальном времени подключена"
@@ -219,7 +162,6 @@ sync:
   complete: Синхронизация завершена! Синхронизировано %{count} %{unit}
   force_syncing: Принудительная синхронизация всех заметок...
   force_complete: Принудительная синхронизация завершена! Синхронизировано %{count} %{unit} с сервера
-  reload_failed: "Синхронизация успешна, но не удалось перезагрузить заметки: %{error}"
   note: заметка
   notes: заметок
   skipped_notes: "Не удалось прочитать элементы с сервера (%{count}), они пропущены"
@@ -290,65 +232,16 @@ register:
   pending_status: Ожидание одобрения
   password_differs: "Он должен отличаться от пароля заметок."
   insecure_endpoint: "Этот адрес использует незашифрованный HTTP, поэтому пароль учётной записи и ключ устройства могут быть перехвачены. Используйте https:// или введите этот адрес ещё раз, чтобы принять риск."
-color_scheme:
-  default_dark: Тёмная по умолчанию
-  default_light: Светлая по умолчанию
-  monokai: Monokai
-  solarized_dark: Solarized тёмная
-  solarized_light: Solarized светлая
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox тёмная
-  gruvbox_light: Gruvbox светлая
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Нет
-  change_language: Изменить язык синтаксиса
   change_failed: "Не удалось обновить язык синтаксиса: %{error}"
 error:
   generic: Произошла ошибка
-  unexpected: Произошла непредвиденная ошибка
-  database: "Ошибка базы данных: %{error}"
-  encryption: "Ошибка шифрования: %{error}"
   network: "Сетевая ошибка: %{error}"
   file_not_found: Файл не найден
-  permission_denied: Доступ запрещён
-  invalid_input: Недопустимый ввод
-  operation_failed: "Операция не выполнена: %{error}"
 help:
   title: Горячие клавиши
   subtitle: Нажмите ? или q для закрытия
   general: Общие
-  notes: Заметки
-  editor: Редактор
-  navigation: Навигация
-  quit_app: Выйти из приложения
-  new_note: Создать новую заметку
-  save_note: Сохранить текущую заметку
-  delete_note: Удалить текущую заметку
-  search_notes: Найти заметки
-  toggle_pin: Переключить статус закрепления
-  next_note: Следующая заметка
-  prev_note: Предыдущая заметка
-  scroll_up: Прокрутить вверх
-  scroll_down: Прокрутить вниз
-  page_up: Предыдущая страница
-  page_down: Следующая страница
   unlock_screen: ЭКРАН РАЗБЛОКИРОВКИ
   note_list: СПИСОК ЗАМЕТОК
   search_mode: РЕЖИМ ПОИСКА
@@ -388,8 +281,6 @@ help:
   k_up_desc: Переместить вверх
   question_help_key: "?"
   question_help_desc: Показать эту справку
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Выйти из приложения
   q_quit_key: q / Ctrl+q
   q_quit_desc: Выйти из приложения
   type_search_key: Ввести
@@ -618,12 +509,7 @@ help:
   ctrl_c_quit_desc: "Выйти из любого места"
 cli:
   # Альтернативные (используются в некоторых местах)
-  list: Список заметок
-  show: Показать заметку
   new: Создать новую заметку
-  edit: Редактировать заметку
-  delete: Удалить заметку
-  search: Найти заметки
   export: Экспортировать заметки
   import: Импортировать заметки
   sync: Синхронизировать с сервером
@@ -656,8 +542,6 @@ cli:
   tag_filter_help: "Фильтр по тегу"
   limit_help: "Максимальное количество отображаемых заметок"
   limit_results_help: "Максимальное количество отображаемых результатов"
-  query_help: "Поисковый запрос"
-  id_help: "ID заметки (поддерживается частичное совпадение)"
   server_help: "URL конечной точки сервера"
   email_help: "Email пользователя"
   device_name_help: "Имя устройства"
@@ -673,12 +557,7 @@ cli:
   inbox_status_about: "Проверить наличие токена входящих"
   server_optional_help: "URL конечной точки сервера (использует настроенную конечную точку, если не указан)"
   # Built-in help/version
-  help_flag: "Показать справку"
-  version_flag: "Показать версию"
-  help_subcommand: "Показать это сообщение или справку по подкомандам"
   # Выходные сообщения
-  notes_count: "%{count} заметок"
-  results_count: "%{count} результатов: '%{query}'"
   attach_about: "Прикрепить файл к заметке"
   save_attachment_about: "Сохранить вложение заметки в файл"
   archive_about: "Архивировать заметку"
@@ -705,13 +584,8 @@ cli:
   doctor_about: "Проверить хранилище на нечитаемые заметки и отсутствующие вложения"
   doctor_repair_help: "Загрузить отсутствующие вложения с сервера"
 status:
-  locked: Заблокировано
-  unlocked: Разблокировано
   syncing: Синхронизация...
   synced: Синхронизировано
-  offline: Офлайн
-  modified: Изменено
-  saved: Сохранено
 bulk:
   tags_added: "Теги добавлены к %{count} заметкам: %{tags}"
   deleted: "%{count} заметок удалено"
@@ -719,8 +593,6 @@ bulk:
   combine_requires_two: Выберите как минимум 2 заметки для объединения
   exported: "%{count} заметок экспортировано в %{path}"
   operation_failed: "Массовая операция не удалась: %{error}"
-  confirm_delete: Удалить %{count} заметок? (д/н)
-  confirm_combine: Объединить %{count} заметок? (д/н)
   enter_tags: "Введите теги (через запятую):"
   enter_export_path: "Путь экспорта:"
   add_tags_to: Добавить теги к
@@ -734,14 +606,6 @@ bulk:
   unknown_colour: "Цвета с названием %{colour} нет"
   overwrite_title: "Заменить этот файл?"
   overwrite_message: "%{path} уже существует. Замену нельзя отменить."
-time:
-  just_now: только что
-  minutes_ago: "%{count} минут назад"
-  hours_ago: "%{count} часов назад"
-  days_ago: "%{count} дней назад"
-  date_format: "%d.%m.%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d.%m.%Y %H:%M:%S"
 conflict:
   title: Конфликт синхронизации
   your_version: Ваша версия
@@ -752,7 +616,6 @@ conflict:
   resolved_server: Конфликт разрешён — сохранена версия сервера
   resolved_both: Конфликт разрешён — сохранены обе версии
   resolve_failed: Не удалось разрешить конфликт
-  indicator: Обнаружен конфликт синхронизации
   no_conflict: У этой заметки нет конфликта синхронизации
   count_singular: "конфликт"
   count_plural: "конфликтов"
@@ -775,7 +638,6 @@ backup:
 progress:
   backup: "Создание резервной копии..."
   processing: "Обработка"
-  export: "Экспорт..."
 
 # Панели и заголовки UI
 ui:
@@ -850,11 +712,6 @@ status_bar:
   restore_version: "восстановить версию"
   save: "сохранить"
   add: "добавить"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "заголовок"
 
 calc:
   line_too_long: "⚠ Строка слишком длинная для вычисления (предел %{max} байт)"
