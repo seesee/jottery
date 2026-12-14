@@ -1,22 +1,15 @@
 name: "CodeQL (Swift)"
 
-# Swift is analysed by watching a real build, which needs a macOS runner and takes
-# far longer than the other languages. So it runs weekly, and when the iOS client
-# changes, not on every pull request.
+# Swift is analysed by watching a real build, which needs a macOS runner.
+#
+# Run by hand only, for now (jottery-n7kp): on the xcode-27 image, which the
+# project needs, programs Xcode starts under CodeQL's tracer fail with "Bad CPU
+# type in executable": first the package sandbox (worked around below), then the
+# compiler's own macro plugins (@Observable), so nothing compiles. When CodeQL
+# supports that Xcode, put back the pull_request and push triggers for
+# ios-native/** and this file, and the weekly schedule.
 on:
-  pull_request:
-    branches: [ "main" ]
-    paths:
-      - 'ios-native/**'
-      - '.github/workflows/codeql-swift.yml'
-  push:
-    branches: [ "main" ]
-    paths:
-      - 'ios-native/**'
-      - '.github/workflows/codeql-swift.yml'
-  schedule:
-    - cron: '0 1 * * 1'  # Weekly on Mondays
-  workflow_dispatch:  # Manual trigger
+  workflow_dispatch:
 
 permissions:
   contents: read
