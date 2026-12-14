@@ -277,10 +277,10 @@ test.describe('Note previews', () => {
     await reloadAndUnlock(page);
     await selectNote(page);
 
-    const iframe = page.locator('iframe[title="HTML Preview"]');
+    const iframe = page.locator('iframe[title="HTML preview"]');
     await expect(iframe).toBeVisible({ timeout: 10000 });
     expect(await iframe.getAttribute('sandbox')).toBe('');
-    await expect(page.frameLocator('iframe[title="HTML Preview"]').locator('#visible')).toHaveText('Visible');
+    await expect(page.frameLocator('iframe[title="HTML preview"]').locator('#visible')).toHaveText('Visible');
     expect(await pwned(page)).toBeUndefined();
   });
 
@@ -291,9 +291,9 @@ test.describe('Note previews', () => {
     await reloadAndUnlock(page);
     await selectNote(page);
 
-    await expect(page.locator('iframe[title="HTML Preview"]')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('iframe[title="HTML preview"]')).toBeVisible({ timeout: 10000 });
     const reachable = await page.evaluate(() => {
-      const frame = document.querySelector('iframe[title="HTML Preview"]') as HTMLIFrameElement;
+      const frame = document.querySelector('iframe[title="HTML preview"]') as HTMLIFrameElement;
       return frame.contentDocument !== null;
     });
     expect(reachable).toBe(false);
