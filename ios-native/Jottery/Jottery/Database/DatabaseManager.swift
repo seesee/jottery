@@ -33,19 +33,6 @@ final class DatabaseManager: Sendable {
         try migrate()
     }
 
-    /// In-memory database (for unit tests).
-    init(inMemory: Bool) throws {
-        var config = Configuration()
-        config.foreignKeysEnabled = true
-        if inMemory {
-            dbPool = try DatabasePool(path: ":memory:", configuration: config)
-        } else {
-            let path = try DatabaseManager.databasePath()
-            dbPool = try DatabasePool(path: path, configuration: config)
-        }
-        try migrate()
-    }
-
     // MARK: - Path
 
     private static func databasePath() throws -> String {

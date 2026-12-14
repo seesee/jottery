@@ -87,9 +87,13 @@ AES-256-GCM and PBKDF2-HMAC-SHA256. No cryptography is implemented from scratch.
 
 PRIVACY
 
-The privacy manifest declares no tracking and no collected data. The only
-required-reason API used is UserDefaults (reason CA92.1), for a single editor
-font-size preference. Privacy policy: https://jottery.org/privacy
+The privacy manifests declare no tracking and no collected data. Two
+required-reason APIs are used. UserDefaults (reason CA92.1), in the app only,
+holds display preferences: the editor font size, the two-pane layout widths and
+whether the Face ID offer was declined. File timestamps (reason C617.1), in the
+app and the share extension, are the creation dates of items the share
+extension has staged in the app-group container, read to import them in order.
+Privacy policy: https://jottery.org/privacy
 
 PERMISSIONS
 

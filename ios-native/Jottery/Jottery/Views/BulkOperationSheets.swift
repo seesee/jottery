@@ -50,10 +50,11 @@ struct BulkAddTagsSheet: View {
 
         Task {
             let failures = try? await appState.updateNotes(ids: noteIds) { note in
-                let existing = Set(note.tags)
-                let tagsToAdd = newTags.filter { !existing.contains($0) }
-                note.tags.append(contentsOf: tagsToAdd)
-                return !tagsToAdd.isEmpty
+                // A tag already there in another case is the same tag.
+                let updated = TagList.adding(newTags, to: note.tags)
+                guard updated != note.tags else { return false }
+                note.tags = updated
+                return true
             }
             if failures != 0 {
                 appState.reportError(L.errorCouldntAddTags(failures ?? noteIds.count))

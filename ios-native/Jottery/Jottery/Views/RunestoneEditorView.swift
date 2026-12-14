@@ -67,10 +67,8 @@ struct RunestoneEditorView: UIViewRepresentable {
         textView.keyboardDismissMode = .interactive
         textView.contentInset = UIEdgeInsets(top: 4, left: 0, bottom: 4, right: 0)
 
-        // iOS 16+ find/replace
-        if #available(iOS 16.0, *) {
-            textView.isFindInteractionEnabled = true
-        }
+        // Find and replace
+        textView.isFindInteractionEnabled = true
 
         textView.backgroundColor = colorScheme == .dark ? .systemBackground : .systemBackground
 

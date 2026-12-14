@@ -43,14 +43,6 @@ struct VersionRepository: Sendable {
         }
     }
 
-    /// Fetch a specific version snapshot.
-    func getVersion(noteId: String, version: Int) throws -> NoteVersionRecord? {
-        let key = "\(noteId):\(version)"
-        return try db.dbPool.read { db in
-            try NoteVersionRecord.fetchOne(db, key: key)
-        }
-    }
-
     // MARK: - Upsert
 
     /// Insert or replace a version record (used when storing pulled versions from server).
@@ -69,12 +61,4 @@ struct VersionRepository: Sendable {
 
     // MARK: - Delete
 
-    /// Delete all version snapshots for a note.
-    func deleteVersions(noteId: String) throws {
-        _ = try db.dbPool.write { db in
-            try NoteVersionRecord
-                .filter(Column("note_id") == noteId)
-                .deleteAll(db)
-        }
-    }
 }

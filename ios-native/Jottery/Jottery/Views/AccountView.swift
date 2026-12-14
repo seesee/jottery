@@ -198,13 +198,10 @@ struct AccountView: View {
         }
     }
 
-    /// Kept to this device and taken off the pasteboard after a minute, as it's
-    /// a password in all but name.
+    /// Kept to this device and taken off the pasteboard after a minute
+    /// (`CopyPolicy`), as it's a password in all but name.
     private func copy(_ token: String) {
-        UIPasteboard.general.setItems(
-            [[UTType.plainText.identifier: token]],
-            options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(60)]
-        )
+        CopyPolicy.copyToken(token)
         tokenCopied = true
     }
 

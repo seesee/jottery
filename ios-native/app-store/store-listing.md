@@ -16,7 +16,11 @@ the binary doesn't ship (Guideline 2.3.2). Companion docs: `review-notes.md`
 - **Marketing URL:** https://jottery.org
 - **Privacy Policy URL:** https://jottery.org/privacy
 - **Copyright:** © 2026 Chris Carline
-- **Locale:** en-GB (only localisation; serves all storefronts)
+- **Locale:** en-GB (the only product-page text written so far; serves all
+  storefronts). The app itself is translated into 15 languages (de, el, en-GB,
+  en-US, es, fr, it, ja, ko, nl, pl, pt, ru, tr, zh-Hans), which App Store
+  Connect lists from the binary; product pages in those languages are not
+  written yet.
 
 ## Promotional text (≤170 chars, editable without review)
 
@@ -58,6 +62,7 @@ FIND ANYTHING
 SEND THINGS IN
 • Share text, links, and images into Jottery from any app
 • Import and export your notes as JSON — your data is yours
+• Encrypted backups you can restore on a new device
 
 SYNC, ON YOUR TERMS (OPTIONAL)
 Jottery syncs between devices through a server you host yourself — the server
@@ -65,6 +70,9 @@ is open source and ships as a Docker image. Notes are encrypted on the device
 before upload, so the server only ever stores ciphertext. No Jottery servers,
 no third-party cloud. Web and terminal clients are included in the same
 project, so your notes are wherever you work.
+
+Available in English, German, Greek, Spanish, French, Italian, Japanese,
+Korean, Dutch, Polish, Portuguese, Russian, Turkish and Simplified Chinese.
 
 One honest caveat: your password is the only key. If you lose it, nobody —
 including us — can recover your notes. That is the point.

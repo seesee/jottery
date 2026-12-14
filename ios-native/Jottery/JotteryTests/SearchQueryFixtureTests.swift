@@ -11,7 +11,21 @@ enum SearchFixture {
             let id: String
             let content: String
             let tags: [String]
+            let createdAt: String
+            let modifiedAt: String
+            /// Absent means no colour.
+            let color: String?
+            /// Absent means none.
+            let attachmentCount: Int?
+            /// Absent means not archived.
+            let archived: Bool?
         }
+        struct Settings: Decodable {
+            struct Category: Decodable { let displayName: String }
+            let colorPalette: [String: Category]
+            let tagColors: [String: String]
+        }
+        let settings: Settings
         let notes: [Note]
         let cases: [Case]
     }
@@ -32,6 +46,18 @@ enum SearchFixture {
     }()
 
     static var cases: [Case] { file?.cases ?? [] }
+
+    /// The fixture's category names and tag colours, as this client holds them.
+    static var colours: NoteColourSettings {
+        var colours = NoteColourSettings()
+        for (key, category) in file?.settings.colorPalette ?? [:] {
+            colours.setCategoryName(category.displayName, for: key)
+        }
+        for (tag, key) in file?.settings.tagColors ?? [:] {
+            colours.setColour(key, forTag: tag)
+        }
+        return colours
+    }
 }
 
 private func makeNote(
@@ -55,20 +81,42 @@ private func makeNote(
 
 struct SearchQueryFixtureTests {
 
-    private let notes = (SearchFixture.file?.notes ?? []).map { makeNote(id: $0.id, content: $0.content, tags: $0.tags) }
+    private let notes = (SearchFixture.file?.notes ?? []).map { note in
+        makeNote(
+            id: note.id,
+            content: note.content,
+            tags: note.tags,
+            archived: note.archived ?? false,
+            color: note.color,
+            created: Date(iso8601: note.createdAt) ?? .distantPast,
+            modified: Date(iso8601: note.modifiedAt) ?? .distantPast,
+            attachments: (0..<(note.attachmentCount ?? 0)).map { index in
+                AttachmentRef(id: "\(note.id)-\(index)", filename: "f", mimeType: "text/plain", size: 1, data: "a")
+            }
+        )
+    }
 
-    private func ids(_ query: String, in notes: [DecryptedNote], archiveMode: Bool = false) -> [String] {
-        SearchService.filter(notes: notes, query: query, archiveMode: archiveMode).map(\.id).sorted()
+    private func ids(
+        _ query: String,
+        in notes: [DecryptedNote],
+        archiveMode: Bool = false,
+        colours: NoteColourSettings = NoteColourSettings()
+    ) -> [String] {
+        SearchService.filter(notes: notes, query: query, archiveMode: archiveMode, colours: colours).map(\.id).sorted()
     }
 
     /// Guards the parameterised test below, which would pass with no cases.
-    @Test func theFixtureIsLoaded() {
-        #expect(SearchFixture.cases.count >= 46)
+    @Test func theFixtureIsLoaded() throws {
+        let file = try #require(SearchFixture.file)
+        #expect(file.cases.count >= 113)
+        // A date that didn't read would put a note in every date range or none.
+        #expect(file.notes.allSatisfy { Date(iso8601: $0.createdAt) != nil && Date(iso8601: $0.modifiedAt) != nil })
+        #expect(!SearchFixture.colours.categoryNames.isEmpty)
     }
 
     @Test(arguments: SearchFixture.cases)
     func queryFindsWhatTheFixtureSays(_ fixture: SearchFixture.Case) {
-        #expect(ids(fixture.query, in: notes) == fixture.expected.sorted())
+        #expect(ids(fixture.query, in: notes, colours: SearchFixture.colours) == fixture.expected.sorted())
     }
 
     @Test func aGroupCanMixATagAndText() {
@@ -101,13 +149,26 @@ struct SearchQueryFixtureTests {
     @Test func archivedReachesArchivedNotesFromTheMainList() {
         #expect(ids("archived", in: archive) == ["stored"])
         #expect(ids("archived:true", in: archive) == ["stored"])
-        #expect(ids("archived:yes dog", in: archive) == ["stored"])
-        #expect(ids("archive", in: archive) == ["stored"])
+        #expect(ids("archived:true dog", in: archive) == ["stored"])
     }
 
     @Test func archivedFalseReachesActiveNotesFromTheArchive() {
         #expect(ids("archived:false", in: archive, archiveMode: true) == ["active"])
-        #expect(ids("archived:no dog", in: archive, archiveMode: true) == ["active"])
+        #expect(ids("archived:false dog", in: archive, archiveMode: true) == ["active"])
+    }
+
+    /// Only the three whole words are the modifier (parity-04). Anything else
+    /// that looks like it is searched for, in the current list.
+    @Test func nearMissesAreOrdinaryTerms() {
+        #expect(ids("archive", in: archive) == [])
+        #expect(ids("archived:yes dog", in: archive) == [])
+        #expect(ids("archived:no dog", in: archive, archiveMode: true) == [])
+        #expect(ids("\"archived\"", in: archive) == [])
+    }
+
+    @Test func archivedTakesNoPartInAGroup() {
+        let notes = archive + [makeNote(id: "cat", content: "cat", archived: true)]
+        #expect(ids("cat | archived dog", in: notes) == ["cat", "stored"].sorted())
     }
 
     @Test func withoutTheOperatorOnlyTheCurrentListCounts() {

@@ -5,27 +5,29 @@
   "description": "Self-contained HTML bundles for iOS WKWebView editors",
   "type": "module",
   "scripts": {
-    "build": "rm -rf dist && BUNDLE=preview vite build && BUNDLE=calc vite build && BUNDLE=outliner vite build && node scripts/add-csp.mjs dist/preview.html",
+    "build": "node scripts/build.mjs dist",
+    "check:dist": "node scripts/check-dist.mjs",
+    "typecheck": "tsc --noEmit",
     "build:preview": "BUNDLE=preview vite build",
     "build:calc": "BUNDLE=calc vite build",
     "build:outliner": "BUNDLE=outliner vite build",
     "dev": "vite"
   },
   "dependencies": {
-    "@codemirror/commands": "^6.11.1",
+    "@codemirror/commands": "^6.11.2",
     "@codemirror/language": "^6.13.1",
     "@codemirror/state": "^6.5.2",
-    "@codemirror/view": "^6.43.15",
+    "@codemirror/view": "^6.44.3",
     "@lezer/highlight": "^1.2.5",
-    "dompurify": "^3.2.4",
+    "dompurify": "^3.5.1",
     "highlight.js": "^11.12.0",
     "marked": "^15.0.7",
-    "mathjs": "^15.2.0"
+    "mathjs": "^15.3.0"
   },
   "devDependencies": {
-    "terser": "^5.51.2",
+    "terser": "^5.51.4",
     "typescript": "^5.7.3",
-    "vite": "^6.4.5",
+    "vite": "^6.4.6",
     "vite-plugin-singlefile": "^2.3.4"
   }
 }

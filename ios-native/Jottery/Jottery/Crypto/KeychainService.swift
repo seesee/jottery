@@ -5,13 +5,14 @@ import LocalAuthentication
 /// Keychain wrapper for storing API keys and biometric-protected encryption keys.
 ///
 /// Two distinct items:
-/// 1. **API key** — stored as a generic password, no biometric protection.
+/// 1. **API key** — stored as a generic password, readable while the device is
+///    unlocked, no biometric protection.
 /// 2. **Biometric key** — master key bytes, protected by `.biometryCurrentSet`.
 enum KeychainService {
 
     // MARK: - Service Identifiers
 
-    private static let service = "com.jottery.ios"
+    static let service = "com.jottery.ios"
     private static let apiKeyAccount = "sync-api-key"
     private static let biometricKeyAccount = "biometric-master-key"
     private static let clientIdAccount = "sync-client-id"
@@ -33,7 +34,7 @@ enum KeychainService {
     /// Store the sync API key.
     static func storeAPIKey(_ apiKey: String) throws {
         let data = Data(apiKey.utf8)
-        try store(data: data, account: apiKeyAccount, biometric: false)
+        try store(data: data, account: apiKeyAccount)
     }
 
     /// Retrieve the sync API key.
@@ -49,17 +50,9 @@ enum KeychainService {
 
     // MARK: - Client ID
 
-    /// Store the sync client ID.
-    static func storeClientId(_ clientId: String) throws {
-        let data = Data(clientId.utf8)
-        try store(data: data, account: clientIdAccount, biometric: false)
-    }
-
-    /// Retrieve the sync client ID.
-    static func retrieveClientId() -> String? {
-        guard let data = retrieve(account: clientIdAccount) else { return nil }
-        return String(data: data, encoding: .utf8)
-    }
+    // The client id is no longer kept here: it was written at registration and
+    // never read, as the database has its own copy. Items left by versions up
+    // to 1.3.1 are still removed on disconnect and wipe.
 
     /// Delete the sync client ID.
     static func deleteClientId() {
@@ -73,13 +66,7 @@ enum KeychainService {
         // Delete existing item first
         deleteBiometricKey()
 
-        var error: Unmanaged<CFError>?
-        guard let access = SecAccessControlCreateWithFlags(
-            kCFAllocatorDefault,
-            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-            .biometryCurrentSet,
-            &error
-        ) else {
+        guard let access = biometricAccessControl() else {
             throw KeychainError.accessControlCreationFailed
         }
 
@@ -95,6 +82,19 @@ enum KeychainService {
         guard status == errSecSuccess else {
             throw KeychainError.storeFailed(status)
         }
+    }
+
+    /// Who may read the stored master key: this device only, only while it has
+    /// a passcode, and only the faces or fingers enrolled when it was stored.
+    /// Enrolling another makes the item unreadable, so a new face can't open
+    /// the vault.
+    static func biometricAccessControl() -> SecAccessControl? {
+        SecAccessControlCreateWithFlags(
+            kCFAllocatorDefault,
+            kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
+            .biometryCurrentSet,
+            nil
+        )
     }
 
     /// Retrieve the biometric-protected master key. Triggers Face ID / Touch ID.
@@ -148,30 +148,24 @@ enum KeychainService {
 
     // MARK: - Private Helpers
 
-    private static func store(data: Data, account: String, biometric: Bool) throws {
+    /// The class every plain item is stored in.
+    /// Only while the device is unlocked, and never in a backup or on another
+    /// device. Nothing here is needed in the background: sync runs with the
+    /// vault open, and the app has no background modes.
+    static var itemAccessibility: CFString { kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
+
+    /// Internal, so tests can use an account of their own.
+    static func store(data: Data, account: String) throws {
         // Delete existing first
         delete(account: account)
 
-        var query: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrAccessible as String: itemAccessibility,
         ]
-
-        if biometric {
-            var error: Unmanaged<CFError>?
-            if let access = SecAccessControlCreateWithFlags(
-                kCFAllocatorDefault,
-                kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly,
-                .biometryCurrentSet,
-                &error
-            ) {
-                query[kSecAttrAccessControl as String] = access
-                query.removeValue(forKey: kSecAttrAccessible as String)
-            }
-        }
 
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
@@ -179,7 +173,41 @@ enum KeychainService {
         }
     }
 
-    private static func retrieve(account: String) -> Data? {
+    /// When an item can be read (`kSecAttrAccessible`), or nil if there is none.
+    static func accessibility(account: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var result: AnyObject?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let attributes = result as? [String: Any] else { return nil }
+        return attributes[kSecAttrAccessible as String] as? String
+    }
+
+    /// Move an item stored by an earlier version to today's class.
+    /// The value is untouched.
+    static func tighten(account: String) {
+        guard let current = accessibility(account: account), current != itemAccessibility as String else { return }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemUpdate(query as CFDictionary, [kSecAttrAccessible as String: itemAccessibility] as CFDictionary)
+    }
+
+    /// Versions up to 1.3.1 stored the API key readable on a locked phone
+    /// (after first unlock). Called when sync starts, which is with the device
+    /// unlocked, so an existing install moves over without signing in again.
+    static func tightenAPIKey() {
+        tighten(account: apiKeyAccount)
+    }
+
+    static func retrieve(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -194,7 +222,7 @@ enum KeychainService {
         return result as? Data
     }
 
-    private static func delete(account: String) {
+    static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,

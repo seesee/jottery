@@ -180,18 +180,6 @@ struct SyncRepository: Sendable {
 
     // MARK: - Per-Note Sync Metadata
 
-    func getNoteSyncMetadata(noteId: String) throws -> NoteSyncRecord? {
-        try db.dbPool.read { db in
-            try NoteSyncRecord.fetchOne(db, key: noteId)
-        }
-    }
-
-    func saveNoteSyncMetadata(_ record: NoteSyncRecord) throws {
-        try db.dbPool.write { db in
-            try record.save(db)
-        }
-    }
-
     // MARK: - Deletions
 
     func recordDeletion(id: String, deletedAt: String) throws {

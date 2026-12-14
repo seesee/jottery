@@ -38,10 +38,11 @@ struct NoteActions {
         }
     }
 
-    /// What's in the editor, which may be newer than what's in the list.
+    /// What's in the editor, which may be newer than what's in the list. It
+    /// leaves the pasteboard by itself after a while (`CopyPolicy`).
     func copy(_ note: DecryptedNote, to pasteboard: UIPasteboard = .general) {
         guard appState.saveEditorEdits(toNotes: [note.id]) else { return }
-        pasteboard.string = appState.displayedNote(id: note.id)?.content ?? note.content
+        CopyPolicy.copyNote(appState.displayedNote(id: note.id)?.content ?? note.content, to: pasteboard)
     }
 
     func archive(_ note: DecryptedNote) {

@@ -28,21 +28,38 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
     var needsSync: Bool
     var decryptedAt: Date              // When this was decrypted (cache management)
 
-    /// Title from virtual tag (`t:` or `title:`) or first non-empty line.
-    var title: String {
-        // Check for virtual title tag
-        if let titleTag = tags.first(where: { $0.hasPrefix("t:") || $0.hasPrefix("title:") }) {
-            let prefix = titleTag.hasPrefix("t:") ? "t:" : "title:"
-            let tagTitle = String(titleTag.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-            if !tagTitle.isEmpty { return String(tagTitle.prefix(80)) }
+    /// The note's title by the rule every client follows
+    /// (docs/note-title-fixture.json): a `t:` or `title:` tag, or else the first
+    /// non-empty line without its markdown. Wiki links and the alphabetical sort
+    /// go by this, whole. Empty when the note has no title.
+    var linkTitle: String { Self.linkTitle(content: content, tags: tags) }
+
+    /// What the list and the editor show: the title cut to 80 characters, or a
+    /// placeholder when there is none. Not for links or sorting.
+    var title: String { Self.displayTitle(content: content, tags: tags) }
+
+    static func displayTitle(content: String, tags: [String]) -> String {
+        let title = linkTitle(content: content, tags: tags)
+        return title.isEmpty ? L.noteUntitled : String(title.prefix(80))
+    }
+
+    static func linkTitle(content: String, tags: [String]) -> String {
+        // Only the first title tag counts; an empty one leaves it to the content.
+        if let tag = tags.first(where: isTitleTag), let value = titleTagValue(tag), !value.isEmpty {
+            return value
         }
-        // Fall back to first non-empty line of content
-        let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
-        guard let firstLine = lines.first else { return L.noteUntitled }
-        let trimmed = firstLine.trimmingCharacters(in: .whitespaces)
-            .replacingOccurrences(of: "^#+\\s*", with: "", options: .regularExpression)
-        if trimmed.isEmpty { return L.noteUntitled }
-        return String(trimmed.prefix(80))
+        // Lines end at a line feed. Foundation's split works in UTF-16, so a
+        // carriage return before it stays on the line, as whitespace.
+        let firstLine = content.components(separatedBy: "\n")
+            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+        return firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "*", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "`", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Preview snippet: second non-empty line (or continuation of first), truncated.
@@ -67,7 +84,7 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
     static func titleTagValue(_ tag: String) -> String? {
         for prefix in ["t:", "title:"] {
             if tag.hasPrefix(prefix) {
-                return String(tag.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                return String(tag.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
         return nil

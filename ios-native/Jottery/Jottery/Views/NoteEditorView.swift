@@ -633,7 +633,9 @@ struct NoteShareActions: View {
 
     var body: some View {
         Button {
-            UIPasteboard.general.string = note.content
+            // The same Copy as the list's and the keyboard's: what's in the
+            // editor now, and off the pasteboard again after a while.
+            NoteActions(appState: appState).copy(note)
         } label: {
             Label(L.editorCopy, systemImage: "doc.on.clipboard")
         }

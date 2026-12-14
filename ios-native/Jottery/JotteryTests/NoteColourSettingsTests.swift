@@ -117,7 +117,8 @@ struct NoteColourSettingsTests {
 
         #expect(ids("category:urgent", in: [red, blue], colours: named) == ["red"])
         #expect(ids("category:URGENT", in: [red, blue], colours: named) == ["red"])
-        #expect(ids("category:Project X", in: [red, blue], colours: named) == ["blue"])
+        // A name with a space is quoted; unquoted, X is a search term (parity-04).
+        #expect(ids("category:\"Project X\"", in: [red, blue], colours: named) == ["blue"])
     }
 
     /// Once a colour has a name, that's the only name it answers to.

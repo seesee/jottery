@@ -190,11 +190,7 @@ struct BackupView: View {
 
     private func restoreFromPendingFile() {
         guard let url = pendingBackupURL else { return }
-        guard let noteRepo = appState.noteRepo,
-              let versionRepo = appState.versionRepo,
-              let attachmentRepo = appState.attachmentRepo,
-              let savedSearchRepo = appState.savedSearchRepo,
-              let key = appState.keyManager.masterKey else {
+        guard appState.keyManager.masterKey != nil else {
             releasePendingBackup()
             return
         }
@@ -211,21 +207,13 @@ struct BackupView: View {
                 releasePendingBackup()
             }
             do {
-                let result = try await offMainActor {
-                    try BackupService.restoreBackup(
-                        from: url,
-                        password: password,
-                        noteRepo: noteRepo,
-                        versionRepo: versionRepo,
-                        attachmentRepo: attachmentRepo,
-                        savedSearchRepo: savedSearchRepo,
-                        currentKey: key,
-                        progress: { update in Task { @MainActor in progress = update } }
-                    )
-                }
+                let result = try await appState.restoreBackup(
+                    from: url,
+                    password: password,
+                    progress: { update in Task { @MainActor in progress = update } }
+                )
                 skippedCount = result.skipped
                 keptNewerCount = result.keptNewer
-                try? await appState.loadNotes()
                 showRestoreSuccess = true
             } catch is CancellationError {
                 // The view went away, so there's nobody to tell.

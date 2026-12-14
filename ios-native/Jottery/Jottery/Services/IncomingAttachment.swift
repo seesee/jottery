@@ -1,11 +1,6 @@
 import Foundation
 import UniformTypeIdentifiers
 
-/// How big an attachment may be, as on the web.
-enum AttachmentLimits {
-    static let maxBytes = 10 * 1024 * 1024
-}
-
 /// Why something didn't become an attachment.
 enum AttachmentImportError: Error, Equatable {
     case tooLarge
@@ -64,7 +59,7 @@ struct IncomingAttachment: Sendable {
     }
 
     static func mimeType(forFilename filename: String, fallback: String = "application/octet-stream") -> String {
-        UTType(filenameExtension: (filename as NSString).pathExtension)?.preferredMIMEType ?? fallback
+        AttachmentLimits.mimeType(forFilename: filename, fallback: fallback)
     }
 
     /// The bytes, or why there aren't any to use.
@@ -99,9 +94,7 @@ struct IncomingAttachment: Sendable {
 
     /// Measured first, so a long video is refused without being read into memory.
     private static func checkFileSize(_ url: URL) throws {
-        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > AttachmentLimits.maxBytes {
-            throw AttachmentImportError.tooLarge
-        }
+        if AttachmentLimits.isTooLarge(url) { throw AttachmentImportError.tooLarge }
     }
 
     private static func checked(_ data: Data) throws -> Data {

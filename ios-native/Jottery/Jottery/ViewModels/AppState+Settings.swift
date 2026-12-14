@@ -36,6 +36,42 @@ extension AppState {
         return outcome.result
     }
 
+    // MARK: - Restoring into This Vault
+
+    /// Merge a backup into the open vault: its notes, and its category names
+    /// and tag colours over this vault's. Then reload the lists.
+    @discardableResult
+    func restoreBackup(
+        from url: URL,
+        password: String,
+        progress: (@Sendable (BackupService.Progress) -> Void)? = nil
+    ) async throws -> BackupService.RestoreResult {
+        guard let noteRepo, let versionRepo, let attachmentRepo, let savedSearchRepo,
+              let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        let result = try await offMainActor {
+            try BackupService.restoreBackup(
+                from: url,
+                password: password,
+                noteRepo: noteRepo,
+                versionRepo: versionRepo,
+                attachmentRepo: attachmentRepo,
+                savedSearchRepo: savedSearchRepo,
+                currentKey: key,
+                progress: progress
+            )
+        }
+        if let colours = result.colours {
+            do {
+                try applyImportedColours(colours)
+            } catch {
+                // The notes are in by now, so the restore still counts.
+                Log.debug("[Restore] Couldn't keep the backup's colour settings: \(error)")
+            }
+        }
+        try? await loadNotes()
+        return result
+    }
+
     // MARK: - Backup Reminders
 
     var backupReminderFrequency: BackupReminderFrequency {
@@ -119,6 +155,12 @@ extension AppState {
 
     func setTagColour(_ colourKey: String?, forTag tag: String) throws {
         try updateNoteColours { $0.setColour(colourKey, forTag: tag) }
+    }
+
+    /// Lay category names and tag colours from a backup or an export over this
+    /// vault's: what the file names wins, the rest stays.
+    func applyImportedColours(_ colours: ColourSettingsTransfer) throws {
+        try updateNoteColours { $0 = colours.applied(to: $0) }
     }
 
     private func updateNoteColours(_ change: (inout NoteColourSettings) -> Void) throws {

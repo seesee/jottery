@@ -187,4 +187,18 @@ struct LocalisationCatalogTests {
             #expect(table[key] != Bundle.main.object(forInfoDictionaryKey: key) as? String, "\(language) leaves \(key) in English")
         }
     }
+
+    /// Home-screen quick actions: the system looks each title up in the
+    /// InfoPlist table, with the English title as the key (ios-21).
+    @Test(arguments: translated)
+    func quickActionTitlesAreTranslated(language: String) throws {
+        let items = try #require(Bundle.main.object(forInfoDictionaryKey: "UIApplicationShortcutItems") as? [[String: Any]])
+        let titles = items.compactMap { $0["UIApplicationShortcutItemTitle"] as? String }
+        #expect(titles.count == 3)
+        let table = Self.table("InfoPlist", language: language, in: .main)
+        for title in titles {
+            #expect(table[title]?.isEmpty == false, "\(language) is missing \(title)")
+            #expect(table[title] != title, "\(language) leaves \(title) in English")
+        }
+    }
 }

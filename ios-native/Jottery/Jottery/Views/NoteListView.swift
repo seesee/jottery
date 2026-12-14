@@ -516,7 +516,8 @@ struct NoteListView: View {
                 let url = try await ExportService.exportToTemporaryFile(
                     notes: selected,
                     attachmentRepo: appState.attachmentRepo,
-                    key: key
+                    key: key,
+                    colours: appState.noteColours
                 )
                 bulkExportFile = ExportFile(url: url)
             } catch is CancellationError {

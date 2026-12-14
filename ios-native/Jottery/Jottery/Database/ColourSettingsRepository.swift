@@ -23,14 +23,19 @@ struct ColourSettingsRepository: Sendable {
     }
 
     func save(_ colours: NoteColourSettings, key: SymmetricKey) throws {
-        let names = try Self.encrypted(colours.categoryNames, key: key)
-        let tags = try Self.encrypted(colours.tagColours, key: key)
         try db.dbPool.write { db in
-            try db.execute(
-                sql: "UPDATE settings SET color_palette = ?, tag_colors = ? WHERE id = 1",
-                arguments: [names, tags]
-            )
+            try Self.save(colours, key: key, in: db)
         }
+    }
+
+    /// `save`, inside a write that is already open.
+    static func save(_ colours: NoteColourSettings, key: SymmetricKey, in db: Database) throws {
+        let names = try encrypted(colours.categoryNames, key: key)
+        let tags = try encrypted(colours.tagColours, key: key)
+        try db.execute(
+            sql: "UPDATE settings SET color_palette = ?, tag_colors = ? WHERE id = 1",
+            arguments: [names, tags]
+        )
     }
 
     private static func encrypted(_ values: [String: String], key: SymmetricKey) throws -> String? {

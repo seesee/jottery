@@ -44,6 +44,9 @@ enum BackupService {
     /// A batch of attachments closes at this many bytes of blobs, however few
     /// there are: fifty full-size videos won't fit in memory.
     static let attachmentBatchBytes = 16 * 1024 * 1024
+    /// The most one batch may inflate to. A real one is tens of megabytes; a
+    /// few bytes of DEFLATE can claim to be any size at all.
+    static let maxInflatedBytes = 512 * 1024 * 1024
 
     private static let formatVersion = "3.0"
     private static let formatType = "jottery-encrypted-backup"
@@ -61,6 +64,9 @@ enum BackupService {
         var skipped = 0
         /// Notes left alone, because this device's copy is at least as new.
         var keptNewer = 0
+        /// Category names and tag colours from the `settings` batch, for the
+        /// caller to merge with this vault's. Nil if the file has none.
+        var colours: ColourSettingsTransfer?
     }
 
     // MARK: - Backup Data Structures
@@ -383,6 +389,17 @@ enum BackupService {
             advance(by: items.count)
         }
 
+        // Of the web's settings, only category names and tag colours: the rest
+        // belong to this device. Left out when there are none, as a batch with
+        // nothing to hold may be. The summary doesn't count this batch.
+        let colours = try ColourSettingsRepository(db: noteRepo.db).load(key: key)
+        if colours != NoteColourSettings() {
+            try writer.append(
+                type: "settings", index: 0, count: 1,
+                data: encryptBatch([ColourSettingsTransfer(colours)], key: key)
+            )
+        }
+
         let summary = BackupSummary(
             notes: noteIds.count,
             attachments: attachmentCount,
@@ -529,9 +546,16 @@ enum BackupService {
                         }
                     }
 
+                case "settings":
+                    // Only category names and tag colours are taken; the other
+                    // settings belong to the device that made the backup.
+                    let items = try decryptItems(record.data, as: ColourSettingsTransfer.self, key: backupKey, result: &result)
+                    if let colours = items.first {
+                        result.colours = colours
+                    }
+
                 default:
-                    // Settings and sync details belong to the device that made
-                    // the backup. Restoring merges notes into this vault.
+                    // Sync details belong to the device that made the backup.
                     break
                 }
             }
@@ -856,7 +880,9 @@ enum BackupService {
 
     /// RFC 1950, as `pako.deflate` writes: a two-byte header, raw DEFLATE
     /// (what Apple's `COMPRESSION_ZLIB` produces), and an Adler-32 checksum.
-    private static func compress(_ data: Data) throws -> Data {
+    static func compress(_ data: Data) throws -> Data {
+        // An empty buffer may have no base address to hand to the encoder.
+        guard !data.isEmpty else { throw BackupError.compressionFailed }
         let sourceSize = data.count
         // Allocate buffer (compression may expand worst case, but DEFLATE usually shrinks)
         let destinationBufferSize = sourceSize + sourceSize / 8 + 512
@@ -864,13 +890,10 @@ enum BackupService {
 
         let compressedSize = data.withUnsafeBytes { sourcePtr in
             destinationBuffer.withUnsafeMutableBytes { destPtr in
-                compression_encode_buffer(
-                    destPtr.bindMemory(to: UInt8.self).baseAddress!,
-                    destinationBufferSize,
-                    sourcePtr.bindMemory(to: UInt8.self).baseAddress!,
-                    sourceSize,
-                    nil,
-                    COMPRESSION_ZLIB
+                guard let destination = destPtr.bindMemory(to: UInt8.self).baseAddress,
+                      let source = sourcePtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                return compression_encode_buffer(
+                    destination, destinationBufferSize, source, sourceSize, nil, COMPRESSION_ZLIB
                 )
             }
         }
@@ -885,36 +908,56 @@ enum BackupService {
         return result
     }
 
-    private static func decompress(_ data: Data) throws -> Data {
-        // Raw DEFLATE can happen to start like a zlib header, so a stream only
-        // counts as zlib if its checksum agrees.
-        if data.count > 6, let first = data.first, let second = data.dropFirst().first,
-           first & 0x0F == 8, (UInt16(first) << 8 | UInt16(second)) % 31 == 0,
-           let inflated = try? inflate(data.dropFirst(2).dropLast(4)) {
-            let expected = data.suffix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
-            if adler32(inflated) == expected {
-                return inflated
+    static func decompress(_ data: Data, limit: Int = maxInflatedBytes) throws -> Data {
+        do {
+            // Raw DEFLATE can happen to start like a zlib header, so a stream only
+            // counts as zlib if its checksum agrees.
+            if data.count > 6, let first = data.first, let second = data.dropFirst().first,
+               first & 0x0F == 8, (UInt16(first) << 8 | UInt16(second)) % 31 == 0,
+               let inflated = try inflateUnlessTooLarge(data.dropFirst(2).dropLast(4), limit: limit) {
+                let expected = data.suffix(4).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+                if adler32(inflated) == expected {
+                    return inflated
+                }
             }
+            return try inflate(data, limit: limit)
+        } catch {
+            throw BackupError.decompressionFailed
         }
-        return try inflate(data)
     }
 
-    /// Inflate raw DEFLATE.
-    private static func inflate(_ data: Data) throws -> Data {
-        // Start with 4x the compressed size and grow if needed
-        var bufferSize = max(data.count * 4, 1024)
+    /// Over the limit, as opposed to not being DEFLATE at all.
+    private struct InflatedTooLarge: Error {}
+
+    /// Nil if it isn't DEFLATE, which may only mean it had no zlib header after
+    /// all. Too large is thrown: reading the same bytes another way won't help.
+    private static func inflateUnlessTooLarge(_ data: Data, limit: Int) throws -> Data? {
+        do {
+            return try inflate(data, limit: limit)
+        } catch is InflatedTooLarge {
+            throw InflatedTooLarge()
+        } catch {
+            return nil
+        }
+    }
+
+    /// Inflate raw DEFLATE, to no more than `limit` bytes.
+    static func inflate(_ data: Data, limit: Int = maxInflatedBytes) throws -> Data {
+        // A batch that decrypts to nothing: an empty buffer may have no base
+        // address, and there is nothing in it to inflate anyway.
+        guard !data.isEmpty, limit > 0 else { throw BackupError.decompressionFailed }
+        // Start with 4x the compressed size and grow if needed. One byte over
+        // the limit is as far as it goes: filling that means it's too big.
+        var bufferSize = min(max(data.count * 4, 1024), limit + 1)
         var result = Data(count: bufferSize)
 
         while true {
             let decompressedSize = data.withUnsafeBytes { sourcePtr in
                 result.withUnsafeMutableBytes { destPtr in
-                    compression_decode_buffer(
-                        destPtr.bindMemory(to: UInt8.self).baseAddress!,
-                        bufferSize,
-                        sourcePtr.bindMemory(to: UInt8.self).baseAddress!,
-                        data.count,
-                        nil,
-                        COMPRESSION_ZLIB
+                    guard let destination = destPtr.bindMemory(to: UInt8.self).baseAddress,
+                          let source = sourcePtr.bindMemory(to: UInt8.self).baseAddress else { return 0 }
+                    return compression_decode_buffer(
+                        destination, bufferSize, source, data.count, nil, COMPRESSION_ZLIB
                     )
                 }
             }
@@ -925,8 +968,9 @@ enum BackupService {
             if decompressedSize < bufferSize {
                 return result.prefix(decompressedSize)
             }
-            // Buffer was too small — double and retry
-            bufferSize *= 2
+            // Buffer was too small — double and retry, up to the limit
+            guard bufferSize <= limit else { throw InflatedTooLarge() }
+            bufferSize = min(bufferSize * 2, limit + 1)
             result = Data(count: bufferSize)
         }
     }
