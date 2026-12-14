@@ -85,6 +85,10 @@ COPY server/ .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS server-builder
+# The server finds the dashboard at CARGO_MANIFEST_DIR/../admin/dist, a path fixed at
+# compile time (server/src/app.rs). Compiled in /app/server, that is /app/admin/dist,
+# where the runtime stage copies the dashboard: move both or neither. docker-check
+# fails if they disagree.
 WORKDIR /app/server
 
 # Tell SQLx to run in offline mode during compile
@@ -140,6 +144,8 @@ COPY --from=server-builder /app/server/target/release/jottery-server /usr/local/
 # The supported way back in if the dashboard can't be used: see "Recovering access" in the README
 COPY --from=server-builder /app/server/target/release/jottery-admin /usr/local/bin/jottery-admin
 COPY --from=web-builder    /app/dist ./dist
+# /app/admin/dist: where the server, compiled in /app/server, looks for it (see
+# server-builder)
 COPY --from=admin-builder  /app/admin/dist ./admin/dist
 
 # -----------------------------
