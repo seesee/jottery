@@ -415,6 +415,11 @@ enum Commands {
         #[arg(short, long)]
         input: PathBuf,
 
+        /// What to do with a note this vault already has: take the file's copy if it is
+        /// newer, keep the vault's (skip), take the file's (replace), or keep both (merge)
+        #[arg(long, value_enum, default_value_t = export::ImportStrategy::Newer)]
+        strategy: export::ImportStrategy,
+
         /// Password for encryption (will prompt if not provided)
         #[arg(short, long)]
         password: Option<String>,
@@ -1688,7 +1693,7 @@ fn run() -> Result<()> {
             outln!("✓ {}: {} {}", t!("cli.export"), count, output.display());
             return Ok(());
         }
-        Some(Commands::Import { input, password }) => {
+        Some(Commands::Import { input, password, strategy }) => {
             info!("{}: {}", t!("cli.import"), input.display());
             let password = get_password(password, &db_path)?;
             let db = Database::open(&db_path, &password)
@@ -1697,7 +1702,7 @@ fn run() -> Result<()> {
             // Derive key using stored salt
             let key = derive_key_from_db(&db, &password)?;
 
-            let summary = export::import_notes(&db, &key, &input)?;
+            let summary = export::import_notes(&db, &key, &input, strategy)?;
             outln!(
                 "✓ {}: {}",
                 input.display(),

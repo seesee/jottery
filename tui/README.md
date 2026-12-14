@@ -100,12 +100,16 @@ jottery export --output notes.json
 
 # Import notes from JSON
 jottery import --input notes.json
+
+# Choose what happens to a note this vault already has: newer (the default) takes the
+# file's copy if it is newer, skip keeps the vault's, replace takes the file's, and
+# merge keeps both
+jottery import --input notes.json --strategy skip
 ```
 
 An export includes the recycle bin, and the colours' category names and tag colours, which
 `category:` and `color:` searches go by. An import, here or in any other client, leaves out
-notes that were in the bin, and replaces a note this vault already has only with a newer
-copy. It takes the category names and tag colours the file holds, and leaves the rest.
+notes that were in the bin. It takes the category names and tag colours the file holds, and leaves the rest.
 
 #### Backup and Restore
 

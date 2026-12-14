@@ -259,6 +259,21 @@ pub fn export_notes<P: AsRef<Path>>(
     Ok(notes.len())
 }
 
+/// What an import does with a note the vault already has. A note it doesn't have is
+/// always added.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ImportStrategy {
+    /// Take the file's copy if it is newer
+    #[default]
+    Newer,
+    /// Keep the vault's note
+    Skip,
+    /// Take the file's copy, whatever its date
+    Replace,
+    /// Keep both: the file's copy is added under a new id
+    Merge,
+}
+
 /// What an import did with the notes in a file.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct ImportSummary {
@@ -372,13 +387,14 @@ fn create_from_file(
 
 /// Import notes from JSON file.
 ///
-/// A note the vault already has is only replaced by a newer copy, and an entry from the
+/// A note the vault already has is dealt with as `strategy` says, and an entry from the
 /// bin (`deleted: true`) is skipped, as every client does. It all goes in one
 /// transaction, so a failure partway through leaves the vault as it was.
 pub fn import_notes<P: AsRef<Path>>(
     db: &Database,
     key: &[u8; 32],
     path: P,
+    strategy: ImportStrategy,
 ) -> Result<ImportSummary> {
     let file = File::open(path.as_ref())
         .context("Failed to open import file")?;
@@ -419,15 +435,20 @@ pub fn import_notes<P: AsRef<Path>>(
         };
 
         match repo.get(&id, key) {
-            Ok(Some(mut local)) => {
-                if local.modified_at >= modified_at {
-                    summary.skipped += 1;
-                } else {
+            Ok(Some(mut local)) => match strategy {
+                ImportStrategy::Skip => summary.skipped += 1,
+                ImportStrategy::Newer if local.modified_at >= modified_at => summary.skipped += 1,
+                ImportStrategy::Newer | ImportStrategy::Replace => {
                     update_from_file(&mut local, imported, modified_at);
                     repo.update(&local, key)?;
                     summary.updated += 1;
                 }
-            }
+                ImportStrategy::Merge => {
+                    let new_id = uuid::Uuid::new_v4().to_string();
+                    summary.failed += create_from_file(&repo, &attachments, imported, new_id, (created_at, modified_at), key)?;
+                    summary.created += 1;
+                }
+            },
             Ok(None) => {
                 summary.failed += create_from_file(&repo, &attachments, imported, id, (created_at, modified_at), key)?;
                 summary.created += 1;
@@ -488,7 +509,7 @@ mod tests {
 
         // Create new database and import
         let db2 = Database::in_memory(&password).unwrap();
-        let imported = import_notes(&db2, &key, export_file.path()).unwrap();
+        let imported = import_notes(&db2, &key, export_file.path(), ImportStrategy::Newer).unwrap();
         assert_eq!(imported.created, 2);
 
         // Verify
@@ -529,7 +550,7 @@ mod tests {
         let (db, key) = vault_with(&note);
         let file = file_holding(serde_json::json!([exported(&note, "Last year's text", note.modified_at - chrono::Duration::days(365))]));
 
-        let summary = import_notes(&db, &key, file.path()).unwrap();
+        let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         assert_eq!(summary, ImportSummary { skipped: 1, ..Default::default() });
         let kept = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
@@ -550,7 +571,7 @@ mod tests {
         let (db, key) = vault_with(&note);
         let file = file_holding(serde_json::json!([exported(&note, "Edited", note.modified_at + chrono::Duration::days(1))]));
 
-        let summary = import_notes(&db, &key, file.path()).unwrap();
+        let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         assert_eq!(summary, ImportSummary { updated: 1, ..Default::default() });
         let updated = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
@@ -566,7 +587,7 @@ mod tests {
         let (db, key) = vault_with(&note);
         let file = file_holding(serde_json::json!([exported(&note, "Edited", note.modified_at + chrono::Duration::days(1))]));
 
-        import_notes(&db, &key, file.path()).unwrap();
+        import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         let updated = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
         assert!(updated.deleted);
@@ -585,7 +606,7 @@ mod tests {
         ]);
         let file = file_holding(serde_json::json!([entry]));
 
-        let summary = import_notes(&db, &key, file.path()).unwrap();
+        let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         assert_eq!(summary, ImportSummary { created: 1, failed: 1, ..Default::default() });
         let stored = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
@@ -618,7 +639,7 @@ mod tests {
         export_notes(&db, &key, file.path(), true).unwrap();
 
         let other = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
-        import_notes(&other, &key, file.path()).unwrap();
+        import_notes(&other, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         let imported = NoteRepository::new(other.connection()).get(&note.id, &key).unwrap().unwrap();
         assert_eq!(imported.attachments[0].filename, "keep.txt");
@@ -636,7 +657,7 @@ mod tests {
         let live = Note::new("Live".to_string());
         let file = file_holding(serde_json::json!([entry, exported(&live, "Live", live.modified_at)]));
 
-        let summary = import_notes(&db, &key, file.path()).unwrap();
+        let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         assert_eq!(summary, ImportSummary { created: 1, binned: 1, ..Default::default() });
         let repo = NoteRepository::new(db.connection());
@@ -653,12 +674,46 @@ mod tests {
         entry["deleted"] = serde_json::json!(true);
         let file = file_holding(serde_json::json!([entry]));
 
-        let summary = import_notes(&db, &key, file.path()).unwrap();
+        let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         assert_eq!(summary, ImportSummary { binned: 1, ..Default::default() });
         let kept = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
         assert_eq!(kept.content, "Still here");
         assert!(!kept.deleted);
+    }
+
+    /// What each strategy does with a note the vault has, given an older and a newer copy
+    fn import_with(strategy: ImportStrategy, days: i64) -> (ImportSummary, Vec<Note>) {
+        let note = Note::new("In the vault".to_string());
+        let (db, key) = vault_with(&note);
+        let file = file_holding(serde_json::json!([exported(&note, "From the file", note.modified_at + chrono::Duration::days(days))]));
+
+        let summary = import_notes(&db, &key, file.path(), strategy).unwrap();
+        let mut notes = NoteRepository::new(db.connection()).list(false, &key).unwrap();
+        notes.sort_by_key(|n| n.content.clone());
+        (summary, notes)
+    }
+
+    #[test]
+    fn skip_leaves_a_note_the_vault_has_even_for_a_newer_copy() {
+        let (summary, notes) = import_with(ImportStrategy::Skip, 1);
+        assert_eq!(summary, ImportSummary { skipped: 1, ..Default::default() });
+        assert_eq!(notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>(), ["In the vault"]);
+    }
+
+    #[test]
+    fn replace_takes_the_files_copy_even_when_it_is_older() {
+        let (summary, notes) = import_with(ImportStrategy::Replace, -1);
+        assert_eq!(summary, ImportSummary { updated: 1, ..Default::default() });
+        assert_eq!(notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>(), ["From the file"]);
+    }
+
+    #[test]
+    fn merge_keeps_both_with_the_files_copy_under_a_new_id() {
+        let (summary, notes) = import_with(ImportStrategy::Merge, -1);
+        assert_eq!(summary, ImportSummary { created: 1, ..Default::default() });
+        assert_eq!(notes.iter().map(|n| n.content.as_str()).collect::<Vec<_>>(), ["From the file", "In the vault"]);
+        assert_ne!(notes[0].id, notes[1].id);
     }
 
     /// Category names and tag colours as the web writes them in an export
@@ -694,7 +749,7 @@ mod tests {
         settings.tag_colors = Some([("home".to_string(), "green".to_string())].into());
         repo.update_with_key(&settings, Some(&key)).unwrap();
 
-        import_notes(&db, &key, web_shaped_file().path()).unwrap();
+        import_notes(&db, &key, web_shaped_file().path(), ImportStrategy::Newer).unwrap();
 
         let settings = repo.get_with_key(Some(&key)).unwrap();
         let palette = settings.get_color_palette();
@@ -711,7 +766,7 @@ mod tests {
     fn category_names_and_tag_colours_survive_an_export_and_import() {
         let key = CryptoService::new().generate_master_key();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
-        import_notes(&db, &key, web_shaped_file().path()).unwrap();
+        import_notes(&db, &key, web_shaped_file().path(), ImportStrategy::Newer).unwrap();
 
         let file = NamedTempFile::new().unwrap();
         export_notes(&db, &key, file.path(), true).unwrap();
@@ -723,7 +778,7 @@ mod tests {
         assert_eq!(written["settings"]["tagColors"]["finance"], "orange");
 
         let other = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
-        import_notes(&other, &key, file.path()).unwrap();
+        import_notes(&other, &key, file.path(), ImportStrategy::Newer).unwrap();
         let settings = crate::repository::SettingsRepository::new(other.connection()).get_with_key(Some(&key)).unwrap();
         assert_eq!(settings.get_color_palette()["red"].display_name.as_deref(), Some("Urgent"));
         assert_eq!(settings.get_tag_color("finance").as_deref(), Some("orange"));
@@ -740,7 +795,7 @@ mod tests {
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
         let file = file_holding(serde_json::json!([bad_date, exported(&note, "Good", note.modified_at), odd_id]));
 
-        let summary = import_notes(&db, &key, file.path()).unwrap();
+        let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
 
         assert_eq!(summary, ImportSummary { created: 2, failed: 1, ..Default::default() });
         let stored = NoteRepository::new(db.connection()).list(true, &key).unwrap();
@@ -766,7 +821,7 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'refused'); END;",
         ).unwrap();
 
-        assert!(import_notes(&db, &key, file.path()).is_err());
+        assert!(import_notes(&db, &key, file.path(), ImportStrategy::Newer).is_err());
         assert_eq!(NoteRepository::new(db.connection()).count(true).unwrap(), 0);
     }
 
