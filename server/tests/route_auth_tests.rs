@@ -66,13 +66,14 @@ const ADMIN_ROUTES: &[(&str, &str)] = &[
 const INBOX_SUBMIT_ROUTES: &[(&str, &str)] = &[("POST", "/api/v1/inbox")];
 
 /// Routes open to anyone, each checking its own credential if it takes one.
-const OPEN_ROUTES: &[&str] = &[
-    "/api/v1/auth/login",
-    "/api/v1/user/login",
-    "/api/v1/user/status",
-    "/api/v1/auth/register-device",
-    "/api/v1/auth/clone-device",
-    "/api/v1/auth/register-user",
+const OPEN_ROUTES: &[(&str, &str)] = &[
+    ("POST", "/api/v1/auth/login"),
+    ("POST", "/api/v1/user/login"),
+    ("GET", "/api/v1/user/status"),
+    ("POST", "/api/v1/user/status"),
+    ("POST", "/api/v1/auth/register-device"),
+    ("POST", "/api/v1/auth/clone-device"),
+    ("POST", "/api/v1/auth/register-user"),
 ];
 
 /// Takes a short-lived token in its URL, and has its own test below.
@@ -214,24 +215,58 @@ async fn a_deactivated_account_opens_nothing_with_a_valid_session() {
     assert_refused(&c.app, DEVICE_ROUTES, Some(&c.device_key), StatusCode::FORBIDDEN, "a deactivated user's device").await;
 }
 
-#[test]
-fn every_route_in_the_router_is_in_this_table() {
-    let source = include_str!("../src/app.rs");
+/// Every `(method, path)` the router in `app.rs` serves under `/api/`, read from
+/// its source: each `.route("path", get(..).delete(..))` call, however it wraps.
+fn routes_in_router(source: &str) -> BTreeSet<(String, String)> {
+    let mut routes = BTreeSet::new();
+    for (start, _) in source.match_indices(".route(") {
+        // The call's own text, up to its closing parenthesis
+        let call = &source[start + ".route(".len()..];
+        let mut depth = 1;
+        let end = call
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map(|(index, _)| index)
+            .expect("unbalanced .route(");
+        let call = &call[..end];
 
-    let mut in_router: BTreeSet<&str> = BTreeSet::new();
-    for piece in source.split('"').skip(1).step_by(2) {
-        if piece.starts_with("/api/") {
-            in_router.insert(piece);
+        let Some(path) = call.split('"').nth(1).filter(|path| path.starts_with("/api/")) else {
+            continue;
+        };
+        for method in ["get", "post", "put", "patch", "delete"] {
+            let token = format!("{method}(");
+            let found = call.match_indices(&token).any(|(index, _)| {
+                // A routing function, not the end of a longer name
+                index == 0 || !call[..index].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            });
+            if found {
+                routes.insert((method.to_uppercase(), path.to_string()));
+            }
         }
     }
-    assert!(in_router.len() > 20, "found too few routes: {in_router:?}");
+    routes
+}
 
-    let mut in_table: BTreeSet<&str> = OPEN_ROUTES.iter().copied().collect();
-    in_table.insert(STREAM_ROUTE);
-    for routes in [DEVICE_ROUTES, USER_ROUTES, ADMIN_ROUTES, INBOX_SUBMIT_ROUTES] {
-        in_table.extend(routes.iter().map(|(_, path)| *path));
+#[test]
+fn every_route_in_the_router_is_in_this_table() {
+    let in_router = routes_in_router(include_str!("../src/app.rs"));
+    assert!(in_router.len() > 40, "found too few routes: {in_router:?}");
+
+    let mut in_table: BTreeSet<(String, String)> = BTreeSet::new();
+    in_table.insert(("GET".to_string(), STREAM_ROUTE.to_string()));
+    for routes in [OPEN_ROUTES, DEVICE_ROUTES, USER_ROUTES, ADMIN_ROUTES, INBOX_SUBMIT_ROUTES] {
+        in_table.extend(routes.iter().map(|(method, path)| (method.to_string(), path.to_string())));
     }
 
     let missing: Vec<_> = in_router.difference(&in_table).collect();
     assert!(missing.is_empty(), "add these to the table in this file: {missing:?}");
+    let stale: Vec<_> = in_table.difference(&in_router).collect();
+    assert!(stale.is_empty(), "the router no longer has these: {stale:?}");
 }

@@ -529,3 +529,75 @@ async fn deleting_a_user_through_the_admin_api_removes_their_blobs() {
     }
     assert_eq!(decoded_blob(&pull_all(&app, &other.key).await, &attachment), b"data");
 }
+
+// Wrong-user cases for the routes that take another party's identifier, or that
+// write a per-account value.
+
+#[tokio::test]
+async fn a_portal_session_cannot_revoke_another_users_device() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let a = account(&app, &db.pool, "a").await;
+    let b = account(&app, &db.pool, "b").await;
+
+    let (status, _) =
+        call(&app, "DELETE", &format!("/api/v1/user/devices/{}", b.device), Some(&a.session), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // B's device still syncs
+    let (status, _) = call(&app, "GET", "/api/v1/sync/status", Some(&b.key), None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn the_device_list_shows_only_the_callers_devices() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let a = account(&app, &db.pool, "a").await;
+    let b = account(&app, &db.pool, "b").await;
+
+    let (status, body) = call(&app, "GET", "/api/v1/user/devices", Some(&a.session), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&body), vec![a.device.clone()]);
+    assert!(!ids(&body).contains(&b.device));
+}
+
+#[tokio::test]
+async fn one_users_key_cannot_delete_anothers_note() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let a = account(&app, &db.pool, "a").await;
+    let b = account(&app, &db.pool, "b").await;
+    let note_id = new_id();
+    push(&app, &a.key, json!({ "notes": [note(&note_id, "a's note", LATER)] })).await;
+
+    let (status, _) =
+        call(&app, "DELETE", &format!("/api/v1/sync/notes/{note_id}"), Some(&b.key), None).await;
+    assert!(status.is_success() || status == StatusCode::NOT_FOUND, "{status}");
+
+    let pulled = pull_all(&app, &a.key).await;
+    assert_eq!(ids(&pulled["notes"]), vec![note_id.clone()]);
+    let tombstones = pull_all(&app, &b.key).await;
+    assert!(!tombstones.to_string().contains(&note_id), "B learned of A's note: {tombstones}");
+}
+
+#[tokio::test]
+async fn one_users_wrapped_key_write_leaves_anothers_alone() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let a = account(&app, &db.pool, "a").await;
+    let b = account(&app, &db.pool, "b").await;
+    let key = |blob: &str| json!({ "blob": blob, "kdfVersion": 1, "kdfIterations": 1_000_000 });
+
+    let (status, _) = call(&app, "PUT", "/api/v1/auth/wrapped-key", Some(&b.key), Some(key("b-key"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "PUT", "/api/v1/auth/wrapped-key", Some(&a.key), Some(key("a-key"))).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(&app, "PUT", "/api/v1/user/wrapped-key", Some(&a.session), Some(key("a-key-2"))).await;
+    assert!(status.is_success(), "{status}");
+
+    let (_, body) = call(&app, "GET", "/api/v1/auth/wrapped-key", Some(&b.key), None).await;
+    assert_eq!(body["blob"], "b-key");
+    let (_, body) = call(&app, "GET", "/api/v1/user/wrapped-key", Some(&b.session), None).await;
+    assert_eq!(body["blob"], "b-key");
+}
