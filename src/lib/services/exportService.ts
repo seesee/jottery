@@ -309,14 +309,20 @@ export async function importNotes(
 
       // Determine if we should preserve the original ID
       let useOriginalId = true;
+      let replaced: Note | null = null;
 
       if (existingNote) {
         if (strategy === 'skip') {
           skipped++;
           continue;
         } else if (strategy === 'replace') {
-          // Delete existing note, then recreate with same ID
-          await noteRepository.delete(existingNote.id);
+          // A locked note is read-only, to an import as to everything else
+          if (existingNote.locked) {
+            skipped++;
+            continue;
+          }
+          // Removed only once its replacement is ready to be written: see below
+          replaced = existingNote;
         } else {
           // For 'merge', import with a new ID to create duplicate
           useOriginalId = false;
@@ -374,19 +380,31 @@ export async function importNotes(
 
       // Create note with imported content, preserving timestamps and settings
       // Preserve original ID unless we're merging (creating intentional duplicate)
-      await noteService.createNote(exportNote.content, exportNote.tags, {
-        id: useOriginalId ? exportNote.id : undefined,
-        createdAt: exportNote.createdAt,
-        modifiedAt: exportNote.modifiedAt,
-        pinned: exportNote.pinned,
-        locked: exportNote.locked,
-        archived: exportNote.archived,
-        wordWrap: exportNote.wordWrap,
-        syntaxLanguage: exportNote.syntaxLanguage as 'markdown' | 'javascript' | 'python' | 'json' | 'css' | 'bash' | 'sql' | 'plain' | 'html' | undefined,
-        showPreview: exportNote.showPreview,
-        color: exportNote.color,
-        attachments: noteAttachments,
-      });
+      // The old note goes at the last moment, and comes back if its replacement
+      // can't be written (the vault locked part-way, or storage is full).
+      if (replaced) {
+        await noteRepository.delete(replaced.id);
+      }
+      try {
+        await noteService.createNote(exportNote.content, exportNote.tags, {
+          id: useOriginalId ? exportNote.id : undefined,
+          createdAt: exportNote.createdAt,
+          modifiedAt: exportNote.modifiedAt,
+          pinned: exportNote.pinned,
+          locked: exportNote.locked,
+          archived: exportNote.archived,
+          wordWrap: exportNote.wordWrap,
+          syntaxLanguage: exportNote.syntaxLanguage as 'markdown' | 'javascript' | 'python' | 'json' | 'css' | 'bash' | 'sql' | 'plain' | 'html' | undefined,
+          showPreview: exportNote.showPreview,
+          color: exportNote.color,
+          attachments: noteAttachments,
+        });
+      } catch (error) {
+        if (replaced) {
+          await noteRepository.create(replaced);
+        }
+        throw error;
+      }
 
       // Track statistics
       imported++;

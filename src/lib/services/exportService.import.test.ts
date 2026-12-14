@@ -2,7 +2,7 @@
  * Imported files are untrusted: they can come from another app or another person,
  * and one bad value used to blank the whole note list on every load.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { importNotes } from './exportService';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
@@ -50,6 +50,43 @@ describe('importing notes', () => {
     expect(note.pinned).toBe(true);
     expect(note.syntaxLanguage).toBe('python');
     expect(note.color).toBe('red');
+  });
+
+  describe('replacing a note that is already here', () => {
+    it('keeps the old note when the new one cannot be written', async () => {
+      await importNotes(file([exported({ content: 'the original' })]), 'skip');
+      const original = await imported();
+      // As when storage fills up, or the vault auto-locks part-way through a long import
+      const create = vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('storage is full'));
+
+      const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+      create.mockRestore();
+
+      expect(result.imported).toBe(0);
+      expect(result.errors).toHaveLength(1);
+      expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
+    });
+
+    it('leaves a locked note alone', async () => {
+      await importNotes(file([exported({ content: 'the original', locked: true })]), 'skip');
+      const original = await imported();
+
+      const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+
+      expect(result.imported).toBe(0);
+      expect(result.skipped).toBe(1);
+      expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
+    });
+
+    it('replaces an unlocked one', async () => {
+      await importNotes(file([exported({ content: 'the original' })]), 'skip');
+
+      const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+
+      expect(result.imported).toBe(1);
+      expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
+      expect(await noteRepository.getAll()).toHaveLength(1);
+    });
   });
 
   describe('a note from the recycle bin', () => {
