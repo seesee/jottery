@@ -701,6 +701,28 @@ mod tests {
         assert!(!stored.pinned);
     }
 
+    /// An archive is a change like any other: it moves the content hash on, so another
+    /// device's edit made from the old hash is refused by the server rather than quietly
+    /// undoing the archive
+    #[test]
+    fn archiving_and_unarchiving_move_the_hash_on() {
+        let mut app = unlocked_app();
+        let id = app.notes[0].id.clone();
+        let before = stored_note(&app, &id);
+
+        set_archived(&mut app, &id, true).unwrap();
+        let archived = stored_note(&app, &id);
+        assert!(archived.archived && archived.archived_at.is_some() && archived.needs_sync);
+        assert_ne!(archived.content_hash, before.content_hash);
+        assert_eq!(archived.parent_hash, before.content_hash);
+
+        set_archived(&mut app, &id, false).unwrap();
+        let unarchived = stored_note(&app, &id);
+        assert!(!unarchived.archived && unarchived.archived_at.is_none());
+        assert_eq!(unarchived.parent_hash, archived.content_hash);
+        assert_eq!(unarchived.hash_chain.map(|chain| chain.len()), before.hash_chain.map(|chain| chain.len() + 2));
+    }
+
     #[test]
     fn word_wrap_turns_off_and_on_again() {
         let mut app = unlocked_app();

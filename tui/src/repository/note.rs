@@ -534,28 +534,6 @@ impl<'a> NoteRepository<'a> {
         Ok(self.query_notes("WHERE archived = 1 AND deleted = 0 ORDER BY archived_at DESC", [], key)?.notes)
     }
 
-    /// Archive a note
-    #[allow(dead_code)] // Only tests call this
-    pub fn archive(&self, id: &str) -> Result<()> {
-        let now = Utc::now();
-        self.conn.execute(
-            "UPDATE notes SET archived = 1, archived_at = ?1, modified_at = ?2, needs_sync = 1 WHERE id = ?3",
-            params![now.to_rfc3339(), now.to_rfc3339(), id],
-        )?;
-        Ok(())
-    }
-
-    /// Unarchive a note
-    #[allow(dead_code)] // Only tests call this
-    pub fn unarchive(&self, id: &str) -> Result<()> {
-        let now = Utc::now();
-        self.conn.execute(
-            "UPDATE notes SET archived = 0, archived_at = NULL, modified_at = ?1, needs_sync = 1 WHERE id = ?2",
-            params![now.to_rfc3339(), id],
-        )?;
-        Ok(())
-    }
-
     /// Permanently delete all notes in recycle bin (records deletions for sync)
     pub fn empty_trash(&self) -> Result<usize> {
         let now = Utc::now().to_rfc3339();
@@ -1274,27 +1252,6 @@ mod tests {
     // ===== Archive Operations =====
 
     #[test]
-    fn test_archive_unarchive() {
-        let (db, key) = setup_test_db();
-        let repo = NoteRepository::new(db.connection());
-
-        let note = Note::new("Test".to_string());
-        repo.create(&note, &key).unwrap();
-
-        assert!(!repo.get(&note.id, &key).unwrap().unwrap().archived);
-
-        repo.archive(&note.id).unwrap();
-        let archived = repo.get(&note.id, &key).unwrap().unwrap();
-        assert!(archived.archived);
-        assert!(archived.archived_at.is_some());
-
-        repo.unarchive(&note.id).unwrap();
-        let unarchived = repo.get(&note.id, &key).unwrap().unwrap();
-        assert!(!unarchived.archived);
-        assert!(unarchived.archived_at.is_none());
-    }
-
-    #[test]
     fn test_get_archived() {
         let (db, key) = setup_test_db();
         let repo = NoteRepository::new(db.connection());
@@ -1304,7 +1261,10 @@ mod tests {
 
         repo.create(&note1, &key).unwrap();
         repo.create(&note2, &key).unwrap();
-        repo.archive(&note2.id).unwrap();
+        let mut stored = repo.get(&note2.id, &key).unwrap().unwrap();
+        stored.archived = true;
+        stored.archived_at = Some(Utc::now());
+        repo.update(&stored, &key).unwrap();
 
         let archived = repo.get_archived(&key).unwrap();
         assert_eq!(archived.len(), 1);
