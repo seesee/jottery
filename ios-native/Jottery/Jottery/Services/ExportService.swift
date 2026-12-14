@@ -26,6 +26,10 @@ enum ExportService {
         let syntaxLanguage: String?
         let showPreview: Bool?
         let color: String?
+        /// Read, never written: a TUI export carries the recycle bin, marked
+        /// with this, and an importer skips those entries. iOS exports hold no
+        /// deleted notes, so it's left out of what iOS writes.
+        let deleted: Bool?
 
         init(
             id: String,
@@ -40,7 +44,8 @@ enum ExportService {
             wordWrap: Bool?,
             syntaxLanguage: String?,
             showPreview: Bool?,
-            color: String?
+            color: String?,
+            deleted: Bool? = nil
         ) {
             self.id = id
             self.createdAt = createdAt
@@ -55,6 +60,7 @@ enum ExportService {
             self.syntaxLanguage = syntaxLanguage
             self.showPreview = showPreview
             self.color = color
+            self.deleted = deleted
         }
 
         /// The documented cross-platform export format (CLAUDE.md) omits keys
@@ -82,6 +88,7 @@ enum ExportService {
             syntaxLanguage = try container.decodeIfPresent(String.self, forKey: .syntaxLanguage)
             showPreview = try container.decodeIfPresent(Bool.self, forKey: .showPreview)
             color = try container.decodeIfPresent(String.self, forKey: .color)
+            deleted = try container.decodeIfPresent(Bool.self, forKey: .deleted)
         }
     }
 

@@ -129,6 +129,12 @@ enum ImportService {
         key: SymmetricKey,
         into result: inout ImportResult
     ) {
+        // An entry from the recycle bin (a TUI export carries them) is not
+        // brought back as a live note, by any client.
+        if exportNote.deleted == true {
+            result.skipped += 1
+            return
+        }
         // Blobs stored for this note, to remove if it can't be imported after all.
         var storedBlobIds: [String] = []
         do {
