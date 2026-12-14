@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'admin/**'
+      - 'server/src/**'  # A dashboard test reads the server's error strings
       - '.nvmrc'
       - '.github/workflows/admin-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
