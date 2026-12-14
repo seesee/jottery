@@ -223,7 +223,7 @@ pub fn toggle_word_wrap(app: &mut App) -> Result<()> {
 
 /// Make a new note out of the highlighted one, with everything but its history. The two
 /// share attachments, as notes can. A locked original gives an unlocked copy, which is
-/// the way to change what it says.
+/// the way to change what it says, and a pinned one an unpinned copy, as on the web.
 pub fn duplicate_selected(app: &mut App) -> Result<()> {
     let Some(original) = highlighted_note(app).cloned() else {
         return Ok(());
@@ -233,7 +233,6 @@ pub fn duplicate_selected(app: &mut App) -> Result<()> {
     copy.tags = original.tags.clone();
     copy.attachments = original.attachments.clone();
     copy.attachments_complete = true;
-    copy.pinned = original.pinned;
     copy.word_wrap = original.word_wrap;
     copy.show_preview = original.show_preview;
     copy.syntax_language = original.syntax_language;
@@ -647,6 +646,7 @@ mod tests {
         app.notes[0].color = Some("red".to_string());
         app.notes[0].word_wrap = false;
         app.notes[0].locked = true;
+        app.notes[0].pinned = true;
 
         duplicate_selected(&mut app).unwrap();
 
@@ -660,6 +660,8 @@ mod tests {
         assert_eq!(stored.color.as_deref(), Some("red"));
         assert!(!stored.word_wrap);
         assert!(!stored.locked);
+        // As on the other clients, a copy is never pinned
+        assert!(!stored.pinned);
     }
 
     #[test]
