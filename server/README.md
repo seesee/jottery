@@ -7,14 +7,15 @@ A lightweight, self-hosted sync server for Jottery that stores encrypted note da
 - **End-to-end encryption**: Server stores only encrypted payloads
 - **SQLite backend**: Simple, portable database
 - **RESTful API**: Standard HTTP/JSON interface
-- **Conflict resolution**: Last-Write-Wins with server versioning
-- **Multi-client support**: Each device gets a unique API key
+- **Conflict resolution**: each note carries a hash chain, so an edit made on top of the server's copy wins and true conflicts are detected; timestamps decide only when the chain can't
+- **Multi-user, multi-device**: accounts need an admin's approval, and each device gets its own API key
 - **Attachment support**: Store encrypted file attachments
-- **CORS enabled**: Works with web clients from any origin
+- **Inbox**: a separate, submit-only token lets scripts drop notes into an account
+- **Same-origin by default**: set `CORS_ALLOWED_ORIGINS` to let a web client on another origin call it
 
 ## Requirements
 
-- **Rust**: 1.70 or later (for building)
+- **Rust**: 1.94 or later (for building; the exact toolchain is pinned in `rust-toolchain.toml`)
 - **SQLite**: 3.35+ (bundled with sqlx)
 
 ## Quick Start
@@ -102,25 +103,22 @@ The admin account is `admin@localhost` unless you set `DEFAULT_ADMIN_EMAIL`. On 
 
 ### Admin Features
 
-The admin dashboard provides comprehensive user and system management:
+**Users:**
+- List users with their device and note counts, and approve pending registrations (there is no reject: delete the account instead)
+- Deactivate and reactivate accounts; delete an account and everything in it
+- Grant or revoke the admin role (the last admin can't be demoted)
+- Reset a user's password, optionally revoking all their device keys too
+- Set per-user limits: storage quota, largest upload, inbox items and inbox size
+- See each user's devices, storage and inbox usage; rename, revoke or delete a device
 
-**User Management:**
-- View all registered users with statistics
-- Approve pending user registrations
-- Deactivate/reactivate user accounts
-- Delete user accounts (with cascade to all user data)
-- View per-user device list and statistics
+**Server:**
+- Totals: users (approved, pending, active), devices, notes and storage
 
-**System Monitoring:**
-- Total users, notes, and storage usage
-- Active vs inactive users
-- Recent sync activity
-- Audit log of all sync operations
+**Audit log:** a permanent record of what admins have done: approving, deactivating, activating and deleting users, resetting passwords, granting and revoking admin, changing a user's limits, revoking, deleting and renaming devices, and changing their own password. Each entry has the admin, the target, the time and the client's address and browser. It records no sync activity.
 
-**Account Management:**
-- Change admin password (requires current password)
-- Session management (configurable expiry, default 1 day)
-- Logout functionality
+**Your account:** change your password; sessions last one day by default (`SESSION_EXPIRY_DAYS`).
+
+The same bundle serves the **user portal** at `/user`, where anyone with an approved account can see their usage, change their password, manage their devices and inbox token, and delete their notes or account.
 
 ### Security Recommendations
 
@@ -131,14 +129,20 @@ The admin dashboard provides comprehensive user and system management:
 5. **Session Security:** Configure `SESSION_EXPIRY_DAYS` based on your security needs (shorter = more secure)
 6. **Rate Limiting:** Built in, but set `TRUSTED_PROXY_HOPS` if you run behind a reverse proxy (see [Rate Limiting](#rate-limiting))
 7. **Review Users:** Regularly review pending registrations and active users
-8. **Monitor Audit Log:** Check for suspicious sync activity
+8. **Review the Audit Log:** check what admins have done, and from where
 9. **Backup Database:** Regular backups include all user data and credentials (passwords are hashed)
 
 ## API Endpoints
 
-### User Registration & Authentication
+The sync protocol, the account routes and the dashboard sessions are described in
+[docs/sync-protocol.md](../docs/sync-protocol.md), which is the reference for client
+authors. The inbox is in [docs/INBOX-API.md](../docs/INBOX-API.md). Every error has
+the shape `{ "error": "message" }`, sometimes with a `code`.
 
-#### Register User Account
+This section covers what those leave out: signing in to the dashboard, and the
+admin routes.
+
+### Register User Account
 
 Create a new user account (pending admin approval).
 
@@ -163,15 +167,15 @@ Content-Type: application/json
 ```
 
 **Errors:**
-- `400` - Invalid email format or password too short (min 12 characters)
+- `400` - Invalid email format, or a password that fails the policy (`PASSWORD_COMPLEXITY`, at least 12 characters)
 - `409` - Email already registered
 
-#### Admin Login
+### Admin Login
 
-Login to admin dashboard (creates session).
+Sign in to the admin dashboard. The user portal's equivalent is `POST /api/v1/user/login`, which takes and returns the same.
 
 ```http
-POST /api/v1/admin/login
+POST /api/v1/auth/login
 Content-Type: application/json
 
 {
@@ -183,27 +187,33 @@ Content-Type: application/json
 **Response** (200 OK):
 ```json
 {
-  "sessionId": "uuid-session-token",
+  "sessionId": "64-character-hex-token",
   "expiresAt": "2025-01-06T10:30:00Z",
   "user": {
     "id": "uuid-v4",
     "email": "admin@localhost",
     "isAdmin": true
-  }
+  },
+  "mustChangePassword": false
 }
 ```
 
-**Session Usage:**
-Include session token in subsequent admin requests:
+When `mustChangePassword` is true, the session can only change the password or sign out until it has.
+
+**Errors:**
+- `401` - Wrong email or password
+- `403` - Not an admin (`Admin access required`), not approved, or deactivated
+- `429` - Too many wrong passwords for this address; wait `retryAfter` seconds
+
+**Session usage:** send the token on each admin request:
 ```http
 Authorization: Bearer <sessionId>
 ```
-Or via cookie (set automatically by browser):
-```http
-Cookie: session_token=<sessionId>
-```
+A browser may instead ask for a cookie with `"cookieSession": true` in the request. On a server with `ENABLE_HSTS=true`, the response then sets an `HttpOnly`, `Secure` cookie and has `"cookieSession": true` and no `sessionId`; any other server ignores the field. A cookie request that changes something needs the header `X-Requested-With: JotteryDashboard`. See "Dashboard sessions" in the sync protocol.
 
-#### Register Device
+A session whose account is deactivated or unapproved afterwards gets 403 with `code: "account_inactive"`; one whose account loses the admin role gets 403 with `code: "not_admin"`. Both mean the session is over.
+
+### Register Device
 
 Register a device for an existing, approved user.
 
@@ -229,295 +239,53 @@ Content-Type: application/json
 }
 ```
 
+`deviceType` is a short word (at most 32 letters, digits, `-`, `_`, `.` or spaces); the clients send `web`, `ios`, `tui` or `cli`.
+
 **Errors:**
+- `400` - Device name or type not allowed
 - `401` - Invalid email or password
 - `403` - User not approved or account deactivated
 
 ⚠️ **Important**: Save the `apiKey` - it's only returned once and cannot be recovered!
 
-### Sync Operations
-
-All sync endpoints require authentication via Bearer token:
-
-```http
-Authorization: Bearer <your-api-key>
-```
-
-#### Get Sync Status
-
-Check server status and sync information.
-
-```http
-GET /api/v1/sync/status
-Authorization: Bearer <api-key>
-```
-
-**Response** (200 OK):
-```json
-{
-  "clientId": "uuid-v4",
-  "serverLastModified": "2025-03-12T10:30:00Z",
-  "noteCount": 42,
-  "lastSyncedAt": null
-}
-```
-
-#### Push Changes
-
-Push local changes to the server.
-
-```http
-POST /api/v1/sync/push
-Authorization: Bearer <api-key>
-Content-Type: application/json
-
-{
-  "notes": [
-    {
-      "id": "note-uuid",
-      "createdAt": "2025-03-12T10:00:00Z",
-      "modifiedAt": "2025-03-12T10:30:00Z",
-      "content": "encrypted-content",
-      "tags": ["encrypted", "tags"],
-      "attachments": [],
-      "pinned": false,
-      "deleted": false,
-      "version": 1
-    }
-  ],
-  "attachments": [
-    {
-      "id": "attachment-uuid",
-      "data": "base64-encoded-encrypted-data"
-    }
-  ]
-}
-```
-
-**Response** (200 OK):
-```json
-{
-  "accepted": [
-    {
-      "id": "note-uuid",
-      "serverVersion": 1,
-      "syncedAt": "2025-03-12T10:30:00Z"
-    }
-  ],
-  "rejected": [
-    {
-      "id": "another-note-uuid",
-      "reason": "Server version is newer",
-      "serverModifiedAt": "2025-03-12T10:35:00Z"
-    }
-  ],
-  "errors": []
-}
-```
-
-#### Pull Changes
-
-Pull server changes since last sync.
-
-```http
-POST /api/v1/sync/pull
-Authorization: Bearer <api-key>
-Content-Type: application/json
-
-{
-  "lastSyncAt": "2025-03-12T10:00:00Z",
-  "knownNoteIds": ["note-uuid-1", "note-uuid-2"]
-}
-```
-
-**Response** (200 OK):
-```json
-{
-  "notes": [
-    {
-      "id": "note-uuid",
-      "createdAt": "2025-03-12T10:00:00Z",
-      "modifiedAt": "2025-03-12T10:30:00Z",
-      "content": "encrypted-content",
-      "tags": ["encrypted"],
-      "attachments": [],
-      "pinned": false,
-      "deleted": false,
-      "version": 2,
-      "wordWrap": true,
-      "syntaxLanguage": "plain"
-    }
-  ],
-  "deletions": [],
-  "attachments": [
-    {
-      "id": "attachment-uuid",
-      "data": "base64-encoded-encrypted-data"
-    }
-  ],
-  "syncedAt": "2025-03-12T10:35:00Z"
-}
-```
-
-#### Delete Note
-
-Permanently delete a note from the server.
-
-```http
-DELETE /api/v1/sync/notes/:id
-Authorization: Bearer <api-key>
-```
-
-**Response** (204 No Content)
+To add another device without the password, `POST /api/v1/auth/clone-device` with `{ "apiKey", "deviceName", "deviceType" }` from a device that already has a key. It returns the same response with a new key for the new device; never share one key between two devices.
 
 ### Admin API Endpoints
 
-All admin endpoints require session authentication (see Admin Login above).
-
-#### List Users
+All admin endpoints take an admin session (see Admin Login above):
 
 ```http
-GET /api/v1/admin/users
 Authorization: Bearer <session-token>
 ```
 
-**Response** (200 OK):
-```json
-{
-  "users": [
-    {
-      "id": "uuid",
-      "email": "user@example.com",
-      "approved": false,
-      "isAdmin": false,
-      "isActive": true,
-      "createdAt": "2025-01-01T10:00:00Z",
-      "deviceCount": 2,
-      "noteCount": 15
-    }
-  ]
-}
-```
+| Route | What it does | Answers |
+|---|---|---|
+| `GET /api/v1/admin/me` | The signed-in admin: `{ id, email, isAdmin }` | 200 |
+| `POST /api/v1/admin/logout` | Ends the session and clears its cookie | 204 |
+| `POST /api/v1/admin/change-password` | `{ currentPassword, newPassword }`. Wrong guesses count towards the sign-in throttle | 204; 401 wrong password; 400 weak password; 429 |
+| `GET /api/v1/admin/users` | `{ users: [{ id, email, approved, isAdmin, isActive, createdAt, deviceCount, noteCount }], total }`. `deviceCount` is active devices, `noteCount` notes not in the bin | 200 |
+| `GET /api/v1/admin/users/:id` | The account, its limits (`storageQuotaMb`, `maxUploadSizeMb`, `inboxMaxItems`, `inboxMaxSizeMb`), `stats` (devices, notes, attachments, inbox, `lastSyncAt`) and `devices` | 200; 404 |
+| `POST /api/v1/admin/users/:id/approve` | Approves a pending account | 204, also when it already was; 404 |
+| `POST /api/v1/admin/users/:id/deactivate` | Suspends the account: its sessions, devices and inbox token get 403 | 204, also when it already was; 400 for the last admin; 404 |
+| `POST /api/v1/admin/users/:id/activate` | Reverses that | 204, also when it already was; 404 |
+| `POST /api/v1/admin/users/:id/toggle-admin` | `{ "is_admin": true }` grants the role, `false` revokes it | 204; 400 for the last admin or yourself |
+| `DELETE /api/v1/admin/users/:id` | Deletes the account with its notes, attachments and devices | 204; 400 for the last admin or your own account |
+| `POST /api/v1/admin/users/:id/reset-password` | `{ "new_password": "...", "revokeDevices": false }`. With `revokeDevices` true, every device key of the account stops working too | 204; 400 weak password |
+| `PATCH /api/v1/admin/users/:id/settings` | Any of `storageQuotaMb` (1–100,000), `maxUploadSizeMb` (1–1,000), `inboxMaxItems` (1–10,000), `inboxMaxSizeMb` (1–1,000) | 204; 400 out of range |
+| `GET /api/v1/admin/users/:id/devices` | `{ devices: [{ id, name, type, createdAt, lastSeenAt, isActive }] }` | 200 |
+| `PATCH /api/v1/admin/devices/:id` | `{ "name": "..." }`, checked as at registration | 204; 400; 404 |
+| `DELETE /api/v1/admin/devices/:id` | Revokes an active device; deletes one already revoked. Its notes stay | 204; 404 |
+| `GET /api/v1/admin/stats` | `{ users: { total, approved, pending, active }, devices: { total, active }, notes: { total }, storage: { totalBytes, quotaBytes } }` | 200 |
+| `GET /api/v1/admin/audit` | `{ logs: [{ id, adminUserId, action, targetUserId, targetResourceId, metadata, createdAt, ipAddress, userAgent }], total }`, newest first. Optional query: `adminId`, `targetId`, `action`, `from` and `to` (RFC 3339, inclusive), `limit` (default 100, at most 500), `offset` | 200; 400 bad time |
 
-#### Get User Details
-
-```http
-GET /api/v1/admin/users/:userId
-Authorization: Bearer <session-token>
-```
-
-**Response** (200 OK):
-```json
-{
-  "id": "uuid",
-  "email": "user@example.com",
-  "approved": true,
-  "approvedAt": "2025-01-01T11:00:00Z",
-  "isAdmin": false,
-  "isActive": true,
-  "createdAt": "2025-01-01T10:00:00Z",
-  "lastLoginAt": "2025-01-05T14:30:00Z",
-  "devices": [
-    {
-      "id": "device-uuid",
-      "deviceName": "My Laptop",
-      "deviceType": "web",
-      "lastSeenAt": "2025-01-05T14:30:00Z"
-    }
-  ],
-  "statistics": {
-    "noteCount": 15,
-    "attachmentCount": 3,
-    "storageUsedBytes": 52428800
-  }
-}
-```
-
-#### Approve User
-
-```http
-POST /api/v1/admin/users/:userId/approve
-Authorization: Bearer <session-token>
-```
-
-**Response:** 204 No Content
-
-#### Deactivate/Activate User
-
-```http
-POST /api/v1/admin/users/:userId/deactivate
-POST /api/v1/admin/users/:userId/activate
-Authorization: Bearer <session-token>
-```
-
-**Response:** 204 No Content
-
-#### Delete User
-
-Permanently delete user and all associated data (notes, devices, attachments).
-
-```http
-DELETE /api/v1/admin/users/:userId
-Authorization: Bearer <session-token>
-```
-
-**Response:** 204 No Content
-
-#### Get Server Statistics
-
-```http
-GET /api/v1/admin/stats
-Authorization: Bearer <session-token>
-```
-
-**Response** (200 OK):
-```json
-{
-  "totalUsers": 10,
-  "pendingUsers": 2,
-  "activeUsers": 8,
-  "totalDevices": 18,
-  "totalNotes": 245,
-  "totalAttachments": 42,
-  "totalStorageBytes": 524288000,
-  "recentSyncActivity": [
-    {
-      "userId": "uuid",
-      "email": "user@example.com",
-      "lastSyncAt": "2025-01-05T14:30:00Z",
-      "noteCount": 15
-    }
-  ]
-}
-```
-
-#### Change Admin Password
-
-```http
-POST /api/v1/admin/change-password
-Authorization: Bearer <session-token>
-Content-Type: application/json
-
-{
-  "currentPassword": "old-password",
-  "newPassword": "new-password-min-12-chars"
-}
-```
-
-**Response:** 204 No Content
-
-**Errors:**
-- `401` - Current password incorrect
-- `400` - New password too short
-
-See admin dashboard at `/admin` for full user management UI with visual interface for all these operations.
+The admin dashboard at `/admin` does all of this through a visual interface.
 
 ## Database Schema
 
 The server uses SQLite with the following tables:
 
 - **`users`**: User accounts with email, Argon2id password hash, approval status, admin role
-- **`sessions`**: Admin dashboard sessions with token hash and expiry (1 day by default)
+- **`sessions`**: Admin dashboard and user portal sessions with token hash and expiry (1 day by default)
 - **`clients`**: Registered devices with hashed API keys (linked to users via user_id)
 - **`notes`**: Encrypted note data with versioning (linked to users via user_id)
 - **`attachments_meta`**: Attachment metadata
@@ -528,10 +296,10 @@ The server uses SQLite with the following tables:
 - Each user can have multiple devices (clients)
 - Each note belongs to a user (via user_id foreign key)
 - Device API keys are hashed (SHA-256) before storage
-- Admin passwords use Argon2id hashing (memory=19456, time=2, parallelism=1)
+- Passwords use Argon2id hashing (memory=19456, time=2, parallelism=1)
 - Sessions expire after 1 day by default and are automatically cleaned up
 
-- **`sync_operations`**: Audit trail of sync operations
+Also: `wrapped_keys` (each account's wrapped master key), `note_attachments`, `note_deletions` (tombstones), `sync_state`, `saved_searches`, `inbox_items` and `admin_audit_log`.
 
 The schema is created automatically via SQLx migrations on first run. Migration 003 adds the multi-user system and creates the default admin user.
 
@@ -716,7 +484,7 @@ sqlite3 /opt/jottery/jottery.db "PRAGMA integrity_check; VACUUM;"
 
 1. **API Keys**: Generated with cryptographically secure random bytes, hashed with SHA-256 before storage
 2. **HTTPS Required**: Always use HTTPS in production (configure via Nginx)
-3. **CORS**: Configured to allow all origins by default - restrict in production if needed
+3. **CORS**: Same-origin only by default; `CORS_ALLOWED_ORIGINS` lists the origins that may call it from a browser
 4. **Rate Limiting**: Built in (see [Rate Limiting](#rate-limiting)). Set `TRUSTED_PROXY_HOPS` behind a proxy
 5. **Firewall**: Only expose port 443 (HTTPS) publicly, keep 3030 internal
 6. **Updates**: Keep Rust dependencies updated with `cargo update`
@@ -841,39 +609,7 @@ cargo sqlx prepare -- --all-targets
 
 ### Environment Variables
 
-See `.env.example` for a complete list of configuration options with documentation.
-
-Key environment variables:
-
-```env
-# Basic configuration
-DATABASE_URL=sqlite:jottery.db
-PORT=3030
-MAX_PAYLOAD_SIZE=104857600
-
-# CORS security
-CORS_ALLOWED_ORIGINS=https://example.com
-
-# Session security
-SESSION_EXPIRY_DAYS=1
-
-# Admin account. Leave the password unset to have one generated and logged once.
-DEFAULT_ADMIN_EMAIL=admin@localhost
-DEFAULT_ADMIN_PASSWORD=
-
-# Password hashing (Argon2id)
-ARGON2_M_COST=19456  # Memory in KiB
-ARGON2_T_COST=2      # Iterations
-ARGON2_P_COST=1      # Threads
-
-# User settings
-DEFAULT_STORAGE_QUOTA_MB=1000
-
-# Logging
-RUST_LOG=info
-```
-
-For production deployments, review and customize all security settings in `.env.example`.
+[`.env.example`](.env.example) is the complete list: every variable the server reads, with its default and what it does. A value that is set but can't be used (`ENABLE_HSTS=1`, say) keeps the default, and the server logs a warning naming it at start-up.
 
 ## License
 
@@ -883,4 +619,4 @@ MIT License - see LICENSE file in project root
 
 For issues and questions:
 - GitHub: https://github.com/seesee/jottery
-- Sync Protocol: See [docs/SYNC-SPEC.md](../docs/SYNC-SPEC.md)
+- Sync Protocol: See [docs/sync-protocol.md](../docs/sync-protocol.md)
