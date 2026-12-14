@@ -110,7 +110,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
 
     // Load config and connect to database
-    let config = Config::from_env()?;
+    let config = Config::from_env();
     let database_url = cli.database_url.unwrap_or(config.database_url.clone());
     let pool = init_pool(&database_url).await?;
 

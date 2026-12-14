@@ -90,6 +90,7 @@ pub async fn register_device(
 ) -> AppResult<(StatusCode, Json<RegisterDeviceResponse>)> {
     // Validate device name
     validation::validate_device_name(&req.device_name, &state.config)?;
+    validation::validate_device_type(&req.device_type)?;
 
     state.login_throttle.check(&req.email)?;
 
@@ -192,6 +193,7 @@ pub async fn clone_device(
 ) -> AppResult<(StatusCode, Json<CloneDeviceResponse>)> {
     // Validate device name
     validation::validate_device_name(&req.device_name, &state.config)?;
+    validation::validate_device_type(&req.device_type)?;
 
     // Hash the provided API key to look up the source device
     let hashed_key = hash_sha256(&req.api_key);

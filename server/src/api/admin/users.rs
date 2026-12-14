@@ -531,10 +531,8 @@ pub async fn rename_device(
     .await?
     .ok_or_else(|| crate::error::AppError::NotFound("Device not found".to_string()))?;
 
-    // Validate name
-    if req.name.trim().is_empty() {
-        return Err(crate::error::AppError::BadRequest("Device name cannot be empty".to_string()));
-    }
+    // The same rules as when the device registered
+    crate::utils::validation::validate_device_name(&req.name, &state.config)?;
 
     // Update the device name
     sqlx::query!(
