@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { onMount, tick } from 'svelte';
+  import { OUTLINER_DRAG_CLEAR_DELAY_MS } from '../constants';
   import { _ } from 'svelte-i18n';
   import type { OutlinerNode } from '../types/outliner';
   import {
@@ -167,7 +168,7 @@
 
   function handleDragEnd() {
     // Reset after a short delay to ensure drop has processed
-    setTimeout(() => { currentDraggedNodeId = null; }, 100);
+    setTimeout(() => { currentDraggedNodeId = null; }, OUTLINER_DRAG_CLEAR_DELAY_MS);
   }
 
   function handleDrop(event: CustomEvent<{ targetId: string; position: 'before' | 'after' | 'child' }>) {

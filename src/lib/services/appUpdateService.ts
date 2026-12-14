@@ -4,6 +4,7 @@
  */
 
 import { writable } from 'svelte/store';
+import { APP_UPDATE_CHECK_INTERVAL_MS } from '../constants';
 
 interface VersionInfo {
   version: string;
@@ -28,7 +29,7 @@ class AppUpdateService {
   private currentVersion: string;
   private currentBuildHash: string | null = null;
   private checkInterval: number | null = null;
-  private readonly CHECK_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
+  private readonly CHECK_INTERVAL_MS = APP_UPDATE_CHECK_INTERVAL_MS;
 
   constructor() {
     this.currentVersion = __APP_VERSION__;

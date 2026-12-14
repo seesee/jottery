@@ -145,48 +145,10 @@ export async function ensureLanguageLoaded(languageId: string): Promise<boolean>
 }
 
 /**
- * Highlight code with syntax highlighting
- * Returns HTML string with highlighting or plain text if language not available
- */
-export async function highlightCode(code: string, language: string): Promise<string> {
-  const normalized = language.toLowerCase();
-
-  // Try to load the language if not already loaded
-  await ensureLanguageLoaded(normalized);
-
-  // Check if language is available
-  if (hljs.getLanguage(normalized)) {
-    try {
-      const result = hljs.highlight(code, { language: normalized });
-      return result.value;
-    } catch (error) {
-      console.warn(`[SyntaxHighlighter] Error highlighting ${normalized}:`, error);
-      return hljs.highlight(code, { language: 'plaintext' }).value;
-    }
-  }
-
-  // Fallback to auto-detect or plaintext
-  try {
-    const result = hljs.highlightAuto(code);
-    return result.value;
-  } catch (error) {
-    console.warn(`[SyntaxHighlighter] Auto-highlight failed:`, error);
-    return code; // Return plain text
-  }
-}
-
-/**
  * Get the underlying highlight.js instance
  */
 export function getHljsInstance() {
   return hljs;
-}
-
-/**
- * Check if a language is currently loaded
- */
-export function isLanguageLoaded(languageId: string): boolean {
-  return loadedLanguages.has(languageId.toLowerCase());
 }
 
 /**
