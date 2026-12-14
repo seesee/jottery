@@ -112,7 +112,7 @@ tempfile = "3.13"
 syntect = "5.3"
 
 # Markdown parsing
-pulldown-cmark = "0.12"
+pulldown-cmark = "0.13"
 
 # Math expression evaluation (for calc mode)
 evalexpr = "14"
