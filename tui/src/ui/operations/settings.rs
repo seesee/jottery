@@ -533,11 +533,11 @@ pub fn get_pending_registration(app: &mut App) -> Result<Option<(String, String)
     let sync_repo = SyncRepository::new(db.connection());
     if let Some(metadata) = sync_repo.get_metadata()? {
         // Check if there's a pending registration (endpoint set, pending email set, but no API key)
-        if !metadata.sync_endpoint.is_empty() && metadata.pending_registration_email.is_some() && metadata.api_key.is_none() {
-            let endpoint = metadata.sync_endpoint;
-            let email = metadata.pending_registration_email.unwrap();
-            app.debug_log("Found pending registration");
-            return Ok(Some((endpoint, email)));
+        if let Some(email) = metadata.pending_registration_email {
+            if !metadata.sync_endpoint.is_empty() && metadata.api_key.is_none() {
+                app.debug_log("Found pending registration");
+                return Ok(Some((metadata.sync_endpoint, email)));
+            }
         }
     }
 

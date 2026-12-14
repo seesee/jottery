@@ -70,8 +70,9 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
     });
 
     let pending_registration: Option<(String, String)> = metadata.as_ref().and_then(|m| {
-        if !m.sync_endpoint.is_empty() && m.pending_registration_email.is_some() && m.api_key.is_none() {
-            Some((m.sync_endpoint.clone(), m.pending_registration_email.clone().unwrap()))
+        let email = m.pending_registration_email.as_ref()?;
+        if !m.sync_endpoint.is_empty() && m.api_key.is_none() {
+            Some((m.sync_endpoint.clone(), email.clone()))
         } else {
             None
         }

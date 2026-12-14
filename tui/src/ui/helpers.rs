@@ -373,6 +373,17 @@ pub fn strip_markdown(text: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Close a Markdown style: drop the innermost and go back to the one around it.
+/// The base style at the bottom of the stack is never removed.
+fn pop_style(style_stack: &mut Vec<ratatui::style::Style>, current_style: &mut ratatui::style::Style) {
+    if style_stack.len() > 1 {
+        style_stack.pop();
+        if let Some(outer) = style_stack.last() {
+            *current_style = *outer;
+        }
+    }
+}
+
 /// Render markdown for terminal display using pulldown-cmark parser
 /// Returns both rendered lines and positions of note links for click detection
 ///
@@ -555,10 +566,7 @@ where
                 match tag_end {
                     TagEnd::Heading(_) => {
                         // Pop style from stack
-                        if style_stack.len() > 1 {
-                            style_stack.pop();
-                            current_style = *style_stack.last().unwrap();
-                        }
+                        pop_style(&mut style_stack, &mut current_style);
                         // Headings end with a line break
                         if !current_line_spans.is_empty() {
                             result.lines.push(Line::from(current_line_spans.clone()));
@@ -567,10 +575,7 @@ where
                     }
                     TagEnd::Emphasis | TagEnd::Strong => {
                         // Pop style from stack
-                        if style_stack.len() > 1 {
-                            style_stack.pop();
-                            current_style = *style_stack.last().unwrap();
-                        }
+                        pop_style(&mut style_stack, &mut current_style);
                     }
                     TagEnd::Link => {
                         // Record note link position if this was a note link
@@ -595,10 +600,7 @@ where
                             }
                         }
                         // Pop style from stack
-                        if style_stack.len() > 1 {
-                            style_stack.pop();
-                            current_style = *style_stack.last().unwrap();
-                        }
+                        pop_style(&mut style_stack, &mut current_style);
                     }
                     TagEnd::CodeBlock => {
                         in_code_block = false;

@@ -943,10 +943,9 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
         // Check if we have valid data to show
         let has_note = !filtered.is_empty() && app.selected_note < filtered.len();
         let note = if has_note { Some(filtered[app.selected_note]) } else { None };
-        let has_attachments = note.map(|n| !n.attachments.is_empty()).unwrap_or(false);
+        let note_with_attachments = note.filter(|n| !n.attachments.is_empty());
 
-        if has_attachments {
-            let note = note.unwrap();
+        if let Some(note) = note_with_attachments {
 
             // Render modal with attachments
             let modal_block = Block::default()

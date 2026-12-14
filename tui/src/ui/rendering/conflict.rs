@@ -26,12 +26,10 @@ pub fn render_conflict_modal(app: &App, frame: &mut Frame, size: Rect) {
     frame.render_widget(Clear, modal_area);
 
     // Check if we have conflict data
-    if app.conflict_note_id.is_none() || app.conflict_data.is_none() {
+    let (Some(_), Some(conflict_data)) = (&app.conflict_note_id, app.conflict_data.as_ref()) else {
         render_no_conflict_state(frame, modal_area, &app.color_scheme);
         return;
-    }
-
-    let conflict_data = app.conflict_data.as_ref().unwrap();
+    };
 
     // Create main modal block
     let modal_block = Block::default()

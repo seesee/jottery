@@ -683,14 +683,6 @@ impl App {
             return Ok(());
         }
 
-        // Handle help and settings screens separately to avoid borrow issues
-        if let AppState::Help { .. } = &self.state {
-            return input::help::handle_help_key(self, key);
-        }
-        if let AppState::Settings { .. } = &self.state {
-            return input::settings::handle_settings_key(self, key);
-        }
-
         match &self.state {
             AppState::Locked => input::locked::handle_locked_key(self, key)?,
             AppState::NoteList => input::note_list::handle_note_list_key(self, key)?,
@@ -706,8 +698,8 @@ impl App {
             AppState::ChangePasswordNew { .. } => input::credentials::handle_change_password_new_key(self, key)?,
             AppState::ChangePasswordConfirm { .. } => input::credentials::handle_change_password_confirm_key(self, key)?,
             AppState::Quit => {}
-            AppState::Settings { .. } => unreachable!(), // Handled above
-            AppState::Help { .. } => unreachable!(), // Handled above
+            AppState::Settings { .. } => input::settings::handle_settings_key(self, key)?,
+            AppState::Help { .. } => input::help::handle_help_key(self, key)?,
         }
         Ok(())
     }
