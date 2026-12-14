@@ -191,6 +191,8 @@ pub struct ImportSummary {
     pub skipped: usize,
     /// Entries that couldn't be used, and attachments that couldn't be stored
     pub failed: usize,
+    /// Entries from the recycle bin, which are never imported
+    pub binned: usize,
 }
 
 /// Store an imported note's attachments under new ids, returning what was stored and
@@ -275,8 +277,6 @@ fn create_from_file(
     note.pinned = imported.pinned;
     note.archived = imported.archived;
     note.locked = imported.locked;
-    note.deleted = imported.deleted;
-    note.deleted_at = imported.deleted_at.and_then(|at| at.parse().ok());
     note.word_wrap = imported.word_wrap.unwrap_or(true);
     if let Some(name) = imported.syntax_language {
         note.set_syntax_name(&name);
@@ -288,17 +288,13 @@ fn create_from_file(
     note.show_preview = Some(false);
 
     repo.create(&note, key)?;
-
-    // A date in a file says nothing about how long the note has been in this bin
-    if note.deleted {
-        repo.mark_arrived_in_bin(&note.id)?;
-    }
     Ok(failed)
 }
 
 /// Import notes from JSON file.
 ///
-/// A note the vault already has is only replaced by a newer copy. It all goes in one
+/// A note the vault already has is only replaced by a newer copy, and an entry from the
+/// bin (`deleted: true`) is skipped, as every client does. It all goes in one
 /// transaction, so a failure partway through leaves the vault as it was.
 pub fn import_notes<P: AsRef<Path>>(
     db: &Database,
@@ -318,6 +314,12 @@ pub fn import_notes<P: AsRef<Path>>(
     let mut summary = ImportSummary::default();
 
     for imported in export_data.notes {
+        // A note from someone's bin is not brought back, by this or any other client
+        if imported.deleted {
+            summary.binned += 1;
+            continue;
+        }
+
         // The file may come from anywhere. An id that isn't one gets replaced.
         let id = if is_uuid(&imported.id) {
             imported.id.clone()
@@ -511,14 +513,12 @@ mod tests {
     }
 
     #[test]
-    fn exporting_and_importing_keeps_attachments_and_the_bin() {
+    fn exporting_and_importing_keeps_attachments() {
         let key = CryptoService::new().generate_master_key();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
         let attachment_id = uuid::Uuid::new_v4().to_string();
-        let mut binned = Note::new("Binned".to_string());
-        binned.deleted = true;
-        binned.deleted_at = Some(Utc::now());
-        binned.attachments.push(Attachment {
+        let mut note = Note::new("With a file".to_string());
+        note.attachments.push(Attachment {
             id: attachment_id.clone(),
             filename: "keep.txt".to_string(),
             mime_type: "text/plain".to_string(),
@@ -526,7 +526,7 @@ mod tests {
             data: attachment_id.clone(),
             thumbnail_data: None,
         });
-        NoteRepository::new(db.connection()).create(&binned, &key).unwrap();
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
         AttachmentRepository::new(db.connection())
             .store(&attachment_id, "keep.txt", "text/plain", 3, b"abc", &key)
             .unwrap();
@@ -537,9 +537,45 @@ mod tests {
         let other = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
         import_notes(&other, &key, file.path()).unwrap();
 
-        let imported = NoteRepository::new(other.connection()).get(&binned.id, &key).unwrap().unwrap();
-        assert!(imported.deleted);
+        let imported = NoteRepository::new(other.connection()).get(&note.id, &key).unwrap().unwrap();
         assert_eq!(imported.attachments[0].filename, "keep.txt");
+    }
+
+    /// Every client skips a binned entry, so a file can't bring the bin back to life
+    #[test]
+    fn an_entry_from_the_bin_is_skipped() {
+        let key = CryptoService::new().generate_master_key();
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let binned = Note::new("Binned".to_string());
+        let mut entry = exported(&binned, "Binned", binned.modified_at);
+        entry["deleted"] = serde_json::json!(true);
+        entry["deletedAt"] = serde_json::json!(binned.modified_at.to_rfc3339());
+        let live = Note::new("Live".to_string());
+        let file = file_holding(serde_json::json!([entry, exported(&live, "Live", live.modified_at)]));
+
+        let summary = import_notes(&db, &key, file.path()).unwrap();
+
+        assert_eq!(summary, ImportSummary { created: 1, binned: 1, ..Default::default() });
+        let repo = NoteRepository::new(db.connection());
+        assert!(repo.get(&binned.id, &key).unwrap().is_none());
+        assert!(repo.get(&live.id, &key).unwrap().is_some());
+    }
+
+    /// Nor can it replace a note this vault has
+    #[test]
+    fn a_newer_binned_copy_in_a_file_leaves_the_note_alone() {
+        let note = Note::new("Still here".to_string());
+        let (db, key) = vault_with(&note);
+        let mut entry = exported(&note, "Binned elsewhere", note.modified_at + chrono::Duration::days(1));
+        entry["deleted"] = serde_json::json!(true);
+        let file = file_holding(serde_json::json!([entry]));
+
+        let summary = import_notes(&db, &key, file.path()).unwrap();
+
+        assert_eq!(summary, ImportSummary { binned: 1, ..Default::default() });
+        let kept = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
+        assert_eq!(kept.content, "Still here");
+        assert!(!kept.deleted);
     }
 
     #[test]

@@ -102,6 +102,10 @@ jottery export --output notes.json
 jottery import --input notes.json
 ```
 
+An export includes the recycle bin. An import, here or in any other client, leaves out
+notes that were in the bin, and replaces a note this vault already has only with a newer
+copy.
+
 #### Backup and Restore
 
 A backup is the whole vault, still encrypted: notes, attachments, versions and saved

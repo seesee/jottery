@@ -577,6 +577,7 @@ cli:
   archived_help: "Mostrar las notas archivadas"
   import_summary: "%{created} añadidas, %{updated} actualizadas, %{skipped} ya al día"
   import_failed: "No se han podido importar %{count} elementos del archivo"
+  import_binned: "Se han omitido %{count} notas de la papelera"
   password_change_required: "Esta cuenta debe cambiar antes su contraseña. Inicia sesión en la aplicación web para hacerlo y vuelve a intentarlo."
   insecure_endpoint: "%{endpoint} usa HTTP sin cifrar, así que la contraseña podría leerse por el camino. Usa https:// o añade --allow-insecure-http para aceptarlo."
   allow_insecure_http_help: "Permitir enviar una contraseña por HTTP sin cifrar a un host público"

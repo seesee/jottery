@@ -625,6 +625,7 @@ cli:
   archived_help: "List archived notes instead"
   import_summary: "%{created} added, %{updated} updated, %{skipped} already up to date"
   import_failed: "%{count} items in the file couldn't be imported"
+  import_binned: "%{count} notes from the recycle bin were left out"
   password_change_required: "This account has to change its password first. Sign in to the web app to do that, then try again."
   insecure_endpoint: "%{endpoint} uses plain HTTP, so the password could be read on the way. Use https://, or pass --allow-insecure-http to accept that."
   allow_insecure_http_help: "Allow sending a password over plain HTTP to a public host"

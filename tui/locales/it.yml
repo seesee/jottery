@@ -577,6 +577,7 @@ cli:
   archived_help: "Elenca invece le note archiviate"
   import_summary: "%{created} aggiunte, %{updated} aggiornate, %{skipped} già aggiornate"
   import_failed: "Non è stato possibile importare %{count} elementi del file"
+  import_binned: "%{count} note del cestino sono state escluse"
   password_change_required: "Questo account deve prima cambiare la password. Accedi all'app web per farlo, poi riprova."
   insecure_endpoint: "%{endpoint} usa HTTP non cifrato, quindi la password potrebbe essere letta lungo il percorso. Usa https:// o passa --allow-insecure-http per accettare."
   allow_insecure_http_help: "Consenti l'invio di una password via HTTP non cifrato a un host pubblico"

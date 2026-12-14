@@ -577,6 +577,7 @@ cli:
   archived_help: "Listar antes as notas arquivadas"
   import_summary: "%{created} adicionadas, %{updated} atualizadas, %{skipped} já atualizadas"
   import_failed: "Não foi possível importar %{count} itens do ficheiro"
+  import_binned: "%{count} notas da reciclagem foram ignoradas"
   password_change_required: "Esta conta tem de alterar primeiro a palavra-passe. Inicie sessão na aplicação web para o fazer e tente novamente."
   insecure_endpoint: "%{endpoint} usa HTTP sem cifra, por isso a palavra-passe pode ser lida pelo caminho. Use https:// ou indique --allow-insecure-http para aceitar."
   allow_insecure_http_help: "Permitir enviar uma palavra-passe por HTTP sem cifra para um anfitrião público"

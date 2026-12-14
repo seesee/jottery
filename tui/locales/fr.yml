@@ -577,6 +577,7 @@ cli:
   archived_help: "Lister plutôt les notes archivées"
   import_summary: "%{created} ajoutées, %{updated} mises à jour, %{skipped} déjà à jour"
   import_failed: "%{count} éléments du fichier n'ont pas pu être importés"
+  import_binned: "%{count} notes de la corbeille ont été ignorées"
   password_change_required: "Ce compte doit d'abord changer son mot de passe. Connectez-vous à l'application web pour le faire, puis réessayez."
   insecure_endpoint: "%{endpoint} utilise HTTP en clair : le mot de passe pourrait être lu en chemin. Utilisez https://, ou passez --allow-insecure-http pour l'accepter."
   allow_insecure_http_help: "Autoriser l'envoi d'un mot de passe en HTTP clair vers un hôte public"

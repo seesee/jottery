@@ -1703,6 +1703,9 @@ fn run() -> Result<()> {
                 input.display(),
                 t!("cli.import_summary", created = summary.created, updated = summary.updated, skipped = summary.skipped),
             );
+            if summary.binned > 0 {
+                outln!("{}", t!("cli.import_binned", count = summary.binned));
+            }
             if summary.failed > 0 {
                 errln!("⚠ {}", t!("cli.import_failed", count = summary.failed));
             }
