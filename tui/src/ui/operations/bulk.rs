@@ -148,6 +148,7 @@ pub fn export_selected(app: &App, path: &Path, overwrite: bool) -> Result<usize>
         version: "1.0".to_string(),
         export_date: Utc::now().to_rfc3339(),
         notes,
+        settings: crate::export::export_settings(db.connection(), key)?,
     };
 
     let count = export_data.notes.len();

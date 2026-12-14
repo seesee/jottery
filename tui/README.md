@@ -102,9 +102,10 @@ jottery export --output notes.json
 jottery import --input notes.json
 ```
 
-An export includes the recycle bin. An import, here or in any other client, leaves out
+An export includes the recycle bin, and the colours' category names and tag colours, which
+`category:` and `color:` searches go by. An import, here or in any other client, leaves out
 notes that were in the bin, and replaces a note this vault already has only with a newer
-copy.
+copy. It takes the category names and tag colours the file holds, and leaves the rest.
 
 #### Backup and Restore
 

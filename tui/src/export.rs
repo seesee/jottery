@@ -6,14 +6,15 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::Path;
 
 use crate::{
     db::Database,
-    models::{validation::is_uuid, Attachment, Note},
-    repository::{attachment::AttachmentRepository, NoteRepository},
+    models::{validation::is_uuid, Attachment, ColorDefinition, Note},
+    repository::{attachment::AttachmentRepository, NoteRepository, SettingsRepository},
 };
 
 /// Export format (matches web app)
@@ -23,6 +24,83 @@ pub struct ExportData {
     #[serde(rename = "exportDate")]
     pub export_date: String,
     pub notes: Vec<ExportNote>,
+    /// Category names and tag colours, which saved searches depend on
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<ExportSettings>,
+}
+
+/// The settings an export carries, in the web's shape
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ExportSettings {
+    #[serde(rename = "colorPalette", default, skip_serializing_if = "Option::is_none")]
+    pub color_palette: Option<HashMap<String, ExportColour>>,
+    #[serde(rename = "tagColors", default, skip_serializing_if = "Option::is_none")]
+    pub tag_colors: Option<HashMap<String, String>>,
+}
+
+/// A colour of the palette: its hex values and the name of its category
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExportColour {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark: Option<String>,
+    #[serde(rename = "displayName", default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
+/// This vault's category names (readable) and tag colours, for an export. None when the
+/// vault has set neither, as the web leaves them out then.
+pub fn export_settings(conn: &rusqlite::Connection, key: &[u8; 32]) -> Result<Option<ExportSettings>> {
+    let settings = SettingsRepository::new(conn).get_with_key(Some(key))?;
+    if settings.color_palette.is_none() && settings.tag_colors.is_none() {
+        return Ok(None);
+    }
+    let color_palette = settings.color_palette.map(|palette| {
+        palette.into_iter()
+            .map(|(colour, definition)| (colour, ExportColour {
+                light: Some(definition.light),
+                dark: Some(definition.dark),
+                display_name: definition.display_name,
+            }))
+            .collect()
+    });
+    Ok(Some(ExportSettings { color_palette, tag_colors: settings.tag_colors }))
+}
+
+/// Take a file's category names and tag colours. The file speaks for what it holds: a
+/// colour it lists gets the file's name (or none), keeping this vault's hex values; a
+/// colour this vault doesn't have is added if the file gives its hex values. A tag the
+/// file gives a colour gets it. Everything else stays as it was.
+fn import_settings(conn: &rusqlite::Connection, imported: ExportSettings, key: &[u8; 32]) -> Result<()> {
+    let repo = SettingsRepository::new(conn);
+    let mut settings = repo.get_with_key(Some(key))?;
+
+    if let Some(colours) = imported.color_palette {
+        let mut palette = settings.get_color_palette();
+        for (colour, entry) in colours {
+            let name = entry.display_name.map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+            match (palette.get_mut(&colour), entry.light, entry.dark) {
+                (Some(definition), _, _) => definition.display_name = name,
+                (None, Some(light), Some(dark)) => {
+                    palette.insert(colour, ColorDefinition { light, dark, display_name: name });
+                }
+                (None, _, _) => tracing::warn!("Colour {colour} in the file has no hex values, so it isn't added"),
+            }
+        }
+        settings.color_palette = Some(palette);
+    }
+
+    if let Some(tag_colours) = imported.tag_colors {
+        let mut tags = settings.tag_colors.take().unwrap_or_default();
+        for (tag, colour) in tag_colours {
+            // Tags are looked up by their lowercase name
+            tags.insert(tag.to_lowercase(), colour);
+        }
+        settings.tag_colors = (!tags.is_empty()).then_some(tags);
+    }
+
+    repo.update_with_key(&settings, Some(key))
 }
 
 /// An attachment in an export, with its contents
@@ -171,6 +249,7 @@ pub fn export_notes<P: AsRef<Path>>(
         version: "1.0".to_string(),
         export_date: Utc::now().to_rfc3339(),
         notes: export_notes,
+        settings: export_settings(db.connection(), key)?,
     };
 
     // Write to file
@@ -312,6 +391,10 @@ pub fn import_notes<P: AsRef<Path>>(
     let repo = NoteRepository::new(&transaction);
     let attachments = AttachmentRepository::new(&transaction);
     let mut summary = ImportSummary::default();
+
+    if let Some(settings) = export_data.settings {
+        import_settings(&transaction, settings, key)?;
+    }
 
     for imported in export_data.notes {
         // A note from someone's bin is not brought back, by this or any other client
@@ -576,6 +659,74 @@ mod tests {
         let kept = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
         assert_eq!(kept.content, "Still here");
         assert!(!kept.deleted);
+    }
+
+    /// Category names and tag colours as the web writes them in an export
+    fn web_shaped_file() -> NamedTempFile {
+        let file = NamedTempFile::new().unwrap();
+        let data = serde_json::json!({
+            "version": "1.0",
+            "exportDate": "2026-01-01T00:00:00Z",
+            "notes": [],
+            "settings": {
+                "colorPalette": {
+                    "red": { "light": "#FFE5E5", "dark": "#5C1A1A", "displayName": "Urgent" },
+                    "blue": { "light": "#E5F0FF", "dark": "#1A3A5C" },
+                    "teal": { "light": "#E0FFFF", "dark": "#1A4D4D", "displayName": "Ocean" }
+                },
+                "tagColors": { "Finance": "orange" }
+            },
+            "skipped": { "notes": 0, "attachments": 0 }
+        });
+        std::fs::write(file.path(), data.to_string()).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_web_export_brings_its_category_names_and_tag_colours() {
+        let key = CryptoService::new().generate_master_key();
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let repo = crate::repository::SettingsRepository::new(db.connection());
+        let mut settings = repo.get_with_key(Some(&key)).unwrap();
+        let mut palette = settings.get_color_palette();
+        palette.get_mut("blue").unwrap().display_name = Some("Work".to_string());
+        settings.color_palette = Some(palette);
+        settings.tag_colors = Some([("home".to_string(), "green".to_string())].into());
+        repo.update_with_key(&settings, Some(&key)).unwrap();
+
+        import_notes(&db, &key, web_shaped_file().path()).unwrap();
+
+        let settings = repo.get_with_key(Some(&key)).unwrap();
+        let palette = settings.get_color_palette();
+        assert_eq!(palette["red"].display_name.as_deref(), Some("Urgent"));
+        // The file names blue without a name, so it has none
+        assert_eq!(palette["blue"].display_name, None);
+        assert_eq!(palette["teal"].display_name.as_deref(), Some("Ocean"));
+        assert_eq!(settings.get_tag_color("finance").as_deref(), Some("orange"));
+        assert_eq!(settings.get_tag_color("home").as_deref(), Some("green"));
+        assert_eq!(settings.get_color_key_by_display_name("urgent").as_deref(), Some("red"));
+    }
+
+    #[test]
+    fn category_names_and_tag_colours_survive_an_export_and_import() {
+        let key = CryptoService::new().generate_master_key();
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        import_notes(&db, &key, web_shaped_file().path()).unwrap();
+
+        let file = NamedTempFile::new().unwrap();
+        export_notes(&db, &key, file.path(), true).unwrap();
+
+        // The file holds the names as the web writes them: readable, under settings
+        let written: serde_json::Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        assert_eq!(written["settings"]["colorPalette"]["red"]["displayName"], "Urgent");
+        assert_eq!(written["settings"]["colorPalette"]["red"]["light"], "#FFE5E5");
+        assert_eq!(written["settings"]["tagColors"]["finance"], "orange");
+
+        let other = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        import_notes(&other, &key, file.path()).unwrap();
+        let settings = crate::repository::SettingsRepository::new(other.connection()).get_with_key(Some(&key)).unwrap();
+        assert_eq!(settings.get_color_palette()["red"].display_name.as_deref(), Some("Urgent"));
+        assert_eq!(settings.get_tag_color("finance").as_deref(), Some("orange"));
     }
 
     #[test]
