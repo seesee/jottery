@@ -12,10 +12,10 @@ import Foundation
 ///   and text. Groups are ANDed with everything else.
 /// - **Wildcards**: `dog*`, `*dog`, `*dog*`
 /// - **Modifiers**: `has:attachment`, `archived`, `archived:true`,
-///   `created:>YYYY-MM-DD`, `created:<YYYY-MM-DD`, `created:YYYY-MM-DD..YYYY-MM-DD`,
+///   `archived:false` (whole words outside quotes only), `created:>YYYY-MM-DD`, `created:<YYYY-MM-DD`, `created:YYYY-MM-DD..YYYY-MM-DD`,
 ///   the same for `modified:`, `words:>N`, `words:<N`, `words:N..N`,
-///   `color:name`, `colour:name`, `category:name`, each of the last three with
-///   an optional `note` or `tag` after it
+///   `color:name`, `colour:name`, `category:name` or `category:"two words"`,
+///   each with an optional `note` or `tag` after it. Two or more colours are ORed
 enum SearchService {
 
     // MARK: - Public API
@@ -126,6 +126,9 @@ enum SearchService {
             case .excludeTag(let value):
                 query.excludeTags.append(value)
                 joinToCurrent = false
+            case .archived(let value):
+                // A modifier, not a term: it takes no part in the groups around it.
+                query.archived = value
             }
         }
         return query
@@ -146,12 +149,8 @@ enum SearchService {
             query.hasAttachment = true
         }
 
-        let explicitArchive = extract(#"\barchived?:(true|false|yes|no|1|0)\b"#, from: &text)
-        if let value = explicitArchive.first?[0].lowercased() {
-            query.archived = ["true", "yes", "1"].contains(value)
-        } else if !extract(#"\barchived?\b"#, from: &text).isEmpty {
-            query.archived = true
-        }
+        // `archived` is not taken out here: it is a modifier only as a whole
+        // word outside quotes, which the tokeniser can tell (`archivedTokens`).
 
         (query.createdAfter, query.createdBefore) = extractDates("created", from: &text)
         (query.modifiedAfter, query.modifiedBefore) = extractDates("modified", from: &text)
@@ -193,19 +192,29 @@ enum SearchService {
         }
     }
 
-    /// `category:` goes by display name. A name nothing has is no filter.
+    /// `category:` goes by display name: one word (letters, digits, `_` and
+    /// `-`), or a quoted name for one with spaces. A greedy name would swallow
+    /// the search terms after it. A name nothing has is no filter, but is still
+    /// taken out of the query.
     private static func extractCategories(
         from text: inout String,
         into query: inout ParsedQuery,
         colours: NoteColourSettings
     ) {
-        guard query.colors.isEmpty else { return }
-        let name = #"\bcategory:([\w\s-]+)"#
-        for (qualifier, target) in [(#"\s+note\b"#, ColorTarget.note), (#"\s+tag\b"#, .tag), (#"\b"#, .both)] {
+        let name = #"\bcategory:(?:"([^"]*)"|([\p{L}\p{N}\p{M}_-]+))"#
+        for (qualifier, target) in [(#"\s+note\b"#, ColorTarget.note), (#"\s+tag\b"#, .tag), (#""#, .both)] {
+            // A colour: term already decided the colours; a bare category then
+            // only leaves the query, as on the web.
+            if target == .both, !query.colors.isEmpty { return }
             let found = extract(name + qualifier, from: &text)
             if !found.isEmpty {
-                query.colors = found.compactMap { colours.colourKey(forCategory: $0[0]) }
-                query.colorTarget = target
+                let keys = found.compactMap { groups in
+                    colours.colourKey(forCategory: groups[0].isEmpty ? groups[1] : groups[0])
+                }
+                if !keys.isEmpty {
+                    query.colors = keys
+                    query.colorTarget = target
+                }
                 return
             }
         }
@@ -235,7 +244,17 @@ enum SearchService {
         case term(Term)
         case excludeText(String)
         case excludeTag(String)
+        case archived(Bool)
     }
+
+    /// The archive modifier is these whole words and nothing else. The word
+    /// `archive`, a tag `#archive`, an exclusion `-archive` and anything in
+    /// quotes are searched for.
+    private static let archivedTokens: [String: Bool] = [
+        "archived": true,
+        "archived:true": true,
+        "archived:false": false,
+    ]
 
     private static func tokens(in input: String) -> [Token] {
         var tokens: [Token] = []
@@ -279,6 +298,9 @@ enum SearchService {
     }
 
     private static func token(forWord word: String) -> Token {
+        if let archived = archivedTokens[word.lowercased()] {
+            return .archived(archived)
+        }
         if word.hasPrefix("-#"), word.count > 2 {
             return .excludeTag(normalise(String(word.dropFirst(2))))
         }
