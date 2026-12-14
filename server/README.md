@@ -211,7 +211,7 @@ Authorization: Bearer <sessionId>
 ```
 A browser may instead ask for a cookie with `"cookieSession": true` in the request. On a server with `ENABLE_HSTS=true`, the response then sets an `HttpOnly`, `Secure` cookie and has `"cookieSession": true` and no `sessionId`; any other server ignores the field. A cookie request that changes something needs the header `X-Requested-With: JotteryDashboard`. See "Dashboard sessions" in the sync protocol.
 
-A session whose account is deactivated or unapproved afterwards gets 403 with `code: "account_inactive"`; one whose account loses the admin role gets 403 with `code: "not_admin"`. Both mean the session is over.
+A missing, expired or signed-out session gets 401 with `code: "session_expired"`. A session whose account is deactivated or unapproved afterwards gets 403 with `code: "account_inactive"`; one whose account loses the admin role gets 403 with `code: "not_admin"`. Both mean the session is over.
 
 ### Register Device
 

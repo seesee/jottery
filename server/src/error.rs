@@ -23,12 +23,18 @@ pub enum AppError {
     /// The session is valid but its account is not an admin: the admin
     /// dashboard's session is over.
     NotAdmin,
+    /// No session, or one that has expired or been revoked: 401 with the code
+    /// `session_expired`. A wrong current password is a 401 as well, and the
+    /// dashboards tell the two apart by this code.
+    SessionExpired,
     /// This can't be undone, and the session is too old to vouch for the person.
     PasswordRequired,
     /// The push would take the account past its storage quota.
     StorageQuotaExceeded,
     /// Too many attempts: the client should wait this long before trying again.
-    RateLimited { retry_after_secs: u64 },
+    RateLimited {
+        retry_after_secs: u64,
+    },
     InternalError(String),
     InternalServerError,
 }
@@ -47,6 +53,7 @@ impl std::fmt::Display for AppError {
             AppError::PasswordChangeRequired => write!(f, "Password change required"),
             AppError::AccountInactive(msg) => write!(f, "Forbidden: {}", msg),
             AppError::NotAdmin => write!(f, "Forbidden: Admin access required"),
+            AppError::SessionExpired => write!(f, "Unauthorized: no live session"),
             AppError::PasswordRequired => write!(f, "Password required"),
             AppError::StorageQuotaExceeded => write!(f, "Storage quota exceeded"),
             AppError::RateLimited { retry_after_secs } => {
@@ -98,6 +105,11 @@ impl IntoResponse for AppError {
             return (StatusCode::FORBIDDEN, body).into_response();
         }
 
+        if matches!(self, AppError::SessionExpired) {
+            let body = Json(json!({ "error": "Unauthorized", "code": "session_expired" }));
+            return (StatusCode::UNAUTHORIZED, body).into_response();
+        }
+
         if matches!(self, AppError::NotAdmin) {
             let body = Json(json!({ "error": "Admin access required", "code": "not_admin" }));
             return (StatusCode::FORBIDDEN, body).into_response();
@@ -125,14 +137,20 @@ impl IntoResponse for AppError {
                 "code": "rate_limited",
                 "retryAfter": retry_after_secs
             }));
-            let headers = [(axum::http::header::RETRY_AFTER, retry_after_secs.to_string())];
+            let headers = [(
+                axum::http::header::RETRY_AFTER,
+                retry_after_secs.to_string(),
+            )];
             return (StatusCode::TOO_MANY_REQUESTS, headers, body).into_response();
         }
 
         let (status, error_message) = match self {
             AppError::DatabaseError(e) => {
                 tracing::error!("Database error: {}", e);
-                (StatusCode::INTERNAL_SERVER_ERROR, "Database error".to_string())
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Database error".to_string(),
+                )
             }
             AppError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "Unauthorized".to_string()),
@@ -143,6 +161,7 @@ impl IntoResponse for AppError {
             AppError::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
             AppError::PasswordChangeRequired
             | AppError::AccountInactive(_)
+            | AppError::SessionExpired
             | AppError::NotAdmin
             | AppError::PasswordRequired
             | AppError::StorageQuotaExceeded
@@ -151,11 +170,17 @@ impl IntoResponse for AppError {
             }
             AppError::InternalError(msg) => {
                 tracing::error!("Internal error: {}", msg);
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_string())
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error".to_string(),
+                )
             }
             AppError::InternalServerError => {
                 tracing::error!("Internal server error");
-                (StatusCode::INTERNAL_SERVER_ERROR, "Internal server error".to_string())
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Internal server error".to_string(),
+                )
             }
         };
 

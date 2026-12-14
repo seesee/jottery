@@ -398,6 +398,20 @@ describe('UserApiClient', () => {
       expect(sessionStore['user_session_token']).toBe('auth-token');
     });
 
+    it('ends the session when the 401 says the session is over, not the password wrong', async () => {
+      sessionStore['user_session_token'] = 'auth-token';
+      const userApi = await createFreshApiClient();
+
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: () => Promise.resolve({ error: 'Unauthorized', code: 'session_expired' }),
+      });
+
+      await expect(userApi.deleteAllNotes('the-password')).rejects.toMatchObject({ status: 401 });
+      expect(sessionStore['user_session_token']).toBeUndefined();
+    });
+
     it('still treats a 401 with no body as an expired session', async () => {
       sessionStore['user_session_token'] = 'auth-token';
       const userApi = await createFreshApiClient();

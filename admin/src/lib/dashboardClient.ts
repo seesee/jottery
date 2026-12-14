@@ -8,6 +8,7 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL || '';
 const PASSWORD_CHANGE_REQUIRED = 'password_change_required';
 
 // What a server may send with a 403 when it is the account that's refused, not the request
+const SESSION_EXPIRED = 'session_expired';
 const ACCOUNT_REFUSED = ['account_inactive', 'not_admin'];
 
 /**
@@ -97,7 +98,7 @@ export class DashboardClient {
   }
 
   private handleRefusal(status: number, body: ErrorBody | null, options: RequestOptions): void {
-    if (status === 401 && !(options.checksPassword && body)) {
+    if (status === 401 && (!options.checksPassword || this.sessionIsOver(body))) {
       this.expireSession();
     } else if (status === 403 && body?.code === PASSWORD_CHANGE_REQUIRED) {
       this.passwordChangeRequired?.();
@@ -114,6 +115,15 @@ export class DashboardClient {
    */
   private refusesAccount(body: ErrorBody | null): boolean {
     return body === null || (typeof body.code === 'string' && ACCOUNT_REFUSED.includes(body.code));
+  }
+
+  /**
+   * Whether a 401 on a route that checks a password means the session has ended, not
+   * that the password was wrong. The session middleware says so with a code; an answer
+   * with no body at all (an older server, or a proxy) can only be the session too.
+   */
+  private sessionIsOver(body: ErrorBody | null): boolean {
+    return body === null || body.code === SESSION_EXPIRED;
   }
 
   private expireSession(): void {
