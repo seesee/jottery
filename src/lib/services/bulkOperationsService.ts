@@ -11,6 +11,7 @@ import { searchService } from './searchService';
 import { get } from 'svelte/store';
 import { normaliseForComparison } from '../utils/stringUtils';
 import { compareTimestamps } from '../utils/timestamps';
+import { addTags } from '../utils/tagList';
 
 function notesById(): Map<string, DecryptedNote> {
   return new Map(get(notes).map(note => [note.id, note]));
@@ -57,10 +58,10 @@ export async function addTagsToNotes(
 
     // Skip read-only notes - they cannot be modified
     if (note && !note.locked && !note.archived) {
-      // Add tags that aren't already present
-      const newTags = [...new Set([...note.tags, ...tagsToAdd])];
+      // Add tags that aren't already present in any case
+      const newTags = addTags(note.tags, tagsToAdd);
 
-      if (newTags.length !== note.tags.length) {
+      if (newTags !== note.tags) {
         // Update note with new tags (properly encrypts via noteService)
         await noteService.updateNote(noteId, { tags: newTags });
 
