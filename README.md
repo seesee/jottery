@@ -1,88 +1,137 @@
 # Jottery
 
-Jottery is a simple, searchable, scratchpad/notes application. It is designed to be self-hosted and accessible from both a web browser and a terminal. The core idea is to provide a secure place for your notes, with all data being end-to-end encrypted. It runs as a web app or in a terminal, the sync server is optional. All data are stored locally unless explicitly configured to sync to an endpoint of your choosing (which stores notes, tags, and attachments in their encrypted forms and never sees the unencrypted data).
+Jottery is a searchable scratchpad for notes, code snippets and quick calculations, with every note encrypted on your own device. There are clients for the web browser, iOS and the terminal, and an optional sync server you host yourself. The server stores notes, tags and attachments only in encrypted form, and never has the key to read them. Without a server, everything stays on the device.
 
 ## Why Jottery?
 
-Most note-taking apps are either too heavy (designed for long-form documents) or too limited (plain text files). Jottery is a lightweight scratchpad that allows notes to be easily created, tagged and found again. It handles code snippets, searchable tags, and includes a handy "repl" calculator. It provides both web and terminal clients that sync seamlessly, so you can access your notes from a browser or SSH session. A script to convert Evernote .enex files into something Jottery can import is included for user convenience.
+Most note-taking apps are either too heavy (designed for long-form documents) or too limited (plain text files). Jottery is a lightweight scratchpad that allows notes to be easily created, tagged and found again. It handles code snippets, searchable tags, and includes a "repl" calculator. Its clients sync with each other, so you can reach your notes from a browser, a phone or an SSH session. A script to convert Evernote `.enex` files into something Jottery can import is included in `scripts/evernote2jottery/`.
 
 ## Features
 
-*   **End-to-End Encryption**: All your notes are encrypted on your device before being stored/sent to the sync server. The server only stores encrypted blobs of data.
-*   **Multi-User Support**: Multiple users can use the same server, each with their own encrypted notes and devices.
-*   **Admin Approval Workflow**: New user registrations require admin approval for controlled access.
-*   **Cross-Platform**: Access your notes from a web client or a Terminal User Interface (TUI).
-*   **Self-Hostable**: You have full control over your data by hosting the sync server yourself.
-*   **Device Management**: Register multiple devices per user, each with its own API key.
-*   **Inbox API**: Submit notes programmatically via a simple REST API — no encryption password needed. Items are held unencrypted on the server until reviewed and accepted through the web or TUI client. See [docs/INBOX-API.md](docs/INBOX-API.md) for full documentation.
-*   **Admin Dashboard**: Web-based interface for managing users, viewing statistics, and monitoring server activity.
-*   **Version History**: Full version history with restore functionality — never lose important changes. Snapshots are created automatically before edits and synced across devices.
-*   **Advanced Search**: Powerful full-text search with modifiers:
-    - `has:attachment` - filter notes with attachments
-    - `created:>2024-01-01`, `created:<2024-06-30`, `created:2024-01-01..2024-06-30` - date filters
-    - `modified:>2024-01-01` - modification date filters
-    - `words:>100`, `words:<50`, `words:50..200` - word count filters
-*   **Multi-Select & Bulk Operations**: Select multiple notes (Ctrl/Cmd+click, Shift+click, Ctrl/Cmd+A) for bulk actions:
-    - Add or remove tags from multiple notes
-    - Export selected notes to JSON
-    - Delete multiple notes at once
-*   **Tagging**: Organise your notes with tags.
-*   **Attachments**: Add, preview, and download attachments to your notes.
-*   **Code Snippets**: A rich text editor with support for various programming languages.
-*   **Quick Delete**: Delete notes instantly from the list view (hover for delete button, or use configurable keyboard shortcut).
-*   **Keyboard Shortcuts**: Fully customisable keyboard shortcuts for common actions.
-*   **Dark & Light Themes**: Choose your preferred theme, or let it follow your system preference.
-*   **Auto-Lock**: Configurable inactivity timeout automatically locks your notes for security.
-*   **15 Languages**: Full internationalisation support with locale-aware date formatting (English, German, French, Spanish, Italian, Dutch, Polish, Portuguese, Russian, Turkish, Greek, Japanese, Korean, Chinese).
-*   **Note Colours**: Colour-code your notes for visual organisation.
-*   **Many handy features**: Export notes, preview HTML, document info, markdown preview, pin notes, recycle bin, and more.
+*   **End-to-End Encryption**: Notes are encrypted on your device before they are stored or sent to the sync server. The server only stores encrypted data.
+*   **Several Clients**: a web client, a native iOS app and a terminal client (TUI) with a CLI. They read each other's exports and backups.
+*   **Self-Hostable**: one Docker image holds the sync server, the web client, the admin dashboard and the user portal.
+*   **Multi-User Support**: several users can share a server, each with their own encrypted notes and devices. New accounts need an admin's approval.
+*   **Device Management**: each device gets its own API key, and can be revoked on its own.
+*   **Inbox API**: submit notes from scripts with a simple REST API, no encryption password needed. Items are held unencrypted on the server until a client accepts them. See [docs/INBOX-API.md](docs/INBOX-API.md).
+*   **Version History**: earlier versions of each note are kept and synced, and can be restored.
+*   **Search**: tags, phrases, wildcards, `|` for OR, `-` to exclude, and modifiers such as `has:attachment`, `created:>2024-01-01`, `words:<50`, `color:red`, `category:"Work Stuff"` and `archived`. The same query finds the same notes in every client.
+*   **Multi-Select & Bulk Operations**: add or remove tags, colour, archive, export, delete or combine several notes at once.
+*   **Encrypted Backups**: a `.jottery-backup` file that any client can restore. See [docs/backup-format.md](docs/backup-format.md).
+*   **Tagging, Colours and Categories**: tags, eight note colours, and category names for the colours.
+*   **Attachments**: add, preview and download files, up to 10 MB each.
+*   **Code, Calc and Outliner Notes**: syntax highlighting, a calculator note type, and an outliner.
+*   **Keyboard Shortcuts**: customisable in the web client.
+*   **Auto-Lock**: locks the vault after a period without use.
+*   **15 Languages**: English (UK and US), German, French, Spanish, Italian, Dutch, Polish, Portuguese, Russian, Turkish, Greek, Japanese, Korean and Chinese. The TUI has all but US English.
+
+## Components
+
+| Component | Where | Read more |
+|---|---|---|
+| Web client | `src/` | Below |
+| iOS app | `ios-native/` | [ios-native/README.md](ios-native/README.md) |
+| TUI and CLI | `tui/` | [tui/README.md](tui/README.md) |
+| Sync server | `server/` | [server/README.md](server/README.md) |
+| Admin dashboard and user portal | `admin/` | [admin/README.md](admin/README.md) |
+| Editor pages for the mobile apps | `webview-bundles/` | [ios-native/README.md](ios-native/README.md#the-web-view-pages) |
+
+An Android client also exists, in `android-native/`.
+
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together, how the encryption works and what the server can see, and compares the clients feature by feature.
+
+### Web Client
+
+A Svelte application that runs in the browser and keeps its vault in IndexedDB. The Docker image serves it at `/`, and each release also has an offline copy (see [Downloads](#downloads)). It has a CodeMirror editor with syntax highlighting, Markdown preview with embedded attachments, a PDF viewer, calc and outliner notes, version history, and a layout that works on a phone's browser.
+
+### iOS App
+
+A native SwiftUI app for iPhone and iPad (iOS 17 or later), with its own encrypted vault on the device, Face ID or Touch ID unlock, a share extension and home-screen quick actions. It has not yet been released on the App Store; [ios-native/README.md](ios-native/README.md) explains how to build it.
+
+### TUI and CLI
+
+A terminal client, `jottery`, for those who prefer to work in a terminal. It edits notes in your `$EDITOR`, and its CLI suits scripts:
+
+```bash
+jottery note                         # a new note in $EDITOR
+jottery search '#work deadline'
+# Scripts pipe the password in first, then the note
+{ cat ~/.jottery-password; ls -la; } | jottery --password-stdin note --tags system,logs
+```
+
+See [tui/README.md](tui/README.md) for every command and key.
+
+### Sync Server
+
+A Rust server that stores each account's encrypted notes and passes changes between its devices, with live updates over Server-Sent Events. It also serves the admin dashboard and the user portal. See [server/README.md](server/README.md) and [docs/sync-protocol.md](docs/sync-protocol.md).
+
+### Admin Dashboard
+
+At `http://your-server:8088/admin`, for accounts with the admin role:
+
+- Approve new accounts, deactivate or reactivate them, delete them, and grant or revoke the admin role
+- See each user's notes, devices and storage, and change their storage quota, upload limit and inbox limits
+- Set a new account password for a user, optionally revoking their devices
+- Revoke, delete or rename a user's devices
+- Server statistics
+- The audit log: a permanent record of what admins have done (approvals, deactivations, deletions, password resets, role, setting and device changes). It does not record sync activity.
+
+### User Portal
+
+At `http://your-server:8088/user`, for every approved account. Sign in with the sync account's email and account password. Here a user can:
+
+- See their notes, attachments and storage against the quota, and when they last synced
+- Revoke or delete their devices, for example a lost phone
+- Generate or revoke the inbox token
+- Change the account password
+- Delete every note the server holds for them, or delete the account. Both ask for the password again
+
+An account that can't sign in yet can use "check my account status" on the sign-in page to see whether it is still waiting for approval or has been deactivated.
+
+The account password is not the notes password. The account password signs in to the server; the notes password encrypts your notes on each device and is never sent to the server, so nothing in the portal can change or recover it.
 
 ## Getting Started
 
 ### With Docker
 
-The easiest way to get started is with Docker. Pre-built multi-architecture images (amd64, arm64) are available.
+Pre-built images for amd64, arm64 and arm/v7 are published at `ghcr.io/seesee/jottery`. The server listens on port 8088, over plain HTTP. Docker's published ports bypass host firewalls such as ufw, so the examples below publish it on this machine only. To reach it from elsewhere, put a TLS proxy in front of it; `docker-compose.yml` shows how to open it to a trusted LAN.
 
-#### Using Pre-built Image (Recommended)
+#### Using Docker Compose (Recommended)
 
-1.  **Pull and run the image:**
+```bash
+git clone https://github.com/seesee/jottery.git
+cd jottery
+docker compose up -d
+```
 
-    ```bash
-    docker run -d \
-      --name jottery \
-      -p 8088:8088 \
-      -v jottery-data:/app/data \
-      ghcr.io/seesee/jottery:latest
-    ```
+`docker-compose.yml` names an exact release and runs the container without extra privileges. The web interface is at `http://localhost:8088`, the admin dashboard at `http://localhost:8088/admin` and the user portal at `http://localhost:8088/user`.
 
-    The web interface will be available at `http://localhost:8088`. The admin dashboard is at `http://localhost:8088/admin`.
+#### Using `docker run`
 
-#### Using Docker Compose
+The same settings as the compose file. Replace `v1.3.1` with the latest release from the [Releases](https://github.com/seesee/jottery/releases) page:
 
-1.  **Clone the repository:**
+```bash
+docker run -d \
+  --name jottery \
+  -p 127.0.0.1:8088:8088 \
+  -v jottery-data:/app/data \
+  --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+  --security-opt no-new-privileges:true \
+  --restart unless-stopped \
+  ghcr.io/seesee/jottery:v1.3.1
+```
 
-    ```bash
-    git clone https://github.com/seesee/jottery.git
-    cd jottery
-    ```
-
-2.  **Run with Docker Compose:**
-
-    ```bash
-    docker-compose up -d
-    ```
-
-    The web interface will be available at `http://localhost:8088`. The port is only published on this machine, because it's plain HTTP and Docker's published ports bypass host firewalls such as ufw. `docker-compose.yml` shows how to widen it for a trusted LAN. Anything else should go through a TLS proxy.
+The three added capabilities are used only while the container starts, to take ownership of the data volume and switch to the `jottery` user.
 
 #### Building from Source
-
-If you prefer to build the image yourself:
 
 ```bash
 git clone https://github.com/seesee/jottery.git
 cd jottery
 docker build -t jottery .
-docker run -d --name jottery -p 8088:8088 -v jottery-data:/app/data jottery
+docker run -d --name jottery -p 127.0.0.1:8088:8088 -v jottery-data:/app/data \
+  --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+  --security-opt no-new-privileges:true jottery
 ```
 
 #### Environment Variables
@@ -115,12 +164,16 @@ Example with custom admin credentials:
 ```bash
 docker run -d \
   --name jottery \
-  -p 8088:8088 \
+  -p 127.0.0.1:8088:8088 \
   -v jottery-data:/app/data \
+  --cap-drop ALL --cap-add CHOWN --cap-add SETGID --cap-add SETUID \
+  --security-opt no-new-privileges:true \
   -e DEFAULT_ADMIN_EMAIL=admin@example.com \
   -e DEFAULT_ADMIN_PASSWORD='Choose-a-Str0ng-Password' \
-  ghcr.io/seesee/jottery:latest
+  ghcr.io/seesee/jottery:v1.3.1
 ```
+
+In Compose, set them under `environment:` in `docker-compose.yml`.
 
 #### Upgrading
 
@@ -130,57 +183,75 @@ docker run -d \
 docker compose pull && docker compose up -d
 ```
 
-The `:latest` tag used in the `docker run` examples moves with each release, so pin a version there too if you want the same control.
+With `docker run`, change the version in the image name in the same way. A `:latest` tag also exists, but it moves with each release, so it can bring in migrations when you didn't choose to.
 
 The services run as an unprivileged `jottery` user (uid 10001). Earlier images ran as root, so on its first start a new image takes ownership of the data volume, then drops to that user. If you bind-mount a host directory instead, that changes its owner to uid 10001. To keep your own owner, start the container with `--user` (`user:` in Compose) set to a uid that can write to the directory.
 
 ### First-Time Setup
 
-1.  **Access the admin dashboard:**
+1.  **Sign in to the admin dashboard:**
 
     Navigate to `http://localhost:8088/admin` and sign in with the credentials you set through `DEFAULT_ADMIN_EMAIL` and `DEFAULT_ADMIN_PASSWORD`.
 
     If you didn't set a password, the server generates one on first start and prints it once in its log (`docker logs jottery`), with the email `admin@localhost`. You must choose a new password when you first sign in. If you lose it before signing in, restart the server to generate another.
 
+    **Upgrading an older install:** if the admin account still has the old default password, you can still sign in with it, but every admin action stays blocked until you change it. Device sync keeps working in the meantime. Setting `DEFAULT_ADMIN_PASSWORD` and restarting replaces the old password too.
+
 2.  **Create your first user account:**
 
-    - Register a new user account via the web UI at `http://localhost:8088`
-    - Login to the admin dashboard and approve the new user
-    - The approved user can now register devices and start syncing notes
+    - Create a sync account from a client: in the web client at `http://localhost:8088`, the iOS app or the TUI. The password needs at least 12 characters
+    - Approve it in the admin dashboard, or with `jottery-admin users approve <email>` (see below)
+    - Each device then registers with the account and gets its own API key, and starts syncing
 
-### Manual Installation
+#### Recovering access
 
-If you prefer to run the components manually, you can follow these steps:
+If the dashboard can't help, because the only admin was deactivated or their password is lost, the image includes `jottery-admin`. It works on the database directly, so nobody needs to sign in. With a container named `jottery`:
 
-1.  **Clone the repository:**
+```bash
+docker exec --user jottery jottery jottery-admin users list
+docker exec --user jottery jottery jottery-admin users activate admin@example.com
+docker exec --user jottery -it jottery jottery-admin users reset-password admin@example.com
+```
 
-    ```bash
-    git clone https://github.com/seesee/jottery.git
-    cd jottery
-    ```
+Keep `--user jottery`. Without it the command runs as root, and any database file it creates can't be written by the server afterwards.
 
-2.  **Web Client:**
+### Running from Source
 
-    ```bash
-    npm install
-    npm run dev
-    ```
+For development. You need:
 
-3.  **Sync Server:**
+- Node.js 24 (the version in `.nvmrc`)
+- Rust through [rustup](https://rustup.rs), which installs the compiler pinned in `server/rust-toolchain.toml` and `tui/rust-toolchain.toml` the first time you run `cargo` there
 
-    ```bash
-    cd server
-    cargo run
-    ```
+```bash
+git clone https://github.com/seesee/jottery.git
+cd jottery
+npm ci
+(cd admin && npm ci && npm run build)   # the server serves /admin and /user from admin/dist
+export SQLX_OFFLINE=true                # compile the server's queries against the committed .sqlx cache
+npm run dev:all
+```
 
-4.  **TUI Client:**
+`npm run dev:all` (`scripts/dev-harness.js`) starts three processes in one terminal:
 
-    You can download a pre-compiled binary for your platform from the releases section in the web app, or build it from source:
+| Process | Address |
+|---|---|
+| Web client (Vite) | `http://localhost:5173` |
+| Admin dashboard and user portal (Vite) | `http://localhost:5174` for the dashboard, `http://localhost:5174/user` for the portal |
+| Sync server (`cargo run --bin jottery-server` in `server/`) | `http://localhost:3030`, which also serves the built dashboard at `/admin` and `/user` |
 
-    ```bash
-    cd tui
-    cargo run
-    ```
+The server prints a generated admin password in its log on first start. The development web client runs on another origin than the server, so to sync from it, copy `server/.env.example` to `server/.env` and set `CORS_ALLOWED_ORIGINS=http://localhost:5173`.
+
+To run the pieces on their own:
+
+```bash
+npm run dev                                       # web client
+(cd server && cargo run --bin jottery-server)     # sync server
+(cd tui && cargo run --bin jottery)               # TUI
+```
+
+The iOS app is built with Xcode ([ios-native/README.md](ios-native/README.md)). Its Markdown preview, calc and outliner pages are built from `webview-bundles/`, and the built files in `webview-bundles/dist` are committed: after changing anything there, run `npm ci && npm run build` in that directory and commit `dist`.
+
+[TESTING.md](TESTING.md) says how to run each test suite.
 
 ## Screenshots
 
@@ -218,9 +289,9 @@ If you prefer to run the components manually, you can follow these steps:
 **Sync Operations**
 ![TUI Sync](public/screenshots/en-GB/tui-sync.gif)
 
-### Mobile
+### Web Client on a Phone
 
-Jottery works great on mobile devices too.
+The web client also works in a phone's browser.
 
 **Note List (Dark)**
 ![Mobile List](public/screenshots/en-GB/06-mobile-list-dark.png)
@@ -232,149 +303,15 @@ Jottery works great on mobile devices too.
 ![Mobile Calculator](public/screenshots/en-GB/08-mobile-calculator-dark.png)
 
 ## Caveats
-*   **Sync**: The sync mechanism uses Server-Sent Events (SSE) for real-time updates across devices. Conflicts are resolved using last-write-wins based on modification timestamps. Version history is maintained automatically, allowing you to restore previous versions if needed.
-*   **Security**: Use a strong password — all data (notes, tags, attachments) is encrypted using it. If you forget your password, there is no recovery process; you will lose all your notes and need to start over. For convenience, both web and TUI clients offer optional persistence features in the **Advanced Options** section: the web client can persist your session via a secure cookie, and both clients can store your password locally. These options reduce security in exchange for convenience — anyone with access to your device/browser could access your notes. Use a password manager and only enable persistence on trusted devices.
-*   **Sync Server**: All sync accounts need to be approved by an admin. Admins can see "username" (email address is suggested but does not need to be "real"), the total number of notes and the combined size (in kb) of the notes held by that user. 
 
-## Components
+*   **Passwords**: there are two. The **notes password** encrypts your notes; if you forget it, there is no recovery, and the notes are lost. The **account password** signs in to the sync server. Keep them different: the server receives the account password at every sign-in, and the clients refuse a match when you choose either.
+*   **Convenience options**: the web client can remember your notes password or keep it for the session, and the TUI can remember it. Anyone with access to that browser profile or account can then open your notes. Use them only on trusted devices. [SECURITY.md](SECURITY.md) explains how each is stored.
+*   **Sync**: changes reach other devices through Server-Sent Events. Each note carries a chain of content hashes, so an edit made on top of the server's copy wins, and two edits made apart are shown as a conflict to resolve. Version history is kept, so earlier versions can be restored.
+*   **What an admin sees**: accounts need an admin's approval. Admins can see each account's email address, devices, number of notes and storage used, but not the notes.
 
-Jottery consists of three main components:
+## Security
 
-### 1. Web Client
-
-A modern web application that provides a rich user experience for managing your notes.
-
-**Web Features:**
-- **Rich Editor** - CodeMirror-powered editor with syntax highlighting for 30+ languages
-- **Version History** - Browse and restore previous versions of any note
-- **Markdown Preview** - Live preview with attachment embedding support
-- **Multi-Select** - Bulk operations on multiple notes
-- **PDF Viewer** - Built-in viewer for PDF attachments
-- **Calculator Mode** - REPL-style calculator for quick calculations
-- **Responsive Design** - Works on desktop, tablet, and mobile devices
-- **Offline Support** - Works without internet; syncs when connection is restored
-- **Dark & Light Themes** - Automatic or manual theme switching
-
-### 2. TUI Client
-
-A lightweight and fast terminal user interface for those who prefer to work in the terminal. The TUI includes powerful command-line tools for quick note operations:
-
-**CLI Commands:**
-- `jottery note` - Create a note with your `$EDITOR`, or pipe content directly:
-  ```bash
-  echo "Quick note" | jottery note
-  ls -la | jottery note -t system,logs
-  ```
-- `jottery list` - List all notes with optional tag filtering
-- `jottery search <query>` - Search notes by content or tags
-- `jottery show <id>` - Display a specific note
-- `jottery sync` - Manually trigger sync with server
-- `jottery export` / `jottery import` - Backup and restore notes
-
-**CLI Features:**
-- **Stored password support** - No password prompts when you've saved your password
-- **Pipe content directly** - Capture command output as notes instantly
-- **Auto-sync** - Notes sync to server automatically after creation (if configured)
-- **Tag support** - Add tags to piped content with `-t tag1,tag2`
-
-**TUI Features:**
-- **Version History** - Browse and restore previous versions of any note
-- **Multi-Select & Bulk Operations** - Select multiple notes for batch actions
-- **11 Colour Schemes** - Choose from themes including Nord, Dracula, Gruvbox, Tokyo Night, Catppuccin
-- **Locale-Aware Dates** - Dates formatted according to your language preference
-- **Note Pinning** - Pin important notes to the top of the list
-- **Recycle Bin** - Recover accidentally deleted notes
-
-**TUI Multi-Select Shortcuts:**
-- `Space` - Toggle selection of current note
-- `Ctrl+A` - Select all filtered notes
-- `Shift+V` - Range select from last selected to current
-- `Escape` - Clear selection
-- `t` (in multi-select mode) - Add tags to selected notes
-- `d` (in multi-select mode) - Delete selected notes (with confirmation)
-- `e` (in multi-select mode) - Export selected notes to JSON file
-
-**Advanced Search (same modifiers as web client):**
-- `has:attachment`, `created:>DATE`, `modified:>DATE`, `words:>N`, etc.
-
-### 3. Sync Server
-
-A simple server that stores your encrypted notes and syncs them between your clients.
-
-## Authentication & User Management
-
-Jottery supports multi-user deployments with an admin approval workflow:
-
-### User Registration
-
-1. New users register with email and password (minimum 12 characters)
-2. Account enters "pending approval" state
-3. Admin approves the account via admin dashboard or CLI
-4. Approved users can register devices for sync
-
-### Device Registration
-
-- Each user can register multiple devices (web, TUI, CLI)
-- Each device receives a unique API key for sync operations
-- Devices can be individually revoked by admins
-- Separate from user accounts for better security
-
-### Admin Dashboard
-
-Access the web-based admin dashboard at `http://your-server:8088/admin`. Port 3030 is the server's internal port, which Docker doesn't publish.
-
-Set the admin credentials with `DEFAULT_ADMIN_EMAIL` and `DEFAULT_ADMIN_PASSWORD` before first run. If you don't, a random password is generated and printed once in the server log. See [Environment Variables](#environment-variables) for details.
-
-**Upgrading an older install:** if the admin account still has the old default password, you can still sign in with it, but every admin action stays blocked until you change it. Device sync keeps working in the meantime. Setting `DEFAULT_ADMIN_PASSWORD` and restarting replaces the old password too.
-
-**Admin Features:**
-- Approve/reject user registrations
-- View user statistics (notes, devices, storage)
-- Deactivate/reactivate user accounts
-- Manage device registrations
-- View audit logs of sync operations
-- Monitor server statistics
-
-#### Recovering access
-
-If the dashboard can't help, because the only admin was deactivated or their password is lost, the image includes `jottery-admin`. It works on the database directly, so nobody needs to sign in. With a container named `jottery`:
-
-```bash
-docker exec --user jottery jottery jottery-admin users list
-docker exec --user jottery jottery jottery-admin users activate admin@example.com
-docker exec --user jottery -it jottery jottery-admin users reset-password admin@example.com
-```
-
-Keep `--user jottery`. Without it the command runs as root, and any database file it creates can't be written by the server afterwards.
-
-### Security
-
-For detailed information about Jottery's security architecture, deployment best practices, and threat model, see [SECURITY.md](SECURITY.md).
-
-## Technology Stack
-
-### Web Client (Svelte)
-
-*   **Framework**: Svelte
-*   **Language**: TypeScript
-*   **Styling**: Tailwind CSS
-*   **Editor**: CodeMirror
-*   **Database**: IndexedDB
-*   **Search**: Built-in query parser
-
-### TUI Client (Rust)
-
-*   **Framework**: Ratatui
-*   **Language**: Rust
-*   **Database**: SQLite with SQLCipher
-*   **Async Runtime**: Tokio
-
-### Sync Server (Rust)
-
-*   **Framework**: Axum
-*   **Language**: Rust
-*   **Database**: SQLite
-*   **Async Runtime**: Tokio
+[SECURITY.md](SECURITY.md) covers how to report a vulnerability, the security design, deployment advice and the threat model, including what a compromised server could do.
 
 ## Downloads
 
@@ -388,11 +325,11 @@ Download the standalone web application for local use from the [Releases](https:
 
 ### TUI Client
 
-Pre-compiled binaries for the TUI client (Linux, macOS, Windows) are available from the [Releases](https://github.com/seesee/jottery/releases) page.
+Binaries for Linux (x64, arm64 and armv7), macOS and Windows are on the [Releases](https://github.com/seesee/jottery/releases) page, which the web client's Settings also link to. The macOS build encrypts its whole database with SQLCipher; the Linux and Windows builds encrypt notes and tags but not the rest of the file (see [SECURITY.md](SECURITY.md#tui-local-database)).
 
 ### Verifying a Download
 
-Each release includes a `SHA256SUMS` file. Download it alongside the files you want, then check them:
+Releases after v1.3.1 include a `SHA256SUMS` file. Download it alongside the files you want, then check them:
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
@@ -400,20 +337,23 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 On macOS, use `shasum -a 256 --check --ignore-missing SHA256SUMS`.
 
-The checksums come from the same release as the files, so they detect a corrupted or incomplete download. They don't prove who published the release.
+The checksums come from the same release as the files, so they detect a corrupted or incomplete download, but they don't prove who built it. For that, each file and the Docker image of those releases also carry a signed build provenance attestation, which the [GitHub CLI](https://cli.github.com) checks:
 
-## Import/Export Format
+```bash
+gh attestation verify <file> -R seesee/jottery
+gh attestation verify oci://ghcr.io/seesee/jottery:<version> -R seesee/jottery
+```
 
-Jottery uses a JSON-based format for importing and exporting notes. All data is **decrypted** during export and **re-encrypted** during import using your master password.
+The release notes name the image's digest.
 
-### Overview
+## Backups, Import and Export
 
-- **Format**: JSON with UTF-8 encoding
-- **Version**: `1.0` (specified in `version` field)
-- **Security**: Exported data contains decrypted note content, tags, and attachments
-- **Compatibility**: Import works across different Jottery clients (Web, TUI)
+There are two file formats:
 
-### Export Format Structure
+- **Encrypted backup** (`.jottery-backup`): the whole vault, encrypted with its master key, so the notes password opens it. Every client writes and restores it. Use this for backups. The web client offers a restore only when it has no vault yet; iOS and the TUI merge a backup into the vault they have. See [docs/backup-format.md](docs/backup-format.md).
+- **JSON export**: notes in **plain text**, for moving notes between vaults or into other tools. Anyone who can read the file can read the notes, so store it carefully and delete it when you're done.
+
+### Export Format
 
 ```json
 {
@@ -434,177 +374,46 @@ Jottery uses a JSON-based format for importing and exporting notes. All data is 
         }
       ],
       "pinned": false,
+      "archived": false,
+      "locked": false,
       "wordWrap": true,
-      "syntaxLanguage": "markdown"
+      "syntaxLanguage": "markdown",
+      "color": "blue"
     }
-  ]
+  ],
+  "settings": {
+    "colorPalette": { "blue": { "light": "#E5F0FF", "dark": "#1A3A5C", "displayName": "Work" } },
+    "tagColors": { "urgent": "red" }
+  }
 }
 ```
 
-### Field Descriptions
+| Field | Required | Description |
+|-------|----------|-------------|
+| `version` | Yes | `"1.0"` |
+| `exportDate` | Yes | ISO 8601 time of the export |
+| `notes` | Yes | The notes, as below |
+| `settings` | No | `colorPalette` (colour key to `light`, `dark` and `displayName`) and `tagColors` (tag to colour key). Category names and tag colours travel this way between clients |
+| `skipped` | No | Web only: how many notes and attachments couldn't be read when exporting, so a partial export is never silent |
 
-#### Root Object
+Each note has `id` (a UUID), `createdAt` and `modifiedAt` (ISO 8601 with a timezone), `content` and `tags` (decrypted), `attachments` (`filename`, `mimeType`, and the file as base64 `data`; may be empty) and `pinned`. Optional: `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview` and `color`.
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `version` | string | Yes | Export format version (currently `"1.0"`) |
-| `exportDate` | string | Yes | ISO 8601 timestamp when export was created |
-| `notes` | array | Yes | Array of exported notes (see Note Object below) |
+The TUI's export also includes notes in its recycle bin, marked `deleted: true` with a `deletedAt`. **The web, iOS and TUI importers skip entries marked `deleted: true`**, so they don't come back as live notes.
 
-#### Note Object
+### Import
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `id` | string | Yes | UUID v4 identifier for the note |
-| `createdAt` | string | Yes | ISO 8601 timestamp when note was created |
-| `modifiedAt` | string | Yes | ISO 8601 timestamp of last modification |
-| `content` | string | Yes | **Decrypted** note content (plain text or markdown) |
-| `tags` | array | Yes | Array of **decrypted** tag strings |
-| `attachments` | array | Yes | Array of attachment objects (can be empty) |
-| `pinned` | boolean | Yes | Whether note is pinned to top of list |
-| `wordWrap` | boolean | No | Word wrap setting for editor (default: false) |
-| `syntaxLanguage` | string | No | Syntax highlighting language ID (e.g., `"javascript"`, `"markdown"`) |
+When a note in the file has the same id as one you already have, you choose what happens:
 
-#### Attachment Object
+- **skip** (the default on web and iOS): keep yours
+- **replace**: take the file's copy
+- **merge**: keep yours, and add the file's copy as a new note
 
-| Field | Type | Required | Description |
-|-------|------|----------|-------------|
-| `filename` | string | Yes | **Decrypted** original filename |
-| `mimeType` | string | Yes | MIME type (e.g., `"image/png"`, `"application/pdf"`) |
-| `data` | string | Yes | Base64-encoded file data (**decrypted**) |
+The TUI also offers **newer**, its default: take the file's copy if it is newer (`jottery import --strategy`).
 
-### Import Strategies
+Attachments are base64-encoded, which makes an export about a third larger than the files. The format is plain JSON, so `jq` and other tools can read it:
 
-When importing notes, you can choose one of three strategies:
-
-1. **`merge`** (default): Import all notes with new UUIDs, preserving existing notes
-2. **`skip`**: Skip notes with IDs that already exist in your database
-3. **`replace`**: Delete existing notes with matching IDs and import new versions
-
-### Example: Minimal Valid Export
-
-```json
-{
-  "version": "1.0",
-  "exportDate": "2025-12-30T20:00:00.000Z",
-  "notes": [
-    {
-      "id": "123e4567-e89b-12d3-a456-426614174000",
-      "createdAt": "2025-12-30T19:00:00.000Z",
-      "modifiedAt": "2025-12-30T19:00:00.000Z",
-      "content": "Hello World",
-      "tags": [],
-      "attachments": [],
-      "pinned": false
-    }
-  ]
-}
-```
-
-### Example: Note with Attachments and Tags
-
-```json
-{
-  "version": "1.0",
-  "exportDate": "2025-12-30T20:15:00.000Z",
-  "notes": [
-    {
-      "id": "a3b2c1d0-e5f6-4a7b-8c9d-0e1f2a3b4c5d",
-      "createdAt": "2025-12-28T14:22:00.000Z",
-      "modifiedAt": "2025-12-30T16:45:00.000Z",
-      "content": "```javascript\nconst hello = () => console.log('Hello!');\n```",
-      "tags": ["code", "javascript", "snippets"],
-      "attachments": [
-        {
-          "filename": "screenshot.png",
-          "mimeType": "image/png",
-          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
-        },
-        {
-          "filename": "README.txt",
-          "mimeType": "text/plain",
-          "data": "VGhpcyBpcyBhIHRlc3QgZmlsZQ=="
-        }
-      ],
-      "pinned": true,
-      "wordWrap": false,
-      "syntaxLanguage": "javascript"
-    }
-  ]
-}
-```
-
-### Supported Syntax Languages
-
-The `syntaxLanguage` field supports all languages available in CodeMirror 6, including:
-
-- Programming: `javascript`, `typescript`, `python`, `rust`, `go`, `java`, `cpp`, `c`, `csharp`, `php`, `ruby`, `swift`, `kotlin`
-- Web: `html`, `css`, `scss`, `less`, `vue`, `svelte`
-- Markup: `markdown`, `xml`, `yaml`, `json`, `toml`
-- Shell: `shell`, `bash`, `powershell`
-- Query: `sql`, `mysql`, `postgresql`
-- And many more...
-
-### Important Notes
-
-**Security:**
-- Exported files contain **unencrypted, plain-text data**
-- Store export files securely (encrypt with tools like GPG or use encrypted volumes)
-- Delete export files after transferring if they contain sensitive information
-
-**Compatibility:**
-- Export format version `1.0` is the current standard
-- Future versions may add fields but will maintain backward compatibility
-- Timestamps must be valid ISO 8601 format with timezone (e.g., `2025-12-30T20:00:00.000Z`)
-- UUIDs must be valid UUID v4 format
-
-**File Size:**
-- Attachments are Base64-encoded, which increases size by ~33%
-- Large exports with many attachments may take time to process
-- Consider exporting in batches for very large note collections
-
-**Automation:**
-- The JSON format is designed to be easily parsed and generated by scripts
-- Perfect for backup automation, migration tools, or external integrations
-- Can be processed with `jq`, Python, Node.js, or any JSON-compatible tool
-
-### Programmatic Usage Examples
-
-**Using `jq` to extract all tags:**
 ```bash
-jq '.notes[].tags[]' jottery-export-2025-12-30.json | sort -u
-```
-
-**Using Python to filter notes by tag:**
-```python
-import json
-
-with open('jottery-export.json', 'r') as f:
-    data = json.load(f)
-
-work_notes = [n for n in data['notes'] if 'work' in n['tags']]
-print(f"Found {len(work_notes)} work-related notes")
-```
-
-**Using Node.js to create a backup:**
-```javascript
-const fs = require('fs');
-const exportData = {
-  version: '1.0',
-  exportDate: new Date().toISOString(),
-  notes: [
-    {
-      id: crypto.randomUUID(),
-      createdAt: new Date().toISOString(),
-      modifiedAt: new Date().toISOString(),
-      content: 'Automated backup note',
-      tags: ['backup', 'automated'],
-      attachments: [],
-      pinned: false
-    }
-  ]
-};
-fs.writeFileSync('backup.json', JSON.stringify(exportData, null, 2));
+jq -r '.notes[].tags[]' jottery-export.json | sort -u
 ```
 
 ## Using Attachments in Markdown
@@ -679,6 +488,17 @@ Meeting recording:
 - The markdown preview decrypts and resolves filenames automatically
 - Renaming attachments will break existing markdown links (references are by filename)
 - You can reference the same attachment multiple times in one note
+
+## Documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how the components fit together, the encryption, the cross-client rules and the feature comparison
+- [SECURITY.md](SECURITY.md): security design, deployment advice, threat model and how to report a vulnerability
+- [docs/sync-protocol.md](docs/sync-protocol.md): the sync API reference
+- [docs/SYNC-SPEC.md](docs/SYNC-SPEC.md): encryption and device set-up, for anyone writing a client
+- [docs/backup-format.md](docs/backup-format.md): the encrypted backup format
+- [docs/INBOX-API.md](docs/INBOX-API.md): submitting notes from scripts
+- [TESTING.md](TESTING.md): the test suites and CI
+- [VERSIONING.md](VERSIONING.md): versions and the release process
 
 ## Development
 
