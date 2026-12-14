@@ -11,7 +11,6 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -60,6 +59,7 @@ fn test_config() -> jottery_server::config::Config {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     }
 }
 
@@ -114,7 +114,7 @@ async fn create_test_user(pool: &SqlitePool) -> String {
 async fn create_test_device(pool: &SqlitePool, user_id: &str) -> (String, String) {
     let device_id = uuid::Uuid::new_v4().to_string();
     let api_key = format!("{:x}", uuid::Uuid::new_v4());
-    let api_key_hash = format!("{:x}", Sha256::digest(api_key.as_bytes()));
+    let api_key_hash = jottery_server::utils::crypto::hash_sha256(&api_key);
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query!(

@@ -127,7 +127,7 @@ pub struct AuditEntry {
 }
 
 fn push_filters<'a>(
-    query: &mut sqlx::QueryBuilder<'a, sqlx::Sqlite>,
+    query: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
     filter: &'a AuditFilter,
 ) {
     query.push(" WHERE 1 = 1");

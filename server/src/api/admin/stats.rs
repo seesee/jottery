@@ -169,17 +169,3 @@ pub async fn get_audit_log(
         })),
     ))
 }
-
-/// Get note metadata (for browsing)
-/// GET /api/v1/admin/notes/metadata
-pub async fn get_notes_metadata(
-    State(_state): State<Arc<AppState>>,
-) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
-    // TODO: Implement note metadata retrieval
-    Ok((
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "notes": []
-        })),
-    ))
-}

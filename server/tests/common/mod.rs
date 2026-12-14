@@ -82,6 +82,7 @@ pub fn test_config() -> Config {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     }
 }
 

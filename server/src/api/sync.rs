@@ -997,7 +997,7 @@ pub async fn push(
     let attachment_warnings: Option<Vec<crate::models::AttachmentWarning>> = if accepted.is_empty() {
         None
     } else {
-        let mut qb: sqlx::QueryBuilder<'_, sqlx::Sqlite> = sqlx::QueryBuilder::new(
+        let mut qb: sqlx::QueryBuilder<sqlx::Sqlite> = sqlx::QueryBuilder::new(
             "SELECT na.note_id, m.attachment_id FROM note_attachments na \
              JOIN attachments_meta m ON m.user_id = na.user_id AND m.attachment_id = na.attachment_id \
              LEFT JOIN attachments_data d ON d.id = m.id \
@@ -1076,17 +1076,29 @@ async fn announce_note(
     Ok(())
 }
 
-const NOTE_COLUMNS: &str = "id, client_id, created_at, modified_at, server_modified_at, content, \
+macro_rules! note_columns {
+    () => {
+        "id, client_id, created_at, modified_at, server_modified_at, content, \
      tags, pinned, archived, archived_at, locked, locked_at, deleted, deleted_at, version, \
      server_version, word_wrap, syntax_language, show_preview, color, content_hash, parent_hash, \
-     hash_chain";
+     hash_chain"
+    };
+}
 
-const VERSION_COLUMNS: &str = "version_key, note_id, version, created_at, synced_at, content, \
+macro_rules! version_columns {
+    () => {
+        "version_key, note_id, version, created_at, synced_at, content, \
      tags, attachments, syntax_language, word_wrap, show_preview, color, reason, content_hash, \
-     parent_hash";
+     parent_hash"
+    };
+}
 
-const SAVED_SEARCH_COLUMNS: &str = r#"id, user_id, name, query, "order", created_at, modified_at,
-     synced_at, deleted, deleted_at, version"#;
+macro_rules! saved_search_columns {
+    () => {
+        r#"id, user_id, name, query, "order", created_at, modified_at,
+     synced_at, deleted, deleted_at, version"#
+    };
+}
 
 #[derive(sqlx::FromRow)]
 struct VersionRow {
@@ -1248,8 +1260,10 @@ async fn cursor_page(
         .copied()
         .unwrap_or(from);
 
-    let mut notes: Vec<crate::models::Note> = sqlx::query_as(&format!(
-        "SELECT {NOTE_COLUMNS} FROM notes
+    let mut notes: Vec<crate::models::Note> = sqlx::query_as(concat!(
+        "SELECT ",
+        note_columns!(),
+        " FROM notes
          WHERE user_id = ? AND change_seq > ? AND change_seq <= ? ORDER BY change_seq"
     ))
     .bind(user_id)
@@ -1284,8 +1298,10 @@ async fn cursor_page(
     .fetch_all(&mut *conn)
     .await?;
 
-    let versions = sqlx::query_as(&format!(
-        "SELECT {VERSION_COLUMNS} FROM note_versions
+    let versions = sqlx::query_as(concat!(
+        "SELECT ",
+        version_columns!(),
+        " FROM note_versions
          WHERE user_id = ? AND change_seq > ? AND change_seq <= ? ORDER BY change_seq"
     ))
     .bind(user_id)
@@ -1294,8 +1310,10 @@ async fn cursor_page(
     .fetch_all(&mut *conn)
     .await?;
 
-    let saved_searches = sqlx::query_as(&format!(
-        "SELECT {SAVED_SEARCH_COLUMNS} FROM saved_searches
+    let saved_searches = sqlx::query_as(concat!(
+        "SELECT ",
+        saved_search_columns!(),
+        " FROM saved_searches
          WHERE user_id = ? AND change_seq > ? AND change_seq <= ? ORDER BY change_seq"
     ))
     .bind(user_id)
@@ -1347,8 +1365,10 @@ async fn last_sync_page(
     // With no timestamp every row matches, which is a full sync
     let since = last_sync_at.map_or_else(String::new, last_sync_filter);
 
-    let mut notes: Vec<crate::models::Note> = sqlx::query_as(&format!(
-        "SELECT {NOTE_COLUMNS} FROM notes
+    let mut notes: Vec<crate::models::Note> = sqlx::query_as(concat!(
+        "SELECT ",
+        note_columns!(),
+        " FROM notes
          WHERE user_id = ? AND server_modified_at > ?
          ORDER BY server_modified_at, id LIMIT ? OFFSET ?"
     ))
@@ -1383,8 +1403,10 @@ async fn last_sync_page(
     .fetch_all(&mut *conn)
     .await?;
 
-    let versions = sqlx::query_as(&format!(
-        "SELECT {VERSION_COLUMNS} FROM note_versions
+    let versions = sqlx::query_as(concat!(
+        "SELECT ",
+        version_columns!(),
+        " FROM note_versions
          WHERE user_id = ? AND server_synced_at > ?
          ORDER BY note_id, version"
     ))
@@ -1393,8 +1415,10 @@ async fn last_sync_page(
     .fetch_all(&mut *conn)
     .await?;
 
-    let saved_searches = sqlx::query_as(&format!(
-        r#"SELECT {SAVED_SEARCH_COLUMNS} FROM saved_searches
+    let saved_searches = sqlx::query_as(concat!(
+        "SELECT ",
+        saved_search_columns!(),
+        r#" FROM saved_searches
            WHERE user_id = ? AND synced_at > ?
            ORDER BY "order""#
     ))

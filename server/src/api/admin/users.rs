@@ -78,12 +78,11 @@ pub async fn list_users(
             u.is_admin,
             u.is_active,
             u.created_at,
-            COUNT(DISTINCT c.id) as device_count,
-            COUNT(DISTINCT n.id) as note_count
+            (SELECT COUNT(*) FROM clients c WHERE c.user_id = u.id AND c.is_active = 1)
+                as "device_count!: i64",
+            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.deleted = 0)
+                as "note_count!: i64"
         FROM users u
-        LEFT JOIN clients c ON u.id = c.user_id AND c.is_active = 1
-        LEFT JOIN notes n ON u.id = n.user_id AND n.deleted = 0
-        GROUP BY u.id
         ORDER BY u.created_at DESC
         "#
     )
@@ -99,8 +98,8 @@ pub async fn list_users(
             is_admin: u.is_admin == 1,
             is_active: u.is_active == 1,
             created_at: u.created_at,
-            device_count: u.device_count as i64,
-            note_count: u.note_count as i64,
+            device_count: u.device_count,
+            note_count: u.note_count,
         })
         .collect();
 
@@ -531,10 +530,8 @@ pub async fn rename_device(
     .await?
     .ok_or_else(|| crate::error::AppError::NotFound("Device not found".to_string()))?;
 
-    // Validate name
-    if req.name.trim().is_empty() {
-        return Err(crate::error::AppError::BadRequest("Device name cannot be empty".to_string()));
-    }
+    // The same rules as when the device registered
+    crate::utils::validation::validate_device_name(&req.name, &state.config)?;
 
     // Update the device name
     sqlx::query!(
@@ -576,18 +573,7 @@ pub async fn change_password(
         .await
         .map_err(|_| crate::error::AppError::Unauthorized)?;
 
-    // Verify current password
-    let password_valid = verify_stored(&req.current_password, &user.password_hash)
-        .await
-        .map_err(|e| {
-            tracing::error!("Password verification failed: {}", e);
-            crate::error::AppError::InternalServerError
-        })?;
-
-    if !password_valid {
-        tracing::warn!("Password change failed: invalid current password for user {}", user_id);
-        return Err(crate::error::AppError::Unauthorized);
-    }
+    crate::api::verify_account_password(&state, &user, &req.current_password, "a password change").await?;
 
     // Validate new password strength based on configured complexity
     validate_password_strength(&req.new_password, &state.config.password_complexity)

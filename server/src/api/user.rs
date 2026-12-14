@@ -7,13 +7,16 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::{
-    api::cookies::{clear_session_cookie, grant_session, CookieScope},
+    api::{
+        cookies::{clear_session_cookie, grant_session, CookieScope},
+        extractors::MaybeJson,
+    },
     db::{SessionRepository, UserRepository},
     error::{AppError, AppResult},
     models::{CreateSessionParams, Session},
     services::AdminService,
     utils::{
-        crypto::{hash_sha256, log_id},
+        crypto::{hash_sha256, log_id, random_token},
         password::{hash_for_storage, validate_password_strength, verify_sign_in, verify_stored},
     },
     AppState,
@@ -132,9 +135,7 @@ pub async fn login(
         })?;
 
     // Generate session token
-    let session_token: String = (0..32)
-        .map(|_| format!("{:02x}", rand::random::<u8>()))
-        .collect();
+    let session_token: String = random_token();
 
     // Calculate expiry (configurable, default 1 day)
     let expires_at = chrono::Utc::now() + chrono::Duration::days(state.config.session_expiry_days);
@@ -308,32 +309,16 @@ async fn confirm_account_holder(
     };
 
     let user = UserRepository::get_by_id(&state.pool, &session.user_id).await?;
-    state.login_throttle.check(&user.email)?;
-
-    let password_valid = verify_stored(&password, &user.password_hash)
-        .await
-        .map_err(|e| {
-            tracing::error!("Password verification failed: {}", e);
-            AppError::InternalServerError
-        })?;
-
-    if !password_valid {
-        tracing::warn!("Wrong password for a destructive action: user {}", user.id);
-        state.login_throttle.record_failure(&user.email);
-        return Err(AppError::Unauthorized);
-    }
-
-    state.login_throttle.record_success(&user.email);
-    Ok(())
+    super::verify_account_password(state, &user, &password, "a destructive action").await
 }
 
 /// Delete all user's notes from server
 pub async fn delete_all_notes(
     State(state): State<Arc<AppState>>,
     axum::Extension(session): axum::Extension<Session>,
-    confirmation: Option<Json<PasswordConfirmation>>,
+    MaybeJson(confirmation): MaybeJson<PasswordConfirmation>,
 ) -> AppResult<StatusCode> {
-    confirm_account_holder(&state, &session, confirmation.map(|Json(c)| c)).await?;
+    confirm_account_holder(&state, &session, confirmation).await?;
 
     let user_id = session.user_id;
 
@@ -400,18 +385,7 @@ pub async fn change_password(
             AppError::Unauthorized
         })?;
 
-    // Verify current password
-    let password_valid = verify_stored(&req.current_password, &user.password_hash)
-        .await
-        .map_err(|e| {
-            tracing::error!("Password verification failed: {}", e);
-            AppError::InternalServerError
-        })?;
-
-    if !password_valid {
-        tracing::warn!("Password change failed: invalid current password for user {}", user_id);
-        return Err(AppError::Unauthorized);
-    }
+    super::verify_account_password(&state, &user, &req.current_password, "a password change").await?;
 
     let kdf_version = req.kdf_version.unwrap_or(1);
     let kdf_iterations = req.kdf_iterations.unwrap_or(1_000_000);
@@ -489,9 +463,9 @@ pub async fn delete_account(
     State(state): State<Arc<AppState>>,
     axum::Extension(session): axum::Extension<Session>,
     Query(query): Query<DeleteAccountQuery>,
-    confirmation: Option<Json<PasswordConfirmation>>,
+    MaybeJson(confirmation): MaybeJson<PasswordConfirmation>,
 ) -> AppResult<StatusCode> {
-    confirm_account_holder(&state, &session, confirmation.map(|Json(c)| c)).await?;
+    confirm_account_holder(&state, &session, confirmation).await?;
 
     let user_id = &session.user_id;
 
@@ -750,10 +724,7 @@ pub async fn generate_inbox_token(
 ) -> AppResult<(StatusCode, Json<GenerateInboxTokenResponse>)> {
     let user_id = &session.user_id;
 
-    // Generate 32 random bytes as hex (64 chars)
-    let token: String = (0..32)
-        .map(|_| format!("{:02x}", rand::random::<u8>()))
-        .collect();
+    let token: String = random_token();
 
     // SHA-256 hash for storage
     let token_hash = hash_sha256(&token);

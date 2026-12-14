@@ -6,7 +6,13 @@
       {
         "name": "modified_at",
         "ordinal": 0,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "saved_searches",
+            "name": "modified_at"
+          }
+        }
       }
     ],
     "parameters": {

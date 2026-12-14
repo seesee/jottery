@@ -178,3 +178,25 @@ async fn an_unreadable_body_counts_as_no_password() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(f.user_exists().await);
 }
+
+#[tokio::test]
+async fn a_body_that_is_not_json_counts_as_no_password() {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    let f = setup().await;
+    f.age_session().await;
+
+    for body in ["{\"currentPassword\": ", ""] {
+        let request = Request::builder()
+            .method("DELETE")
+            .uri(NOTES)
+            .header("content-type", "application/json")
+            .header("Authorization", format!("Bearer {}", f.token))
+            .body(Body::from(body))
+            .unwrap();
+        let response = f.app.clone().oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "body {body:?}");
+    }
+}

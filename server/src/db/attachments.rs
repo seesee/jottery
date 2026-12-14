@@ -82,7 +82,7 @@ impl AttachmentRepository {
         note_id: &str,
         keep: &[&str],
     ) -> Result<(), sqlx::Error> {
-        let mut query: sqlx::QueryBuilder<'_, Sqlite> =
+        let mut query: sqlx::QueryBuilder<Sqlite> =
             sqlx::QueryBuilder::new("DELETE FROM note_attachments WHERE user_id = ");
         query.push_bind(user_id);
         query.push(" AND note_id = ");
@@ -111,7 +111,7 @@ impl AttachmentRepository {
             return Ok(Vec::new());
         }
 
-        let mut query: sqlx::QueryBuilder<'_, Sqlite> = sqlx::QueryBuilder::new(
+        let mut query: sqlx::QueryBuilder<Sqlite> = sqlx::QueryBuilder::new(
             "SELECT na.note_id, m.attachment_id, m.filename, m.mime_type, m.size
              FROM note_attachments na
              JOIN attachments_meta m
@@ -155,7 +155,7 @@ impl AttachmentRepository {
             return Ok(Vec::new());
         }
 
-        let mut query: sqlx::QueryBuilder<'_, Sqlite> = sqlx::QueryBuilder::new(
+        let mut query: sqlx::QueryBuilder<Sqlite> = sqlx::QueryBuilder::new(
             "SELECT na.note_id, m.attachment_id, LENGTH(d.data)
              FROM note_attachments na
              JOIN attachments_meta m
@@ -249,7 +249,7 @@ impl AttachmentRepository {
             return Ok(Vec::new());
         }
 
-        let mut query: sqlx::QueryBuilder<'_, Sqlite> = sqlx::QueryBuilder::new(
+        let mut query: sqlx::QueryBuilder<Sqlite> = sqlx::QueryBuilder::new(
             "SELECT m.attachment_id, d.data
              FROM attachments_meta m
              JOIN attachments_data d ON d.id = m.id

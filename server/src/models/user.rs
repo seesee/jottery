@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 
 /// User account model
-#[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct User {
     pub id: String,
@@ -146,7 +145,6 @@ pub struct UserInfo {
 }
 
 /// User list item (for admin dashboard)
-#[allow(dead_code)]
 #[derive(Debug, Serialize)]
 pub struct UserListItem {
     pub id: String,
@@ -164,25 +162,3 @@ pub struct UserListItem {
     pub note_count: i64,
 }
 
-/// User detail (for admin dashboard)
-#[allow(dead_code)]
-#[derive(Debug, Serialize)]
-pub struct UserDetail {
-    pub id: String,
-    pub email: String,
-    pub approved: bool,
-    #[serde(rename = "approvedAt")]
-    pub approved_at: Option<String>,
-    #[serde(rename = "isAdmin")]
-    pub is_admin: bool,
-    #[serde(rename = "isActive")]
-    pub is_active: bool,
-    #[serde(rename = "createdAt")]
-    pub created_at: String,
-    #[serde(rename = "lastLoginAt")]
-    pub last_login_at: Option<String>,
-    #[serde(rename = "storageQuotaMb")]
-    pub storage_quota_mb: i64,
-    #[serde(rename = "maxUploadSizeMb")]
-    pub max_upload_size_mb: i64,
-}

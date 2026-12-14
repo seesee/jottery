@@ -2,12 +2,12 @@ pub mod users;
 pub mod stats;
 
 use axum::{
-    extract::{ConnectInfo, Request, State},
+    extract::{Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
 };
-use std::{net::SocketAddr, sync::Arc};
+use std::sync::Arc;
 
 use crate::{
     api::cookies::{is_forgeable, session_credential},
@@ -68,13 +68,13 @@ pub async fn admin_auth_middleware(
     // Check if user is admin
     if user.is_admin != 1 {
         tracing::warn!("Non-admin user attempted admin access: {}", session.user_id);
-        return Err(StatusCode::FORBIDDEN);
+        return Ok(AppError::NotAdmin.into_response());
     }
 
     // Check if user is active
     if user.is_active != 1 {
         tracing::warn!("Inactive user attempted admin access: {}", session.user_id);
-        return Err(StatusCode::FORBIDDEN);
+        return Ok(AppError::AccountInactive("Account deactivated").into_response());
     }
 
     // A session on a password that must be changed can do nothing else
@@ -88,10 +88,7 @@ pub async fn admin_auth_middleware(
     request.extensions_mut().insert(session.user_id.clone());
 
     // Only as far as the trusted proxies allow: anything else is client input
-    let peer = request
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .map(|ConnectInfo(address)| address.ip());
+    let peer = crate::api::extractors::peer_ip(request.extensions());
     let actor = AuditActor {
         admin_user_id: Some(session.user_id.clone()),
         ip_address: client_ip(&headers, peer, state.config.rate_limit.trusted_proxy_hops)

@@ -18,7 +18,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use std::sync::Arc;
 use tokio::sync::broadcast;
@@ -67,6 +66,7 @@ fn test_config() -> jottery_server::config::Config {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     }
 }
 
@@ -127,7 +127,7 @@ async fn create_test_user(pool: &SqlitePool) -> String {
 async fn create_test_device(pool: &SqlitePool, user_id: &str) -> String {
     let device_id = uuid::Uuid::new_v4().to_string();
     let api_key = format!("{:x}", uuid::Uuid::new_v4());
-    let api_key_hash = format!("{:x}", Sha256::digest(api_key.as_bytes()));
+    let api_key_hash = jottery_server::utils::crypto::hash_sha256(&api_key);
     let now = chrono::Utc::now().to_rfc3339();
 
     sqlx::query!(
@@ -161,7 +161,7 @@ async fn set_inbox_token(pool: &SqlitePool, user_id: &str) -> String {
     let token: String = (0..32)
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
-    let token_hash = format!("{:x}", Sha256::digest(token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&token);
 
     sqlx::query!(
         "UPDATE users SET inbox_token_hash = ? WHERE id = ?",
@@ -181,7 +181,7 @@ async fn create_session(pool: &SqlitePool, user_id: &str) -> String {
         .map(|_| format!("{:02x}", rand::random::<u8>()))
         .collect();
     let session_id = uuid::Uuid::new_v4().to_string();
-    let token_hash = format!("{:x}", Sha256::digest(session_token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&session_token);
     let now = chrono::Utc::now().to_rfc3339();
     let expires_at = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
 
@@ -326,7 +326,7 @@ async fn test_generate_inbox_token_replaces_existing() {
     assert_ne!(token1, token2);
 
     // Old token should no longer work (verify by checking hash in DB)
-    let old_hash = format!("{:x}", Sha256::digest(token1.as_bytes()));
+    let old_hash = jottery_server::utils::crypto::hash_sha256(&token1);
     let result = sqlx::query!(
         "SELECT id FROM users WHERE inbox_token_hash = ?",
         old_hash
@@ -630,7 +630,9 @@ async fn test_create_inbox_item_inactive_user() {
         .unwrap();
 
     let response = app.oneshot(request).await.unwrap();
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    // Refused as a device of the same account is (403), so the holder can tell
+    // a suspended account from a revoked token (401)
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -1293,4 +1295,59 @@ mod source_limits {
             .unwrap();
         assert_eq!(size, 5 + 2 + 16);
     }
+}
+
+/// A tag over the length limit is a validation error whatever it is made of. The
+/// message quotes the start of the tag, and cutting that by bytes used to panic
+/// when the cut fell inside a multi-byte character.
+#[tokio::test]
+async fn a_long_tag_of_multi_byte_characters_is_refused_with_400() {
+    let (app, pool) = create_test_app().await;
+    let user_id = create_test_user(&pool).await;
+    let inbox_token = set_inbox_token(&pool, &user_id).await;
+
+    // 40 three-byte characters: 120 bytes, and byte 20 is the middle of one.
+    let tag = "€".repeat(40);
+    assert_eq!(tag.len(), 120);
+    assert!(!tag.is_char_boundary(20));
+
+    let request = Request::builder()
+        .uri("/api/v1/inbox")
+        .method("POST")
+        .header("content-type", "application/json")
+        .header("Authorization", format!("Bearer {}", inbox_token))
+        .body(Body::from(json!({ "content": "hello", "tags": [tag] }).to_string()))
+        .unwrap();
+
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+    let body = parse_json_response(response.into_body()).await;
+    let message = body["error"].as_str().unwrap();
+    assert!(message.contains(&"€".repeat(20)), "{message}");
+    assert!(message.contains("100 bytes"), "{message}");
+}
+
+#[tokio::test]
+async fn test_create_inbox_item_unapproved_user() {
+    let (app, pool) = create_test_app().await;
+    let user_id = create_test_user(&pool).await;
+    let inbox_token = set_inbox_token(&pool, &user_id).await;
+
+    sqlx::query("UPDATE users SET approved = 0 WHERE id = ?")
+        .bind(&user_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let request = Request::builder()
+        .uri("/api/v1/inbox")
+        .method("POST")
+        .header("content-type", "application/json")
+        .header("Authorization", format!("Bearer {}", inbox_token))
+        .body(Body::from(json!({ "content": "Should fail" }).to_string()))
+        .unwrap();
+
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }

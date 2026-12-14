@@ -152,7 +152,6 @@ pub fn hash_password_with_params(
 /// - Parallelism: 1 thread
 ///
 /// For custom parameters, use `hash_password_with_params`.
-#[allow(dead_code)]
 pub fn hash_password(password: &str) -> Result<String, PasswordError> {
     hash_password_with_params(password, 19456, 2, 1)
 }
@@ -275,6 +274,23 @@ mod tests {
             verify_password(password, &hash2).expect("Failed to verify"),
             "Second hash failed"
         );
+    }
+
+    /// Known answer: a hash written by an older build (the one migration 003
+    /// seeds) must still verify, so dependency upgrades cannot lock users out.
+    #[test]
+    fn a_stored_hash_from_an_older_build_still_verifies() {
+        let stored = "$argon2id$v=19$m=19456,t=2,p=1$EVQp6JMJNY3JYI2sPBp58Q$ooV7ZZOE7PuFFrJA60P0cYLiQH3k7CdBMLaF5bakVUA";
+
+        assert!(verify_password("changeme", stored).unwrap());
+        assert!(!verify_password("changemf", stored).unwrap());
+    }
+
+    #[test]
+    fn a_new_hash_has_the_stored_format() {
+        let hash = hash_password_with_params("anything", 19456, 2, 1).unwrap();
+
+        assert!(hash.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{hash}");
     }
 
     #[test]

@@ -87,7 +87,7 @@ async fn a_database_error_part_way_rolls_the_whole_push_back() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
 
     for table in ["notes", "attachments_meta", "attachments_data", "note_attachments"] {
-        let rows: i64 = sqlx::query(&format!("SELECT COUNT(*) FROM {table}"))
+        let rows: i64 = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
             .fetch_one(&db.pool)
             .await
             .unwrap()

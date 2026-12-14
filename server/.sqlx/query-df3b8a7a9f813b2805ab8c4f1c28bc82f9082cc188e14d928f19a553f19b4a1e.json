@@ -6,7 +6,13 @@
       {
         "name": "inbox_token_hash",
         "ordinal": 0,
-        "type_info": "Text"
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "users",
+            "name": "inbox_token_hash"
+          }
+        }
       }
     ],
     "parameters": {

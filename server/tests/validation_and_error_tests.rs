@@ -14,7 +14,6 @@ use axum::{
 };
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
-use sha2::Digest;
 use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 use std::sync::Arc;
@@ -63,7 +62,7 @@ async fn create_test_user_and_device(pool: &SqlitePool) -> String {
 
     let device_id = uuid::Uuid::new_v4().to_string();
     let api_key = format!("{:x}", uuid::Uuid::new_v4());
-    let api_key_hash = format!("{:x}", sha2::Sha256::digest(api_key.as_bytes()));
+    let api_key_hash = jottery_server::utils::crypto::hash_sha256(&api_key);
 
     sqlx::query!(
         r#"INSERT INTO clients (id, user_id, api_key, device_name, device_type, created_at, last_seen_at)
@@ -114,6 +113,7 @@ async fn test_malformed_json_sync_push() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -177,6 +177,7 @@ async fn test_malformed_json_user_login() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -238,6 +239,7 @@ async fn test_sync_push_missing_notes_field() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -307,6 +309,7 @@ async fn test_sync_push_note_missing_required_fields() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -384,6 +387,7 @@ async fn test_register_user_missing_email() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -449,6 +453,7 @@ async fn test_login_missing_password() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -516,6 +521,7 @@ async fn test_sync_push_wrong_data_type() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -586,6 +592,7 @@ async fn test_sync_push_version_wrong_type() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -674,6 +681,7 @@ async fn test_register_device_wrong_type() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -744,6 +752,7 @@ async fn test_get_user_invalid_uuid() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -777,7 +786,7 @@ async fn test_get_user_invalid_uuid() {
     .unwrap();
 
     let session_token = uuid::Uuid::new_v4().to_string();
-    let token_hash = format!("{:x}", sha2::Sha256::digest(session_token.as_bytes()));
+    let token_hash = jottery_server::utils::crypto::hash_sha256(&session_token);
     let expires_at = (chrono::Utc::now() + chrono::Duration::days(7)).to_rfc3339();
     let session_id = uuid::Uuid::new_v4().to_string();
 
@@ -842,6 +851,7 @@ async fn test_empty_string_fields() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -910,6 +920,7 @@ async fn test_extremely_large_note_content() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1000,6 +1011,7 @@ async fn test_many_tags() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1093,6 +1105,7 @@ async fn test_special_characters_in_content() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1186,6 +1199,7 @@ async fn test_sync_push_skips_versions_for_rejected_notes() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1204,7 +1218,7 @@ async fn test_sync_push_skips_versions_for_rejected_notes() {
     let api_key = create_test_user_and_device(&pool).await;
 
     // Get the user_id for this device
-    let api_key_hash = format!("{:x}", sha2::Sha256::digest(api_key.as_bytes()));
+    let api_key_hash = jottery_server::utils::crypto::hash_sha256(&api_key);
     let device = sqlx::query!(
         "SELECT id, user_id FROM clients WHERE api_key = ?",
         api_key_hash
@@ -1338,6 +1352,7 @@ async fn test_sync_push_handles_orphan_attachment_data_gracefully() {
         max_tags_per_note: 50,
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
+        admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);

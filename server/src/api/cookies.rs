@@ -97,13 +97,17 @@ pub struct SessionCredential {
     pub from_cookie: bool,
 }
 
-/// Find the session token in a request. Authorization wins over the cookie.
-pub fn session_credential(headers: &HeaderMap) -> Option<SessionCredential> {
-    let bearer = headers
+/// The token in an `Authorization: Bearer <token>` header, if there is one.
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "));
-    if let Some(token) = bearer {
+        .and_then(|value| value.strip_prefix("Bearer "))
+}
+
+/// Find the session token in a request. Authorization wins over the cookie.
+pub fn session_credential(headers: &HeaderMap) -> Option<SessionCredential> {
+    if let Some(token) = bearer_token(headers) {
         return Some(SessionCredential {
             token: token.to_string(),
             from_cookie: false,

@@ -19,7 +19,7 @@ async fn account(pool: &SqlitePool) -> (String, String, String) {
 }
 
 async fn set(pool: &SqlitePool, column: &str, value: i64, id: &str) {
-    sqlx::query(&format!("UPDATE users SET {column} = ? WHERE id = ?"))
+    sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE users SET {column} = ? WHERE id = ?")))
         .bind(value)
         .bind(id)
         .execute(pool)

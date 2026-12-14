@@ -2,7 +2,7 @@
 
 This is the reference for how the sync API behaves today. It covers push, pull, attachments and deletions, and the three additions that clients adopt by detecting them: the pull cursor, authoritative attachment lists, and rejected deletions.
 
-`SYNC-SPEC.md` is the older overview for third-party authors. Where the two disagree, this document is correct.
+[SYNC-SPEC.md](SYNC-SPEC.md) explains, for third-party authors, how notes are encrypted and how a new device sets up. Routes, fields and limits are only here.
 
 ## Conventions
 
@@ -21,6 +21,8 @@ This is the reference for how the sync API behaves today. It covers push, pull, 
 ### Errors
 
 An error response has the shape `{ "error": "message" }`. Some carry a stable `code` as well.
+
+That includes requests the server couldn't read (400 for a body that isn't JSON or a missing query parameter, 415 for the wrong content type, 422 for a missing or mistyped field, 405 for the wrong method) and a 401 or 403 from an authentication check. Servers up to 1.3.1 answered those with plain text or an empty body, so a client must still cope with an error body that isn't JSON.
 
 | Status | Meaning on a device endpoint |
 |---|---|
@@ -278,8 +280,6 @@ A client that gets an id in `rejectedDeletions` should **stop sending that delet
 
 A deletion for a note the server doesn't have is ignored. No tombstone is recorded, and it isn't reported.
 
-Don't use `DELETE /api/v1/sync/notes/:id`. It bypasses the rule above: it deletes whatever edit the server holds. No client uses it.
-
 ## Other endpoints
 
 ```
@@ -306,7 +306,9 @@ Exchanges the API key for `{ token, expires_in }`, valid for five minutes, so th
 GET /api/v1/sync/events?token=<token>
 ```
 
-A Server-Sent Events stream. An event named `sync` with data `pull` means another of the user's devices changed something, so pull. The device that made the change isn't told. Heartbeats arrive every 30 seconds.
+A Server-Sent Events stream. An event named `sync` with data `pull` means another of the user's devices changed something, so pull. The same event is sent when the stream has fallen behind and may have missed one, so a `pull` can arrive with nothing new to fetch. The device that made the change isn't told. Heartbeats arrive every 30 seconds.
+
+A device may hold 8 streams open at once and an account 32 across its devices; a client needs one, and a browser opens one for each tab. Past that, connecting gets 429 with `Retry-After`. Carry on syncing on a timer and try the stream again after the wait.
 
 A token can be used to reconnect for as long as it's valid, but only while the device and its account are. Otherwise connecting gets 401, and a stream that's already open ends within a minute. Ask for a new token after a 401: that request says why, with the usual 401 or 403.
 
@@ -337,11 +339,11 @@ A PUT with neither overwrites whatever is stored. That's only there because rele
 
 ## Rate limits
 
-Device sync isn't rate limited. These apply to the anonymous routes that clients use to sign in and register:
+Device sync isn't rate limited, apart from the number of [event streams](#live-updates) held open. These apply to the anonymous routes that clients use to sign in and register:
 
 - Sign-in, `POST /user/status`, device registration and device cloning are limited per client address.
 - Account registration and `GET /api/v1/user/status` have their own per-address limits.
-- Wrong passwords are counted per email address across `POST /auth/login`, `POST /user/login`, `POST /user/status` and `POST /auth/register-device`. After five, each attempt waits, doubling from one second up to 15 minutes. A correct password is refused during a wait.
+- Wrong passwords are counted per email address across `POST /auth/login`, `POST /user/login`, `POST /user/status`, `POST /auth/register-device`, the two change-password routes and the password confirmation on `DELETE /user/notes` and `DELETE /user/account`. After five, each attempt waits, doubling from one second up to 15 minutes. A correct password is refused during a wait.
 
 A refused request gets 429 with a `Retry-After` header in seconds, and the body:
 
@@ -375,7 +377,48 @@ A `POST`, `PUT`, `PATCH` or `DELETE` that authenticates with the cookie gets 403
 
 - `DELETE /user/account` and `DELETE /user/notes` take `{ "currentPassword": "..." }` as a JSON body. A wrong one gets 401 with an `error`, and counts as a wrong password. Without one they only work within five minutes of signing in, which is what a client that asks for the password and signs in first relies on. After that they get 403 with `code: "password_required"`.
 - `GET /admin/me` returns `{ id, email, isAdmin }` for the signed-in admin. It's the check that a cookie session still works, because that cookie isn't sent to `/user/account`. During a forced password change it returns 403 with `code: "password_change_required"`.
+- A session whose account has since been deactivated or unapproved gets 403 with `code: "account_inactive"` (the `error` is `Account deactivated` or `Account pending admin approval`), and an admin session whose account is no longer an admin gets 403 on admin routes with `code: "not_admin"`. Both mean the session is over: sign out and show the message.
 - `POST /admin/logout` and `POST /user/logout` end the session and clear that route's cookie. Both work with a token too. `/admin/logout` is new, so a dashboard holding a token should keep using `/user/logout`, which every server has.
+
+## Account and devices
+
+These take a user session (`Authorization: Bearer <sessionId>` from `POST /user/login`), unless they say otherwise. The user portal uses all of them; a client may too.
+
+```
+POST /api/v1/auth/clone-device
+```
+
+No session: the body is `{ "apiKey", "deviceName", "deviceType" }`, where `apiKey` is a working key of another device of the account. Returns 201 with `{ clientId, apiKey, userId, deviceName }` for a new device with its own key, as registration does. Use it to set up a second device from the first without the password; don't give two devices the same key. A key that doesn't work gets 401; an account that is deactivated or unapproved gets 403. Rate limited like sign-in.
+
+`deviceName` and `deviceType` follow the same rules here as at registration: a name of at most `MAX_DEVICE_NAME_LENGTH` characters (255 by default) with no control characters or markup, and a type of at most 32 letters, digits, `-`, `_`, `.` or spaces.
+
+```
+GET /api/v1/user/account
+```
+
+Returns `{ email, noteCount, attachmentCount, storageUsedBytes, storageQuotaMb, createdAt, lastSyncAt, inbox: { itemCount, totalSizeBytes, maxItems, maxSizeMb, hasToken } }`.
+
+```
+POST /api/v1/user/change-password
+```
+
+Changes the account password. The body is `{ currentPassword, newPassword }`. It may also carry `wrappedBlob`, `kdfVersion` and `kdfIterations`, a new [wrapped master key](#wrapped-master-key), which is then stored together with the password, or neither is. Clients wrap the master key with the notes password, never the account password (the server sees the account password, so it could open anything wrapped with it), so an account password change normally sends no blob and the stored one is left as it is. The server ends the account's other sessions; device keys keep working. A wrong current password gets 401 and counts as a wrong password; a weak or unchanged new one gets 400.
+
+```
+DELETE /api/v1/user/account?mode=delete
+DELETE /api/v1/user/notes
+```
+
+Take the password confirmation described under [Dashboard sessions](#dashboard-sessions). `mode=delete` removes the account and everything in it. `mode=deactivate` also exists, but no client offers it any more. `DELETE /user/notes` removes every note, attachment and version and keeps the account and its devices.
+
+```
+GET /api/v1/user/devices
+DELETE /api/v1/user/devices/:id
+```
+
+The GET lists the account's devices: `[{ id, name, type, createdAt, lastSeenAt, isActive }]`, newest first. The DELETE revokes a device that is active, so its key stops working, and deletes one already revoked. The device's notes stay. Returns 204; another account's device gets 403, and an unknown one 404.
+
+The inbox token routes, `POST`, `DELETE` and `GET /status` under `/api/v1/user/inbox-token`, are in [INBOX-API.md](INBOX-API.md).
 
 ## Data shapes
 

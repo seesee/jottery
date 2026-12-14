@@ -94,8 +94,8 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             "/api/v1/sync/pull",
             post(api::sync::pull).layer(DefaultBodyLimit::max(PULL_BODY_LIMIT)),
         )
-        .route("/api/v1/sync/attachments/:id", get(api::sync::get_attachment))
-        .route("/api/v1/sync/notes/:id", delete(api::sync::delete_note))
+        .route("/api/v1/sync/attachments/{id}", get(api::sync::get_attachment))
+        .route("/api/v1/sync/notes/{id}", delete(api::sync::delete_note))
         .route("/api/v1/sync/device", delete(api::sync::revoke_self))
         .route(
             "/api/v1/auth/wrapped-key",
@@ -121,7 +121,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/wrapped-key", get(api::auth::get_wrapped_key_session).put(api::auth::put_wrapped_key_session))
         .route("/api/v1/user/logout", post(api::user::logout))
         .route("/api/v1/user/devices", get(api::user::list_devices))
-        .route("/api/v1/user/devices/:id", delete(api::user::revoke_device))
+        .route("/api/v1/user/devices/{id}", delete(api::user::revoke_device))
         .route("/api/v1/user/inbox-token",
             post(api::user::generate_inbox_token).delete(api::user::revoke_inbox_token))
         .route("/api/v1/user/inbox-token/status",
@@ -136,34 +136,39 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/admin/me", get(api::admin::users::me))
         .route("/api/v1/admin/logout", post(api::admin::users::logout))
         .route("/api/v1/admin/users", get(api::admin::users::list_users))
-        .route("/api/v1/admin/users/:id", get(api::admin::users::get_user))
-        .route("/api/v1/admin/users/:id/approve", post(api::admin::users::approve_user))
-        .route("/api/v1/admin/users/:id/deactivate", post(api::admin::users::deactivate_user))
-        .route("/api/v1/admin/users/:id/activate", post(api::admin::users::activate_user))
-        .route("/api/v1/admin/users/:id/toggle-admin", post(api::admin::users::toggle_admin))
-        .route("/api/v1/admin/users/:id", delete(api::admin::users::delete_user))
-        .route("/api/v1/admin/users/:id/devices", get(api::admin::users::list_user_devices))
-        .route("/api/v1/admin/users/:id/settings", patch(api::admin::users::update_user_settings))
-        .route("/api/v1/admin/users/:id/reset-password", post(api::admin::users::reset_user_password))
-        .route("/api/v1/admin/devices/:id", delete(api::admin::users::revoke_device).patch(api::admin::users::rename_device))
+        .route("/api/v1/admin/users/{id}", get(api::admin::users::get_user))
+        .route("/api/v1/admin/users/{id}/approve", post(api::admin::users::approve_user))
+        .route("/api/v1/admin/users/{id}/deactivate", post(api::admin::users::deactivate_user))
+        .route("/api/v1/admin/users/{id}/activate", post(api::admin::users::activate_user))
+        .route("/api/v1/admin/users/{id}/toggle-admin", post(api::admin::users::toggle_admin))
+        .route("/api/v1/admin/users/{id}", delete(api::admin::users::delete_user))
+        .route("/api/v1/admin/users/{id}/devices", get(api::admin::users::list_user_devices))
+        .route("/api/v1/admin/users/{id}/settings", patch(api::admin::users::update_user_settings))
+        .route("/api/v1/admin/users/{id}/reset-password", post(api::admin::users::reset_user_password))
+        .route("/api/v1/admin/devices/{id}", delete(api::admin::users::revoke_device).patch(api::admin::users::rename_device))
         .route("/api/v1/admin/stats", get(api::admin::stats::get_stats))
         .route("/api/v1/admin/audit", get(api::admin::stats::get_audit_log))
-        .route("/api/v1/admin/notes/metadata", get(api::admin::stats::get_notes_metadata))
         .route("/api/v1/admin/change-password", post(api::admin::users::change_password))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::admin::admin_auth_middleware,
         ));
 
-    // Serve admin dashboard static files
-    let admin_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .expect("Failed to get parent directory")
-        .join("admin/dist");
+    // The admin dashboard and the user portal: one bundle, two paths
+    let admin_dir = config.admin_dist_dir.clone();
     let admin_index = admin_dir.join("index.html");
-
-    tracing::info!("Serving admin dashboard from: {}", admin_dir.display());
-    tracing::info!("Serving user portal from: {}", admin_dir.display());
+    if admin_index.is_file() {
+        tracing::info!("Serving the admin dashboard and user portal from: {}", admin_dir.display());
+    } else {
+        tracing::warn!(
+            "No dashboard at {}: /admin and /user will answer 404. Set ADMIN_DIST_DIR to the built admin/dist.",
+            admin_dir.display()
+        );
+    }
+    // Hashed assets have no fallback, so a missing one is a 404 rather than the
+    // page; every other path under the mount is a client-side route.
+    let assets = || ServeDir::new(admin_dir.join("assets"));
+    let pages = || ServeDir::new(&admin_dir).fallback(ServeFile::new(&admin_index));
 
     // Inbox submission routes (inbox token auth — limited scope)
     let inbox_submit_routes = Router::new()
@@ -180,7 +185,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     // Inbox management routes (device API key auth — same as sync)
     let inbox_manage_routes = Router::new()
         .route("/api/v1/inbox", get(api::inbox::list_items).delete(api::inbox::delete_all))
-        .route("/api/v1/inbox/:id", delete(api::inbox::delete_item))
+        .route("/api/v1/inbox/{id}", delete(api::inbox::delete_item))
         .route("/api/v1/inbox/status", get(api::inbox::get_status))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -228,8 +233,10 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .merge(admin_routes)
         // Serve admin dashboard and user portal (same SPA, different paths)
         // Must be after API routes to avoid conflicts
-        .nest_service("/admin", ServeDir::new(&admin_dir).fallback(ServeFile::new(&admin_index)))
-        .nest_service("/user", ServeDir::new(&admin_dir).fallback(ServeFile::new(&admin_index)))
+        .nest_service("/admin/assets", assets())
+        .nest_service("/user/assets", assets())
+        .nest_service("/admin", pages())
+        .nest_service("/user", pages())
         // Add state
         .with_state(state.clone())
         // Add middleware
@@ -238,6 +245,8 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             RequestLimits::default(),
             request_limits::enforce,
         ))
+        // One shape for every API error, whoever produced it
+        .layer(axum::middleware::from_fn(crate::error::json_error_bodies))
         .layer(CompressionLayer::new())
         .layer(build_cors_layer(config))
         // Security headers (OWASP recommended)
@@ -251,11 +260,18 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         ))
         .layer(SetResponseHeaderLayer::if_not_present(
             axum::http::header::REFERRER_POLICY,
-            HeaderValue::from_static("strict-origin-when-cross-origin"),
+            HeaderValue::from_static("no-referrer"),
         ))
-        // Content-Security-Policy — path-aware: permissive for SPA, restrictive for API
+        // The web client's value (Caddyfile): the dashboards need none of these
+        .layer(SetResponseHeaderLayer::if_not_present(
+            HeaderName::from_static("permissions-policy"),
+            HeaderValue::from_static("camera=(), microphone=(), geolocation=(), payment=(), usb=()"),
+        ))
+        // Content-Security-Policy and caching — path-aware: the dashboards' files
+        // differ from the API's JSON
         .layer(axum::middleware::from_fn(csp_middleware))
-        // Prevent caching of API responses (contains sensitive data)
+        // Prevent caching of API responses (contains sensitive data). The
+        // dashboards' files get their own value in csp_middleware.
         .layer(SetResponseHeaderLayer::if_not_present(
             axum::http::header::CACHE_CONTROL,
             HeaderValue::from_static("no-store, no-cache, must-revalidate, private"),
@@ -278,31 +294,64 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     }
 }
 
-/// Sets a path-appropriate Content-Security-Policy header.
+/// The policy for the dashboards. `object-src`, `base-uri` and `form-action` are
+/// spelled out because the last two don't fall back to `default-src`. Style
+/// attributes stay allowed (`style-src-attr`) so the page keeps working whether
+/// or not a build still sets one; style elements and sheets must be our own.
+const DASHBOARD_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+/// Long enough to never fetch a hashed file twice; its name changes with its content.
+const HASHED_ASSET_CACHE: &str = "public, max-age=31536000, immutable";
+
+/// Sets a path-appropriate Content-Security-Policy and, for the dashboards,
+/// Cache-Control.
 ///
-/// - `/admin` and `/user` routes serve a Svelte SPA that needs to load its own
-///   scripts, stylesheets, and make API calls back to the server.
-/// - All other routes (API) only serve JSON, so a restrictive policy is applied.
+/// - `/admin` and `/user` serve a Svelte SPA that needs to load its own
+///   scripts, stylesheets, and make API calls back to the server. Its hashed
+///   assets may be kept; its page must be revalidated so a deploy is picked up.
+/// - All other routes (API) only serve JSON, so a restrictive policy is applied,
+///   and the outer layer marks them not to be stored.
 async fn csp_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
+    use axum::http::header::{CACHE_CONTROL, CONTENT_SECURITY_POLICY};
+
     let path = request.uri().path().to_string();
     let mut response = next.run(request).await;
 
-    if !response.headers().contains_key(axum::http::header::CONTENT_SECURITY_POLICY) {
-        let csp = if path.starts_with("/admin") || path.starts_with("/user") {
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+    let is_dashboard = is_under(&path, "/admin") || is_under(&path, "/user");
+
+    if !response.headers().contains_key(CONTENT_SECURITY_POLICY) {
+        let csp = if is_dashboard {
+            DASHBOARD_CSP
         } else {
             "default-src 'none'; frame-ancestors 'none'"
         };
-        response.headers_mut().insert(
-            axum::http::header::CONTENT_SECURITY_POLICY,
-            HeaderValue::from_static(csp),
-        );
+        response
+            .headers_mut()
+            .insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
+    }
+
+    if is_dashboard && !response.headers().contains_key(CACHE_CONTROL) {
+        let is_asset = path.starts_with("/admin/assets/") || path.starts_with("/user/assets/");
+        let value = if is_asset && response.status().is_success() {
+            HASHED_ASSET_CACHE
+        } else {
+            "no-cache"
+        };
+        response
+            .headers_mut()
+            .insert(CACHE_CONTROL, HeaderValue::from_static(value));
     }
 
     response
+}
+
+/// `path` is `prefix` or below it: `/admin` and `/admin/x`, not `/administrator`.
+fn is_under(path: &str, prefix: &str) -> bool {
+    path.strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 async fn health_check() -> &'static str {
