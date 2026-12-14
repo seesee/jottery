@@ -502,6 +502,7 @@ The preview pane renders markdown with full formatting support:
 | `g` | Open your saved searches |
 | `Shift+D` | Duplicate selected note |
 | `o` | Copy the note's text to the clipboard (through the terminal, so it also works over SSH) |
+| `O` | Copy a link to the note, `[](link:id)`, to paste into another note |
 | `w` | Turn word wrap on or off for selected note |
 | `l` | Move through the links in the preview (`Enter` follows one) |
 | `j`/`↓` | Move down |

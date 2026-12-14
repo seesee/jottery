@@ -44,6 +44,7 @@ password:
 menu:
   notes: Notities
 note:
+  link_copied: "Link gekopieerd: plak hem in een andere notitie"
   save_failed: "Opslaan notitie mislukt: %{error}"
   delete_failed: "Verwijderen notitie mislukt: %{error}"
   reload_failed: "Notities opnieuw laden mislukt: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Notitie dupliceren"
   o_copy_key: "o"
   o_copy_desc: "Notitietekst naar het klembord kopiëren"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Link naar de notitie kopiëren"
   w_wrap_key: "w"
   w_wrap_desc: "Regelafbreking aan- of uitzetten"
   ctrl_p_history_key: "Ctrl+P/N"

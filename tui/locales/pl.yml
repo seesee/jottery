@@ -44,6 +44,7 @@ password:
 menu:
   notes: Notatki
 note:
+  link_copied: "Skopiowano link: wklej go do innej notatki"
   save_failed: "Zapisywanie notatki nie powiodło się: %{error}"
   delete_failed: "Usuwanie notatki nie powiodło się: %{error}"
   reload_failed: "Ponowne ładowanie notatek nie powiodło się: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Duplikuj notatkę"
   o_copy_key: "o"
   o_copy_desc: "Kopiuj tekst notatki do schowka"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Kopiuj link do notatki"
   w_wrap_key: "w"
   w_wrap_desc: "Włącz lub wyłącz zawijanie wierszy"
   ctrl_p_history_key: "Ctrl+P/N"

@@ -51,6 +51,7 @@ menu:
 
 # Note operations
 note:
+  link_copied: "Link copied: paste it into another note"
   save_failed: "Failed to save note: %{error}"
   delete_failed: "Failed to delete note: %{error}"
   reload_failed: "Failed to reload notes: %{error}"
@@ -492,6 +493,8 @@ help:
   D_duplicate_desc: "Duplicate note"
   o_copy_key: "o"
   o_copy_desc: "Copy note text to the clipboard"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Copy a link to the note"
   w_wrap_key: "w"
   w_wrap_desc: "Turn word wrap on or off"
   ctrl_p_history_key: "Ctrl+P/N"

@@ -44,6 +44,7 @@ password:
 menu:
   notes: Notes
 note:
+  link_copied: "Lien copié : collez-le dans une autre note"
   save_failed: "Échec de l'enregistrement de la note : %{error}"
   delete_failed: "Échec de la suppression de la note : %{error}"
   reload_failed: "Échec du rechargement des notes : %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Dupliquer la note"
   o_copy_key: "o"
   o_copy_desc: "Copier le texte de la note dans le presse-papiers"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Copier un lien vers la note"
   w_wrap_key: "w"
   w_wrap_desc: "Activer ou désactiver le retour à la ligne"
   ctrl_p_history_key: "Ctrl+P/N"

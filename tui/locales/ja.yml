@@ -44,6 +44,7 @@ password:
 menu:
   notes: ノート
 note:
+  link_copied: "リンクをコピーしました: 別のノートに貼り付けてください"
   save_failed: "ノートの保存に失敗: %{error}"
   delete_failed: "ノートの削除に失敗: %{error}"
   reload_failed: "ノートの再読み込みに失敗: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "ノートを複製"
   o_copy_key: "o"
   o_copy_desc: "ノートの本文をクリップボードにコピー"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "ノートへのリンクをコピー"
   w_wrap_key: "w"
   w_wrap_desc: "折り返しのオン・オフ"
   ctrl_p_history_key: "Ctrl+P/N"

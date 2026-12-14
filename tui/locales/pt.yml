@@ -44,6 +44,7 @@ password:
 menu:
   notes: Notas
 note:
+  link_copied: "Ligação copiada: cole-a noutra nota"
   save_failed: "Falha ao salvar nota: %{error}"
   delete_failed: "Falha ao excluir nota: %{error}"
   reload_failed: "Falha ao recarregar notas: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Duplicar nota"
   o_copy_key: "o"
   o_copy_desc: "Copiar o texto da nota para a área de transferência"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Copiar uma ligação para a nota"
   w_wrap_key: "w"
   w_wrap_desc: "Ativar ou desativar a quebra de linha"
   ctrl_p_history_key: "Ctrl+P/N"

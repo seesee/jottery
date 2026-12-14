@@ -44,6 +44,7 @@ password:
 menu:
   notes: Заметки
 note:
+  link_copied: "Ссылка скопирована: вставьте её в другую заметку"
   save_failed: "Не удалось сохранить заметку: %{error}"
   delete_failed: "Не удалось удалить заметку: %{error}"
   reload_failed: "Не удалось перезагрузить заметки: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Дублировать заметку"
   o_copy_key: "o"
   o_copy_desc: "Скопировать текст заметки в буфер обмена"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Копировать ссылку на заметку"
   w_wrap_key: "w"
   w_wrap_desc: "Включить или выключить перенос строк"
   ctrl_p_history_key: "Ctrl+P/N"

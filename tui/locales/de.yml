@@ -44,6 +44,7 @@ password:
 menu:
   notes: Notizen
 note:
+  link_copied: "Link kopiert: in eine andere Notiz einfügen"
   save_failed: "Fehler beim Speichern der Notiz: %{error}"
   delete_failed: "Fehler beim Löschen der Notiz: %{error}"
   reload_failed: "Fehler beim Neuladen der Notizen: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Notiz duplizieren"
   o_copy_key: "o"
   o_copy_desc: "Notiztext in die Zwischenablage kopieren"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Link zur Notiz kopieren"
   w_wrap_key: "w"
   w_wrap_desc: "Zeilenumbruch ein- oder ausschalten"
   ctrl_p_history_key: "Strg+P/N"

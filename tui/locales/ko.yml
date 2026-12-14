@@ -44,6 +44,7 @@ password:
 menu:
   notes: "노트"
 note:
+  link_copied: "링크를 복사했습니다: 다른 노트에 붙여 넣으세요"
   save_failed: "노트 저장 실패: %{error}"
   delete_failed: "노트 삭제 실패: %{error}"
   reload_failed: "노트 다시 로드 실패: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "노트 복제"
   o_copy_key: "o"
   o_copy_desc: "노트 내용을 클립보드에 복사"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "노트 링크 복사"
   w_wrap_key: "w"
   w_wrap_desc: "자동 줄 바꿈 켜기/끄기"
   ctrl_p_history_key: "Ctrl+P/N"

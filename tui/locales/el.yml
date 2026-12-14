@@ -44,6 +44,7 @@ password:
 menu:
   notes: Σημειώσεις
 note:
+  link_copied: "Ο σύνδεσμος αντιγράφηκε: επικολλήστε τον σε άλλη σημείωση"
   save_failed: "Αποτυχία αποθήκευσης σημείωσης: %{error}"
   delete_failed: "Αποτυχία διαγραφής σημείωσης: %{error}"
   reload_failed: "Αποτυχία επαναφόρτωσης σημειώσεων: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Διπλασιασμός σημείωσης"
   o_copy_key: "o"
   o_copy_desc: "Αντιγραφή κειμένου σημείωσης στο πρόχειρο"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Αντιγραφή συνδέσμου προς τη σημείωση"
   w_wrap_key: "w"
   w_wrap_desc: "Ενεργοποίηση ή απενεργοποίηση αναδίπλωσης λέξεων"
   ctrl_p_history_key: "Ctrl+P/N"

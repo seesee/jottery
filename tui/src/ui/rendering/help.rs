@@ -66,6 +66,7 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("help.g_saved_key", "help.g_saved_desc"),
             ("help.D_duplicate_key", "help.D_duplicate_desc"),
             ("help.o_copy_key", "help.o_copy_desc"),
+            ("help.O_copy_link_key", "help.O_copy_link_desc"),
             ("help.w_wrap_key", "help.w_wrap_desc"),
             ("help.l_link_key", "help.l_link_desc"),
             ("help.bracket_cycle_key", "help.bracket_cycle_desc"),

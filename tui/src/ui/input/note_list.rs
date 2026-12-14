@@ -928,6 +928,11 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     app.error = Some(e.to_string());
                 }
             }
+            KeyCode::Char('O') if matches!(app.view_mode, ViewMode::NoteList) => {
+                if let Err(e) = operations::notes::copy_link_to_selected(app) {
+                    app.error = Some(e.to_string());
+                }
+            }
             KeyCode::Char('w') if matches!(app.view_mode, ViewMode::NoteList) => {
                 if let Err(e) = operations::notes::toggle_word_wrap(app) {
                     app.error = Some(e.to_string());

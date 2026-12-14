@@ -174,8 +174,6 @@ fn highlighted_note(app: &App) -> Option<&Note> {
 
 /// Copy the highlighted note's text to the clipboard.
 pub fn copy_selected(app: &mut App) -> Result<()> {
-    use std::io::Write as _;
-
     let Some(note) = highlighted_note(app) else {
         return Ok(());
     };
@@ -185,12 +183,36 @@ pub fn copy_selected(app: &mut App) -> Result<()> {
         return Ok(());
     }
 
-    let sequence = clipboard_sequence(&note.content);
-    let mut stdout = std::io::stdout();
-    stdout.write_all(sequence.as_bytes())?;
-    stdout.flush()?;
-
+    let content = note.content.clone();
+    write_to_clipboard(&content)?;
     app.notify(t!("note.copied").to_string());
+    Ok(())
+}
+
+/// A link to a note, as every client writes one: it shows the note's title
+pub fn note_link(id: &str) -> String {
+    format!("[](link:{id})")
+}
+
+/// Copy a link to the highlighted note, to paste into another
+pub fn copy_link_to_selected(app: &mut App) -> Result<()> {
+    let Some(note) = highlighted_note(app) else {
+        return Ok(());
+    };
+
+    let link = note_link(&note.id);
+    write_to_clipboard(&link)?;
+    app.notify(t!("note.link_copied").to_string());
+    Ok(())
+}
+
+/// Hand text to the terminal's clipboard through OSC 52
+fn write_to_clipboard(text: &str) -> Result<()> {
+    use std::io::Write as _;
+
+    let mut stdout = std::io::stdout();
+    stdout.write_all(clipboard_sequence(text).as_bytes())?;
+    stdout.flush()?;
     Ok(())
 }
 
@@ -630,6 +652,21 @@ mod tests {
 
         // Round again, then nothing to follow once it's been cleared
         assert!(!follow_focused_link(&mut app));
+    }
+
+    /// The form the Markdown renderer and the other clients read as a note link
+    #[test]
+    fn a_copied_link_is_one_the_renderer_follows() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let target = Note::new("Target".to_string());
+        let rendered = crate::ui::helpers::render_markdown_for_terminal(
+            &note_link(&target.id),
+            &crate::ui::syntax::SyntaxHighlighter::new(),
+            &None,
+            Some(|_: &str| Some("Target".to_string())),
+        );
+        assert_eq!(rendered.note_links[0].0, target.id);
+        assert_eq!(note_link(&id), format!("[](link:{id})"));
     }
 
     #[test]

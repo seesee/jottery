@@ -44,6 +44,7 @@ password:
 menu:
   notes: Notlar
 note:
+  link_copied: "Bağlantı kopyalandı: başka bir nota yapıştırın"
   save_failed: "Not kaydetme başarısız: %{error}"
   delete_failed: "Not silme başarısız: %{error}"
   reload_failed: "Notları yeniden yükleme başarısız: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "Notu çoğalt"
   o_copy_key: "o"
   o_copy_desc: "Not metnini panoya kopyala"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Nota bağlantıyı kopyala"
   w_wrap_key: "w"
   w_wrap_desc: "Sözcük kaydırmayı aç veya kapat"
   ctrl_p_history_key: "Ctrl+P/N"

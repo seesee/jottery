@@ -44,6 +44,7 @@ password:
 menu:
   notes: 笔记
 note:
+  link_copied: "链接已复制：粘贴到另一条笔记中"
   save_failed: "保存笔记失败: %{error}"
   delete_failed: "删除笔记失败: %{error}"
   reload_failed: "重新加载笔记失败: %{error}"
@@ -444,6 +445,8 @@ help:
   D_duplicate_desc: "复制笔记"
   o_copy_key: "o"
   o_copy_desc: "将笔记文本复制到剪贴板"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "复制笔记链接"
   w_wrap_key: "w"
   w_wrap_desc: "开启或关闭自动换行"
   ctrl_p_history_key: "Ctrl+P/N"
