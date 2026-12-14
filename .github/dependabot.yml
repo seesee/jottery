@@ -23,7 +23,6 @@ updates:
       - /
       - /admin
       - /webview-bundles
-      - /scripts/evernote2jottery
     schedule:
       interval: weekly
     cooldown:

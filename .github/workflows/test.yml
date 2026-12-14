@@ -30,7 +30,8 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Run unit tests
-        run: npm run test:run
+        # With coverage, so the thresholds in vitest.config.ts are enforced.
+        run: npm run test:coverage
 
   e2e-tests:
     name: E2E Tests (Chromium)

@@ -96,6 +96,9 @@ jobs:
   # today, so making it required comes after a pass to clear them.
   clippy:
     name: Clippy (report only)
+    # Not when a release calls this workflow: a red report job there could be
+    # counted against the whole workflow and hold the release up.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
