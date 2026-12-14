@@ -145,18 +145,7 @@ pub async fn get_sse_token(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<SseTokenResponse>, StatusCode> {
-    // Extract Authorization header
-    let auth_header = headers
-        .get("Authorization")
-        .and_then(|h| h.to_str().ok())
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-
-    // Check Bearer token format
-    if !auth_header.starts_with("Bearer ") {
-        return Err(StatusCode::UNAUTHORIZED);
-    }
-
-    let api_key = &auth_header[7..]; // Remove "Bearer " prefix
+    let api_key = crate::api::cookies::bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
 
     // The same rules as every other device request
     let client = crate::api::middleware::authenticate_device(&state.pool, api_key).await?;

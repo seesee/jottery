@@ -90,18 +90,7 @@ pub mod middleware {
         mut request: Request,
         next: Next,
     ) -> Result<Response, StatusCode> {
-        // Extract Authorization header
-        let auth_header = headers
-            .get("Authorization")
-            .and_then(|h| h.to_str().ok())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-
-        // Check Bearer token format
-        if !auth_header.starts_with("Bearer ") {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-
-        let api_key = &auth_header[7..]; // Remove "Bearer " prefix
+        let api_key = crate::api::cookies::bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
 
         let client = authenticate_device(&state.pool, api_key).await?;
 
@@ -207,18 +196,7 @@ pub mod middleware {
         mut request: Request,
         next: Next,
     ) -> Result<Response, StatusCode> {
-        // Extract Authorization header
-        let auth_header = headers
-            .get("Authorization")
-            .and_then(|h| h.to_str().ok())
-            .ok_or(StatusCode::UNAUTHORIZED)?;
-
-        // Check Bearer token format
-        if !auth_header.starts_with("Bearer ") {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-
-        let token = &auth_header[7..];
+        let token = crate::api::cookies::bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
 
         // Hash the token
         let hashed_token = hash_sha256(token);
