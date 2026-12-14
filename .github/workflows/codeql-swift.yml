@@ -38,6 +38,17 @@ jobs:
       with:
         persist-credentials: false
 
+    # Before CodeQL starts watching: under its tracer, the sandbox Xcode fetches
+    # packages in fails to start ("Bad CPU type in executable"). The pinned versions
+    # in Package.resolved are what gets fetched.
+    - name: Fetch Swift packages
+      working-directory: ios-native/Jottery
+      run: |
+        xcodebuild -resolvePackageDependencies \
+          -project Jottery.xcodeproj \
+          -scheme Jottery \
+          -disableAutomaticPackageResolution
+
     - name: Initialize CodeQL
       uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
       with:
