@@ -280,8 +280,6 @@ A client that gets an id in `rejectedDeletions` should **stop sending that delet
 
 A deletion for a note the server doesn't have is ignored. No tombstone is recorded, and it isn't reported.
 
-Don't use `DELETE /api/v1/sync/notes/:id`. It bypasses the rule above: it deletes whatever edit the server holds. No client uses it.
-
 ## Other endpoints
 
 ```
@@ -381,6 +379,46 @@ A `POST`, `PUT`, `PATCH` or `DELETE` that authenticates with the cookie gets 403
 - `GET /admin/me` returns `{ id, email, isAdmin }` for the signed-in admin. It's the check that a cookie session still works, because that cookie isn't sent to `/user/account`. During a forced password change it returns 403 with `code: "password_change_required"`.
 - A session whose account has since been deactivated or unapproved gets 403 with `code: "account_inactive"` (the `error` is `Account deactivated` or `Account pending admin approval`), and an admin session whose account is no longer an admin gets 403 on admin routes with `code: "not_admin"`. Both mean the session is over: sign out and show the message.
 - `POST /admin/logout` and `POST /user/logout` end the session and clear that route's cookie. Both work with a token too. `/admin/logout` is new, so a dashboard holding a token should keep using `/user/logout`, which every server has.
+
+## Account and devices
+
+These take a user session (`Authorization: Bearer <sessionId>` from `POST /user/login`), unless they say otherwise. The user portal uses all of them; a client may too.
+
+```
+POST /api/v1/auth/clone-device
+```
+
+No session: the body is `{ "apiKey", "deviceName", "deviceType" }`, where `apiKey` is a working key of another device of the account. Returns 201 with `{ clientId, apiKey, userId, deviceName }` for a new device with its own key, as registration does. Use it to set up a second device from the first without the password; don't give two devices the same key. A key that doesn't work gets 401; an account that is deactivated or unapproved gets 403. Rate limited like sign-in.
+
+`deviceName` and `deviceType` follow the same rules here as at registration: a name of at most `MAX_DEVICE_NAME_LENGTH` characters (255 by default) with no control characters or markup, and a type of at most 32 letters, digits, `-`, `_`, `.` or spaces.
+
+```
+GET /api/v1/user/account
+```
+
+Returns `{ email, noteCount, attachmentCount, storageUsedBytes, storageQuotaMb, createdAt, lastSyncAt, inbox: { itemCount, totalSizeBytes, maxItems, maxSizeMb, hasToken } }`.
+
+```
+POST /api/v1/user/change-password
+```
+
+The body is `{ currentPassword, newPassword }`, and should also carry `wrappedBlob`, `kdfVersion` and `kdfIterations`: the master key wrapped with the new password, as for `PUT /auth/wrapped-key`. The server stores the new password and the new blob together, or neither, and ends the account's other sessions. Device keys keep working. Without a blob the old one stays, which only the old password opens, so send one. A wrong current password gets 401 and counts as a wrong password; a weak or unchanged new one gets 400.
+
+```
+DELETE /api/v1/user/account?mode=delete
+DELETE /api/v1/user/notes
+```
+
+Take the password confirmation described under [Dashboard sessions](#dashboard-sessions). `mode=delete` removes the account and everything in it. `mode=deactivate` also exists, but no client offers it any more. `DELETE /user/notes` removes every note, attachment and version and keeps the account and its devices.
+
+```
+GET /api/v1/user/devices
+DELETE /api/v1/user/devices/:id
+```
+
+The GET lists the account's devices: `[{ id, name, type, createdAt, lastSeenAt, isActive }]`, newest first. The DELETE revokes a device that is active, so its key stops working, and deletes one already revoked. The device's notes stay. Returns 204; another account's device gets 403, and an unknown one 404.
+
+The inbox token routes, `POST`, `DELETE` and `GET /status` under `/api/v1/user/inbox-token`, are in [INBOX-API.md](INBOX-API.md).
 
 ## Data shapes
 
