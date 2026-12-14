@@ -477,6 +477,10 @@
         "disconnectFailed": "断开连接失败",
         "syncFailed": "同步失败",
         "toggleFailed": "更改同步失败"
+      },
+      "reloadNeeded": {
+        "message": "同步关闭时，Jottery 只能连接到打开它的站点。要连接此服务器，需要重新加载页面，并且您需要再次解锁。",
+        "button": "重新加载并继续"
       }
     },
     "editorTab": {

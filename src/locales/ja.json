@@ -477,6 +477,10 @@
         "disconnectFailed": "切断に失敗しました",
         "syncFailed": "同期に失敗しました",
         "toggleFailed": "同期の変更に失敗しました"
+      },
+      "reloadNeeded": {
+        "message": "同期がオフの間、Jottery は開いた元のサイトにしか接続できません。このサーバーに接続するにはページの再読み込みが必要で、もう一度ロックを解除する必要があります。",
+        "button": "再読み込みして続ける"
       }
     },
     "editorTab": {

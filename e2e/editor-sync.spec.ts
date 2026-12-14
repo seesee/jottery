@@ -42,14 +42,13 @@ async function fakeServer(page: Page, pull: { notes: unknown[] }) {
   });
 }
 
-/** Turn sync on through the app's own modules, and return the stored note's details. */
-async function configureSync(page: Page): Promise<PageModules> {
-  return page.evaluate(async endpoint => {
+/** Turn sync on through the app's own modules. */
+async function configureSync(page: Page): Promise<void> {
+  await page.evaluate(async endpoint => {
     const { syncRepository } = await import('/src/lib/services/syncRepository.ts' as string);
-    const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+    const { settingsRepository } = await import('/src/lib/services/settingsRepository.ts' as string);
     const { cryptoService } = await import('/src/lib/services/crypto.ts' as string);
     const { keyManager } = await import('/src/lib/services/keyManager.ts' as string);
-    const { settings } = await import('/src/lib/stores/appStore.ts' as string);
 
     await syncRepository.updateMetadata({
       apiKey: JSON.stringify(await cryptoService.encryptText('key', keyManager.getMasterKey().key)),
@@ -57,11 +56,17 @@ async function configureSync(page: Page): Promise<PageModules> {
       syncEnabled: true,
       syncEndpoint: endpoint,
     });
-    settings.update((s: object) => ({ ...s, syncEnabled: true }));
+    await settingsRepository.update({ syncEnabled: true, syncEndpoint: endpoint });
+  }, ENDPOINT);
+}
 
+/** The stored note's id and hash. */
+async function noteDetails(page: Page): Promise<PageModules> {
+  return page.evaluate(async () => {
+    const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
     const [note] = await noteRepository.getAll();
     return { noteId: note.id, contentHash: note.contentHash };
-  }, ENDPOINT);
+  });
 }
 
 /** The note as another device would have pushed it: a new version of this one. */
@@ -104,17 +109,35 @@ async function storedNote(page: Page, noteId: string) {
 test.describe('The open editor and a pull', () => {
   let app: JotteryPage;
 
+  let local: PageModules;
+  let pull: { notes: unknown[] };
+
   test.beforeEach(async ({ page }) => {
     app = new JotteryPage(page);
     await app.setup();
     await app.createNote('Original text of the note');
     await page.waitForTimeout(1500); // Let the autosave finish, so the editor is clean
+
+    // A page is limited to the sync server its vault had when it was unlocked, so
+    // the server is configured first and the app then opened again, as a user would
+    pull = { notes: [] };
+    await fakeServer(page, pull);
+    await configureSync(page);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const password = page.locator('#password');
+    await expect(password).toBeVisible({ timeout: 30000 });
+    await password.fill('test-password-123');
+    await password.press('Enter');
+    await app.noteListItems.first().click();
+    await expect(app.editorContent).toContainText('Original text of the note', { timeout: 30000 });
+
+    // The sync that runs at unlock has pushed the note; read it as it now stands
+    await expect.poll(async () => (await storedNote(page, (await noteDetails(page)).noteId)).needsSync, { timeout: 15000 }).toBe(false);
+    local = await noteDetails(page);
   });
 
   test('a clean editor shows the pulled text, and leaves the note alone', async ({ page }) => {
-    const local = await configureSync(page);
-    const pull = { notes: [await remoteVersion(page, local, PULLED)] };
-    await fakeServer(page, pull);
+    pull.notes = [await remoteVersion(page, local, PULLED)];
 
     await syncNow(page);
 
@@ -125,9 +148,7 @@ test.describe('The open editor and a pull', () => {
   });
 
   test('the next keystroke builds on the pulled text', async ({ page }) => {
-    const local = await configureSync(page);
-    const pull = { notes: [await remoteVersion(page, local, PULLED)] };
-    await fakeServer(page, pull);
+    pull.notes = [await remoteVersion(page, local, PULLED)];
     await syncNow(page);
     await expect(app.editorContent).toContainText(PULLED, { timeout: 5000 });
 
@@ -140,9 +161,7 @@ test.describe('The open editor and a pull', () => {
 
   test.describe('with unsaved text', () => {
     async function pullWhileTyping(page: Page) {
-      const local = await configureSync(page);
-      const pull = { notes: [await remoteVersion(page, local, PULLED)] };
-      await fakeServer(page, pull);
+      pull.notes = [await remoteVersion(page, local, PULLED)];
 
       await app.editorContent.click();
       await page.keyboard.press('ControlOrMeta+End');

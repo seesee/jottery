@@ -477,6 +477,10 @@
         "disconnectFailed": "Fehler beim Trennen der Verbindung",
         "syncFailed": "Synchronisierung fehlgeschlagen",
         "toggleFailed": "Fehler beim Ändern der Synchronisierung"
+      },
+      "reloadNeeded": {
+        "message": "Solange die Synchronisierung aus ist, kann Jottery sich nur mit der Website verbinden, von der es geöffnet wurde. Um diesen Server zu erreichen, muss die Seite neu geladen werden, und Sie müssen erneut entsperren.",
+        "button": "Neu laden und fortfahren"
       }
     },
     "editorTab": {

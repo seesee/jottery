@@ -92,10 +92,30 @@ test.describe('Sync setup', () => {
     await app.dialog.first().locator('button, [role="tab"]').filter({ hasText: /^Sync$/ }).first().click();
   }
 
+  /** Type the notes password on the unlock screen that follows a reload */
+  async function unlockAgain(page: Page) {
+    const password = page.locator('#password');
+    await expect(password).toBeVisible({ timeout: 30000 });
+    await password.fill(NOTES_PASSWORD);
+    await password.press('Enter');
+  }
+
+  /**
+   * A vault with sync off can reach only the site it was opened from, so naming a
+   * server elsewhere means a reload, after which the form carries on.
+   */
+  async function reloadFor(page: Page, endpoint: string) {
+    await page.locator('#sync-endpoint').fill(endpoint);
+    await page.getByTestId('btn-reload-for-server').click();
+    await unlockAgain(page);
+    await expect(page.locator('#sync-endpoint')).toHaveValue(endpoint, { timeout: 30000 });
+    await expect(page.getByTestId('btn-reload-for-server')).toHaveCount(0);
+  }
+
   async function openSetup(page: Page) {
     await openSyncTab(page);
     await page.locator('label:has(input.sr-only)').first().click();
-    await page.locator('#sync-endpoint').fill(ENDPOINT);
+    await reloadFor(page, ENDPOINT);
     await page.locator('#sync-device-name').fill('Test device');
   }
 
@@ -206,7 +226,45 @@ test.describe('Sync setup', () => {
   });
 
   test.describe('changing server', () => {
-    test('disconnecting lifts the limit on where the app can connect', async ({ page }) => {
+    const canReach = (page: Page, url: string) => page.evaluate(async target => {
+      try {
+        await fetch(target);
+        return true;
+      } catch {
+        return false;
+      }
+    }, url);
+
+    test('a vault that has never set up sync can reach only its own site', async ({ page }) => {
+      await fakeServer(page);
+
+      expect(await canReach(page, `${ENDPOINT}/health`)).toBe(false);
+      expect(await canReach(page, `${new URL(page.url()).origin}/`)).toBe(true);
+    });
+
+    test('a server is reached only after the reload that was asked for', async ({ page }) => {
+      const server = await fakeServer(page);
+      await openSyncTab(page);
+      await page.locator('label:has(input.sr-only)').first().click();
+      await page.locator('#sync-endpoint').fill(ENDPOINT);
+
+      // The form says why it can't go on, and nothing has gone to the server
+      await expect(page.getByTestId('btn-reload-for-server')).toBeVisible();
+      await page.getByRole('button', { name: /Connect to existing account/ }).click();
+      await expect(page.getByRole('button', { name: /Connect device/ })).toBeDisabled();
+      expect(server.calls).toEqual([]);
+
+      await page.getByTestId('btn-reload-for-server').click();
+      await unlockAgain(page);
+
+      // Back in the same place, with the address kept and the server now allowed
+      await expect(page.locator('#sync-endpoint')).toHaveValue(ENDPOINT, { timeout: 30000 });
+      await expect(page.locator('#existing-email')).toBeVisible();
+      expect(await canReach(page, `${ENDPOINT}/health`)).toBe(true);
+      expect(await canReach(page, `${OTHER}/health`)).toBe(false);
+    });
+
+    test('disconnecting leaves the app able to reach only its own site, until a new server is named', async ({ page }) => {
       await app.createNote('Some note');
       await fakeServer(page);
       await page.evaluate(async endpoint => {
@@ -225,32 +283,33 @@ test.describe('Sync setup', () => {
       }, ENDPOINT);
 
       const unlock = async () => {
-        const password = page.locator('#password');
-        await expect(password).toBeVisible({ timeout: 30000 });
-        await password.fill(NOTES_PASSWORD);
-        await password.press('Enter');
+        await unlockAgain(page);
         await expect(app.noteListItems.first()).toBeVisible({ timeout: 30000 });
       };
-      const canReach = (url: string) => page.evaluate(async target => {
-        try {
-          await fetch(target);
-          return true;
-        } catch {
-          return false;
-        }
-      }, url);
 
       await page.reload({ waitUntil: 'domcontentloaded' });
       await unlock();
-      expect(await canReach(`${OTHER}/health`)).toBe(false);
+      expect(await canReach(page, `${ENDPOINT}/health`)).toBe(true);
+      expect(await canReach(page, `${OTHER}/health`)).toBe(false);
 
       await openSyncTab(page);
       await page.getByRole('button', { name: /Danger Zone/ }).click();
       await page.getByRole('button', { name: /^Disconnect$/ }).first().click();
       await page.getByRole('dialog').filter({ hasText: /Disconnect from Sync Server\?/ }).getByRole('button', { name: /^Disconnect$/ }).click();
 
+      // Disconnecting reloads, and with no server the vault reaches nowhere else
       await unlock();
-      expect(await canReach(`${OTHER}/health`)).toBe(true);
+      expect(await canReach(page, `${ENDPOINT}/health`)).toBe(false);
+      expect(await canReach(page, `${OTHER}/health`)).toBe(false);
+
+      // Naming another server reloads once more, and then that one can be reached
+      await openSyncTab(page);
+      if (await page.locator('#sync-endpoint').count() === 0) {
+        await page.locator('label:has(input.sr-only)').first().click();
+      }
+      await reloadFor(page, OTHER);
+      expect(await canReach(page, `${OTHER}/health`)).toBe(true);
+      expect(await canReach(page, `${ENDPOINT}/health`)).toBe(false);
     });
   });
 });

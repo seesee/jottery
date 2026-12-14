@@ -464,6 +464,10 @@
         "disconnectFailed": "Failed to disconnect",
         "syncFailed": "Sync failed",
         "toggleFailed": "Failed to change sync"
+      },
+      "reloadNeeded": {
+        "message": "While sync is off, Jottery can only connect to the site it was opened from. To reach this server the page has to reload, and you will need to unlock again.",
+        "button": "Reload and continue"
       }
     },
     "editorTab": {

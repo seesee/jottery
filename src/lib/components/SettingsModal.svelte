@@ -20,12 +20,12 @@
   import { isSamePassword } from '../utils/passwordRules';
   import { shortcutProblem, type ShortcutProblem } from '../utils/shortcutRecording';
   import { onboardingErrorKey } from '../utils/onboardingErrors';
-  import { isConnectionRestricted } from '../services/cspService';
+  import { isConnectionRestricted, canConnectTo, reloadToReach, pendingSyncSetup, clearPendingSyncSetup } from '../services/cspService';
   import { AccountRequestError, userAccountService } from '../services/userAccountService';
 
   export let show = false;
   export let onClose: () => void = () => {};
-  export let initialTab: 'general' | 'advanced' | null = null;
+  export let initialTab: 'general' | 'sync' | 'advanced' | null = null;
   export let onOpenNote: (noteId: string) => void = () => {};
   export let onOpenShortcutsHelp: () => void = () => {};
 
@@ -195,6 +195,24 @@
   // Apply theme when it changes
   $: applyTheme(theme);
 
+  // This page load may be limited to the servers the vault already used, in which
+  // case a new one can only be reached after a reload (see cspService)
+  $: serverNeedsReload = show && !!syncEndpoint.trim() && !canConnectTo(syncEndpoint.trim());
+
+  function handleReloadForServer() {
+    reloadToReach({ endpoint: syncEndpoint.trim(), mode: registrationMode });
+  }
+
+  // After that reload, go on from where the user was
+  $: if (show) {
+    const pending = pendingSyncSetup();
+    if (pending) {
+      clearPendingSyncSetup();
+      syncEndpoint = pending.endpoint;
+      registrationMode = pending.mode;
+    }
+  }
+
   // Load sync status when modal opens
   $: if (show) {
     loadSyncStatus();
@@ -252,6 +270,11 @@
 
   // Multi-user registration flow
   async function handleRegisterUser() {
+    if (serverNeedsReload) {
+      syncError = $_('settings.syncSetup.reloadNeeded.message');
+      return;
+    }
+
     if (!syncEndpoint) {
       syncError = $_('unlock.connectExisting.errors.endpointRequired');
       return;
@@ -312,6 +335,11 @@
   }
 
   async function handleRegisterDevice() {
+    if (serverNeedsReload) {
+      syncError = $_('settings.syncSetup.reloadNeeded.message');
+      return;
+    }
+
     if (!userEmail || !userPassword) {
       syncError = $_('settings.syncSetup.errors.credentialsRequired');
       return;
@@ -470,6 +498,11 @@
 
   // Account management functions
   async function handleAccountLogin() {
+    if (serverNeedsReload) {
+      syncError = $_('settings.syncSetup.reloadNeeded.message');
+      return;
+    }
+
     if (!syncEndpoint) {
       syncError = $_('unlock.connectExisting.errors.endpointRequired');
       return;
@@ -650,6 +683,16 @@
       if (!enabled) {
         syncService.disableAutoSync();
         syncService.disconnectFromSyncEvents();
+      }
+
+      // Switched off, this page was limited to its own site. A server registered
+      // earlier can only be reached again after a reload.
+      if (enabled) {
+        const registered = (await syncRepository.getMetadata())?.syncEndpoint;
+        if (registered && !canConnectTo(registered)) {
+          window.location.reload();
+          return;
+        }
       }
 
     } catch (error) {
@@ -1237,6 +1280,8 @@
             bind:userSession
             bind:accountInfo
             bind:loadingAccountInfo
+            {serverNeedsReload}
+            onReloadForServer={handleReloadForServer}
             onRegisterUser={handleRegisterUser}
             onRegisterDevice={handleRegisterDevice}
             onResetRegistrationFlow={resetRegistrationFlow}

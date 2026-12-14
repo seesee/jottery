@@ -477,6 +477,10 @@
         "disconnectFailed": "Disconnessione non riuscita",
         "syncFailed": "Sincronizzazione non riuscita",
         "toggleFailed": "Impossibile modificare la sincronizzazione"
+      },
+      "reloadNeeded": {
+        "message": "Finché la sincronizzazione è disattivata, Jottery può connettersi solo al sito da cui è stato aperto. Per raggiungere questo server la pagina deve essere ricaricata e dovrai sbloccare di nuovo.",
+        "button": "Ricarica e continua"
       }
     },
     "editorTab": {

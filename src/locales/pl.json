@@ -477,6 +477,10 @@
         "disconnectFailed": "Nie udało się rozłączyć",
         "syncFailed": "Synchronizacja nie powiodła się",
         "toggleFailed": "Nie udało się zmienić synchronizacji"
+      },
+      "reloadNeeded": {
+        "message": "Gdy synchronizacja jest wyłączona, Jottery może łączyć się tylko ze stroną, z której został otwarty. Aby połączyć się z tym serwerem, strona musi zostać przeładowana i trzeba będzie odblokować ponownie.",
+        "button": "Przeładuj i kontynuuj"
       }
     },
     "editorTab": {
