@@ -29,7 +29,8 @@
     "copy": "Copy",
     "copyMarkdown": "Copy documentation as Markdown",
     "copied": "Documentation copied to clipboard",
-    "copyError": "Failed to copy documentation"
+    "copyError": "Failed to copy documentation",
+    "renderError": "Could not show the documentation"
   },
   "note": {
     "new": "New",
@@ -227,7 +228,8 @@
       "consecutiveErrors": "Stopped after {count} errors in a row. This doesn't look like calculations, so try a different syntax.",
       "totalErrors": "Stopped after {count} errors. Try a different syntax for this note.",
       "tooSlow": "Stopped because this was taking too long. Lines below here have no results."
-    }
+    },
+    "noteCopied": "Note copied to clipboard"
   },
   "noteList": {
     "deleteNote": "Delete note",
@@ -1503,5 +1505,11 @@
       "deletion": "Deletion"
     },
     "scanFailed": "The scan didn't finish. Try again."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Attachment not found",
+    "noteNotFound": "Note not found",
+    "noteNotFoundTitle": "Note not found: {ref}",
+    "htmlPreview": "HTML preview"
   }
 }

@@ -7,6 +7,7 @@ import { marked } from 'marked';
 import type { Attachment, HighlightJsInstance } from '../types';
 import { getNoteTitle, noteTitle } from './noteTitle';
 import { escapeAttribute, escapeHtml, sanitiseHtml } from './htmlSanitiser';
+import { translate } from './translate';
 
 export interface MarkdownPreviewOptions {
   attachments: Attachment[];
@@ -223,7 +224,7 @@ export function renderMarkdown(content: string, options: MarkdownPreviewOptions)
         // Check if it's a broken link (note not found during pre-processing)
         if (noteRef.startsWith('not-found:')) {
           const originalRef = decodeURIComponent(noteRef.substring('not-found:'.length));
-          return `<span class="note-link-broken inline-flex items-center px-1.5 py-0.5 rounded text-sm bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 cursor-not-allowed" title="Note not found: ${escapeAttribute(originalRef)}">
+          return `<span class="note-link-broken inline-flex items-center px-1.5 py-0.5 rounded text-sm bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 cursor-not-allowed" title="${escapeAttribute(translate('markdownPreview.noteNotFoundTitle', { ref: originalRef }))}">
             <span class="note-link-icon note-link-icon-broken"></span>
             ${text}
           </span>`;
@@ -246,9 +247,9 @@ export function renderMarkdown(content: string, options: MarkdownPreviewOptions)
 
         if (!foundNote) {
           // Note not found - render as broken link
-          return `<span class="note-link-broken inline-flex items-center px-1.5 py-0.5 rounded text-sm bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 cursor-not-allowed" title="Note not found: ${escapeAttribute(noteId)}">
+          return `<span class="note-link-broken inline-flex items-center px-1.5 py-0.5 rounded text-sm bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 cursor-not-allowed" title="${escapeAttribute(translate('markdownPreview.noteNotFoundTitle', { ref: noteId }))}">
             <span class="note-link-icon note-link-icon-broken"></span>
-            ${text || 'Note not found'}
+            ${text || escapeHtml(translate('markdownPreview.noteNotFound'))}
           </span>`;
         }
 

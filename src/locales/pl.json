@@ -29,7 +29,8 @@
     "copy": "Kopiuj",
     "copyMarkdown": "Kopiuj dokumentację jako Markdown",
     "copied": "Dokumentacja skopiowana do schowka",
-    "copyError": "Nie udało się skopiować dokumentacji"
+    "copyError": "Nie udało się skopiować dokumentacji",
+    "renderError": "Nie można wyświetlić dokumentacji"
   },
   "note": {
     "new": "Nowa",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Zatrzymano po {count} błędach z rzędu. To nie wygląda na obliczenia, więc spróbuj innej składni.",
       "totalErrors": "Zatrzymano po {count} błędach. Spróbuj innej składni dla tej notatki.",
       "tooSlow": "Zatrzymano, ponieważ trwało to zbyt długo. Wiersze poniżej nie mają wyników."
-    }
+    },
+    "noteCopied": "Notatka skopiowana do schowka"
   },
   "noteList": {
     "deleteNote": "Usuń notatkę",
@@ -1517,5 +1519,11 @@
       "deletion": "Usunięcie"
     },
     "scanFailed": "Skanowanie nie zostało ukończone. Spróbuj ponownie."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Nie znaleziono załącznika",
+    "noteNotFound": "Nie znaleziono notatki",
+    "noteNotFoundTitle": "Nie znaleziono notatki: {ref}",
+    "htmlPreview": "Podgląd HTML"
   }
 }

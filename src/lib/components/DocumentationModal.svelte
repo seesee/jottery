@@ -2,6 +2,7 @@
   import { locale, _ } from 'svelte-i18n';
   import { toast } from '../utils/toast.svelte';
   import { renderHelpMarkdown, headingAnchorId } from '../utils/helpMarkdown';
+  import { escapeHtml } from '../utils/htmlSanitiser';
   import { loadDocumentation, defaultDocumentation } from '../docs';
   import { modal, createBackdropHandler } from '../actions';
 
@@ -27,7 +28,7 @@
       return renderHelpMarkdown(text);
     } catch (error) {
       console.error('Markdown parsing error:', error);
-      return `<p>Error rendering documentation</p>`;
+      return `<p>${escapeHtml($_('docs.renderError'))}</p>`;
     }
   }
 

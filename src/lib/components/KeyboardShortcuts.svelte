@@ -4,6 +4,7 @@
   import { noteService, searchService, syncService } from '../services';
   import { lockApplication } from '../services/lockService';
   import { _ } from 'svelte-i18n';
+  import { toast } from '../utils/toast.svelte';
   import type { KeyboardShortcut } from '../types';
 
   export let onNewNote: () => void;
@@ -211,8 +212,7 @@
 
     try {
       await navigator.clipboard.writeText($selectedNote.content);
-      // Could show a toast notification here
-      console.log('Note content copied to clipboard');
+      toast.success($_('editor.noteCopied'));
     } catch (error) {
       console.error('Failed to copy note:', error);
       // Fallback for older browsers
@@ -223,9 +223,9 @@
         textArea.style.left = '-999999px';
         document.body.appendChild(textArea);
         textArea.select();
-        document.execCommand('copy');
+        const copied = document.execCommand('copy');
         document.body.removeChild(textArea);
-        console.log('Note content copied to clipboard (fallback method)');
+        if (copied) toast.success($_('editor.noteCopied'));
       } catch (fallbackError) {
         console.error('Failed to copy note (fallback):', fallbackError);
       }

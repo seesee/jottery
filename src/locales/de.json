@@ -29,7 +29,8 @@
     "copy": "Kopieren",
     "copyMarkdown": "Dokumentation als Markdown kopieren",
     "copied": "Dokumentation in Zwischenablage kopiert",
-    "copyError": "Dokumentation konnte nicht kopiert werden"
+    "copyError": "Dokumentation konnte nicht kopiert werden",
+    "renderError": "Die Dokumentation konnte nicht angezeigt werden"
   },
   "note": {
     "new": "Neu",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Nach {count} Fehlern in Folge angehalten. Das sieht nicht nach Berechnungen aus. Versuchen Sie eine andere Syntax.",
       "totalErrors": "Nach {count} Fehlern angehalten. Versuchen Sie für diese Notiz eine andere Syntax.",
       "tooSlow": "Angehalten, weil es zu lange gedauert hat. Die Zeilen darunter haben kein Ergebnis."
-    }
+    },
+    "noteCopied": "Notiz in die Zwischenablage kopiert"
   },
   "noteList": {
     "deleteNote": "Notiz löschen",
@@ -1517,5 +1519,11 @@
       "deletion": "Löschung"
     },
     "scanFailed": "Die Prüfung wurde nicht abgeschlossen. Versuchen Sie es erneut."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Anhang nicht gefunden",
+    "noteNotFound": "Notiz nicht gefunden",
+    "noteNotFoundTitle": "Notiz nicht gefunden: {ref}",
+    "htmlPreview": "HTML-Vorschau"
   }
 }

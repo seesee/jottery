@@ -29,7 +29,8 @@
     "copy": "复制",
     "copyMarkdown": "复制文档为 Markdown",
     "copied": "文档已复制到剪贴板",
-    "copyError": "复制文档失败"
+    "copyError": "复制文档失败",
+    "renderError": "无法显示文档"
   },
   "note": {
     "new": "新建",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "连续出现 {count} 个错误后已停止。这看起来不像计算内容，请尝试其他语法。",
       "totalErrors": "出现 {count} 个错误后已停止。请为此笔记尝试其他语法。",
       "tooSlow": "由于耗时过长已停止。下方各行没有结果。"
-    }
+    },
+    "noteCopied": "笔记已复制到剪贴板"
   },
   "noteList": {
     "deleteNote": "删除笔记",
@@ -1517,5 +1519,11 @@
       "deletion": "删除"
     },
     "scanFailed": "扫描未完成。请重试。"
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "未找到附件",
+    "noteNotFound": "未找到笔记",
+    "noteNotFoundTitle": "未找到笔记：{ref}",
+    "htmlPreview": "HTML 预览"
   }
 }

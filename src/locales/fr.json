@@ -29,7 +29,8 @@
     "copy": "Copier",
     "copyMarkdown": "Copier la documentation en Markdown",
     "copied": "Documentation copiée dans le presse-papiers",
-    "copyError": "Échec de la copie de la documentation"
+    "copyError": "Échec de la copie de la documentation",
+    "renderError": "Impossible d'afficher la documentation"
   },
   "note": {
     "new": "Nouvelle",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Arrêté après {count} erreurs consécutives. Cela ne ressemble pas à des calculs : essayez une autre syntaxe.",
       "totalErrors": "Arrêté après {count} erreurs. Essayez une autre syntaxe pour cette note.",
       "tooSlow": "Arrêté car cela prenait trop de temps. Les lignes suivantes n'ont pas de résultat."
-    }
+    },
+    "noteCopied": "Note copiée dans le presse-papiers"
   },
   "noteList": {
     "deleteNote": "Supprimer la note",
@@ -1517,5 +1519,11 @@
       "deletion": "Suppression"
     },
     "scanFailed": "L'analyse n'a pas abouti. Réessayez."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Pièce jointe introuvable",
+    "noteNotFound": "Note introuvable",
+    "noteNotFoundTitle": "Note introuvable : {ref}",
+    "htmlPreview": "Aperçu HTML"
   }
 }

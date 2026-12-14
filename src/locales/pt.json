@@ -29,7 +29,8 @@
     "copy": "Copiar",
     "copyMarkdown": "Copiar documentação como Markdown",
     "copied": "Documentação copiada para a área de transferência",
-    "copyError": "Falha ao copiar documentação"
+    "copyError": "Falha ao copiar documentação",
+    "renderError": "Não foi possível mostrar a documentação"
   },
   "note": {
     "new": "Nova",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Parado após {count} erros seguidos. Isto não parecem cálculos, por isso experimente outra sintaxe.",
       "totalErrors": "Parado após {count} erros. Experimente outra sintaxe para esta nota.",
       "tooSlow": "Parado porque estava a demorar demasiado. As linhas seguintes não têm resultado."
-    }
+    },
+    "noteCopied": "Nota copiada para a área de transferência"
   },
   "noteList": {
     "deleteNote": "Excluir nota",
@@ -1517,5 +1519,11 @@
       "deletion": "Eliminação"
     },
     "scanFailed": "A verificação não terminou. Tente novamente."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Anexo não encontrado",
+    "noteNotFound": "Nota não encontrada",
+    "noteNotFoundTitle": "Nota não encontrada: {ref}",
+    "htmlPreview": "Pré-visualização HTML"
   }
 }

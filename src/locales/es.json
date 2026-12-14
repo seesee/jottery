@@ -29,7 +29,8 @@
     "copy": "Copiar",
     "copyMarkdown": "Copiar documentación como Markdown",
     "copied": "Documentación copiada al portapapeles",
-    "copyError": "Error al copiar documentación"
+    "copyError": "Error al copiar documentación",
+    "renderError": "No se pudo mostrar la documentación"
   },
   "note": {
     "new": "Nueva",
@@ -201,7 +202,8 @@
       "consecutiveErrors": "Detenido tras {count} errores seguidos. Esto no parecen cálculos, así que prueba otra sintaxis.",
       "totalErrors": "Detenido tras {count} errores. Prueba otra sintaxis para esta nota.",
       "tooSlow": "Detenido porque tardaba demasiado. Las líneas siguientes no tienen resultado."
-    }
+    },
+    "noteCopied": "Nota copiada al portapapeles"
   },
   "noteList": {
     "deleteNote": "Eliminar nota",
@@ -1517,5 +1519,11 @@
       "deletion": "Eliminación"
     },
     "scanFailed": "La comprobación no ha terminado. Inténtalo de nuevo."
+  },
+  "markdownPreview": {
+    "attachmentNotFound": "Adjunto no encontrado",
+    "noteNotFound": "Nota no encontrada",
+    "noteNotFoundTitle": "Nota no encontrada: {ref}",
+    "htmlPreview": "Vista previa HTML"
   }
 }
