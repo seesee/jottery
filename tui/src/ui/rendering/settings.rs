@@ -16,13 +16,13 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
     let size = frame.area();
 
     let mode_text = match app.input_mode {
-        InputMode::SettingsEdit => " [EDIT]",
-        InputMode::PasswordVerify => " [ENTER PASSWORD]",
-        _ => "",
+        InputMode::SettingsEdit => format!(" [{}]", t!("screen.settings_edit")),
+        InputMode::PasswordVerify => format!(" [{}]", t!("screen.settings_password")),
+        _ => String::new(),
     };
 
     let block = Block::default()
-        .title(format!("Settings{} - ↑/↓: navigate | Enter/i: edit | s/q: close", mode_text))
+        .title(format!("{}{} - {}", t!("settings.title"), mode_text, t!("screen.settings_keys")))
         .borders(Borders::ALL)
         .style(Style::default().fg(app.color_scheme.success));
 
@@ -34,7 +34,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
 
         let display_value = if password_verify && index == 7 {
             // Show masked password input for remember password verification
-            format!("{}_{}", "*".repeat(app.setting_input.len()), if app.setting_input.is_empty() { " (enter password)" } else { "" })
+            format!("{}_{}", "*".repeat(app.setting_input.len()), if app.setting_input.is_empty() { format!(" ({})", t!("password.enter")) } else { String::new() })
         } else if editing && (index == 0 || index == 3 || index == 5 || index == 6) {
             // Show input buffer for editable fields (language, auto-lock, sync endpoint, auto-sync interval)
             format!("{}_", app.setting_input)
@@ -70,8 +70,9 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
     });
 
     let pending_registration: Option<(String, String)> = metadata.as_ref().and_then(|m| {
-        if !m.sync_endpoint.is_empty() && m.pending_registration_email.is_some() && m.api_key.is_none() {
-            Some((m.sync_endpoint.clone(), m.pending_registration_email.clone().unwrap()))
+        let email = m.pending_registration_email.as_ref()?;
+        if !m.sync_endpoint.is_empty() && m.api_key.is_none() {
+            Some((m.sync_endpoint.clone(), email.clone()))
         } else {
             None
         }
@@ -96,6 +97,11 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         String::from("-")
     };
 
+    // Notes with a change the server hasn't had yet
+    let pending_count = app.db.as_ref()
+        .and_then(|db| crate::repository::NoteRepository::new(db.connection()).count_pending().ok())
+        .unwrap_or(0);
+
     let mut settings_text = vec![
         Line::from(vec![
             Span::styled(t!("settings.title"), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),
@@ -115,6 +121,7 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         field_line(4, format!("{}:          ", t!("settings.sync_enabled")), format!("{} ({})", if app.settings.sync_enabled { t!("common.yes") } else { t!("common.no") }, t!("settings.press_enter_toggle"))),
         field_line(5, format!("{}:         ", t!("settings.sync_endpoint")), sync_endpoint_display),
         field_line(6, format!("{}:    ", t!("settings.auto_sync_interval")), format!("{} {} (0 = {})", app.settings.auto_sync_interval_minutes, t!("settings.minutes"), t!("settings.disabled"))),
+        Line::styled(format!("  {}", t!("settings.pending_count", count = pending_count)), Style::default().fg(app.color_scheme.muted)),
         Line::from(""),
         Line::from(vec![
             Span::styled(t!("help.general"), Style::default().fg(app.color_scheme.title).add_modifier(Modifier::BOLD)),
@@ -267,5 +274,27 @@ pub fn render_settings(app: &App, frame: &mut Frame) {
         let cursor_y = line_offset + 1; // +1 for border
 
         frame.set_cursor_position((cursor_x, cursor_y));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn the_sync_section_says_how_many_notes_are_waiting() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(dir.path().join("test.db"), None).unwrap();
+
+        let mut terminal = Terminal::new(TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|frame| render_settings(&app, frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let shown: String = (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .map(|(x, y)| buffer[(x, y)].symbol().to_string())
+            .collect();
+
+        assert!(shown.contains(&t!("settings.pending_count", count = 0).to_string()), "{shown}");
     }
 }

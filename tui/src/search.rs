@@ -10,10 +10,11 @@
 //! - `"exact phrase"` contains these characters in this order
 //! - `-word`, `-"a phrase"` doesn't contain this. `-#tag` doesn't have this tag
 //! - `word*`, `*word` a word starts or ends with this. `*word*` contains it anywhere
-//! - `has:attachment`, `archived`, `archived:false`
+//! - `has:attachment`; `archived`, `archived:true`, `archived:false` (whole words, outside quotes)
 //! - `created:>DATE`, `created:<DATE`, `created:DATE..DATE`, and the same for `modified:`
 //! - `words:>N`, `words:<N`, `words:N..N`
-//! - `color:KEY`, `category:NAME`, either followed by `note` or `tag`
+//! - `color:KEY`, `category:NAME` or `category:"TWO WORDS"`, either followed by `note` or
+//!   `tag`. Two or more colours are ORed
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -60,6 +61,8 @@ enum SearchTerm {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum QueryToken {
     Or,
+    /// `archived`, `archived:true` or `archived:false`
+    Archived(bool),
     Term(SearchTerm),
     ExcludeText(String),
     ExcludeTag(String),
@@ -95,6 +98,13 @@ fn classify_word(word: &str) -> SearchTerm {
 }
 
 fn tokenise_word(word: &str) -> QueryToken {
+    // The archive modifier is these whole words and nothing else. The word "archive",
+    // #archive, -archive and anything in quotes are searched for.
+    match word.to_lowercase().as_str() {
+        "archived" | "archived:true" => return QueryToken::Archived(true),
+        "archived:false" => return QueryToken::Archived(false),
+        _ => {}
+    }
     if let Some(tag) = word.strip_prefix("-#").filter(|tag| !tag.is_empty()) {
         return QueryToken::ExcludeTag(normalise(tag));
     }
@@ -148,9 +158,7 @@ fn tokenise_query(query: &str) -> Vec<QueryToken> {
 impl SearchQuery {
     /// Parse a query. A modifier is taken out first, then what's left is tokenised.
     pub fn parse(query: &str, settings: &UserSettings) -> Self {
-        let lowered = query.to_lowercase();
-        let modifiers = parse_search_modifiers(&lowered, settings);
-        let remaining = remove_modifiers_from_query(&lowered);
+        let (modifiers, remaining) = take_modifiers(&query.to_lowercase(), settings);
 
         let mut parsed = Self { modifiers, ..Default::default() };
         let mut join_to_last_group = false;
@@ -158,6 +166,8 @@ impl SearchQuery {
         for token in tokenise_query(&remaining) {
             match token {
                 QueryToken::Or => join_to_last_group = !parsed.groups.is_empty(),
+                // A modifier, not a term: it takes no part in the groups around it
+                QueryToken::Archived(archived) => parsed.modifiers.archived = Some(archived),
                 QueryToken::Term(term) => {
                     match parsed.groups.last_mut().filter(|_| join_to_last_group) {
                         Some(group) => group.push(term),
@@ -262,169 +272,138 @@ impl SearchQuery {
     }
 }
 
-/// Parse search modifiers from a lowercased query.
-fn parse_search_modifiers(query: &str, settings: &UserSettings) -> SearchModifiers {
-    let mut modifiers = SearchModifiers::default();
-
-    // has:attachment
-    if query.contains("has:attachment") {
-        modifiers.has_attachment = true;
+/// Take one kind of modifier out of the query: every match of `pattern` is handed to
+/// `found` and removed. Returns whether there was any.
+fn take_all(query: &mut String, pattern: &regex::Regex, mut found: impl FnMut(&regex::Captures)) -> bool {
+    let mut any = false;
+    for caps in pattern.captures_iter(query) {
+        found(&caps);
+        any = true;
     }
-
-    // archived:true, or archived alone
-    if let Some(caps) = regex!(r"\barchived?:(true|false|yes|no|1|0)\b").captures(query) {
-        modifiers.archived = Some(matches!(&caps[1], "true" | "yes" | "1"));
-    } else if regex!(r"\barchived?\b").is_match(query) {
-        modifiers.archived = Some(true);
+    if any {
+        *query = pattern.replace_all(query, " ").into_owned();
     }
-
-    // created:>DATE
-    if let Some(caps) = regex!(r"created:>(\d{4}-\d{2}-\d{2})").captures(query)
-    {
-        modifiers.created_after = Some(caps[1].to_string());
-    }
-
-    // created:<DATE
-    if let Some(caps) = regex!(r"created:<(\d{4}-\d{2}-\d{2})").captures(query)
-    {
-        modifiers.created_before = Some(caps[1].to_string());
-    }
-
-    // created:DATE..DATE (range)
-    if let Some(caps) = regex!(r"created:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})").captures(query)
-    {
-        modifiers.created_after = Some(caps[1].to_string());
-        modifiers.created_before = Some(caps[2].to_string());
-    }
-
-    // modified:>DATE
-    if let Some(caps) = regex!(r"modified:>(\d{4}-\d{2}-\d{2})").captures(query)
-    {
-        modifiers.modified_after = Some(caps[1].to_string());
-    }
-
-    // modified:<DATE
-    if let Some(caps) = regex!(r"modified:<(\d{4}-\d{2}-\d{2})").captures(query)
-    {
-        modifiers.modified_before = Some(caps[1].to_string());
-    }
-
-    // modified:DATE..DATE (range)
-    if let Some(caps) = regex!(r"modified:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})").captures(query)
-    {
-        modifiers.modified_after = Some(caps[1].to_string());
-        modifiers.modified_before = Some(caps[2].to_string());
-    }
-
-    // words:>N
-    if let Some(caps) = regex!(r"words:>(\d+)").captures(query)
-    {
-        modifiers.word_count_min = caps[1].parse().ok();
-    }
-
-    // words:<N
-    if let Some(caps) = regex!(r"words:<(\d+)").captures(query)
-    {
-        modifiers.word_count_max = caps[1].parse().ok();
-    }
-
-    // words:N..N (range)
-    if let Some(caps) = regex!(r"words:(\d+)\.\.(\d+)").captures(query)
-    {
-        modifiers.word_count_min = caps[1].parse().ok();
-        modifiers.word_count_max = caps[2].parse().ok();
-    }
-
-    // color:red note (notes with red color)
-    if let Some(caps) = regex!(r"(?i)\bcolou?r:([a-z0-9#]+)\s+note\b").captures(query)
-    {
-        modifiers.colors.push(caps[1].to_lowercase());
-        modifiers.color_target = ColorTarget::Note;
-    }
-
-    // color:red tag (notes with red-colored tags)
-    if let Some(caps) = regex!(r"(?i)\bcolou?r:([a-z0-9#]+)\s+tag\b").captures(query)
-    {
-        modifiers.colors.push(caps[1].to_lowercase());
-        modifiers.color_target = ColorTarget::Tag;
-    }
-
-    // color:red (both notes and tags)
-    if modifiers.colors.is_empty() {
-        if let Some(caps) = regex!(r"(?i)\bcolou?r:([a-z0-9#]+)\b").captures(query)
-        {
-            modifiers.colors.push(caps[1].to_lowercase());
-            modifiers.color_target = ColorTarget::Both;
-        }
-    }
-
-    // category:important note (notes with category named "important")
-    if let Some(caps) = regex!(r"(?i)\bcategory:([\w-]+)\s+note\b").captures(query)
-    {
-        let category_name = caps[1].trim();
-        // Look up color key by display name
-        if let Some(color_key) = settings.get_color_key_by_display_name(category_name) {
-            modifiers.colors.push(color_key);
-            modifiers.color_target = ColorTarget::Note;
-        }
-    }
-
-    // category:important tag (notes with tags in category named "important")
-    if let Some(caps) = regex!(r"(?i)\bcategory:([\w-]+)\s+tag\b").captures(query)
-    {
-        let category_name = caps[1].trim();
-        if let Some(color_key) = settings.get_color_key_by_display_name(category_name) {
-            modifiers.colors.push(color_key);
-            modifiers.color_target = ColorTarget::Tag;
-        }
-    }
-
-    // category:important (both notes and tags)
-    if modifiers.colors.is_empty() {
-        if let Some(caps) = regex!(r"(?i)\bcategory:([\w-]+)\b").captures(query)
-        {
-            let category_name = caps[1].trim();
-            if let Some(color_key) = settings.get_color_key_by_display_name(category_name) {
-                modifiers.colors.push(color_key);
-                modifiers.color_target = ColorTarget::Both;
-            }
-        }
-    }
-
-    modifiers
+    any
 }
 
-/// Remove search modifiers from query string, leaving only text/tag search terms
-fn remove_modifiers_from_query(query: &str) -> String {
-    // Remove all modifier patterns
-    let patterns = [
-        regex!(r"has:attachment"),
-        regex!(r"\barchived?:(true|false|yes|no|1|0)\b"),
-        regex!(r"\barchived?\b"),
-        regex!(r"created:>\d{4}-\d{2}-\d{2}"),
-        regex!(r"created:<\d{4}-\d{2}-\d{2}"),
-        regex!(r"created:\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}"),
-        regex!(r"modified:>\d{4}-\d{2}-\d{2}"),
-        regex!(r"modified:<\d{4}-\d{2}-\d{2}"),
-        regex!(r"modified:\d{4}-\d{2}-\d{2}\.\.\d{4}-\d{2}-\d{2}"),
-        regex!(r"words:>\d+"),
-        regex!(r"words:<\d+"),
-        regex!(r"words:\d+\.\.\d+"),
-        regex!(r"(?i)\bcolou?r:[a-z0-9#]+\s+note\b"),
-        regex!(r"(?i)\bcolou?r:[a-z0-9#]+\s+tag\b"),
-        regex!(r"(?i)\bcolou?r:[a-z0-9#]+\b"),
-        regex!(r"(?i)\bcategory:[\w-]+\s+note\b"),
-        regex!(r"(?i)\bcategory:[\w-]+\s+tag\b"),
-        regex!(r"(?i)\bcategory:[\w-]+\b"),
-    ];
+/// Take the first match of `pattern` out of the query and hand it to `found`.
+fn take_first(query: &mut String, pattern: &regex::Regex, found: impl FnOnce(&regex::Captures)) -> bool {
+    let Some(caps) = pattern.captures(query) else { return false };
+    found(&caps);
+    *query = pattern.replace(query, " ").into_owned();
+    true
+}
 
-    let mut result = query.to_string();
-    for pattern in patterns {
-        result = pattern.replace_all(&result, "").to_string();
+/// A date modifier: a range, or else an after and a before bound.
+fn take_dates(
+    query: &mut String,
+    range: &regex::Regex,
+    after_pattern: &regex::Regex,
+    before_pattern: &regex::Regex,
+    after: &mut Option<String>,
+    before: &mut Option<String>,
+) {
+    if take_first(query, range, |caps| {
+        *after = Some(caps[1].to_string());
+        *before = Some(caps[2].to_string());
+    }) {
+        return;
+    }
+    take_first(query, after_pattern, |caps| *after = Some(caps[1].to_string()));
+    take_first(query, before_pattern, |caps| *before = Some(caps[1].to_string()));
+}
+
+/// The colour keys of the categories named. A name that is no category is left out.
+fn category_keys(names: &[String], settings: &UserSettings) -> Vec<String> {
+    names.iter()
+        .filter_map(|name| settings.get_color_key_by_display_name(&normalise(name.trim())))
+        .collect()
+}
+
+/// Take the modifiers out of a lowercased query: what they ask for, and the query
+/// that's left to search for. The archive modifier is not here: it is a whole word,
+/// which only the tokeniser can tell (it knows what is inside quotes).
+fn take_modifiers(query: &str, settings: &UserSettings) -> (SearchModifiers, String) {
+    let mut modifiers = SearchModifiers::default();
+    let mut rest = query.to_string();
+
+    modifiers.has_attachment = take_all(&mut rest, regex!(r"\bhas:attachment\b"), |_| {});
+
+    take_dates(
+        &mut rest,
+        regex!(r"\bcreated:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})\b"),
+        regex!(r"\bcreated:>(\d{4}-\d{2}-\d{2})\b"),
+        regex!(r"\bcreated:<(\d{4}-\d{2}-\d{2})\b"),
+        &mut modifiers.created_after,
+        &mut modifiers.created_before,
+    );
+    take_dates(
+        &mut rest,
+        regex!(r"\bmodified:(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})\b"),
+        regex!(r"\bmodified:>(\d{4}-\d{2}-\d{2})\b"),
+        regex!(r"\bmodified:<(\d{4}-\d{2}-\d{2})\b"),
+        &mut modifiers.modified_after,
+        &mut modifiers.modified_before,
+    );
+
+    let mut words_min = None;
+    let mut words_max = None;
+    if !take_first(&mut rest, regex!(r"\bwords:(\d+)\.\.(\d+)\b"), |caps| {
+        words_min = caps[1].parse().ok();
+        words_max = caps[2].parse().ok();
+    }) {
+        take_first(&mut rest, regex!(r"\bwords:>(\d+)\b"), |caps| words_min = caps[1].parse().ok());
+        take_first(&mut rest, regex!(r"\bwords:<(\d+)\b"), |caps| words_max = caps[1].parse().ok());
+    }
+    modifiers.word_count_min = words_min;
+    modifiers.word_count_max = words_max;
+
+    // color:KEY note, else color:KEY tag, else color:KEY. Every term of the kind found
+    // is taken, and the colours named are ORed.
+    let mut colour_target = None;
+    let colour_kinds = [
+        (regex!(r"\bcolou?r:([a-z0-9#]+)\s+note\b"), ColorTarget::Note),
+        (regex!(r"\bcolou?r:([a-z0-9#]+)\s+tag\b"), ColorTarget::Tag),
+        (regex!(r"\bcolou?r:([a-z0-9#]+)\b"), ColorTarget::Both),
+    ];
+    for (pattern, target) in colour_kinds {
+        let mut keys = Vec::new();
+        if take_all(&mut rest, pattern, |caps| keys.push(caps[1].to_string())) {
+            modifiers.colors = keys;
+            colour_target = Some(target);
+            break;
+        }
     }
 
-    // Clean up extra whitespace
-    result.split_whitespace().collect::<Vec<_>>().join(" ")
+    // category:NAME, where NAME is one word or a quoted name, then the same three kinds.
+    // A category named replaces the colours above; a name that is no category is
+    // still taken out, and filters nothing.
+    let category_kinds = [
+        (regex!(r#"\bcategory:(?:"([^"]*)"|([\p{L}\p{N}\p{M}_-]+))\s+note\b"#), ColorTarget::Note),
+        (regex!(r#"\bcategory:(?:"([^"]*)"|([\p{L}\p{N}\p{M}_-]+))\s+tag\b"#), ColorTarget::Tag),
+        (regex!(r#"\bcategory:(?:"([^"]*)"|([\p{L}\p{N}\p{M}_-]+))"#), ColorTarget::Both),
+    ];
+    for (pattern, target) in category_kinds {
+        if target == ColorTarget::Both && colour_target.is_some() {
+            break;
+        }
+        let mut names = Vec::new();
+        let found = take_all(&mut rest, pattern, |caps| {
+            let name = caps.get(1).or_else(|| caps.get(2)).map_or("", |m| m.as_str());
+            names.push(name.to_string());
+        });
+        if found {
+            let keys = category_keys(&names, settings);
+            if !keys.is_empty() {
+                modifiers.colors = keys;
+                colour_target = Some(target);
+            }
+            break;
+        }
+    }
+
+    modifiers.color_target = colour_target.unwrap_or_default();
+    (modifiers, rest.split_whitespace().collect::<Vec<_>>().join(" "))
 }
 
 #[cfg(test)]
@@ -435,15 +414,37 @@ mod tests {
 
     #[derive(Deserialize)]
     struct Fixture {
+        settings: FixtureSettings,
         notes: Vec<FixtureNote>,
         cases: Vec<FixtureCase>,
     }
 
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureSettings {
+        color_palette: std::collections::HashMap<String, FixtureCategory>,
+        tag_colors: std::collections::HashMap<String, String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct FixtureCategory {
+        display_name: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct FixtureNote {
         id: String,
         content: String,
         tags: Vec<String>,
+        created_at: chrono::DateTime<chrono::Utc>,
+        modified_at: chrono::DateTime<chrono::Utc>,
+        color: Option<String>,
+        #[serde(default)]
+        attachment_count: usize,
+        #[serde(default)]
+        archived: bool,
     }
 
     #[derive(Deserialize)]
@@ -452,35 +453,71 @@ mod tests {
         expected: Vec<String>,
     }
 
+    /// The fixture's settings over the default palette: a key it doesn't list keeps
+    /// no name, so its category is the key itself
+    fn fixture_settings(fixture: &FixtureSettings) -> UserSettings {
+        let mut palette = UserSettings::default_color_palette();
+        for (key, category) in &fixture.color_palette {
+            let definition = palette.get_mut(key).expect("the fixture names a default colour");
+            definition.display_name = Some(category.display_name.clone());
+        }
+        UserSettings {
+            color_palette: Some(palette),
+            tag_colors: Some(fixture.tag_colors.clone()),
+            ..UserSettings::default()
+        }
+    }
+
+    fn fixture_note(entry: &FixtureNote) -> Note {
+        let mut note = Note::new(entry.content.clone());
+        note.tags = entry.tags.clone();
+        note.created_at = entry.created_at;
+        note.modified_at = entry.modified_at;
+        note.color = entry.color.clone();
+        note.archived = entry.archived;
+        note.attachments = (0..entry.attachment_count)
+            .map(|index| crate::models::Attachment {
+                id: format!("{}-{index}", entry.id),
+                filename: format!("file-{index}"),
+                mime_type: "application/octet-stream".to_string(),
+                size: 1,
+                data: String::new(),
+                thumbnail_data: None,
+            })
+            .collect();
+        note
+    }
+
     /// The cases every client runs, so a saved search means the same thing everywhere.
+    /// Each is a search of the main note list: archived notes are left out unless the
+    /// query asks for them, as the note list does.
     #[test]
     fn the_shared_query_fixture_passes() {
         let fixture: Fixture = serde_json::from_str(include_str!("../../docs/search-query-fixture.json")).unwrap();
-        let settings = UserSettings::default();
+        let settings = fixture_settings(&fixture.settings);
 
         let notes: Vec<(String, Note)> = fixture.notes.iter()
-            .map(|entry| {
-                let mut note = Note::new(entry.content.clone());
-                note.tags = entry.tags.clone();
-                (entry.id.clone(), note)
-            })
+            .map(|entry| (entry.id.clone(), fixture_note(entry)))
             .collect();
 
         let mut failures = Vec::new();
         for case in &fixture.cases {
             let query = SearchQuery::parse(&case.query, &settings);
+            let want_archived = query.archived().unwrap_or(false);
             let mut found: Vec<&str> = notes.iter()
-                .filter(|(_, note)| query.matches(note, &settings))
+                .filter(|(_, note)| note.archived == want_archived && query.matches(note, &settings))
                 .map(|(id, _)| id.as_str())
                 .collect();
             found.sort();
+            let mut expected: Vec<&str> = case.expected.iter().map(String::as_str).collect();
+            expected.sort();
 
-            if found != case.expected {
-                failures.push(format!("{:?}: found {found:?}, expected {:?}", case.query, case.expected));
+            if found != expected {
+                failures.push(format!("{:?}: found {found:?}, expected {expected:?}", case.query));
             }
         }
 
-        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        assert!(failures.is_empty(), "{} of {} cases fail:\n{}", failures.len(), fixture.cases.len(), failures.join("\n"));
     }
 
     fn note_with(content: &str, tags: &[&str]) -> Note {
@@ -505,7 +542,9 @@ mod tests {
 
         assert_eq!(SearchQuery::parse("archived", &settings).archived(), Some(true));
         assert_eq!(SearchQuery::parse("archived:false dog", &settings).archived(), Some(false));
-        assert_eq!(SearchQuery::parse("archive:yes", &settings).archived(), Some(true));
+        assert_eq!(SearchQuery::parse("archive:yes", &settings).archived(), None);
+        assert_eq!(SearchQuery::parse("\"archived\"", &settings).archived(), None);
+        assert_eq!(SearchQuery::parse("#archived", &settings).archived(), None);
         assert_eq!(SearchQuery::parse("dog", &settings).archived(), None);
 
         assert!(matches("archived dog", &note_with("a dog", &[])));
@@ -561,7 +600,7 @@ mod tests {
 
     #[test]
     fn test_parse_color_search_note_qualifier() {
-        let modifiers = parse_search_modifiers("color:blue note", &settings_with_colours());
+        let modifiers = take_modifiers("color:blue note", &settings_with_colours()).0;
 
         assert_eq!(modifiers.colors, vec!["blue"]);
         assert_eq!(modifiers.color_target, ColorTarget::Note);
@@ -569,7 +608,7 @@ mod tests {
 
     #[test]
     fn test_parse_category_search_simple() {
-        let modifiers = parse_search_modifiers("category:important", &settings_with_colours());
+        let modifiers = take_modifiers("category:important", &settings_with_colours()).0;
 
         // "important" should map to "red" via display name
         assert_eq!(modifiers.colors, vec!["red"]);
@@ -578,7 +617,7 @@ mod tests {
 
     #[test]
     fn test_parse_category_search_note_qualifier() {
-        let modifiers = parse_search_modifiers("category:important note", &settings_with_colours());
+        let modifiers = take_modifiers("category:important note", &settings_with_colours()).0;
 
         assert_eq!(modifiers.colors, vec!["red"]);
         assert_eq!(modifiers.color_target, ColorTarget::Note);
@@ -586,7 +625,7 @@ mod tests {
 
     #[test]
     fn test_parse_category_search_tag_qualifier() {
-        let modifiers = parse_search_modifiers("category:important tag", &settings_with_colours());
+        let modifiers = take_modifiers("category:important tag", &settings_with_colours()).0;
 
         assert_eq!(modifiers.colors, vec!["red"]);
         assert_eq!(modifiers.color_target, ColorTarget::Tag);
@@ -594,7 +633,7 @@ mod tests {
 
     #[test]
     fn test_parse_category_search_invalid() {
-        let modifiers = parse_search_modifiers("category:nonexistent", &settings_with_colours());
+        let modifiers = take_modifiers("category:nonexistent", &settings_with_colours()).0;
 
         // Should not find any colors for nonexistent category
         assert!(modifiers.colors.is_empty());
@@ -602,7 +641,7 @@ mod tests {
 
     #[test]
     fn test_parse_single_color_modifier() {
-        let modifiers = parse_search_modifiers("color:red some text", &settings_with_colours());
+        let modifiers = take_modifiers("color:red some text", &settings_with_colours()).0;
 
         // Should capture the color
         assert_eq!(modifiers.colors.len(), 1);
@@ -612,7 +651,7 @@ mod tests {
 
     #[test]
     fn test_remove_modifiers_from_query() {
-        let cleaned = remove_modifiers_from_query("color:red important meeting");
+        let cleaned = take_modifiers("color:red important meeting", &settings_with_colours()).1;
         assert!(!cleaned.contains("color:red"));
         assert!(cleaned.contains("important"));
         assert!(cleaned.contains("meeting"));
@@ -620,7 +659,7 @@ mod tests {
 
     #[test]
     fn test_remove_category_modifiers_from_query() {
-        let cleaned = remove_modifiers_from_query("category:important urgent task");
+        let cleaned = take_modifiers("category:important urgent task", &settings_with_colours()).1;
         assert!(!cleaned.contains("category:important"));
         assert!(cleaned.contains("urgent"));
         assert!(cleaned.contains("task"));

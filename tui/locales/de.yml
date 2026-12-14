@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: Ein datenschutzorientiertes, verschlüsseltes Notiz-TUI
 common:
-  loading: Laden...
-  saving: Speichern...
-  cancel: Abbrechen
-  confirm: Bestätigen
   "yes": Ja
   "no": Nein
-  ok: OK
-  close: Schließen
-  quit: Beenden
-  back: Zurück
   email: E-Mail
+  esc_to_close: "Esc zum Schließen"
 password:
   prompt: "Passwort: "
   enter: Passwort eingeben
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "Ihr Verschlüsselungsschlüssel bleibt gleich: Alte Backups lassen sich weiterhin mit dem alten Passwort öffnen."
 menu:
   notes: Notizen
-  new_note: Neue Notiz
-  settings: Einstellungen
-  help: Hilfe
-  quit: Beenden
-  search: Suchen
 note:
-  new: Neue Notiz
-  save: Speichern
-  saved: Notiz gespeichert
+  link_copied: "Link kopiert: in eine andere Notiz einfügen"
   save_failed: "Fehler beim Speichern der Notiz: %{error}"
-  delete: Notiz löschen
-  deleted: Notiz gelöscht
   delete_failed: "Fehler beim Löschen der Notiz: %{error}"
   reload_failed: "Fehler beim Neuladen der Notizen: %{error}"
-  pin: Notiz anheften
-  unpin: Notiz loslösen
-  pinned: Angeheftet
   pin_failed: "Fehler beim Aktualisieren des Anheftungsstatus: %{error}"
   no_notes: Keine Notizen gefunden
   total: "%{count} Notizen"
-  lock: Notiz sperren
-  unlock: Notiz entsperren
-  locked: Gesperrt
   lock_failed: "Sperrung fehlgeschlagen: %{error}"
   locked_cannot_edit: Gesperrte Notiz kann nicht bearbeitet werden
   locked_cannot_delete: Gesperrte Notiz kann nicht gelöscht werden
   locked_cannot_tag: Tags bei gesperrter Notiz können nicht geändert werden
-  info: Notiz-Info
   info_title: Notizinformationen
   untitled: "Ohne Titel"
   save_retry_hint: "q: erneut speichern | e: bearbeiten | Esc: Änderungen verwerfen"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "Zeilenumbruch ein"
   word_wrap_off: "Zeilenumbruch aus"
   no_links: "Keine Links auf dem Bildschirm"
+  colour_set: "Farbe: %{colour}"
+  colour_none: "Farbe entfernt"
+  view_hint: "Enter/e: mit $EDITOR bearbeiten | t: Tags | q/Esc: speichern und schließen"
 archive:
-  view: "Archiv anzeigen"
-  title: "Archiv"
-  mode: "Archivmodus"
-  enter_mode: "Archivmodus aktivieren"
-  exit_mode: "Archivmodus verlassen"
-  toggle_mode: "Archivmodus umschalten"
-  no_notes: "Keine archivierten Notizen"
-  archive: "Notiz archivieren"
-  unarchive: "Notiz aus Archiv holen"
   archived: "Archiviert"
   unarchived: "Aus Archiv geholt"
   failed: "Fehler beim Archivieren der Notiz: %{error}"
-  unarchive_failed: "Fehler beim Wiederherstellen der Notiz: %{error}"
-  count: "%{count} archivierte Notizen"
 
 editor:
-  title: Titel
-  content: Inhalt
   tags: Schlagwörter
   created: Erstellt
   modified: Geändert
-  launch_external: Externen Editor starten
   external_failed: "Fehler beim Starten des Editors: %{error}"
   external_exit_error: Editor wurde mit Fehlercode beendet
   temp_file_error: Fehler beim Erstellen der temporären Datei
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Dieser Rechner hat keinen speicherbasierten Temp-Ordner, daher liegt eine geöffnete Notiz auf der Festplatte, bis Sie sie schließen."
 attachment:
-  add: Anhang hinzufügen
   add_failed: "Fehler beim Hinzufügen des Anhangs: %{error}"
-  view: Anhang anzeigen
   view_failed: "Fehler beim Anzeigen des Anhangs: %{error}"
-  delete: Anhang löschen
   no_attachments: Keine Anhänge
-  total: "%{count} Anhänge"
   press_enter: "Zum Fortfahren die Eingabetaste drücken..."
   opened: "Datei in der Standardanwendung geöffnet."
   no_opener: "Auf diesem System gibt es kein Programm zum Öffnen von Dateien. Speichere den Anhang stattdessen mit S."
@@ -146,21 +105,21 @@ attachment:
   too_large: "Die Datei ist zu groß. Die Grenze liegt bei %{max_mb} MB."
   unsafe_title: "Diese Datei wird nicht geöffnet"
   unsafe_body: "Beim Öffnen dieses Dateityps könnte Code des Absenders ausgeführt werden. Stattdessen speichern?"
+  no_note: "Keine Notiz ausgewählt"
+  path_hint: "Dateipfad eingeben | Enter: anhängen | Esc: abbrechen"
 version:
-  history: Versionshistorie
-  restore: Version wiederherstellen
   restored: Version %{number} wiederhergestellt
   restore_failed: "Fehler beim Wiederherstellen der Version: %{error}"
   no_versions: Keine Versionshistorie
-  current: Aktuelle Version
+  versions: "Versionen"
+  hint: "↑/↓: Versionen │ Shift+J/K: blättern │ Enter: wiederherstellen │ Esc: schließen"
 search:
-  prompt: Notizen durchsuchen...
   no_results: Keine Ergebnisse gefunden
   results: "%{count} Ergebnisse"
 settings:
+  pending_count: "Warten auf Synchronisation: %{count} Notizen"
   title: Einstellungen
   language: Sprache
-  theme: Design
   color_scheme: Farbschema
   auto_lock: Automatische Sperrzeit
   minutes: Minuten
@@ -188,18 +147,12 @@ settings:
   language_auto: "Wie im System"
   default_note_type: "Standard-Notiztyp"
 sync:
-  push: An Server senden
-  pull: Vom Server abrufen
   pushing: Änderungen werden gesendet...
-  pulling: Änderungen werden abgerufen...
   success: Synchronisation erfolgreich
   failed: "Synchronisation fehlgeschlagen: %{error}"
   no_api_key: Kein API-Schlüssel konfiguriert
   account_deactivated: Ihr Konto wurde deaktiviert oder wartet auf Administratorgenehmigung. Bitte kontaktieren Sie den Administrator.
-  invalid_key: Ungültiger API-Schlüssel oder Authentifizierung fehlgeschlagen. Versuchen Sie, Ihr Gerät erneut zu registrieren.
-  conflict: Synchronisationskonflikt erkannt. Einige Notizen haben widersprüchliche Änderungen auf dem Server.
   request_failed: Fehler beim Senden der Synchronisationsanfrage
-  response_parse_failed: Fehler beim Parsen der Synchronisationsantwort
   disconnected: Vom Sync-Server getrennt. Lokale Notizen bleiben erhalten.
   disconnect_failed: Trennung vom Sync-Server fehlgeschlagen
   sse_connected: "Echtzeit-Synchronisation verbunden"
@@ -219,7 +172,6 @@ sync:
   complete: Synchronisation abgeschlossen! %{count} %{unit} synchronisiert
   force_syncing: Erzwinge vollständige Synchronisation...
   force_complete: Vollständige Synchronisation abgeschlossen! %{count} %{unit} vom Server abgerufen
-  reload_failed: "Synchronisation erfolgreich, aber Notizen konnten nicht neu geladen werden: %{error}"
   note: Notiz
   notes: Notizen
   skipped_notes: "%{count} Elemente vom Server konnten nicht gelesen werden und wurden übersprungen"
@@ -265,6 +217,7 @@ inbox:
     revoked: "Posteingang-Token widerrufen"
     active: "Posteingang-Token ist aktiv"
     none: "Kein Posteingang-Token konfiguriert"
+  source: "Quelle"
 
 register:
   title: Bei Sync-Server registrieren
@@ -290,65 +243,16 @@ register:
   pending_status: Ausstehende Genehmigung
   password_differs: "Es muss sich von deinem Notizenpasswort unterscheiden."
   insecure_endpoint: "Diese Adresse nutzt unverschlüsseltes HTTP, daher könnten Kontopasswort und Geräteschlüssel unterwegs mitgelesen werden. Verwenden Sie https:// oder geben Sie diese Adresse erneut ein, um das zu akzeptieren."
-color_scheme:
-  default_dark: Standard Dunkel
-  default_light: Standard Hell
-  monokai: Monokai
-  solarized_dark: Solarized Dunkel
-  solarized_light: Solarized Hell
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox Dunkel
-  gruvbox_light: Gruvbox Hell
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Keine
-  change_language: Syntaxsprache ändern
   change_failed: "Fehler beim Aktualisieren der Syntaxsprache: %{error}"
 error:
   generic: Ein Fehler ist aufgetreten
-  unexpected: Ein unerwarteter Fehler ist aufgetreten
-  database: "Datenbankfehler: %{error}"
-  encryption: "Verschlüsselungsfehler: %{error}"
   network: "Netzwerkfehler: %{error}"
   file_not_found: Datei nicht gefunden
-  permission_denied: Zugriff verweigert
-  invalid_input: Ungültige Eingabe
-  operation_failed: "Operation fehlgeschlagen: %{error}"
 help:
   title: Tastaturkürzel
   subtitle: Drücken Sie ? oder q zum Schließen
   general: Allgemein
-  notes: Notizen
-  editor: Bearbeitung
-  navigation: Navigation
-  quit_app: Anwendung beenden
-  new_note: Neue Notiz erstellen
-  save_note: Aktuelle Notiz speichern
-  delete_note: Aktuelle Notiz löschen
-  search_notes: Notizen durchsuchen
-  toggle_pin: Anheftungsstatus umschalten
-  next_note: Nächste Notiz
-  prev_note: Vorherige Notiz
-  scroll_up: Nach oben scrollen
-  scroll_down: Nach unten scrollen
-  page_up: Seite nach oben
-  page_down: Seite nach unten
   unlock_screen: ENTSPERR-BILDSCHIRM
   note_list: NOTIZLISTE
   search_mode: SUCHMODUS
@@ -380,7 +284,7 @@ help:
   n_new_desc: Neue Notiz erstellen
   i_enter_open_key: i / Enter
   i_enter_open_desc: Notiz in $EDITOR öffnen
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Ausgewählte Notiz löschen
   j_down_key: j / ↓
   j_down_desc: Nach unten bewegen
@@ -388,8 +292,6 @@ help:
   k_up_desc: Nach oben bewegen
   question_help_key: "?"
   question_help_desc: Diese Hilfe anzeigen
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Anwendung beenden
   q_quit_key: q / Ctrl+q
   q_quit_desc: Anwendung beenden
   type_search_key: Tippen
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: Anhang-Panel fokussieren (j/k zum Navigieren, Enter zum Anzeigen, d zum Löschen)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Anhang hinzufügen (Dateipfad eingeben)
-  a_view_attachment_key: a + Nummer
-  a_view_attachment_desc: Anhang anzeigen (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Anhänge durchsuchen
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "Notiz duplizieren"
   o_copy_key: "o"
   o_copy_desc: "Notiztext in die Zwischenablage kopieren"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Link zur Notiz kopieren"
   w_wrap_key: "w"
   w_wrap_desc: "Zeilenumbruch ein- oder ausschalten"
   ctrl_p_history_key: "Strg+P/N"
   ctrl_p_history_desc: "Frühere und spätere Suchen"
   l_link_key: "l, Enter"
   l_link_desc: "Durch Links gehen und einem folgen"
+  scroll_hint: "↑↓/j/k: blättern, PgUp/PgDn, q/?: schließen"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "„Passwort merken“ ein- oder ausschalten"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Vollständige Neusynchronisierung vom Server erzwingen"
+  t_tags_key: "t"
+  t_tags_desc: "Tags bearbeiten"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "Im Archiv: Notiz zurückholen"
+  x_conflict_key: "x"
+  x_conflict_desc: "Synchronisierungskonflikt der ausgewählten Notiz lösen"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Beim Tippen eines #Tags: nächster und vorheriger Vorschlag"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Feld rückwärts durchschalten"
+  settings_sync_key: "y"
+  settings_sync_desc: "Jetzt synchronisieren"
+  settings_register_key: "r"
+  settings_register_desc: "Bei einem Server registrieren oder eine Registrierung fortsetzen"
+  settings_status_key: "R"
+  settings_status_desc: "Prüfen, ob die Registrierung genehmigt wurde"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Vom Server trennen oder eine ausstehende Registrierung abbrechen"
+  settings_password_key: "P"
+  settings_password_desc: "Passwort ändern"
+  a_attachments_key: "a"
+  a_attachments_desc: "Anhangsliste öffnen"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "In der Anhangsliste: diesen Anhang anzeigen"
+  recycle_bin: "PAPIERKORB"
+  r_restore_key: "r"
+  r_restore_desc: "Ausgewählte Notiz wiederherstellen"
+  E_empty_key: "E"
+  E_empty_desc: "Papierkorb leeren (mit Rückfrage)"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Zurück zur Notizliste"
+  version_history: "VERSIONSVERLAUF"
+  move_selection_desc: "Auswahl bewegen"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Ausgewählte Version wiederherstellen"
+  conflict: "SYNCHRONISIERUNGSKONFLIKT"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Version dieses Geräts behalten"
+  conflict_server_key: "2"
+  conflict_server_desc: "Version des Servers behalten"
+  conflict_both_key: "3"
+  conflict_both_desc: "Beide behalten"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Zwischen den beiden Versionen wechseln"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Blättern"
+  inbox: "POSTEINGANG"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Ausgewählten Eintrag als Notiz übernehmen"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Alle Einträge übernehmen"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Ausgewählten Eintrag löschen"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Alle Einträge löschen"
+  saved_searches: "GESPEICHERTE SUCHEN"
+  saved_run_key: "Enter"
+  saved_run_desc: "Ausgewählte Suche ausführen"
+  saved_delete_key: "d"
+  saved_delete_desc: "Ausgewählte Suche löschen"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Von überall beenden"
 cli:
   # Alt (an einigen Stellen verwendet)
-  list: Notizen auflisten
-  show: Notiz anzeigen
   new: Neue Notiz erstellen
-  edit: Notiz bearbeiten
-  delete: Notiz löschen
-  search: Notizen durchsuchen
   export: Notizen exportieren
   import: Notizen importieren
   sync: Mit Server synchronisieren
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "Nach Tag filtern"
   limit_help: "Maximale Anzahl anzuzeigender Notizen"
   limit_results_help: "Maximale Anzahl anzuzeigender Ergebnisse"
-  query_help: "Suchanfrage"
-  id_help: "Notiz-ID (Teilübereinstimmung unterstützt)"
   server_help: "Server-Endpunkt-URL"
   email_help: "Benutzer-E-Mail"
   device_name_help: "Gerätename"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "Prüfen, ob ein Posteingang-Token existiert"
   server_optional_help: "Server-Endpunkt-URL (verwendet konfigurierten Endpunkt, wenn weggelassen)"
   # Built-in help/version
-  help_flag: "Hilfe anzeigen"
-  version_flag: "Version anzeigen"
-  help_subcommand: "Diese Nachricht oder Hilfe zu Unterbefehlen anzeigen"
   # Ausgabemeldungen
-  notes_count: "%{count} Notizen"
-  results_count: "%{count} Ergebnisse: '%{query}'"
   attach_about: "Eine Datei an eine Notiz anhängen"
   save_attachment_about: "Einen Notizanhang in einer Datei speichern"
   archive_about: "Eine Notiz archivieren"
@@ -624,6 +581,7 @@ cli:
   archived_help: "Stattdessen archivierte Notizen auflisten"
   import_summary: "%{created} hinzugefügt, %{updated} aktualisiert, %{skipped} bereits aktuell"
   import_failed: "%{count} Einträge in der Datei konnten nicht importiert werden"
+  import_binned: "%{count} Notizen aus dem Papierkorb wurden ausgelassen"
   password_change_required: "Dieses Konto muss zuerst sein Passwort ändern. Melden Sie sich dazu in der Web-App an und versuchen Sie es dann erneut."
   insecure_endpoint: "%{endpoint} nutzt unverschlüsseltes HTTP, daher könnte das Passwort unterwegs mitgelesen werden. Verwenden Sie https:// oder akzeptieren Sie das mit --allow-insecure-http."
   allow_insecure_http_help: "Passwort per unverschlüsseltem HTTP an einen öffentlichen Host erlauben"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "Den Tresor auf nicht lesbare Notizen und fehlende Anhänge prüfen"
   doctor_repair_help: "Fehlende Anhänge vom Server abrufen"
 status:
-  locked: Gesperrt
-  unlocked: Entsperrt
   syncing: Synchronisierung...
   synced: Synchronisiert
-  offline: Nicht verbunden
-  modified: Geändert
-  saved: Gespeichert
 bulk:
   tags_added: "Tags zu %{count} Notizen hinzugefügt: %{tags}"
   deleted: "%{count} Notizen gelöscht"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: Wählen Sie mindestens 2 Notizen zum Zusammenführen aus
   exported: "%{count} Notizen nach %{path} exportiert"
   operation_failed: "Massenoperation fehlgeschlagen: %{error}"
-  confirm_delete: "%{count} Notizen löschen? (j/n)"
-  confirm_combine: "%{count} Notizen zusammenführen? (j/n)"
   enter_tags: "Tags eingeben (kommagetrennt):"
   enter_export_path: "Exportpfad:"
   add_tags_to: Tags hinzufügen zu
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "Es gibt keine Farbe namens %{colour}"
   overwrite_title: "Diese Datei ersetzen?"
   overwrite_message: "%{path} existiert bereits. Das Ersetzen kann nicht rückgängig gemacht werden."
-time:
-  just_now: gerade eben
-  minutes_ago: vor %{count} Minuten
-  hours_ago: vor %{count} Stunden
-  days_ago: vor %{count} Tagen
-  date_format: "%d.%m.%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d.%m.%Y %H:%M:%S"
+  delete_title: "Notizen löschen"
+  delete_confirm: "%{count} Notizen löschen?"
+  delete_note: "Die Notizen werden in den Papierkorb verschoben."
+  combine_title: "Notizen zusammenführen"
+  combine_confirm: "%{count} Notizen zu einer zusammenführen?"
+  combine_note: "Die Notizen werden nach Erstellungsdatum zusammengeführt."
+  combine_originals: "Die ursprünglichen Notizen werden in den Papierkorb verschoben."
 conflict:
   title: Synchronisationskonflikt
   your_version: Ihre Version
@@ -687,10 +637,13 @@ conflict:
   resolved_server: Konflikt gelöst - Server-Version behalten
   resolved_both: Konflikt gelöst - beide Versionen behalten
   resolve_failed: Fehler beim Auflösen des Konflikts
-  indicator: Synchronisationskonflikt erkannt
   no_conflict: Diese Notiz hat keinen Synchronisationskonflikt
   count_singular: "Konflikt"
   count_plural: "Konflikte"
+  note: "Notiz"
+  local: "Lokal"
+  server: "Server"
+  no_data: "Keine Konfliktdaten vorhanden"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "Sicherung wird erstellt..."
   processing: "Verarbeitung"
-  export: "Exportieren..."
 
 # UI-Panels und Titel
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "Version wiederherstellen"
   save: "speichern"
   add: "hinzufügen"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "Titel"
+  confirm: "bestätigen"
 
 calc:
   line_too_long: "⚠ Zeile zu lang zum Berechnen (Grenze %{max} Byte)"
@@ -845,3 +793,36 @@ doctor:
   repaired: "Abgerufene Anhänge: %{count}"
   repair_needs_sync: "Dieser Tresor ist mit keinem Server verbunden, daher können fehlende Anhänge nicht abgerufen werden"
   healthy: "Keine Probleme gefunden"
+
+info:
+  id: "ID"
+  words: "Wörter"
+  characters: "Zeichen"
+  syntax: "Syntax"
+  colour: "Farbe"
+  status: "Status"
+  locked_at: "Gesperrt am"
+  never: "Nie"
+  close_hint: "Esc oder I zum Schließen"
+  synced: "Synchronisiert"
+  pinned: "Angeheftet"
+  locked: "Gesperrt"
+  archived: "Archiviert"
+  none: "Keine"
+  version: "Version"
+
+tags:
+  none_hint: "(keine – mit 't' hinzufügen)"
+  edit_hint: "Tag-Namen eingeben | Enter: hinzufügen | Backspace: letzten entfernen | Esc: beenden"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... und %{count} weitere"
+  note_title: "Notiz - %{mode}"
+  mode_preview: "VORSCHAU"
+  mode_tag: "TAG"
+  mode_attachment: "ANHANG"
+  settings_keys: "↑/↓: navigieren | Enter/i: bearbeiten | s/q: schließen"
+  settings_edit: "BEARBEITEN"
+  settings_password: "PASSWORT EINGEBEN"
+  version_history_count: "Versionshistorie (%{count})"

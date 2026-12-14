@@ -6,6 +6,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use rust_i18n::t;
+use unicode_width::UnicodeWidthStr;
 
 use crate::ui::app::App;
 use crate::ui::state::InputMode;
@@ -15,16 +16,16 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
     let size = frame.area();
 
     let mode_text = match app.input_mode {
-        InputMode::Normal => "PREVIEW",
-        InputMode::Tag => "TAG",
-        InputMode::AttachmentPath => "ATTACHMENT",
+        InputMode::Normal => t!("screen.mode_preview"),
+        InputMode::Tag => t!("screen.mode_tag"),
+        InputMode::AttachmentPath => t!("screen.mode_attachment"),
         InputMode::Insert | InputMode::SettingsEdit | InputMode::PasswordVerify
             | InputMode::BulkAddTags | InputMode::BulkRemoveTags | InputMode::BulkSetColour | InputMode::BulkExportPath
-            | InputMode::SaveSearchName => "PREVIEW", // Should not happen in note view
+            | InputMode::SaveSearchName => t!("screen.mode_preview"), // Should not happen in note view
     };
 
     let block = Block::default()
-        .title(format!("Note - {}", mode_text))
+        .title(t!("screen.note_title", mode = mode_text).to_string())
         .borders(Borders::ALL);
 
     let constraints = vec![
@@ -40,19 +41,20 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
         .split(size);
 
     // Render tags
+    let tags_label = t!("editor.tags");
     let tags_text = if app.current_tags.is_empty() {
         if matches!(app.input_mode, InputMode::Tag) {
-            format!("Tags: {}_", app.tag_input)
+            format!("{tags_label}: {}_", app.tag_input)
         } else {
-            "Tags: (none - press 't' to add)".to_string()
+            format!("{tags_label}: {}", t!("tags.none_hint"))
         }
     } else if matches!(app.input_mode, InputMode::Tag) {
-        format!("Tags: {} {}_",
+        format!("{tags_label}: {} {}_",
             app.current_tags.iter().map(|t| format!("#{}", t)).collect::<Vec<_>>().join(" "),
             app.tag_input
         )
     } else {
-        format!("Tags: {}",
+        format!("{tags_label}: {}",
             app.current_tags.iter().map(|t| format!("#{}", t)).collect::<Vec<_>>().join(" ")
         )
     };
@@ -79,17 +81,17 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
         InputMode::Normal | InputMode::Insert | InputMode::SettingsEdit | InputMode::PasswordVerify
             | InputMode::BulkAddTags | InputMode::BulkRemoveTags | InputMode::BulkSetColour | InputMode::BulkExportPath
             | InputMode::SaveSearchName => {
-            Paragraph::new("Enter/e: edit with $EDITOR | t: tags | q/Esc: save & quit")
+            Paragraph::new(t!("note.view_hint").to_string())
                 .style(Style::default().fg(app.color_scheme.muted))
                 .alignment(Alignment::Center)
         }
         InputMode::Tag => {
-            Paragraph::new("Type tag name | Enter: add | Backspace: remove last | Esc: exit")
+            Paragraph::new(t!("tags.edit_hint").to_string())
                 .style(Style::default().fg(app.color_scheme.muted))
                 .alignment(Alignment::Center)
         }
         InputMode::AttachmentPath => {
-            Paragraph::new("Type file path | Enter: attach | Esc: cancel")
+            Paragraph::new(t!("attachment.path_hint").to_string())
                 .style(Style::default().fg(app.color_scheme.muted))
                 .alignment(Alignment::Center)
         }
@@ -108,15 +110,15 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
     if let InputMode::Tag = app.input_mode {
         // Cursor after tag input
         let tag_prefix_len = if app.current_tags.is_empty() {
-            "Tags: ".len()
+            format!("{tags_label}: ").width()
         } else {
-            format!("Tags: {} ",
+            format!("{tags_label}: {} ",
                 app.current_tags.iter().map(|t| format!("#{}", t)).collect::<Vec<_>>().join(" ")
-            ).len()
+            ).width()
         };
 
         frame.set_cursor_position((
-            chunks[0].x + tag_prefix_len as u16 + app.tag_input.len() as u16,
+            chunks[0].x + tag_prefix_len as u16 + app.tag_input.width() as u16,
             chunks[0].y,
         ));
     }

@@ -273,9 +273,44 @@ pub fn char_prefix(text: &str, max_chars: usize) -> &str {
     }
 }
 
+/// Whether two tags are the same tag. Every client keeps a tag's case as typed, and
+/// treats two that differ only in case as one.
+pub fn same_tag(a: &str, b: &str) -> bool {
+    a == b || a.to_lowercase() == b.to_lowercase()
+}
+
+/// Add a tag as typed, unless the list already has it in any case. Returns whether
+/// it was added.
+pub fn add_tag(tags: &mut Vec<String>, tag: &str) -> bool {
+    let tag = tag.trim();
+    if tag.is_empty() || tags.iter().any(|existing| same_tag(existing, tag)) {
+        return false;
+    }
+    tags.push(tag.to_string());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tag_keeps_its_case_and_a_case_variant_is_the_same_tag() {
+        let mut tags = Vec::new();
+        assert!(add_tag(&mut tags, "Work"));
+        assert!(!add_tag(&mut tags, "work"));
+        assert!(!add_tag(&mut tags, "WORK"));
+        assert!(add_tag(&mut tags, "t:Project Plan"));
+        assert!(!add_tag(&mut tags, "  "));
+        assert_eq!(tags, ["Work", "t:Project Plan"]);
+    }
+
+    #[test]
+    fn case_is_compared_beyond_ascii() {
+        let mut tags = vec!["été".to_string()];
+        assert!(!add_tag(&mut tags, "ÉTÉ"));
+        assert_eq!(tags, ["été"]);
+    }
 
     #[test]
     fn a_prefix_never_splits_a_character() {

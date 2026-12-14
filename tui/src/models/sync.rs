@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -95,20 +94,6 @@ impl std::fmt::Display for SyncStatus {
             Self::Error => write!(f, "error"),
         }
     }
-}
-
-/// Current sync status for UI display
-#[derive(Debug, Clone)]
-#[derive(Default)]
-pub struct SyncStatusDisplay {
-    pub is_enabled: bool,
-    pub is_syncing: bool,
-    pub last_sync_at: Option<DateTime<Utc>>,
-    pub last_error: Option<String>,
-    pub pending_notes: usize,
-    pub conflict_count: usize,
-    pub client_id: Option<String>,
-    pub sync_endpoint: Option<String>,
 }
 
 
@@ -374,7 +359,6 @@ pub struct SyncPullResponse {
     /// Only a server with the pull cursor sends this
     pub next_cursor: Option<String>,
     pub inbox_items: Option<Vec<InboxItem>>,
-    pub inbox_count: Option<i64>,
     /// Entries that were dropped, because they didn't parse or failed the checks
     pub dropped: usize,
 }
@@ -400,8 +384,6 @@ struct WirePullResponse {
     next_cursor: Option<String>,
     #[serde(default)]
     inbox_items: Option<Lenient<InboxItem>>,
-    #[serde(default)]
-    inbox_count: Option<i64>,
 }
 
 impl SyncPullResponse {
@@ -434,7 +416,6 @@ impl SyncPullResponse {
             has_more: wire.has_more,
             next_cursor: wire.next_cursor,
             inbox_items,
-            inbox_count: wire.inbox_count,
             dropped,
         })
     }
@@ -482,48 +463,6 @@ pub struct SyncNoteVersion {
     pub content_hash: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent_hash: Option<String>,
-}
-
-/// Server status response
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncStatusResponse {
-    pub client_id: String,
-    pub server_last_modified: DateTime<Utc>,
-    pub note_count: i32,
-    pub last_synced_at: Option<DateTime<Utc>>,
-}
-
-/// Authentication/registration types
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthRegisterRequest {
-    pub device_name: String,
-    pub device_type: DeviceType,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum DeviceType {
-    Web,
-    Cli,
-}
-
-impl std::fmt::Display for DeviceType {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Web => write!(f, "web"),
-            Self::Cli => write!(f, "cli"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AuthRegisterResponse {
-    pub api_key: String,
-    pub client_id: String,
-    pub created_at: DateTime<Utc>,
 }
 
 

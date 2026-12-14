@@ -1,10 +1,10 @@
-#![allow(dead_code)]
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use base64::{Engine as _, engine::general_purpose};
 
 /// Encryption metadata stored per user
 /// Contains information needed for key derivation
+#[allow(dead_code)] // Only tests call this
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EncryptionMetadata {
     pub salt: String,        // Base64-encoded salt for PBKDF2
@@ -14,6 +14,7 @@ pub struct EncryptionMetadata {
 }
 
 /// Encryption algorithm identifier
+#[allow(dead_code)] // Only tests call this
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[derive(Default)]
 pub enum EncryptionAlgorithm {
@@ -33,6 +34,7 @@ impl std::fmt::Display for EncryptionAlgorithm {
 
 impl EncryptionMetadata {
     /// Create new encryption metadata with default iterations (600,000 - OWASP 2023)
+    #[allow(dead_code)] // Only tests call this
     pub fn new(salt: String) -> Self {
         Self {
             salt,
@@ -42,21 +44,8 @@ impl EncryptionMetadata {
         }
     }
 
-    /// Create encryption metadata with custom iterations
-    pub fn with_iterations(salt: String, iterations: i32) -> Result<Self, String> {
-        if iterations < 100_000 {
-            return Err("Iterations must be at least 100,000".to_string());
-        }
-
-        Ok(Self {
-            salt,
-            iterations,
-            created_at: Utc::now(),
-            algorithm: EncryptionAlgorithm::Aes256Gcm,
-        })
-    }
-
     /// Validate encryption metadata
+    #[allow(dead_code)] // Only tests call this
     pub fn validate(&self) -> Result<(), String> {
         if self.iterations < 100_000 {
             return Err("Iterations must be at least 100,000".to_string());
@@ -89,6 +78,7 @@ pub struct EncryptedData {
 
 impl EncryptedData {
     /// Create new encrypted data
+    #[allow(dead_code)] // Only tests call this
     pub fn new(ciphertext: String, nonce: String, tag: String) -> Self {
         Self {
             ciphertext,
@@ -98,6 +88,7 @@ impl EncryptedData {
     }
 
     /// Validate encrypted data
+    #[allow(dead_code)] // Only tests call this
     pub fn validate(&self) -> Result<(), String> {
         if self.ciphertext.is_empty() {
             return Err("Ciphertext cannot be empty".to_string());

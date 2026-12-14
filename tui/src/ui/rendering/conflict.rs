@@ -26,12 +26,10 @@ pub fn render_conflict_modal(app: &App, frame: &mut Frame, size: Rect) {
     frame.render_widget(Clear, modal_area);
 
     // Check if we have conflict data
-    if app.conflict_note_id.is_none() || app.conflict_data.is_none() {
+    let (Some(_), Some(conflict_data)) = (&app.conflict_note_id, app.conflict_data.as_ref()) else {
         render_no_conflict_state(frame, modal_area, &app.color_scheme);
         return;
-    }
-
-    let conflict_data = app.conflict_data.as_ref().unwrap();
+    };
 
     // Create main modal block
     let modal_block = Block::default()
@@ -169,7 +167,7 @@ fn render_ancestor_section(
                 .collect::<Vec<_>>()
                 .join(" ");
             lines.push(Line::styled(
-                format!("Tags: {}", tags_str),
+                format!("{}: {}", t!("editor.tags"), tags_str),
                 Style::default().fg(color_scheme.muted),
             ));
         }
@@ -208,14 +206,14 @@ fn render_conflict_header(
 
     let lines = vec![
         Line::from(vec![
-            Span::styled("Note: ", Style::default().fg(color_scheme.muted)),
+            Span::styled(format!("{}: ", t!("conflict.note")), Style::default().fg(color_scheme.muted)),
             Span::styled(title_truncated, Style::default().fg(color_scheme.foreground).add_modifier(Modifier::BOLD)),
         ]),
         Line::from(vec![
-            Span::styled("Local: ", Style::default().fg(color_scheme.accent)),
+            Span::styled(format!("{}: ", t!("conflict.local")), Style::default().fg(color_scheme.accent)),
             Span::styled(&local_date, Style::default().fg(color_scheme.foreground)),
             Span::raw("  │  "),
-            Span::styled("Server: ", Style::default().fg(color_scheme.accent_secondary)),
+            Span::styled(format!("{}: ", t!("conflict.server")), Style::default().fg(color_scheme.accent_secondary)),
             Span::styled(&server_date, Style::default().fg(color_scheme.foreground)),
         ]),
     ];
@@ -261,7 +259,7 @@ fn render_content_pane(
             .collect::<Vec<_>>()
             .join(" ");
         lines.push(Line::styled(
-            format!("Tags: {}", tags_str),
+            format!("{}: {}", t!("editor.tags"), tags_str),
             Style::default().fg(color_scheme.accent_secondary),
         ));
         lines.push(Line::raw(""));
@@ -283,17 +281,17 @@ fn render_content_pane(
 fn render_conflict_footer(frame: &mut Frame, area: Rect, color_scheme: &ColorScheme) {
     let help_spans = vec![
         Span::styled("1", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Keep Mine  "),
+        Span::raw(format!(": {}  ", t!("status_bar.keep_mine"))),
         Span::styled("2", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Keep Server  "),
+        Span::raw(format!(": {}  ", t!("status_bar.keep_server"))),
         Span::styled("3", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Keep Both  "),
+        Span::raw(format!(": {}  ", t!("status_bar.keep_both"))),
         Span::styled("Tab", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Switch pane  "),
+        Span::raw(format!(": {}  ", t!("status_bar.switch"))),
         Span::styled("j/k", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Scroll  "),
+        Span::raw(format!(": {}  ", t!("status_bar.scroll"))),
         Span::styled("Esc", Style::default().fg(color_scheme.accent).add_modifier(Modifier::BOLD)),
-        Span::raw(": Cancel"),
+        Span::raw(format!(": {}", t!("status_bar.cancel"))),
     ];
 
     let help = Paragraph::new(Line::from(help_spans))
@@ -306,16 +304,16 @@ fn render_conflict_footer(frame: &mut Frame, area: Rect, color_scheme: &ColorSch
 /// Render state when no conflict data is available
 fn render_no_conflict_state(frame: &mut Frame, area: Rect, color_scheme: &ColorScheme) {
     let modal_block = Block::default()
-        .title(" Conflict Resolution ")
+        .title(format!(" {} ", t!("ui.conflict_resolution")))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(color_scheme.error))
         .style(Style::default().bg(color_scheme.background));
 
     let lines = vec![
         Line::from(""),
-        Line::styled("No conflict data available", Style::default().fg(color_scheme.error)),
+        Line::styled(t!("conflict.no_data").to_string(), Style::default().fg(color_scheme.error)),
         Line::from(""),
-        Line::styled("Press Esc to close", Style::default().fg(color_scheme.muted)),
+        Line::styled(t!("common.esc_to_close").to_string(), Style::default().fg(color_scheme.muted)),
     ];
 
     let paragraph = Paragraph::new(lines)

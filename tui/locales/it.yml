@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: Un'interfaccia TUI per prendere appunti cifrati incentrata sulla privacy
 common:
-  loading: Caricamento...
-  saving: Salvataggio...
-  cancel: Annulla
-  confirm: Conferma
   "yes": Sì
   "no": "No"
-  ok: OK
-  close: Chiudi
-  quit: Esci
-  back: Indietro
   email: Email
+  esc_to_close: "Premi Esc per chiudere"
 password:
   prompt: "Password: "
   enter: Inserisci password
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "La chiave di cifratura non cambia: i vecchi backup si aprono ancora con la vecchia password."
 menu:
   notes: Note
-  new_note: Nuova nota
-  settings: Impostazioni
-  help: Aiuto
-  quit: Esci
-  search: Cerca
 note:
-  new: Nuova nota
-  save: Salva
-  saved: Nota salvata
+  link_copied: "Link copiato: incollalo in un'altra nota"
   save_failed: "Salvataggio nota fallito: %{error}"
-  delete: Elimina nota
-  deleted: Nota eliminata
   delete_failed: "Eliminazione nota fallita: %{error}"
   reload_failed: "Ricaricamento note fallito: %{error}"
-  pin: Fissa nota
-  unpin: Rimuovi nota
-  pinned: Fissata
   pin_failed: "Aggiornamento stato fissaggio fallito: %{error}"
   no_notes: Nessuna nota trovata
   total: "%{count} note"
-  lock: Blocca nota
-  unlock: Sblocca nota
-  locked: Bloccata
   lock_failed: "Blocco fallito: %{error}"
   locked_cannot_edit: Impossibile modificare una nota bloccata
   locked_cannot_delete: Impossibile eliminare una nota bloccata
   locked_cannot_tag: Impossibile modificare i tag di una nota bloccata
-  info: Info nota
   info_title: Informazioni nota
   untitled: "Senza titolo"
   save_retry_hint: "q: riprova a salvare | e: modifica | Esc: scarta le modifiche"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "A capo automatico attivo"
   word_wrap_off: "A capo automatico disattivo"
   no_links: "Nessun link sullo schermo"
+  colour_set: "Colore: %{colour}"
+  colour_none: "Colore rimosso"
+  view_hint: "Enter/e: modifica con $EDITOR | t: tag | q/Esc: salva ed esci"
 archive:
-  view: "Visualizza archivio"
-  title: "Archivio"
-  mode: "Modalità archivio"
-  enter_mode: "Entra in modalità archivio"
-  exit_mode: "Esci dalla modalità archivio"
-  toggle_mode: "Attiva/disattiva modalità archivio"
-  no_notes: "Nessuna nota archiviata"
-  archive: "Archivia nota"
-  unarchive: "Ripristina nota"
   archived: "Archiviata"
   unarchived: "Ripristinata"
   failed: "Archiviazione nota fallita: %{error}"
-  unarchive_failed: "Ripristino nota dall'archivio fallito: %{error}"
-  count: "%{count} note archiviate"
 
 editor:
-  title: Titolo
-  content: Contenuto
   tags: Tag
   created: Creata
   modified: Modificata
-  launch_external: Avvia editor esterno
   external_failed: "Avvio editor fallito: %{error}"
   external_exit_error: L'editor è uscito con codice di errore
   temp_file_error: Creazione file temporaneo fallita
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Questa macchina non ha una cartella temporanea in memoria, quindi una nota aperta resta su disco finché non la chiudi."
 attachment:
-  add: Aggiungi allegato
   add_failed: "Aggiunta allegato fallita: %{error}"
-  view: Visualizza allegato
   view_failed: "Visualizzazione allegato fallita: %{error}"
-  delete: Elimina allegato
   no_attachments: Nessun allegato
-  total: "%{count} allegati"
   press_enter: "Premi Invio per continuare..."
   opened: "File aperto nell'applicazione predefinita."
   no_opener: "Nessun programma per aprire i file su questo sistema. Salva invece l'allegato con S."
@@ -146,21 +105,21 @@ attachment:
   too_large: "Il file è troppo grande. Il limite è %{max_mb} MB."
   unsafe_title: "Questo file non verrà aperto"
   unsafe_body: "Aprire questo tipo di file potrebbe eseguire codice del mittente. Salvarlo invece?"
+  no_note: "Nessuna nota selezionata"
+  path_hint: "Digita il percorso del file | Enter: allega | Esc: annulla"
 version:
-  history: Cronologia versioni
-  restore: Ripristina versione
   restored: Versione %{number} ripristinata
   restore_failed: "Ripristino versione fallito: %{error}"
   no_versions: Nessuna cronologia versioni
-  current: Versione corrente
+  versions: "Versioni"
+  hint: "↑/↓: versioni │ Shift+J/K: scorri │ Enter: ripristina │ Esc: chiudi"
 search:
-  prompt: Cerca note...
   no_results: Nessun risultato trovato
   results: "%{count} risultati"
 settings:
+  pending_count: "In attesa di sincronizzazione: %{count} note"
   title: Impostazioni
   language: Lingua
-  theme: Tema
   color_scheme: Schema colori
   auto_lock: Timeout blocco automatico
   minutes: minuti
@@ -188,18 +147,12 @@ settings:
   language_auto: "Come il sistema"
   default_note_type: "Tipo di nota predefinito"
 sync:
-  push: Invia al server
-  pull: Ricevi dal server
   pushing: Invio modifiche...
-  pulling: Ricezione modifiche...
   success: Sincronizzazione riuscita
   failed: "Sincronizzazione fallita: %{error}"
   no_api_key: Nessuna chiave API configurata
   account_deactivated: Il tuo account è stato disattivato o è in attesa di approvazione dell'amministratore. Contatta l'amministratore.
-  invalid_key: Chiave API non valida o autenticazione fallita. Prova a registrare nuovamente il tuo dispositivo.
-  conflict: Conflitto di sincronizzazione rilevato. Alcune note hanno modifiche in conflitto sul server.
   request_failed: Invio richiesta di sincronizzazione fallito
-  response_parse_failed: Analisi risposta di sincronizzazione fallita
   disconnected: Disconnesso dal server di sincronizzazione. Le note locali sono state conservate.
   disconnect_failed: Disconnessione dal server di sincronizzazione non riuscita
   sse_connected: "Sincronizzazione in tempo reale connessa"
@@ -219,7 +172,6 @@ sync:
   complete: Sincronizzazione completata! %{count} %{unit} sincronizzate
   force_syncing: Sincronizzazione forzata di tutte le note...
   force_complete: Sincronizzazione forzata completata! %{count} %{unit} sincronizzate dal server
-  reload_failed: "Sincronizzazione riuscita ma ricaricamento note fallito: %{error}"
   note: nota
   notes: note
   skipped_notes: "%{count} elementi dal server non erano leggibili e sono stati saltati"
@@ -265,6 +217,7 @@ inbox:
     revoked: "Token inbox revocato"
     active: "Token inbox attivo"
     none: "Nessun token inbox configurato"
+  source: "Origine"
 
 register:
   title: Registrati al Server di Sincronizzazione
@@ -290,65 +243,16 @@ register:
   pending_status: In attesa di approvazione
   password_differs: "Deve essere diversa dalla password delle note."
   insecure_endpoint: "Questo indirizzo usa HTTP non cifrato, quindi la password dell'account e la chiave del dispositivo potrebbero essere lette lungo il percorso. Usa https:// o inserisci di nuovo questo indirizzo per accettare."
-color_scheme:
-  default_dark: Scuro predefinito
-  default_light: Chiaro predefinito
-  monokai: Monokai
-  solarized_dark: Solarized scuro
-  solarized_light: Solarized chiaro
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox scuro
-  gruvbox_light: Gruvbox chiaro
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Nessuno
-  change_language: Cambia linguaggio sintassi
   change_failed: "Aggiornamento linguaggio sintassi fallito: %{error}"
 error:
   generic: Si è verificato un errore
-  unexpected: Si è verificato un errore imprevisto
-  database: "Errore database: %{error}"
-  encryption: "Errore crittografia: %{error}"
   network: "Errore di rete: %{error}"
   file_not_found: File non trovato
-  permission_denied: Permesso negato
-  invalid_input: Input non valido
-  operation_failed: "Operazione fallita: %{error}"
 help:
   title: Scorciatoie da tastiera
   subtitle: Premi ? o q per chiudere
   general: Generale
-  notes: Note
-  editor: Editor
-  navigation: Navigazione
-  quit_app: Esci dall'applicazione
-  new_note: Crea nuova nota
-  save_note: Salva nota corrente
-  delete_note: Elimina nota corrente
-  search_notes: Cerca note
-  toggle_pin: Attiva/disattiva fissaggio
-  next_note: Nota successiva
-  prev_note: Nota precedente
-  scroll_up: Scorri su
-  scroll_down: Scorri giù
-  page_up: Pagina precedente
-  page_down: Pagina successiva
   unlock_screen: SCHERMATA DI SBLOCCO
   note_list: ELENCO NOTE
   search_mode: MODALITÀ RICERCA
@@ -380,7 +284,7 @@ help:
   n_new_desc: Crea nuova nota
   i_enter_open_key: i / Invio
   i_enter_open_desc: Apri nota in $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Elimina nota selezionata
   j_down_key: j / ↓
   j_down_desc: Sposta giù
@@ -388,8 +292,6 @@ help:
   k_up_desc: Sposta su
   question_help_key: "?"
   question_help_desc: Mostra questo aiuto
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Esci dall'applicazione
   q_quit_key: q / Ctrl+q
   q_quit_desc: Esci dall'applicazione
   type_search_key: Digita
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: Sposta focus sul pannello allegati (j/k per navigare, Invio per visualizzare, d per eliminare)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Aggiungi allegato (inserisci percorso file)
-  a_view_attachment_key: a + numero
-  a_view_attachment_desc: Visualizza allegato (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Naviga allegati
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "Duplica nota"
   o_copy_key: "o"
   o_copy_desc: "Copia il testo della nota negli appunti"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Copia un link alla nota"
   w_wrap_key: "w"
   w_wrap_desc: "Attiva o disattiva l'a capo automatico"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "Ricerche precedenti e successive"
   l_link_key: "l, Invio"
   l_link_desc: "Scorri i link e seguine uno"
+  scroll_hint: "↑↓/j/k: scorri, PgUp/PgDn, q/?: chiudi"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Attiva o disattiva Ricorda password"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Forza una risincronizzazione completa dal server"
+  t_tags_key: "t"
+  t_tags_desc: "Modifica i tag"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "Nell'archivio: ripristina la nota"
+  x_conflict_key: "x"
+  x_conflict_desc: "Risolvi un conflitto di sincronizzazione nella nota selezionata"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Mentre scrivi un #tag: suggerimento successivo e precedente"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Scorri un campo all'indietro"
+  settings_sync_key: "y"
+  settings_sync_desc: "Sincronizza ora"
+  settings_register_key: "r"
+  settings_register_desc: "Registrati su un server o riprendi una registrazione"
+  settings_status_key: "R"
+  settings_status_desc: "Controlla se la registrazione è stata approvata"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Disconnetti dal server o annulla una registrazione in sospeso"
+  settings_password_key: "P"
+  settings_password_desc: "Cambia password"
+  a_attachments_key: "a"
+  a_attachments_desc: "Apri l'elenco degli allegati"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "Nell'elenco degli allegati: visualizza quell'allegato"
+  recycle_bin: "CESTINO"
+  r_restore_key: "r"
+  r_restore_desc: "Ripristina la nota selezionata"
+  E_empty_key: "E"
+  E_empty_desc: "Svuota il cestino, dopo conferma"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Torna all'elenco delle note"
+  version_history: "CRONOLOGIA DELLE VERSIONI"
+  move_selection_desc: "Sposta la selezione"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Ripristina la versione selezionata"
+  conflict: "CONFLITTO DI SINCRONIZZAZIONE"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Mantieni la versione di questo dispositivo"
+  conflict_server_key: "2"
+  conflict_server_desc: "Mantieni la versione del server"
+  conflict_both_key: "3"
+  conflict_both_desc: "Mantieni entrambe"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Passa da una versione all'altra"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Scorri"
+  inbox: "POSTA IN ARRIVO"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Accetta l'elemento selezionato come nota"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Accetta tutti gli elementi"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Elimina l'elemento selezionato"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Elimina tutti gli elementi"
+  saved_searches: "RICERCHE SALVATE"
+  saved_run_key: "Enter"
+  saved_run_desc: "Esegui la ricerca selezionata"
+  saved_delete_key: "d"
+  saved_delete_desc: "Elimina la ricerca selezionata"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Esci da qualsiasi schermata"
 cli:
   # Alt (usato in alcuni contesti)
-  list: Elenca note
-  show: Mostra nota
   new: Crea nuova nota
-  edit: Modifica nota
-  delete: Elimina nota
-  search: Cerca note
   export: Esporta note
   import: Importa note
   sync: Sincronizza con il server
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "Filtra per tag"
   limit_help: "Numero massimo di note da visualizzare"
   limit_results_help: "Numero massimo di risultati da visualizzare"
-  query_help: "Query di ricerca"
-  id_help: "ID nota (supporta corrispondenza parziale)"
   server_help: "URL endpoint server"
   email_help: "Email utente"
   device_name_help: "Nome dispositivo"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "Verifica se esiste un token inbox"
   server_optional_help: "URL endpoint server (usa endpoint configurato se omesso)"
   # Built-in help/version
-  help_flag: "Mostra aiuto"
-  version_flag: "Mostra versione"
-  help_subcommand: "Mostra questo messaggio o l'aiuto dei sottocomandi"
   # Messaggi di output
-  notes_count: "%{count} note"
-  results_count: "%{count} risultati: '%{query}'"
   attach_about: "Allega un file a una nota"
   save_attachment_about: "Salva l'allegato di una nota in un file"
   archive_about: "Archivia una nota"
@@ -624,6 +581,7 @@ cli:
   archived_help: "Elenca invece le note archiviate"
   import_summary: "%{created} aggiunte, %{updated} aggiornate, %{skipped} già aggiornate"
   import_failed: "Non è stato possibile importare %{count} elementi del file"
+  import_binned: "%{count} note del cestino sono state escluse"
   password_change_required: "Questo account deve prima cambiare la password. Accedi all'app web per farlo, poi riprova."
   insecure_endpoint: "%{endpoint} usa HTTP non cifrato, quindi la password potrebbe essere letta lungo il percorso. Usa https:// o passa --allow-insecure-http per accettare."
   allow_insecure_http_help: "Consenti l'invio di una password via HTTP non cifrato a un host pubblico"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "Controlla l'archivio per note non leggibili e allegati mancanti"
   doctor_repair_help: "Recupera dal server gli allegati mancanti"
 status:
-  locked: Bloccato
-  unlocked: Sbloccato
   syncing: Sincronizzazione...
   synced: Sincronizzato
-  offline: Offline
-  modified: Modificato
-  saved: Salvato
 bulk:
   tags_added: "Tag aggiunti a %{count} note: %{tags}"
   deleted: "%{count} note eliminate"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: Seleziona almeno 2 note da combinare
   exported: "%{count} note esportate in %{path}"
   operation_failed: "Operazione di massa fallita: %{error}"
-  confirm_delete: Eliminare %{count} note? (s/n)
-  confirm_combine: Combinare %{count} note? (s/n)
   enter_tags: "Inserisci tag (separati da virgole):"
   enter_export_path: "Percorso di esportazione:"
   add_tags_to: Aggiungi tag a
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "Non esiste un colore chiamato %{colour}"
   overwrite_title: "Sostituire questo file?"
   overwrite_message: "%{path} esiste già. La sostituzione non può essere annullata."
-time:
-  just_now: proprio ora
-  minutes_ago: "%{count} minuti fa"
-  hours_ago: "%{count} ore fa"
-  days_ago: "%{count} giorni fa"
-  date_format: "%d/%m/%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d/%m/%Y %H:%M:%S"
+  delete_title: "Elimina note"
+  delete_confirm: "Eliminare %{count} note?"
+  delete_note: "Le note verranno spostate nel cestino."
+  combine_title: "Unisci note"
+  combine_confirm: "Unire %{count} note in una?"
+  combine_note: "Le note verranno unite per data di creazione."
+  combine_originals: "Le note originali verranno spostate nel cestino."
 conflict:
   title: Conflitto di Sincronizzazione
   your_version: La Tua Versione
@@ -687,10 +637,13 @@ conflict:
   resolved_server: Conflitto risolto - mantenuta versione server
   resolved_both: Conflitto risolto - mantenute entrambe le versioni
   resolve_failed: Risoluzione conflitto fallita
-  indicator: Conflitto di sincronizzazione rilevato
   no_conflict: Questa nota non ha conflitti di sincronizzazione
   count_singular: "conflitto"
   count_plural: "conflitti"
+  note: "Nota"
+  local: "Locale"
+  server: "Server"
+  no_data: "Nessun dato sul conflitto disponibile"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "Creazione backup..."
   processing: "Elaborazione"
-  export: "Esportazione..."
 
 # Pannelli e titoli UI
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "Ripristina versione"
   save: "salva"
   add: "aggiungi"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "titolo"
+  confirm: "conferma"
 
 calc:
   line_too_long: "⚠ Riga troppo lunga da calcolare (limite %{max} byte)"
@@ -845,3 +793,36 @@ doctor:
   repaired: "Allegati recuperati: %{count}"
   repair_needs_sync: "Questo archivio non è collegato a un server, quindi gli allegati mancanti non possono essere recuperati"
   healthy: "Nessun problema trovato"
+
+info:
+  id: "ID"
+  words: "Parole"
+  characters: "Caratteri"
+  syntax: "Sintassi"
+  colour: "Colore"
+  status: "Stato"
+  locked_at: "Bloccata il"
+  never: "Mai"
+  close_hint: "Premi Esc o I per chiudere"
+  synced: "Sincronizzato"
+  pinned: "Fissata"
+  locked: "Bloccata"
+  archived: "Archiviata"
+  none: "Nessuno"
+  version: "Versione"
+
+tags:
+  none_hint: "(nessuno - premi 't' per aggiungere)"
+  edit_hint: "Digita il tag | Enter: aggiungi | Backspace: rimuovi l'ultimo | Esc: esci"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... e altri %{count}"
+  note_title: "Nota - %{mode}"
+  mode_preview: "ANTEPRIMA"
+  mode_tag: "TAG"
+  mode_attachment: "ALLEGATO"
+  settings_keys: "↑/↓: naviga | Enter/i: modifica | s/q: chiudi"
+  settings_edit: "MODIFICA"
+  settings_password: "INSERISCI PASSWORD"
+  version_history_count: "Cronologia versioni (%{count})"

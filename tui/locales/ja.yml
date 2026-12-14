@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: プライバシー重視の暗号化メモアプリTUI
 common:
-  loading: 読み込み中...
-  saving: 保存中...
-  cancel: キャンセル
-  confirm: 確認
   "yes": はい
   "no": いいえ
-  ok: OK
-  close: 閉じる
-  quit: 終了
-  back: 戻る
   email: メールアドレス
+  esc_to_close: "Esc で閉じる"
 password:
   prompt: "パスワード: "
   enter: パスワードを入力
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "暗号化キーは変わりません。古いバックアップは古いパスワードで開くことができます。"
 menu:
   notes: ノート
-  new_note: 新しいノート
-  settings: 設定
-  help: ヘルプ
-  quit: 終了
-  search: 検索
 note:
-  new: 新しいノート
-  save: 保存
-  saved: ノートを保存しました
+  link_copied: "リンクをコピーしました: 別のノートに貼り付けてください"
   save_failed: "ノートの保存に失敗: %{error}"
-  delete: ノートを削除
-  deleted: ノートを削除しました
   delete_failed: "ノートの削除に失敗: %{error}"
   reload_failed: "ノートの再読み込みに失敗: %{error}"
-  pin: ノートを固定
-  unpin: ノートの固定を解除
-  pinned: 固定済み
   pin_failed: "固定状態の更新に失敗: %{error}"
   no_notes: ノートが見つかりません
   total: "%{count} 件のノート"
-  lock: ノートをロック
-  unlock: ノートのロックを解除
-  locked: ロック済み
   lock_failed: "ロック状態の更新に失敗: %{error}"
   locked_cannot_edit: ロックされたノートは編集できません
   locked_cannot_delete: ロックされたノートは削除できません
   locked_cannot_tag: ロックされたノートのタグは変更できません
-  info: ノート情報
   info_title: ノート情報
   untitled: "無題"
   save_retry_hint: "q: 再度保存 | e: 編集 | Esc: 変更を破棄"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "折り返しオン"
   word_wrap_off: "折り返しオフ"
   no_links: "画面にリンクはありません"
+  colour_set: "色: %{colour}"
+  colour_none: "色を解除しました"
+  view_hint: "Enter/e: $EDITOR で編集 | t: タグ | q/Esc: 保存して終了"
 archive:
-  view: "アーカイブを表示"
-  title: "アーカイブ"
-  mode: "アーカイブモード"
-  enter_mode: "アーカイブモードに入る"
-  exit_mode: "アーカイブモードを終了"
-  toggle_mode: "アーカイブモードを切り替え"
-  no_notes: "アーカイブされたノートがありません"
-  archive: "ノートをアーカイブ"
-  unarchive: "ノートをアーカイブから復元"
   archived: "アーカイブ済み"
   unarchived: "アーカイブから復元済み"
   failed: "ノートのアーカイブに失敗: %{error}"
-  unarchive_failed: "ノートのアーカイブ復元に失敗: %{error}"
-  count: "%{count} 件のアーカイブ済みノート"
 
 editor:
-  title: タイトル
-  content: 内容
   tags: タグ
   created: 作成日時
   modified: 更新日時
-  launch_external: 外部エディタを起動
   external_failed: "エディタの起動に失敗: %{error}"
   external_exit_error: エディタがエラーコードで終了しました
   temp_file_error: 一時ファイルの作成に失敗
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "このマシンにはメモリ上の一時フォルダーがないため、開いているノートは閉じるまでディスク上にあります。"
 attachment:
-  add: 添付ファイルを追加
   add_failed: "添付ファイルの追加に失敗: %{error}"
-  view: 添付ファイルを表示
   view_failed: "添付ファイルの表示に失敗: %{error}"
-  delete: 添付ファイルを削除
   no_attachments: 添付ファイルなし
-  total: "%{count} 件の添付ファイル"
   press_enter: "続行するには Enter を押してください..."
   opened: "既定のアプリケーションでファイルを開きました。"
   no_opener: "このシステムにはファイルを開くプログラムがありません。代わりに S で添付ファイルを保存してください。"
@@ -146,21 +105,21 @@ attachment:
   too_large: "ファイルが大きすぎます。上限は %{max_mb} MB です。"
   unsafe_title: "このファイルは開きません"
   unsafe_body: "この種類のファイルを開くと、送信者のコードが実行される可能性があります。代わりに保存しますか？"
+  no_note: "ノートが選択されていません"
+  path_hint: "ファイルのパスを入力 | Enter: 添付 | Esc: キャンセル"
 version:
-  history: バージョン履歴
-  restore: バージョンを復元
   restored: バージョン %{number} を復元しました
   restore_failed: "バージョンの復元に失敗: %{error}"
   no_versions: バージョン履歴なし
-  current: 現在のバージョン
+  versions: "バージョン"
+  hint: "↑/↓: バージョン │ Shift+J/K: スクロール │ Enter: 復元 │ Esc: 閉じる"
 search:
-  prompt: ノートを検索...
   no_results: 結果が見つかりません
   results: "%{count} 件の結果"
 settings:
+  pending_count: "同期待ち: %{count} 件のノート"
   title: 設定
   language: 言語
-  theme: テーマ
   color_scheme: カラースキーム
   auto_lock: 自動ロックタイムアウト
   minutes: 分
@@ -188,18 +147,12 @@ settings:
   language_auto: "システムと同じ"
   default_note_type: "既定のノートの種類"
 sync:
-  push: サーバーにプッシュ
-  pull: サーバーからプル
   pushing: 変更をプッシュ中...
-  pulling: 変更をプル中...
   success: 同期に成功しました
   failed: "同期に失敗: %{error}"
   no_api_key: APIキーが設定されていません
   account_deactivated: アカウントが無効化されているか、管理者の承認待ちです。管理者にお問い合わせください。
-  invalid_key: 無効なAPIキーまたは認証に失敗しました。デバイスを再登録してください。
-  conflict: 同期の競合が検出されました。一部のノートにサーバー上で競合する変更があります。
   request_failed: 同期リクエストの送信に失敗
-  response_parse_failed: 同期レスポンスの解析に失敗
   disconnected: 同期サーバーから切断されました。ローカルノートは保持されています。
   disconnect_failed: 同期サーバーからの切断に失敗しました
   sse_connected: "リアルタイム同期に接続しました"
@@ -219,7 +172,6 @@ sync:
   complete: 同期完了！%{count} %{unit}を同期しました
   force_syncing: すべてのノートを強制同期中...
   force_complete: 強制同期完了！サーバーから%{count} %{unit}を同期しました
-  reload_failed: "同期は成功しましたがノートの再読み込みに失敗: %{error}"
   note: 件のノート
   notes: 件のノート
   skipped_notes: "サーバーの %{count} 件の項目を読み取れなかったためスキップしました"
@@ -265,6 +217,7 @@ inbox:
     revoked: "受信トレイトークンを無効化しました"
     active: "受信トレイトークンは有効です"
     none: "受信トレイトークンが設定されていません"
+  source: "送信元"
 
 register:
   title: 同期サーバーに登録
@@ -290,65 +243,16 @@ register:
   pending_status: 承認待ち
   password_differs: "ノートのパスワードとは別のものにしてください。"
   insecure_endpoint: "このアドレスは暗号化されていない HTTP を使うため、アカウントのパスワードとデバイスキーが途中で読み取られる可能性があります。https:// を使うか、承知のうえでこのアドレスをもう一度入力してください。"
-color_scheme:
-  default_dark: デフォルトダーク
-  default_light: デフォルトライト
-  monokai: Monokai
-  solarized_dark: Solarized ダーク
-  solarized_light: Solarized ライト
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox ダーク
-  gruvbox_light: Gruvbox ライト
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: なし
-  change_language: 構文言語を変更
   change_failed: "構文言語の更新に失敗: %{error}"
 error:
   generic: エラーが発生しました
-  unexpected: 予期しないエラーが発生しました
-  database: "データベースエラー: %{error}"
-  encryption: "暗号化エラー: %{error}"
   network: "ネットワークエラー: %{error}"
   file_not_found: ファイルが見つかりません
-  permission_denied: アクセスが拒否されました
-  invalid_input: 無効な入力
-  operation_failed: "操作に失敗: %{error}"
 help:
   title: キーボードショートカット
   subtitle: "?またはqを押して閉じる"
   general: 一般
-  notes: ノート
-  editor: エディタ
-  navigation: ナビゲーション
-  quit_app: アプリケーションを終了
-  new_note: 新しいノートを作成
-  save_note: 現在のノートを保存
-  delete_note: 現在のノートを削除
-  search_notes: ノートを検索
-  toggle_pin: 固定状態を切り替え
-  next_note: 次のノート
-  prev_note: 前のノート
-  scroll_up: 上にスクロール
-  scroll_down: 下にスクロール
-  page_up: 前のページ
-  page_down: 次のページ
   unlock_screen: ロック解除画面
   note_list: ノート一覧
   search_mode: 検索モード
@@ -380,7 +284,7 @@ help:
   n_new_desc: 新しいノートを作成
   i_enter_open_key: i / Enter
   i_enter_open_desc: $EDITORでノートを開く
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: 選択したノートを削除
   j_down_key: j / ↓
   j_down_desc: 下に移動
@@ -388,8 +292,6 @@ help:
   k_up_desc: 上に移動
   question_help_key: "?"
   question_help_desc: このヘルプを表示
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: アプリケーションを終了
   q_quit_key: q / Ctrl+q
   q_quit_desc: アプリケーションを終了
   type_search_key: 入力
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: 添付ファイルパネルにフォーカス (j/kで移動、Enterで表示、dで削除)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: 添付ファイルを追加 (ファイルパスを入力)
-  a_view_attachment_key: a + 番号
-  a_view_attachment_desc: 添付ファイルを表示 (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: 添付ファイルを移動
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "ノートを複製"
   o_copy_key: "o"
   o_copy_desc: "ノートの本文をクリップボードにコピー"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "ノートへのリンクをコピー"
   w_wrap_key: "w"
   w_wrap_desc: "折り返しのオン・オフ"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "前後の検索"
   l_link_key: "l, Enter"
   l_link_desc: "リンクを移動し、開く"
+  scroll_hint: "↑↓/j/k: スクロール、PgUp/PgDn、q/?: 閉じる"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "パスワードを記憶のオン/オフ"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "サーバーから完全に再同期する"
+  t_tags_key: "t"
+  t_tags_desc: "タグを編集"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "アーカイブ内: ノートを元に戻す"
+  x_conflict_key: "x"
+  x_conflict_desc: "選択したノートの同期の競合を解決"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "#タグの入力中: 次/前の候補"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "項目を逆順に切り替え"
+  settings_sync_key: "y"
+  settings_sync_desc: "今すぐ同期"
+  settings_register_key: "r"
+  settings_register_desc: "サーバーに登録、または登録を再開"
+  settings_status_key: "R"
+  settings_status_desc: "登録が承認されたか確認"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "サーバーから切断、または保留中の登録を取り消す"
+  settings_password_key: "P"
+  settings_password_desc: "パスワードを変更"
+  a_attachments_key: "a"
+  a_attachments_desc: "添付ファイル一覧を開く"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "添付ファイル一覧内: その添付ファイルを表示"
+  recycle_bin: "ごみ箱"
+  r_restore_key: "r"
+  r_restore_desc: "選択したノートを復元"
+  E_empty_key: "E"
+  E_empty_desc: "確認のうえ、ごみ箱を空にする"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "ノート一覧に戻る"
+  version_history: "バージョン履歴"
+  move_selection_desc: "選択を移動"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "選択したバージョンを復元"
+  conflict: "同期の競合"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "このデバイスのバージョンを残す"
+  conflict_server_key: "2"
+  conflict_server_desc: "サーバーのバージョンを残す"
+  conflict_both_key: "3"
+  conflict_both_desc: "両方を残す"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "2 つのバージョンを切り替え"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "スクロール"
+  inbox: "受信トレイ"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "選択した項目をノートとして受け入れる"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "すべての項目を受け入れる"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "選択した項目を削除"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "すべての項目を削除"
+  saved_searches: "保存した検索"
+  saved_run_key: "Enter"
+  saved_run_desc: "選択した検索を実行"
+  saved_delete_key: "d"
+  saved_delete_desc: "選択した検索を削除"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "どの画面からでも終了"
 cli:
   # 代替 (一部で使用)
-  list: ノートを一覧表示
-  show: ノートを表示
   new: 新しいノートを作成
-  edit: ノートを編集
-  delete: ノートを削除
-  search: ノートを検索
   export: ノートをエクスポート
   import: ノートをインポート
   sync: サーバーと同期
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "タグでフィルタ"
   limit_help: "表示する最大ノート数"
   limit_results_help: "表示する最大結果数"
-  query_help: "検索クエリ"
-  id_help: "ノートID (部分一致をサポート)"
   server_help: "サーバーエンドポイントURL"
   email_help: "ユーザーメールアドレス"
   device_name_help: "デバイス名"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "受信トレイトークンが存在するか確認"
   server_optional_help: "サーバーエンドポイントURL (省略時は設定済みエンドポイントを使用)"
   # Built-in help/version
-  help_flag: "ヘルプを表示"
-  version_flag: "バージョンを表示"
-  help_subcommand: "このメッセージまたはサブコマンドのヘルプを表示"
   # 出力メッセージ
-  notes_count: "%{count} 件のノート"
-  results_count: "%{count} 件の結果: '%{query}'"
   attach_about: "ノートにファイルを添付"
   save_attachment_about: "ノートの添付ファイルをファイルに保存"
   archive_about: "ノートをアーカイブ"
@@ -624,6 +581,7 @@ cli:
   archived_help: "代わりにアーカイブ済みのノートを一覧表示"
   import_summary: "%{created} 件追加、%{updated} 件更新、%{skipped} 件は最新です"
   import_failed: "ファイル内の %{count} 件をインポートできませんでした"
+  import_binned: "ごみ箱のノート %{count} 件は読み込みませんでした"
   password_change_required: "このアカウントは先にパスワードを変更する必要があります。Web アプリにサインインして変更してから、もう一度お試しください。"
   insecure_endpoint: "%{endpoint} は暗号化されていない HTTP を使うため、パスワードが途中で読み取られる可能性があります。https:// を使うか、承知のうえで --allow-insecure-http を指定してください。"
   allow_insecure_http_help: "パスワードを暗号化されていない HTTP で公開ホストに送信することを許可"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "開けないノートや欠けている添付ファイルがないか保管庫を確認"
   doctor_repair_help: "欠けている添付ファイルをサーバーから取得"
 status:
-  locked: ロック中
-  unlocked: ロック解除
   syncing: 同期中...
   synced: 同期済み
-  offline: オフライン
-  modified: 変更済み
-  saved: 保存済み
 bulk:
   tags_added: "%{count} 件のノートにタグを追加しました: %{tags}"
   deleted: "%{count} 件のノートを削除しました"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: 結合するには少なくとも2つのノートを選択してください
   exported: "%{count} 件のノートを %{path} にエクスポートしました"
   operation_failed: "一括操作に失敗しました: %{error}"
-  confirm_delete: "%{count} 件のノートを削除しますか？ (y/n)"
-  confirm_combine: "%{count} 件のノートを結合しますか？ (y/n)"
   enter_tags: "タグを入力 (カンマ区切り):"
   enter_export_path: "エクスポートパス:"
   add_tags_to: タグを追加
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "%{colour} という色はありません"
   overwrite_title: "このファイルを置き換えますか?"
   overwrite_message: "%{path} は既に存在します。置き換えると元に戻せません。"
-time:
-  just_now: たった今
-  minutes_ago: "%{count} 分前"
-  hours_ago: "%{count} 時間前"
-  days_ago: "%{count} 日前"
-  date_format: "%Y年%m月%d日"
-  time_format: "%H:%M:%S"
-  datetime_format: "%Y年%m月%d日 %H:%M:%S"
+  delete_title: "ノートを削除"
+  delete_confirm: "%{count} 件のノートを削除しますか？"
+  delete_note: "ノートはごみ箱に移動されます。"
+  combine_title: "ノートを結合"
+  combine_confirm: "%{count} 件のノートを 1 つに結合しますか？"
+  combine_note: "ノートは作成日順に結合されます。"
+  combine_originals: "元のノートはごみ箱に移動されます。"
 conflict:
   title: 同期競合
   your_version: あなたのバージョン
@@ -687,10 +637,13 @@ conflict:
   resolved_server: 競合を解決しました - サーバーバージョンを保持
   resolved_both: 競合を解決しました - 両方のバージョンを保持
   resolve_failed: 競合の解決に失敗しました
-  indicator: 同期競合を検出しました
   no_conflict: このノートには同期競合がありません
   count_singular: "件の競合"
   count_plural: "件の競合"
+  note: "ノート"
+  local: "ローカル"
+  server: "サーバー"
+  no_data: "競合データがありません"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "バックアップを作成中..."
   processing: "処理中"
-  export: "エクスポート中..."
 
 # UIパネルとタイトル
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "バージョンを復元"
   save: "保存"
   add: "追加"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "タイトル"
+  confirm: "確認"
 
 calc:
   line_too_long: "⚠ 行が長すぎて計算できません（上限 %{max} バイト）"
@@ -845,3 +793,36 @@ doctor:
   repaired: "取得した添付ファイル: %{count}"
   repair_needs_sync: "この保管庫はサーバーに接続されていないため、欠けている添付ファイルを取得できません"
   healthy: "問題は見つかりませんでした"
+
+info:
+  id: "ID"
+  words: "単語数"
+  characters: "文字数"
+  syntax: "構文"
+  colour: "色"
+  status: "状態"
+  locked_at: "ロック日時"
+  never: "なし"
+  close_hint: "Esc または I で閉じる"
+  synced: "同期済み"
+  pinned: "固定済み"
+  locked: "ロック済み"
+  archived: "アーカイブ済み"
+  none: "なし"
+  version: "バージョン"
+
+tags:
+  none_hint: "(なし - 't' で追加)"
+  edit_hint: "タグ名を入力 | Enter: 追加 | Backspace: 最後を削除 | Esc: 終了"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... ほか %{count} 件"
+  note_title: "ノート - %{mode}"
+  mode_preview: "プレビュー"
+  mode_tag: "タグ"
+  mode_attachment: "添付ファイル"
+  settings_keys: "↑/↓: 移動 | Enter/i: 編集 | s/q: 閉じる"
+  settings_edit: "編集"
+  settings_password: "パスワード入力"
+  version_history_count: "バージョン履歴 (%{count})"

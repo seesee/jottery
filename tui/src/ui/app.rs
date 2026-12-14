@@ -38,7 +38,7 @@ use std::{
 use crate::{
     crypto::{CryptoService, KeyManager},
     db::Database,
-    models::{get_note_title, Note, SortOrder, UserSettings, sync::ConflictData},
+    models::{note_title, Note, SortOrder, UserSettings, sync::ConflictData},
     password_storage::{self, PasswordStorage, RetrieveResult, StorageBackendType},
     repository::{SettingsRepository, sync::SyncRepository},
     search::SearchQuery,
@@ -317,7 +317,7 @@ impl App {
         // Initialise password storage with migration from file to keychain if available
         let config_dir = db_path.parent()
             .ok_or_else(|| anyhow::anyhow!("Invalid db path"))?;
-        let password_storage = password_storage::create_storage(config_dir, true);
+        let password_storage = password_storage::create_storage(config_dir);
 
         Ok(Self::with_storage(db_path, debug_log, password_storage))
     }
@@ -683,14 +683,6 @@ impl App {
             return Ok(());
         }
 
-        // Handle help and settings screens separately to avoid borrow issues
-        if let AppState::Help { .. } = &self.state {
-            return input::help::handle_help_key(self, key);
-        }
-        if let AppState::Settings { .. } = &self.state {
-            return input::settings::handle_settings_key(self, key);
-        }
-
         match &self.state {
             AppState::Locked => input::locked::handle_locked_key(self, key)?,
             AppState::NoteList => input::note_list::handle_note_list_key(self, key)?,
@@ -706,8 +698,8 @@ impl App {
             AppState::ChangePasswordNew { .. } => input::credentials::handle_change_password_new_key(self, key)?,
             AppState::ChangePasswordConfirm { .. } => input::credentials::handle_change_password_confirm_key(self, key)?,
             AppState::Quit => {}
-            AppState::Settings { .. } => unreachable!(), // Handled above
-            AppState::Help { .. } => unreachable!(), // Handled above
+            AppState::Settings { .. } => input::settings::handle_settings_key(self, key)?,
+            AppState::Help { .. } => input::help::handle_help_key(self, key)?,
         }
         Ok(())
     }
@@ -1049,7 +1041,7 @@ impl App {
         if order == SortOrder::Alpha {
             indices.sort_by_cached_key(|&index| {
                 let note = &self.notes[index];
-                (!note.pinned, get_note_title(&note.content, &note.tags).to_lowercase())
+                (!note.pinned, note_title(&note.content, &note.tags).to_lowercase())
             });
         } else {
             indices.sort_by(|&a, &b| Self::display_order(order, &self.notes[a], &self.notes[b]));

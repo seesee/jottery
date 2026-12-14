@@ -10,11 +10,18 @@ use ratatui::{
     Frame,
 };
 use rust_i18n::t;
+use unicode_width::UnicodeWidthStr;
 
 use crate::models::Note;
 use crate::ui::app::App;
 use crate::ui::helpers::format_datetime_metadata;
 use crate::ui::rendering::modal::centered_rect;
+
+/// The labels down the left of the modal, as translation keys.
+const LABELS: [&str; 12] = [
+    "info.id", "editor.created", "editor.modified", "info.synced", "info.words", "info.syntax",
+    "info.colour", "editor.tags", "ui.attachments", "info.status", "info.locked_at", "info.version",
+];
 
 /// Render the note info modal
 ///
@@ -59,16 +66,24 @@ pub fn render_note_info(app: &App, frame: &mut Frame, size: Rect) {
 fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
     let mut info_lines = vec![Line::from("")];
 
+    // Every label ends in a colon and is padded to the widest, in whatever language
+    let label_width = LABELS.iter().map(|key| t!(*key).width()).max().unwrap_or(0) + 2;
+    let label = |key: &str| {
+        let text = format!("{}:", t!(key));
+        let padding = label_width.saturating_sub(text.width());
+        format!("{text}{}", " ".repeat(padding))
+    };
+
     // Note ID (truncated)
     let id_display = crate::models::char_prefix(&note.id, 36).to_string();
     info_lines.push(Line::from(vec![
-        Span::styled("ID:          ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.id"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(id_display, Style::default().fg(app.color_scheme.foreground)),
     ]));
 
     // Created date (locale-aware)
     info_lines.push(Line::from(vec![
-        Span::styled("Created:     ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("editor.created"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(
             format_datetime_metadata(&note.created_at),
             Style::default().fg(app.color_scheme.foreground)
@@ -77,7 +92,7 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
 
     // Modified date (locale-aware)
     info_lines.push(Line::from(vec![
-        Span::styled("Modified:    ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("editor.modified"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(
             format_datetime_metadata(&note.modified_at),
             Style::default().fg(app.color_scheme.foreground)
@@ -87,10 +102,10 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
     // Synced date (locale-aware)
     let synced_str = match &note.synced_at {
         Some(dt) => format_datetime_metadata(dt),
-        None => "Never".to_string(),
+        None => t!("info.never").to_string(),
     };
     info_lines.push(Line::from(vec![
-        Span::styled("Synced:      ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.synced"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(synced_str, Style::default().fg(app.color_scheme.foreground)),
     ]));
 
@@ -100,22 +115,22 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
     let word_count = note.content.split_whitespace().count();
     let char_count = note.content.chars().count();
     info_lines.push(Line::from(vec![
-        Span::styled("Words:       ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.words"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(format!("{}", word_count), Style::default().fg(app.color_scheme.foreground)),
-        Span::styled("  Characters: ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(format!("  {}: ", t!("info.characters")), Style::default().fg(app.color_scheme.muted)),
         Span::styled(format!("{}", char_count), Style::default().fg(app.color_scheme.foreground)),
     ]));
 
     // Syntax language
     info_lines.push(Line::from(vec![
-        Span::styled("Syntax:      ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.syntax"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(format!("{}", note.syntax_language), Style::default().fg(app.color_scheme.accent_secondary)),
     ]));
 
     // Colour
-    let color_str = note.color.as_deref().unwrap_or("None").to_string();
+    let color_str = note.color.clone().unwrap_or_else(|| t!("info.none").to_string());
     info_lines.push(Line::from(vec![
-        Span::styled("Colour:      ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.colour"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(color_str, Style::default().fg(app.color_scheme.foreground)),
     ]));
 
@@ -123,28 +138,28 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
 
     // Tags count
     info_lines.push(Line::from(vec![
-        Span::styled("Tags:        ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("editor.tags"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(format!("{}", note.tags.len()), Style::default().fg(app.color_scheme.foreground)),
     ]));
 
     // Attachments count
     info_lines.push(Line::from(vec![
-        Span::styled("Attachments: ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("ui.attachments"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(format!("{}", note.attachments.len()), Style::default().fg(app.color_scheme.foreground)),
     ]));
 
     // Status flags
     let mut status_parts = Vec::new();
-    if note.pinned { status_parts.push("📌 Pinned"); }
-    if note.archived { status_parts.push("📦 Archived"); }
-    if note.locked { status_parts.push("🔒 Locked"); }
+    if note.pinned { status_parts.push(format!("📌 {}", t!("info.pinned"))); }
+    if note.archived { status_parts.push(format!("📦 {}", t!("info.archived"))); }
+    if note.locked { status_parts.push(format!("🔒 {}", t!("info.locked"))); }
     let status_str = if status_parts.is_empty() {
-        "None".to_string()
+        t!("info.none").to_string()
     } else {
         status_parts.join("  ")
     };
     info_lines.push(Line::from(vec![
-        Span::styled("Status:      ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.status"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(status_str, Style::default().fg(app.color_scheme.foreground)),
     ]));
 
@@ -152,7 +167,7 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
     if note.locked {
         if let Some(locked_at) = &note.locked_at {
             info_lines.push(Line::from(vec![
-                Span::styled("Locked at:   ", Style::default().fg(app.color_scheme.muted)),
+                Span::styled(label("info.locked_at"), Style::default().fg(app.color_scheme.muted)),
                 Span::styled(
                     format_datetime_metadata(locked_at),
                     Style::default().fg(app.color_scheme.foreground)
@@ -163,13 +178,13 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
 
     // Version
     info_lines.push(Line::from(vec![
-        Span::styled("Version:     ", Style::default().fg(app.color_scheme.muted)),
+        Span::styled(label("info.version"), Style::default().fg(app.color_scheme.muted)),
         Span::styled(format!("{}", note.version), Style::default().fg(app.color_scheme.foreground)),
     ]));
 
     info_lines.push(Line::from(""));
     info_lines.push(Line::styled(
-        "Press Esc or I to close",
+        t!("info.close_hint").to_string(),
         Style::default().fg(app.color_scheme.muted)
     ));
 

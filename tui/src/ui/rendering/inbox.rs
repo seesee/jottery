@@ -93,7 +93,7 @@ pub fn render_inbox(app: &mut App, frame: &mut Frame, area: Rect) {
         // Source
         if let Some(ref source) = item.source {
             lines.push(Line::from(vec![
-                Span::styled("Source: ", Style::default().fg(Color::DarkGray)),
+                Span::styled(format!("{}: ", t!("inbox.source")), Style::default().fg(Color::DarkGray)),
                 Span::styled(source.clone(), Style::default().fg(Color::Cyan)),
             ]));
             lines.push(Line::from(""));
@@ -107,7 +107,7 @@ pub fn render_inbox(app: &mut App, frame: &mut Frame, area: Rect) {
         let preview = Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .block(Block::default()
-                .title(" Preview ")
+                .title(format!(" {} ", t!("ui.preview")))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::DarkGray)));
         frame.render_widget(preview, chunks[1]);
@@ -150,9 +150,9 @@ pub(super) fn render_confirm_modal(frame: &mut Frame, area: Rect, title: &str, m
         Line::from(""),
         Line::from(vec![
             Span::styled("y", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
-            Span::raw(": confirm | "),
+            Span::raw(format!(": {} | ", t!("status_bar.confirm"))),
             Span::styled("n/Esc", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
-            Span::raw(": cancel"),
+            Span::raw(format!(": {}", t!("status_bar.cancel"))),
         ]),
     ])
     .wrap(Wrap { trim: true });

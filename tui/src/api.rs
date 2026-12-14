@@ -2,6 +2,7 @@
 // Handles user registration and device registration
 
 use anyhow::{Context, Result};
+use crate::http::{CappedBody, ACCOUNT_BODY_LIMIT};
 use serde::{Deserialize, Serialize};
 
 /// Whether a password and an API key can go to this server without anyone on the way
@@ -106,7 +107,9 @@ pub struct UserStatusResponse {
 /// API client for authentication endpoints
 pub struct AuthClient {
     base_url: String,
-    client: reqwest::blocking::Client,
+    /// Built once, when first needed. Building can fail (no usable TLS set-up), and that
+    /// is reported by the request that needed it rather than by a panic here.
+    client: std::cell::OnceCell<reqwest::blocking::Client>,
 }
 
 impl AuthClient {
@@ -114,8 +117,15 @@ impl AuthClient {
     pub fn new(base_url: String) -> Self {
         Self {
             base_url,
-            client: reqwest::blocking::Client::new(),
+            client: std::cell::OnceCell::new(),
         }
+    }
+
+    fn client(&self) -> Result<&reqwest::blocking::Client> {
+        if self.client.get().is_none() {
+            let _ = self.client.set(crate::http::account_client(&self.base_url)?);
+        }
+        self.client.get().context("Failed to set up the HTTP client")
     }
 
     /// Register a new user account
@@ -128,7 +138,7 @@ impl AuthClient {
             password: password.to_string(),
         };
 
-        let response = self.client
+        let response = self.client()?
             .post(&url)
             .json(&request)
             .send()
@@ -136,11 +146,11 @@ impl AuthClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Registration failed: {} - {}", status, error_body);
         }
 
-        let result: RegisterUserResponse = response.json()
+        let result: RegisterUserResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse registration response")?;
 
         Ok(result)
@@ -165,7 +175,7 @@ impl AuthClient {
             device_type: device_type.to_string(),
         };
 
-        let response = self.client
+        let response = self.client()?
             .post(&url)
             .json(&request)
             .send()
@@ -173,7 +183,7 @@ impl AuthClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
 
             // Provide user-friendly error messages
             let error_msg = if status == 403 {
@@ -187,7 +197,7 @@ impl AuthClient {
             anyhow::bail!("Device registration failed: {}", error_msg);
         }
 
-        let result: RegisterDeviceResponse = response.json()
+        let result: RegisterDeviceResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse device registration response")?;
 
         Ok(result)
@@ -197,7 +207,7 @@ impl AuthClient {
     pub fn health_check(&self) -> Result<bool> {
         let url = format!("{}/health", self.base_url);
 
-        let response = self.client
+        let response = self.client()?
             .get(&url)
             .timeout(std::time::Duration::from_secs(5))
             .send()
@@ -223,7 +233,7 @@ impl AuthClient {
             device_type: device_type.to_string(),
         };
 
-        let response = self.client
+        let response = self.client()?
             .post(&url)
             .json(&request)
             .send()
@@ -231,7 +241,7 @@ impl AuthClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
 
             // Provide user-friendly error messages
             let error_msg = if status == 403 {
@@ -245,7 +255,7 @@ impl AuthClient {
             anyhow::bail!("Device cloning failed: {}", error_msg);
         }
 
-        let result: CloneDeviceResponse = response.json()
+        let result: CloneDeviceResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse clone device response")?;
 
         Ok(result)
@@ -256,7 +266,7 @@ impl AuthClient {
     pub fn get_wrapped_key(&self, api_key: &str) -> Result<Option<WrappedKeyResponse>> {
         let url = format!("{}/api/v1/auth/wrapped-key", self.base_url);
 
-        let response = self.client
+        let response = self.client()?
             .get(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .timeout(std::time::Duration::from_secs(10))
@@ -269,11 +279,11 @@ impl AuthClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Failed to get wrapped key: {} - {}", status, error_body);
         }
 
-        let result: WrappedKeyResponse = response.json()
+        let result: WrappedKeyResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse wrapped key response")?;
 
         Ok(Some(result))
@@ -302,7 +312,7 @@ impl AuthClient {
             body["replace"] = serde_json::Value::Bool(replace);
         }
 
-        let mut put = self.client
+        let mut put = self.client()?
             .put(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .json(&body);
@@ -318,7 +328,7 @@ impl AuthClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Failed to store wrapped key: {} - {}", status, error_body);
         }
 
@@ -331,7 +341,7 @@ impl AuthClient {
     pub fn check_own_status(&self, email: &str, password: &str) -> Result<UserStatusResponse> {
         let url = format!("{}/api/v1/user/status", self.base_url);
 
-        let response = self.client
+        let response = self.client()?
             .post(&url)
             .json(&serde_json::json!({ "email": email, "password": password }))
             .timeout(std::time::Duration::from_secs(10))
@@ -346,11 +356,11 @@ impl AuthClient {
             anyhow::bail!("Invalid email or password.");
         }
         if !status.is_success() {
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Status check failed: {} - {}", status, error_body);
         }
 
-        response.json().context("Failed to parse status response")
+        response.json_capped(ACCOUNT_BODY_LIMIT).context("Failed to parse status response")
     }
 
     /// Take this device off the account, so its API key stops working. A key the server
@@ -358,7 +368,7 @@ impl AuthClient {
     pub fn revoke_device(&self, api_key: &str) -> Result<()> {
         let url = format!("{}/api/v1/sync/device", self.base_url);
 
-        let response = self.client
+        let response = self.client()?
             .delete(&url)
             .header("Authorization", format!("Bearer {}", api_key))
             .timeout(std::time::Duration::from_secs(10))
@@ -381,7 +391,7 @@ impl AuthClient {
             urlencoding::encode(email)
         );
 
-        let response = self.client
+        let response = self.client()?
             .get(&url)
             .timeout(std::time::Duration::from_secs(10))
             .send()
@@ -389,11 +399,11 @@ impl AuthClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Status check failed: {} - {}", status, error_body);
         }
 
-        let result: UserStatusResponse = response.json()
+        let result: UserStatusResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse status response")?;
 
         Ok(result)
@@ -494,7 +504,7 @@ pub struct SessionClient {
 impl SessionClient {
     /// Login and create a session client
     pub fn login(base_url: &str, email: &str, password: &str) -> Result<Self> {
-        let client = reqwest::blocking::Client::new();
+        let client = crate::http::account_client(base_url)?;
 
         // The account route. /auth/login is the admin dashboard's, and refuses everyone else.
         let url = format!("{}/api/v1/user/login", base_url);
@@ -510,11 +520,11 @@ impl SessionClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Login failed: {} - {}", status, error_body);
         }
 
-        let login_response: LoginResponse = response.json()
+        let login_response: LoginResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse login response")?;
 
         if login_response.must_change_password {
@@ -540,7 +550,7 @@ impl SessionClient {
             anyhow::bail!("{}", response.status());
         }
 
-        response.json().context("Failed to read the account details")
+        response.json_capped(ACCOUNT_BODY_LIMIT).context("Failed to read the account details")
     }
 
     /// Delete something of the account's, with the password that confirms it.
@@ -580,11 +590,11 @@ impl SessionClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Failed to generate inbox token: {} - {}", status, error_body);
         }
 
-        let result: InboxTokenResponse = response.json()
+        let result: InboxTokenResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse inbox token response")?;
 
         Ok(result.token)
@@ -602,7 +612,7 @@ impl SessionClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Failed to revoke inbox token: {} - {}", status, error_body);
         }
 
@@ -621,11 +631,11 @@ impl SessionClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+            let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
             anyhow::bail!("Failed to check token status: {} - {}", status, error_body);
         }
 
-        let result: InboxTokenStatusResponse = response.json()
+        let result: InboxTokenStatusResponse = response.json_capped(ACCOUNT_BODY_LIMIT)
             .context("Failed to parse token status response")?;
 
         Ok(result.has_token)
@@ -634,7 +644,7 @@ impl SessionClient {
 
 /// Delete an inbox item from the server (using device API key auth)
 pub fn delete_inbox_item(endpoint: &str, api_key: &str, item_id: &str) -> Result<()> {
-    let client = reqwest::blocking::Client::new();
+    let client = crate::http::account_client(endpoint)?;
     let url = format!("{}/api/v1/inbox/{}", endpoint, item_id);
 
     let response = client
@@ -644,7 +654,7 @@ pub fn delete_inbox_item(endpoint: &str, api_key: &str, item_id: &str) -> Result
         .context("Failed to delete inbox item")?;
 
     if !response.status().is_success() && response.status() != reqwest::StatusCode::NOT_FOUND {
-        let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+        let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
         anyhow::bail!("Failed to delete inbox item: {}", error_body);
     }
 
@@ -653,7 +663,7 @@ pub fn delete_inbox_item(endpoint: &str, api_key: &str, item_id: &str) -> Result
 
 /// Delete all inbox items from the server (using device API key auth)
 pub fn delete_all_inbox_items(endpoint: &str, api_key: &str) -> Result<()> {
-    let client = reqwest::blocking::Client::new();
+    let client = crate::http::account_client(endpoint)?;
     let url = format!("{}/api/v1/inbox", endpoint);
 
     let response = client
@@ -663,7 +673,7 @@ pub fn delete_all_inbox_items(endpoint: &str, api_key: &str) -> Result<()> {
         .context("Failed to delete all inbox items")?;
 
     if !response.status().is_success() {
-        let error_body = response.text().unwrap_or_else(|_| "Unknown error".to_string());
+        let error_body = response.text_capped(ACCOUNT_BODY_LIMIT).unwrap_or_else(|_| "Unknown error".to_string());
         anyhow::bail!("Failed to delete all inbox items: {}", error_body);
     }
 

@@ -69,11 +69,7 @@ pub trait PasswordStorage: Send + Sync {
 /// IMPORTANT: If a file-based password already exists (e.g., from store-password CLI),
 /// we use file storage to honor that pre-stored password. This ensures demo/automation
 /// scenarios work correctly even when keychain is unavailable in headless contexts.
-///
-/// If `migrate` is true and keychain is available AND no file password exists,
-/// it will migrate any existing keychain password to file (not currently used).
-#[allow(unused_variables)]
-pub fn create_storage(config_dir: &Path, migrate: bool) -> Box<dyn PasswordStorage> {
+pub fn create_storage(config_dir: &Path) -> Box<dyn PasswordStorage> {
     // First, check if a file-based password exists
     // If so, use file storage to honor pre-stored passwords from store-password CLI
     let file_storage = FileStorage::new(config_dir.to_path_buf());

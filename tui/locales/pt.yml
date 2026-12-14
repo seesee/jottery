@@ -1,18 +1,8 @@
-app:
-  name: Jottery
-  description: Uma TUI de anotações criptografadas focada em privacidade
 common:
-  loading: Carregando...
-  saving: Salvando...
-  cancel: Cancelar
-  confirm: Confirmar
   "yes": Sim
   "no": Não
-  ok: OK
-  close: Fechar
-  quit: Sair
-  back: Voltar
   email: E-mail
+  esc_to_close: "Prima Esc para fechar"
 password:
   prompt: "Senha: "
   enter: Digite a senha
@@ -53,34 +43,18 @@ password:
   change_keeps_key: "A sua chave de cifra não muda: as cópias de segurança antigas continuam a abrir com a palavra-passe antiga."
 menu:
   notes: Notas
-  new_note: Nova nota
-  settings: Configurações
-  help: Ajuda
-  quit: Sair
-  search: Pesquisar
 note:
-  new: Nova nota
-  save: Salvar
-  saved: Nota salva
+  link_copied: "Ligação copiada: cole-a noutra nota"
   save_failed: "Falha ao salvar nota: %{error}"
-  delete: Excluir nota
-  deleted: Nota excluída
   delete_failed: "Falha ao excluir nota: %{error}"
   reload_failed: "Falha ao recarregar notas: %{error}"
-  pin: Fixar nota
-  unpin: Desafixar nota
-  pinned: Fixada
   pin_failed: "Falha ao atualizar status de fixação: %{error}"
   no_notes: Nenhuma nota encontrada
   total: "%{count} notas"
-  lock: Bloquear nota
-  unlock: Desbloquear nota
-  locked: Bloqueada
   lock_failed: "Falha ao atualizar bloqueio: %{error}"
   locked_cannot_edit: Não é possível editar nota bloqueada
   locked_cannot_delete: Não é possível excluir nota bloqueada
   locked_cannot_tag: Não é possível modificar tags de nota bloqueada
-  info: Info da nota
   info_title: Informações da nota
   untitled: "Sem título"
   save_retry_hint: "q: tentar guardar novamente | e: editar | Esc: descartar alterações"
@@ -96,29 +70,18 @@ note:
   word_wrap_on: "Quebra de linha ativada"
   word_wrap_off: "Quebra de linha desativada"
   no_links: "Sem ligações no ecrã"
+  colour_set: "Cor: %{colour}"
+  colour_none: "Cor removida"
+  view_hint: "Enter/e: editar com $EDITOR | t: etiquetas | q/Esc: guardar e sair"
 archive:
-  view: "Ver arquivo"
-  title: "Arquivo"
-  mode: "Modo arquivo"
-  enter_mode: "Entrar no modo arquivo"
-  exit_mode: "Sair do modo arquivo"
-  toggle_mode: "Alternar modo arquivo"
-  no_notes: "Nenhuma nota arquivada"
-  archive: "Arquivar nota"
-  unarchive: "Desarquivar nota"
   archived: "Arquivada"
   unarchived: "Desarquivada"
   failed: "Falha ao arquivar nota: %{error}"
-  unarchive_failed: "Falha ao desarquivar nota: %{error}"
-  count: "%{count} notas arquivadas"
 
 editor:
-  title: Título
-  content: Conteúdo
   tags: Tags
   created: Criada
   modified: Modificada
-  launch_external: Iniciar editor externo
   external_failed: "Falha ao iniciar editor: %{error}"
   external_exit_error: O editor saiu com código de erro
   temp_file_error: Falha ao criar arquivo temporário
@@ -127,13 +90,9 @@ editor:
   default_editor: vi
   temp_on_disk: "Esta máquina não tem pasta temporária em memória, por isso uma nota aberta fica no disco até a fechar."
 attachment:
-  add: Adicionar anexo
   add_failed: "Falha ao adicionar anexo: %{error}"
-  view: Ver anexo
   view_failed: "Falha ao ver anexo: %{error}"
-  delete: Excluir anexo
   no_attachments: Sem anexos
-  total: "%{count} anexos"
   press_enter: "Prima Enter para continuar..."
   opened: "Ficheiro aberto na aplicação predefinida."
   no_opener: "Este sistema não tem um programa para abrir ficheiros. Guarde o anexo com S."
@@ -146,21 +105,21 @@ attachment:
   too_large: "O ficheiro é demasiado grande. O limite é de %{max_mb} MB."
   unsafe_title: "Este ficheiro não será aberto"
   unsafe_body: "Abrir este tipo de ficheiro poderia executar código de quem o enviou. Guardá-lo em vez disso?"
+  no_note: "Nenhuma nota selecionada"
+  path_hint: "Escreva o caminho do ficheiro | Enter: anexar | Esc: cancelar"
 version:
-  history: Histórico de versões
-  restore: Restaurar versão
   restored: Versão %{number} restaurada
   restore_failed: "Falha ao restaurar versão: %{error}"
   no_versions: Sem histórico de versões
-  current: Versão atual
+  versions: "Versões"
+  hint: "↑/↓: versões │ Shift+J/K: deslocar │ Enter: restaurar │ Esc: fechar"
 search:
-  prompt: Pesquisar notas...
   no_results: Nenhum resultado encontrado
   results: "%{count} resultados"
 settings:
+  pending_count: "À espera de sincronização: %{count} notas"
   title: Configurações
   language: Idioma
-  theme: Tema
   color_scheme: Esquema de cores
   auto_lock: Tempo limite de bloqueio automático
   minutes: minutos
@@ -188,18 +147,12 @@ settings:
   language_auto: "Igual ao sistema"
   default_note_type: "Tipo de nota predefinido"
 sync:
-  push: Enviar para o servidor
-  pull: Receber do servidor
   pushing: Enviando alterações...
-  pulling: Recebendo alterações...
   success: Sincronização bem-sucedida
   failed: "Sincronização falhou: %{error}"
   no_api_key: Nenhuma chave API configurada
   account_deactivated: Sua conta foi desativada ou está aguardando aprovação do administrador. Entre em contato com o administrador.
-  invalid_key: Chave API inválida ou autenticação falhou. Tente registrar seu dispositivo novamente.
-  conflict: Conflito de sincronização detectado. Algumas notas têm alterações conflitantes no servidor.
   request_failed: Falha ao enviar solicitação de sincronização
-  response_parse_failed: Falha ao analisar resposta de sincronização
   disconnected: Desconectado do servidor de sincronização. Notas locais preservadas.
   disconnect_failed: Falha ao desconectar do servidor de sincronização
   sse_connected: "Sincronização em tempo real conectada"
@@ -219,7 +172,6 @@ sync:
   complete: Sincronização concluída! %{count} %{unit} sincronizadas
   force_syncing: Forçando sincronização de todas as notas...
   force_complete: Sincronização forçada concluída! %{count} %{unit} sincronizadas do servidor
-  reload_failed: "Sincronização bem-sucedida mas falha ao recarregar notas: %{error}"
   note: nota
   notes: notas
   skipped_notes: "Não foi possível ler %{count} itens do servidor, pelo que foram ignorados"
@@ -265,6 +217,7 @@ inbox:
     revoked: "Token da caixa de entrada revogado"
     active: "Token da caixa de entrada está ativo"
     none: "Nenhum token de caixa de entrada configurado"
+  source: "Origem"
 
 register:
   title: Registar no Servidor de Sincronização
@@ -290,65 +243,16 @@ register:
   pending_status: Pendente de aprovação
   password_differs: "Tem de ser diferente da palavra-passe das notas."
   insecure_endpoint: "Este endereço usa HTTP sem cifra, por isso a palavra-passe da conta e a chave do dispositivo podem ser lidas pelo caminho. Use https:// ou introduza este endereço novamente para aceitar."
-color_scheme:
-  default_dark: Escuro padrão
-  default_light: Claro padrão
-  monokai: Monokai
-  solarized_dark: Solarized escuro
-  solarized_light: Solarized claro
-  nord: Nord
-  dracula: Dracula
-  gruvbox_dark: Gruvbox escuro
-  gruvbox_light: Gruvbox claro
-  tokyo_night: Tokyo Night
-  catppuccin: Catppuccin
 syntax:
-  javascript: JavaScript
-  python: Python
-  markdown: Markdown
-  json: JSON
-  html: HTML
-  css: CSS
-  sql: SQL
-  bash: Bash
-  perl: Perl
-  rust: Rust
-  go: Go
-  java: Java
-  c: C
-  cpp: C++
-  none: Nenhum
-  change_language: Alterar idioma de sintaxe
   change_failed: "Falha ao atualizar idioma de sintaxe: %{error}"
 error:
   generic: Ocorreu um erro
-  unexpected: Ocorreu um erro inesperado
-  database: "Erro de banco de dados: %{error}"
-  encryption: "Erro de criptografia: %{error}"
   network: "Erro de rede: %{error}"
   file_not_found: Arquivo não encontrado
-  permission_denied: Permissão negada
-  invalid_input: Entrada inválida
-  operation_failed: "Operação falhou: %{error}"
 help:
   title: Atalhos de teclado
   subtitle: Pressione ? ou q para fechar
   general: Geral
-  notes: Notas
-  editor: Editor
-  navigation: Navegação
-  quit_app: Sair da aplicação
-  new_note: Criar nova nota
-  save_note: Salvar nota atual
-  delete_note: Excluir nota atual
-  search_notes: Pesquisar notas
-  toggle_pin: Alternar status de fixação
-  next_note: Próxima nota
-  prev_note: Nota anterior
-  scroll_up: Rolar para cima
-  scroll_down: Rolar para baixo
-  page_up: Página anterior
-  page_down: Próxima página
   unlock_screen: TELA DE DESBLOQUEIO
   note_list: LISTA DE NOTAS
   search_mode: MODO DE PESQUISA
@@ -380,7 +284,7 @@ help:
   n_new_desc: Criar nova nota
   i_enter_open_key: i / Enter
   i_enter_open_desc: Abrir nota no $EDITOR
-  d_delete_key: d
+  d_delete_key: "d / Delete"
   d_delete_desc: Excluir nota selecionada
   j_down_key: j / ↓
   j_down_desc: Mover para baixo
@@ -388,8 +292,6 @@ help:
   k_up_desc: Mover para cima
   question_help_key: "?"
   question_help_desc: Mostrar esta ajuda
-  ctrl_q_quit_key: Ctrl+q
-  ctrl_q_quit_desc: Sair da aplicação
   q_quit_key: q / Ctrl+q
   q_quit_desc: Sair da aplicação
   type_search_key: Digite
@@ -444,8 +346,6 @@ help:
   tab_focus_attachment_desc: Focar painel de anexos (j/k para navegar, Enter para ver, d para excluir)
   plus_add_attachment_key: "+"
   plus_add_attachment_desc: Adicionar anexo (digite o caminho do arquivo)
-  a_view_attachment_key: a + número
-  a_view_attachment_desc: Ver anexo (a1, a2, ...)
   shift_jk_attachment_key: Shift+j / Shift+k
   shift_jk_attachment_desc: Navegar anexos
   X_remove_attachment_key: X
@@ -545,20 +445,84 @@ help:
   D_duplicate_desc: "Duplicar nota"
   o_copy_key: "o"
   o_copy_desc: "Copiar o texto da nota para a área de transferência"
+  O_copy_link_key: "O"
+  O_copy_link_desc: "Copiar uma ligação para a nota"
   w_wrap_key: "w"
   w_wrap_desc: "Ativar ou desativar a quebra de linha"
   ctrl_p_history_key: "Ctrl+P/N"
   ctrl_p_history_desc: "Pesquisas anteriores e seguintes"
   l_link_key: "l, Enter"
   l_link_desc: "Percorrer as ligações e seguir uma"
+  scroll_hint: "↑↓/j/k: rolar, PgUp/PgDn, q/?: fechar"
+  ctrl_r_remember_key: "Ctrl+r"
+  ctrl_r_remember_desc: "Ativar ou desativar Lembrar senha"
+  Y_force_sync_key: "Y"
+  Y_force_sync_desc: "Forçar uma ressincronização completa a partir do servidor"
+  t_tags_key: "t"
+  t_tags_desc: "Editar tags"
+  a_unarchive_key: "a"
+  a_unarchive_desc: "No arquivo: trazer a nota de volta"
+  x_conflict_key: "x"
+  x_conflict_desc: "Resolver um conflito de sincronização na nota selecionada"
+  search_tag_complete_key: "Tab / Shift+Tab"
+  search_tag_complete_desc: "Ao digitar uma #tag: sugestão seguinte e anterior"
+  settings_back_key: "I / Shift+Enter"
+  settings_back_desc: "Percorrer um campo para trás"
+  settings_sync_key: "y"
+  settings_sync_desc: "Sincronizar agora"
+  settings_register_key: "r"
+  settings_register_desc: "Registrar-se em um servidor ou retomar um registro"
+  settings_status_key: "R"
+  settings_status_desc: "Verificar se o registro foi aprovado"
+  settings_disconnect_key: "d"
+  settings_disconnect_desc: "Desconectar do servidor ou cancelar um registro pendente"
+  settings_password_key: "P"
+  settings_password_desc: "Alterar senha"
+  a_attachments_key: "a"
+  a_attachments_desc: "Abrir a lista de anexos"
+  number_attachment_key: "1-9"
+  number_attachment_desc: "Na lista de anexos: ver esse anexo"
+  recycle_bin: "LIXEIRA"
+  r_restore_key: "r"
+  r_restore_desc: "Restaurar a nota selecionada"
+  E_empty_key: "E"
+  E_empty_desc: "Esvaziar a lixeira, após confirmação"
+  esc_q_back_key: "Esc / q"
+  esc_q_back_desc: "Voltar à lista de notas"
+  version_history: "HISTÓRICO DE VERSÕES"
+  move_selection_desc: "Mover a seleção"
+  enter_restore_version_key: "Enter"
+  enter_restore_version_desc: "Restaurar a versão selecionada"
+  conflict: "CONFLITO DE SINCRONIZAÇÃO"
+  conflict_mine_key: "1"
+  conflict_mine_desc: "Manter a versão deste dispositivo"
+  conflict_server_key: "2"
+  conflict_server_desc: "Manter a versão do servidor"
+  conflict_both_key: "3"
+  conflict_both_desc: "Manter ambas"
+  conflict_tab_key: "Tab"
+  conflict_tab_desc: "Alternar entre as duas versões"
+  conflict_scroll_key: "j / k, PgUp / PgDn, Home"
+  conflict_scroll_desc: "Rolar"
+  inbox: "CAIXA DE ENTRADA"
+  inbox_accept_key: "Enter"
+  inbox_accept_desc: "Aceitar o item selecionado como nota"
+  inbox_accept_all_key: "A"
+  inbox_accept_all_desc: "Aceitar todos os itens"
+  inbox_delete_key: "d"
+  inbox_delete_desc: "Excluir o item selecionado"
+  inbox_delete_all_key: "D"
+  inbox_delete_all_desc: "Excluir todos os itens"
+  saved_searches: "PESQUISAS SALVAS"
+  saved_run_key: "Enter"
+  saved_run_desc: "Executar a pesquisa selecionada"
+  saved_delete_key: "d"
+  saved_delete_desc: "Excluir a pesquisa selecionada"
+  ctrl_c_quit_key: "Ctrl+C"
+  ctrl_c_quit_desc: "Sair de qualquer lugar"
 cli:
   # Alternativo (usado em alguns lugares)
-  list: Listar notas
-  show: Mostrar nota
   new: Criar nova nota
-  edit: Editar nota
-  delete: Excluir nota
-  search: Pesquisar notas
   export: Exportar notas
   import: Importar notas
   sync: Sincronizar com servidor
@@ -591,8 +555,6 @@ cli:
   tag_filter_help: "Filtrar por tag"
   limit_help: "Número máximo de notas a exibir"
   limit_results_help: "Número máximo de resultados a exibir"
-  query_help: "Consulta de pesquisa"
-  id_help: "ID da nota (correspondência parcial suportada)"
   server_help: "URL do endpoint do servidor"
   email_help: "E-mail do usuário"
   device_name_help: "Nome do dispositivo"
@@ -608,12 +570,7 @@ cli:
   inbox_status_about: "Verificar se existe um token de caixa de entrada"
   server_optional_help: "URL do endpoint do servidor (usa endpoint configurado se omitido)"
   # Built-in help/version
-  help_flag: "Mostrar ajuda"
-  version_flag: "Mostrar versão"
-  help_subcommand: "Mostrar esta mensagem ou a ajuda dos subcomandos"
   # Mensagens de saída
-  notes_count: "%{count} notas"
-  results_count: "%{count} resultados: '%{query}'"
   attach_about: "Anexar um ficheiro a uma nota"
   save_attachment_about: "Guardar um anexo de uma nota num ficheiro"
   archive_about: "Arquivar uma nota"
@@ -624,6 +581,7 @@ cli:
   archived_help: "Listar antes as notas arquivadas"
   import_summary: "%{created} adicionadas, %{updated} atualizadas, %{skipped} já atualizadas"
   import_failed: "Não foi possível importar %{count} itens do ficheiro"
+  import_binned: "%{count} notas da reciclagem foram ignoradas"
   password_change_required: "Esta conta tem de alterar primeiro a palavra-passe. Inicie sessão na aplicação web para o fazer e tente novamente."
   insecure_endpoint: "%{endpoint} usa HTTP sem cifra, por isso a palavra-passe pode ser lida pelo caminho. Use https:// ou indique --allow-insecure-http para aceitar."
   allow_insecure_http_help: "Permitir enviar uma palavra-passe por HTTP sem cifra para um anfitrião público"
@@ -640,13 +598,8 @@ cli:
   doctor_about: "Verificar o cofre em busca de notas que não abrem e anexos em falta"
   doctor_repair_help: "Obter do servidor os anexos em falta"
 status:
-  locked: Bloqueado
-  unlocked: Desbloqueado
   syncing: Sincronizando...
   synced: Sincronizado
-  offline: Offline
-  modified: Modificado
-  saved: Salvo
 bulk:
   tags_added: "Tags adicionadas a %{count} notas: %{tags}"
   deleted: "%{count} notas excluídas"
@@ -654,8 +607,6 @@ bulk:
   combine_requires_two: Selecione pelo menos 2 notas para combinar
   exported: "%{count} notas exportadas para %{path}"
   operation_failed: "Operação em massa falhou: %{error}"
-  confirm_delete: Excluir %{count} notas? (s/n)
-  confirm_combine: Combinar %{count} notas? (s/n)
   enter_tags: "Digite as tags (separadas por vírgulas):"
   enter_export_path: "Caminho de exportação:"
   add_tags_to: Adicionar etiquetas a
@@ -669,14 +620,13 @@ bulk:
   unknown_colour: "Não existe nenhuma cor chamada %{colour}"
   overwrite_title: "Substituir este ficheiro?"
   overwrite_message: "%{path} já existe. A substituição não pode ser anulada."
-time:
-  just_now: agora mesmo
-  minutes_ago: "%{count} minutos atrás"
-  hours_ago: "%{count} horas atrás"
-  days_ago: "%{count} dias atrás"
-  date_format: "%d/%m/%Y"
-  time_format: "%H:%M:%S"
-  datetime_format: "%d/%m/%Y %H:%M:%S"
+  delete_title: "Eliminar notas"
+  delete_confirm: "Eliminar %{count} notas?"
+  delete_note: "As notas serão movidas para a reciclagem."
+  combine_title: "Combinar notas"
+  combine_confirm: "Combinar %{count} notas numa só?"
+  combine_note: "As notas serão combinadas por data de criação."
+  combine_originals: "As notas originais serão movidas para a reciclagem."
 conflict:
   title: Conflito de sincronização
   your_version: Sua versão
@@ -687,10 +637,13 @@ conflict:
   resolved_server: Conflito resolvido - versão do servidor mantida
   resolved_both: Conflito resolvido - ambas as versões mantidas
   resolve_failed: Falha ao resolver conflito
-  indicator: Conflito de sincronização detectado
   no_conflict: Esta nota não tem conflito de sincronização
   count_singular: "conflito"
   count_plural: "conflitos"
+  note: "Nota"
+  local: "Local"
+  server: "Servidor"
+  no_data: "Não há dados do conflito"
 
 # Backup functionality
 backup:
@@ -710,7 +663,6 @@ backup:
 progress:
   backup: "Criando backup..."
   processing: "Processando"
-  export: "Exportando..."
 
 # Painéis e títulos da interface
 ui:
@@ -785,11 +737,7 @@ status_bar:
   restore_version: "Restaurar versão"
   save: "guardar"
   add: "adicionar"
-
-# Virtual tags
-tags:
-  virtual:
-    title: "título"
+  confirm: "confirmar"
 
 calc:
   line_too_long: "⚠ Linha demasiado longa para calcular (limite de %{max} bytes)"
@@ -845,3 +793,36 @@ doctor:
   repaired: "Anexos obtidos: %{count}"
   repair_needs_sync: "Este cofre não está ligado a um servidor, por isso não é possível obter os anexos em falta"
   healthy: "Não foram encontrados problemas"
+
+info:
+  id: "ID"
+  words: "Palavras"
+  characters: "Caracteres"
+  syntax: "Sintaxe"
+  colour: "Cor"
+  status: "Estado"
+  locked_at: "Bloqueada em"
+  never: "Nunca"
+  close_hint: "Prima Esc ou I para fechar"
+  synced: "Sincronizado"
+  pinned: "Fixada"
+  locked: "Bloqueada"
+  archived: "Arquivada"
+  none: "Nenhum"
+  version: "Versão"
+
+tags:
+  none_hint: "(nenhuma - prima 't' para adicionar)"
+  edit_hint: "Escreva a etiqueta | Enter: adicionar | Backspace: remover a última | Esc: sair"
+
+# Screen titles and hints
+screen:
+  more_completions: "  ... e mais %{count}"
+  note_title: "Nota - %{mode}"
+  mode_preview: "PRÉ-VISUALIZAÇÃO"
+  mode_tag: "ETIQUETA"
+  mode_attachment: "ANEXO"
+  settings_keys: "↑/↓: navegar | Enter/i: editar | s/q: fechar"
+  settings_edit: "EDITAR"
+  settings_password: "INTRODUZIR PALAVRA-PASSE"
+  version_history_count: "Histórico de versões (%{count})"

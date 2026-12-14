@@ -115,9 +115,7 @@ pub fn handle_note_view_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 } else {
                     app.tag_input.trim().to_string()
                 };
-                if !tag.is_empty() && !app.current_tags.contains(&tag) {
-                    app.current_tags.push(tag);
-                }
+                crate::models::add_tag(&mut app.current_tags, &tag);
                 app.tag_input.clear();
                 app.tag_completions.clear();
                 app.tag_completion_index = 0;
@@ -175,4 +173,26 @@ pub fn handle_note_view_key(app: &mut App, key: KeyEvent) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::KeyModifiers;
+
+    /// A tag differing only in case from one the note has is not added again
+    #[test]
+    fn typing_a_tag_in_another_case_does_not_add_it_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
+        app.input_mode = InputMode::Tag;
+        app.current_tags = vec!["Work".to_string()];
+
+        for typed in ["work", "Home"] {
+            app.tag_input = typed.to_string();
+            handle_note_view_key(&mut app, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        }
+
+        assert_eq!(app.current_tags, ["Work", "Home"]);
+    }
 }
