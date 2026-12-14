@@ -926,6 +926,21 @@ final class AppState {
         syncEnabled = false
     }
 
+    /// End sync on this device: the credentials, the account and the setting
+    /// go, and the sync objects are let go. Notes stay. Used after the device
+    /// is unlinked and after the account is deleted; neither calls the server
+    /// from here.
+    func disconnectSyncLocally() {
+        KeychainService.deleteAPIKey()
+        KeychainService.deleteClientId()
+        try? settingsRepo?.updateSync(enabled: false, endpoint: nil)
+        try? syncRepo?.clearAccount()
+
+        settings.syncEnabled = false
+        settings.syncEndpoint = nil
+        teardownSync()
+    }
+
     // MARK: - Account Key (Face ID Unlock)
 
     enum AccountKeyPublishResult: Equatable {

@@ -125,4 +125,32 @@ struct AppStateTeardownTests {
         await waitUntil { await service.isShutDown }
         #expect(await service.isShutDown)
     }
+
+    /// Disconnecting and deleting the account end the same way on the device:
+    /// sync off in settings and in memory, the account forgotten, the sync
+    /// objects let go. Both used to write that out in the settings view.
+    @Test func disconnectingLocallyForgetsTheAccountAndEndsSync() throws {
+        let state = try makeUnlockedState()
+        try state.settingsRepo?.updateSync(enabled: true, endpoint: "http://localhost:9")
+        try state.syncRepo?.beginAccount(userId: "user-1")
+        try state.syncRepo?.recordDeletion(id: "gone", deletedAt: "2026-01-01T00:00:00Z")
+        state.settings.syncEnabled = true
+        state.settings.syncEndpoint = "http://localhost:9"
+        state.syncClient = SyncClient(endpoint: "http://localhost:9")
+        state.syncEnabled = true
+        try KeychainService.storeAPIKey("test-api-key")
+
+        state.disconnectSyncLocally()
+
+        let stored = try #require(state.settingsRepo).get()
+        #expect(!stored.syncEnabled)
+        #expect(stored.syncEndpoint == nil)
+        #expect(!state.settings.syncEnabled)
+        #expect(state.settings.syncEndpoint == nil)
+        #expect(try state.syncRepo?.getMetadata()?.userId == nil)
+        #expect(try state.syncRepo?.getPendingDeletions().isEmpty == true)
+        #expect(state.syncClient == nil)
+        #expect(!state.syncEnabled)
+        #expect(KeychainService.retrieveAPIKey() == nil)
+    }
 }
