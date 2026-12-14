@@ -13,7 +13,7 @@ struct TagInputView: View {
         let input = newTag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !input.isEmpty else { return [] }
         return appState.allTags
-            .filter { $0.lowercased().contains(input) && !tags.contains($0) }
+            .filter { $0.lowercased().contains(input) && !TagList.contains(tags, $0) }
             .prefix(5)
             .map { $0 }
     }
@@ -81,23 +81,23 @@ struct TagInputView: View {
         }
     }
 
+    /// The tag is kept as typed: a `t:` title in particular keeps its case.
     private func addTag() {
         let trimmed = newTag.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ","))
-            .lowercased()
-        guard !trimmed.isEmpty, !tags.contains(trimmed) else {
+        guard !trimmed.isEmpty, !TagList.contains(tags, trimmed) else {
             newTag = ""
             return
         }
-        tags.append(trimmed)
+        tags = TagList.adding([trimmed], to: tags)
         newTag = ""
         showSuggestions = false
         isInputFocused = true
     }
 
     private func selectSuggestion(_ tag: String) {
-        guard !tags.contains(tag) else { return }
-        tags.append(tag)
+        guard !TagList.contains(tags, tag) else { return }
+        tags = TagList.adding([tag], to: tags)
         newTag = ""
         showSuggestions = false
         isInputFocused = true
