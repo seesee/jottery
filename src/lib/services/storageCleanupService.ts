@@ -4,8 +4,7 @@
 
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
-import { getDB, STORES } from './db';
-import type { NoteVersion } from '../types';
+import { versionRepository } from './versionRepository';
 
 export interface StorageStats {
   totalAttachments: number;
@@ -39,8 +38,7 @@ async function getReferencedAttachmentIds(): Promise<Set<string>> {
   }
 
   // Also check note versions
-  const db = getDB();
-  const allVersions = await db.getAll(STORES.NOTE_VERSIONS) as NoteVersion[];
+  const allVersions = await versionRepository.getAll();
   for (const version of allVersions) {
     if (version.attachments) {
       for (const attachment of version.attachments) {
