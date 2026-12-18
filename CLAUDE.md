@@ -19,10 +19,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Admin dashboard and user portal | `admin/` | One Svelte 5 SPA, served by the server at `/admin` (dashboard) and `/user` (portal) |
 | TUI and CLI | `tui/` | Rust, ratatui, crossterm, SQLite through rusqlite (SQLCipher only in the macOS release), blocking `reqwest`, no async runtime of its own. Notes are edited in `$EDITOR`; there is no built-in editor |
 | iOS | `ios-native/` | Swift 6, SwiftUI, GRDB (SQLite), Runestone (editor, pinned to an upstream `main` commit), iOS 17+ |
-| Android | `android-native/` | Kotlin, Compose, Room |
-| Editor pages for iOS and Android | `webview-bundles/` | TypeScript; `dist/` is committed |
+| Android (parked) | `android-native/` | Kotlin, Compose, Room. Not in active development since December 2026: don't build, test or update it unless asked. See `android-native/README.md` |
+| Editor pages for iOS | `webview-bundles/` | TypeScript; `dist/` is committed. Android's copies are no longer kept in step |
 
-Each has its own README where one exists: `server/`, `admin/`, `tui/`, `ios-native/`.
+Each has its own README where one exists: `server/`, `admin/`, `tui/`, `ios-native/`, `android-native/`.
 
 ## Architecture Principles
 
@@ -403,7 +403,7 @@ git commit -m "i18n: translate VersionHistoryModal component"
 - Direct pushes to main → only CodeQL runs (they should not happen)
 - Tags (`v*`) → `build-multiarch.yml` runs every suite, then publishes
 - Manual trigger available via GitHub Actions UI
-- `test.yml`, `repo-checks.yml` and CodeQL run on every PR. The admin, server, TUI, iOS, Android, webview-bundles, Docker and audit workflows only run on PRs that touch their paths (TESTING.md lists them)
+- `test.yml`, `repo-checks.yml` and CodeQL run on every PR. The admin, server, TUI, iOS, webview-bundles, Docker and audit workflows only run on PRs that touch their paths (TESTING.md lists them). The Android workflow runs only when started by hand
 
 **Remember: Commits are cheap. Lost work is expensive. When in doubt, commit.**
 

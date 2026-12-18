@@ -31,8 +31,8 @@ Every client works offline against its own encrypted vault; the server is option
 | Admin dashboard and user portal | `admin/` | TypeScript, Svelte 5 | none (session only) | Vitest | Built into the image, served by the server at `/admin` and `/user` |
 | TUI and CLI | `tui/` | Rust, ratatui | SQLite (SQLCipher in the macOS release) | `cargo test` | Binaries for Linux, macOS and Windows on each GitHub release |
 | iOS | `ios-native/` | Swift, SwiftUI | SQLite through GRDB | Swift Testing (`xcodebuild test`) | App Store (not yet submitted) |
-| Android | `android-native/` | Kotlin, Compose | Room (SQLite) | JUnit (`gradlew`) | Not part of the release workflow |
-| Editor bundles | `webview-bundles/` | TypeScript | none | `typecheck`, `check:dist` | `dist/` committed and embedded by iOS; copied into Android's assets |
+| Android | `android-native/` | Kotlin, Compose | Room (SQLite) | JUnit (`gradlew`) | Parked since December 2026: not developed, not built for releases, tests run by hand only |
+| Editor bundles | `webview-bundles/` | TypeScript | none | `typecheck`, `check:dist` | `dist/` committed and embedded by iOS. Android's assets hold older copies, no longer checked |
 
 READMEs: [server](../server/README.md), [admin and portal](../admin/README.md), [TUI](../tui/README.md), [iOS](../ios-native/README.md).
 
@@ -102,7 +102,7 @@ Still different, waiting for a decision: web can't select pinned or locked notes
 
 ## Feature parity
 
-Web, iOS and TUI, as of December 2026. Android is not covered. `✓` works, `partial` says what is missing, `✗` absent. "By design" means the gap is intended.
+Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` works, `partial` says what is missing, `✗` absent. "By design" means the gap is intended.
 
 | Feature | Web | iOS | TUI | Notes |
 |---|---|---|---|---|
@@ -197,7 +197,7 @@ Web, iOS and TUI, as of December 2026. Android is not covered. `✓` works, `par
 | Server | `server/src/`, `server/tests/` | `server-tests.yml` |
 | TUI | `tui/src/`, `tui/tests/` | `tui-tests.yml` |
 | iOS | `ios-native/Jottery/JotteryTests/` | `ios-tests.yml`, `codeql-swift.yml` |
-| Android | `android-native/app/src/test/` | `android-tests.yml` |
+| Android (parked) | `android-native/app/src/test/` | `android-tests.yml`, by hand only |
 | Editor bundles | `webview-bundles/` | `webview-bundles.yml` |
 | Image, repository, dependencies | | `docker-check.yml`, `repo-checks.yml`, `dependency-audit.yml`, `codeql.yml` |
 

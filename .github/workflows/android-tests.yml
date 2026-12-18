@@ -1,14 +1,9 @@
 name: Android Tests
 
+# The Android client is parked (December 2026): not in active development, not
+# built for releases, and not kept in step with the other clients. This runs only
+# when started by hand. To take Android up again, see android-native/README.md.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - 'android-native/**'
-      - 'package.json'  # Android reads its version from here
-      - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
-      - '.github/workflows/android-tests.yml'
-  workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger
 
 permissions:

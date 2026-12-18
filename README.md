@@ -36,7 +36,7 @@ Most note-taking apps are either too heavy (designed for long-form documents) or
 | Admin dashboard and user portal | `admin/` | [admin/README.md](admin/README.md) |
 | Editor pages for the mobile apps | `webview-bundles/` | [ios-native/README.md](ios-native/README.md#the-web-view-pages) |
 
-An Android client also exists, in `android-native/`.
+An Android client also exists, in `android-native/`. It is parked: not in active development and not part of releases. See [android-native/README.md](android-native/README.md).
 
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the parts fit together, how the encryption works and what the server can see, and compares the clients feature by feature.
 
