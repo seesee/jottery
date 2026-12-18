@@ -82,8 +82,10 @@ It needs Xcode 27.1 or later.
 
 **iOS on a real device:** build `-configuration Release`. Runestone, the editor
 library, stops the app on purpose in Debug builds when asked about text it hasn't
-laid out yet (`RedBlackTree.node(containingLocation:)`), which pasting and dictation
-both trigger. Release builds return nil there and carry on.
+laid out yet (`RedBlackTree.node(containingLocation:)`); Release builds return nil
+there and carry on. With Runestone 0.5.2 pasting and dictation both triggered it.
+With the upstream commit the app uses now, neither did when tried on an iPhone Duo
+in December 2026, but the stop is still in Runestone's code.
 
 ### Editor bundles (`webview-bundles`)
 

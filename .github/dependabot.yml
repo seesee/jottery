@@ -116,7 +116,7 @@ updates:
     cooldown:
       default-days: 7
     ignore:
-      # Pinned at 0.5.2 on purpose: see the comment in .github/workflows/ios-tests.yml
+      # Pinned to one commit of its main branch: see "Runestone" in ios-native/README.md
       - dependency-name: github.com/simonbs/runestone
 
   - package-ecosystem: docker

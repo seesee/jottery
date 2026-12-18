@@ -53,7 +53,8 @@ struct RunestoneEditorView: UIViewRepresentable {
         cursor?.attach(textView)
         textView.showLineNumbers = true
         textView.isLineWrappingEnabled = wordWrap
-        textView.isEditable = isEditable
+        // Not until the note's text is in it: see Coordinator.hasLoadedText.
+        textView.isEditable = false
         textView.autocorrectionType = .no
         textView.autocapitalizationType = .none
         textView.smartDashesType = .no
@@ -104,25 +105,31 @@ struct RunestoneEditorView: UIViewRepresentable {
                 if textView.window != nil {
                     // View is in the hierarchy — apply state synchronously
                     applyState(to: textView, text: currentText, theme: theme)
+                    context.coordinator.hasLoadedText = true
                     if selectedRange.location + selectedRange.length <= currentText.utf16.count {
                         textView.selectedRange = selectedRange
                     }
                 } else {
                     // View isn't in the hierarchy yet — defer to next run loop
                     // so Runestone can render once it has a window
+                    let coordinator = context.coordinator
                     DispatchQueue.main.async {
                         self.applyState(to: textView, text: currentText, theme: theme)
                         if selectedRange.location + selectedRange.length <= currentText.utf16.count {
                             textView.selectedRange = selectedRange
                         }
+                        coordinator.hasLoadedText = true
+                        textView.isEditable = coordinator.wantsEditable
                     }
                 }
             } else if textChanged {
                 applyState(to: textView, theme: theme)
+                context.coordinator.hasLoadedText = true
             }
         }
 
-        textView.isEditable = isEditable
+        context.coordinator.wantsEditable = isEditable
+        textView.isEditable = isEditable && context.coordinator.hasLoadedText
         textView.isLineWrappingEnabled = wordWrap
         textView.onPasteAttachment = onPasteAttachment
         EditorFormattingBar.install(on: textView, showsFormatting: syntaxLanguage == "markdown")
@@ -215,6 +222,13 @@ struct RunestoneEditorView: UIViewRepresentable {
         var currentLanguage: String = ""
         var currentIsDark: Bool = false
         var currentFontSize: CGFloat = 0
+        /// Whether the note's text has been put into the text view. The first state
+        /// is applied a turn of the run loop after the view is made, when it has no
+        /// window yet. Until then the view is empty: it takes no input, and nothing
+        /// in it is written back, or a few characters could replace the whole note.
+        var hasLoadedText = false
+        /// What `isEditable` should be once the text has loaded.
+        var wantsEditable = false
         private var endEditingWorkItem: DispatchWorkItem?
         private var isExpandingCommand = false
 
@@ -242,6 +256,7 @@ struct RunestoneEditorView: UIViewRepresentable {
 
         @MainActor
         func textViewDidChange(_ textView: TextView) {
+            guard hasLoadedText else { return }
             text.wrappedValue = textView.text
         }
 

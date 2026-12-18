@@ -154,6 +154,7 @@ final class HeadlessEditor {
         coordinator = RunestoneEditorView.Coordinator(text: binding)
         textView.editorDelegate = coordinator
         textView.text = text
+        coordinator.hasLoadedText = true
         textView.selectedRange = NSRange(location: text.utf16.count, length: 0)
         write = { [weak self] in self?.bound = $0 }
     }

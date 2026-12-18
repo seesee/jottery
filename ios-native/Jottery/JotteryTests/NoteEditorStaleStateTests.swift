@@ -48,8 +48,15 @@ struct NoteEditorStaleStateTests {
         let window: UIWindow
         let presence: EditorPresence
 
-        /// Types into the real text view, as the keyboard would.
+        /// Types into the real text view, as the keyboard would, once the editor
+        /// has the note's text and takes input, which is when a person could.
         func typeText(_ text: String) async throws {
+            await waitUntil { editorView(in: window)?.isEditable == true }
+            try await typeTextAtOnce(text)
+        }
+
+        /// Types without waiting for the note's text to reach the text view.
+        func typeTextAtOnce(_ text: String) async throws {
             // Layout can take a moment while other tests share the main thread.
             await waitUntil { firstTextInput(in: window) != nil }
             let textView = try #require(firstTextInput(in: window))
@@ -73,6 +80,11 @@ struct NoteEditorStaleStateTests {
         /// Waits for a change from outside to reach the text view.
         func waitToShow(_ text: String) async {
             await waitUntil { shownText == text }
+        }
+
+        private func editorView(in view: UIView) -> EditorTextView? {
+            if let editor = view as? EditorTextView { return editor }
+            return view.subviews.lazy.compactMap { editorView(in: $0) }.first
         }
 
         private func firstTextInput(in view: UIView) -> UIView? {
@@ -148,6 +160,20 @@ struct NoteEditorStaleStateTests {
 
         let stored = try #require(try storedContent(of: note.id, in: state))
         #expect(stored.contains("typed"))
+        #expect(stored.contains("start"))
+    }
+
+    /// The text view exists, and can be typed into, a moment before the note's text
+    /// is put into it. What is typed then must not become the whole note.
+    @Test func typingBeforeTheTextHasLoadedDoesNotReplaceTheNote() async throws {
+        let state = try await makeVault()
+        let note = try editableNote(in: state)
+
+        let editor = await open(note.id, in: state)
+        try await editor.typeTextAtOnce("typed ")
+        await editor.leave()
+
+        let stored = try #require(try storedContent(of: note.id, in: state))
         #expect(stored.contains("start"))
     }
 
