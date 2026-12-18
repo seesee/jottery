@@ -41,7 +41,7 @@ Use the provided script to update all version numbers consistently:
 ./scripts/set-version.sh 0.5.0
 ```
 
-It first runs the web unit tests and type check, the TUI and server tests, the dashboard tests and type check, and the web end-to-end tests (skipped with `--skip-e2e`), and regenerates the server's `.sqlx` query cache. It doesn't run the iOS or `webview-bundles` checks: run those yourself, or rely on the release workflow, which runs them before it publishes. Android is parked: nothing builds or tests it for a release, though the script still writes its version. Then it updates:
+It first runs the web unit tests and type check, the TUI and server tests, the dashboard tests and type check, and the web end-to-end tests (skipped with `--skip-e2e`), and regenerates the server's `.sqlx` query cache. The server steps use a new database built from `server/migrations` (it needs `sqlx-cli`), not the one named in `server/.env`, which may be behind the migrations. It doesn't run the iOS or `webview-bundles` checks: run those yourself, or rely on the release workflow, which runs them before it publishes. Android is parked: nothing builds or tests it for a release, though the script still writes its version. Then it updates:
 - `package.json` and `package-lock.json` (web client)
 - `admin/package.json` and `admin/package-lock.json` (admin dashboard)
 - `tui/Cargo.toml` and `tui/Cargo.lock` (TUI client)

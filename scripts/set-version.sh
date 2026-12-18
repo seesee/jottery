@@ -67,6 +67,21 @@ fi
 echo "✓ TUI tests passed"
 echo ""
 
+# The server's queries are checked at compile time against the database named by
+# DATABASE_URL. A developer's own database in server/.env may be behind the
+# migrations, which fails the build with "no such table" or "no such column". So
+# the tests and the query cache both use a new database made from the migrations.
+PREPARE_DIR=$(mktemp -d)
+trap 'rm -r "$PREPARE_DIR"' EXIT
+export DATABASE_URL="sqlite://$PREPARE_DIR/jottery-prepare.db"
+echo "→ Building a database from the server's migrations..."
+if ! (cd server && sqlx database setup --source migrations); then
+    echo "✗ Could not build a database from the migrations (is sqlx-cli installed?)"
+    exit 1
+fi
+echo "✓ Database built"
+echo ""
+
 # Run server tests
 echo "→ Testing server..."
 if ! (cd server && cargo test); then
@@ -78,7 +93,7 @@ echo ""
 
 # Regenerate SQLx query cache for offline Docker builds (pre-version update)
 echo "→ Regenerating SQLx query cache..."
-if ! (cd server && cargo sqlx prepare); then
+if ! (cd server && cargo sqlx prepare -- --all-targets); then
     echo "✗ SQLx cache regeneration failed"
     exit 1
 fi
@@ -178,7 +193,7 @@ fi
 
 echo ""
 echo "Regenerating SQLx query cache after version update..."
-if ! (cd server && cargo sqlx prepare); then
+if ! (cd server && cargo sqlx prepare -- --all-targets); then
     echo "✗ SQLx cache regeneration failed after version update"
     exit 1
 fi
