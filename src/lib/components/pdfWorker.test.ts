@@ -16,7 +16,10 @@ describe('the pdf.js worker', () => {
 
   it('is copied by the build from the installed package', () => {
     expect(workerPath).toBe('node_modules/pdfjs-dist/build/pdf.worker.min.mjs');
-    expect(config).toMatch(/viteStaticCopy\(\{\s*targets: \[\{ src: PDF_WORKER, dest: '\.' \}\]/);
+    // Flat: the viewer asks for it beside index.html, not under node_modules/.
+    expect(config).toMatch(
+      /viteStaticCopy\(\{\s*targets: \[\{ src: PDF_WORKER, dest: '\.', rename: \{ stripBase: true \} \}\]/
+    );
   });
 
   it('is the same version as the library', () => {
