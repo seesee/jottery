@@ -27,6 +27,22 @@ jobs:
 
       # JDK 21 and the Android SDK are already on the runner. 21 matches the JDK
       # bundled with Android Studio, which local builds use.
+      # Twice in December 2026 Gradle could not fetch a plugin from the public
+      # repositories, in one job of two that started together, and a release
+      # waits on these jobs. Fetching the plugins is tried up to three times
+      # here; the build or the tests then run once, so a real failure still fails.
+      - name: Fetch the Gradle plugins
+        working-directory: android-native
+        run: |
+          for attempt in 1 2 3; do
+            if JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew help --console=plain --quiet; then
+              exit 0
+            fi
+            echo "::warning::Fetching the Gradle plugins failed (attempt $attempt)"
+            sleep 20
+          done
+          exit 1
+
       - name: Run unit tests
         working-directory: android-native
         run: JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew :app:testDebugUnitTest --console=plain
@@ -50,6 +66,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Twice in December 2026 Gradle could not fetch a plugin from the public
+      # repositories, in one job of two that started together, and a release
+      # waits on these jobs. Fetching the plugins is tried up to three times
+      # here; the build or the tests then run once, so a real failure still fails.
+      - name: Fetch the Gradle plugins
+        working-directory: android-native
+        run: |
+          for attempt in 1 2 3; do
+            if JAVA_HOME="$JAVA_HOME_21_X64" ./gradlew help --console=plain --quiet; then
+              exit 0
+            fi
+            echo "::warning::Fetching the Gradle plugins failed (attempt $attempt)"
+            sleep 20
+          done
+          exit 1
 
       - name: Build the minified release
         working-directory: android-native
