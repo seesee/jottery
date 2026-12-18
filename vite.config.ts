@@ -69,8 +69,9 @@ export default defineConfig(({ command }) => ({
     // pdf.js refuses to open a document if its worker is another version, so the
     // worker is taken from the installed package, never from a copy kept in the
     // repository. Served at /pdf.worker.min.mjs in development and written to dist.
+    // stripBase puts it at the top of dist, not under dist/node_modules/….
     viteStaticCopy({
-      targets: [{ src: PDF_WORKER, dest: '.' }],
+      targets: [{ src: PDF_WORKER, dest: '.', rename: { stripBase: true } }],
     }),
     generateVersionFile(),
     // Only enable HTTPS when VITE_HTTPS=true (needed for crypto.subtle on mobile)

@@ -9,7 +9,7 @@ const KEY = { blob: 'b', kdfVersion: 2, kdfIterations: 1_000_000 };
 const server = setupServer();
 
 describe('wrapped key requests', () => {
-  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
   afterEach(() => server.resetHandlers());
   afterAll(() => server.close());
 

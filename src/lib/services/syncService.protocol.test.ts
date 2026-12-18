@@ -42,7 +42,7 @@ describe('sync protocol', () => {
   let pulls: SyncPullRequest[];
   let pushes: SyncPushRequest[];
 
-  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
   afterAll(() => server.close());
 
   beforeEach(async () => {

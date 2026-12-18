@@ -34,7 +34,7 @@ const server = setupServer();
 describe('sync boundary', () => {
   let masterKey: CryptoKey;
 
-  beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
+  beforeAll(() => server.listen({ onUnhandledFrame: 'error' }));
   afterAll(() => server.close());
 
   beforeEach(async () => {

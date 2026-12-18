@@ -10,6 +10,12 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'happy-dom',
+    // msw 3 intercepts below happy-dom's fetch, so happy-dom's own CORS checks
+    // run against the mocked sync server (another origin) and would need every
+    // handler to answer preflights. The browser enforces CORS; these tests don't.
+    environmentOptions: {
+      happyDOM: { settings: { fetch: { disableSameOriginPolicy: true } } },
+    },
     setupFiles: ['./src/test/setup.ts'],
     include: ['src/**/*.{test,spec}.{js,ts}'],
     coverage: {
