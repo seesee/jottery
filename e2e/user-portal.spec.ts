@@ -282,11 +282,10 @@ test.describe('User Portal', () => {
     test('should change password successfully', async ({ page }) => {
       await page.goto('/user');
 
-      // Navigate to settings tab if present
+      // The form is on the settings tab. click() waits for the tab, which appears
+      // once the session has loaded; isVisible() does not wait, and used to skip it.
       const settingsTab = page.locator('button, a').filter({ hasText: /Settings/i }).first();
-      if (await settingsTab.isVisible()) {
-        await settingsTab.click();
-      }
+      await settingsTab.click();
 
       // Fill password change form
       const currentPasswordInput = page.locator('input[id*="current"], input[placeholder*="current"]').first();
@@ -307,11 +306,10 @@ test.describe('User Portal', () => {
     test('should show error when passwords do not match', async ({ page }) => {
       await page.goto('/user');
 
-      // Navigate to settings tab if present
+      // The form is on the settings tab. click() waits for the tab, which appears
+      // once the session has loaded; isVisible() does not wait, and used to skip it.
       const settingsTab = page.locator('button, a').filter({ hasText: /Settings/i }).first();
-      if (await settingsTab.isVisible()) {
-        await settingsTab.click();
-      }
+      await settingsTab.click();
 
       // Fill password change form with mismatched passwords
       const currentPasswordInput = page.locator('input[id*="current"], input[placeholder*="current"]').first();
@@ -332,11 +330,10 @@ test.describe('User Portal', () => {
     test('should show error when new password is too short', async ({ page }) => {
       await page.goto('/user');
 
-      // Navigate to settings tab if present
+      // The form is on the settings tab. click() waits for the tab, which appears
+      // once the session has loaded; isVisible() does not wait, and used to skip it.
       const settingsTab = page.locator('button, a').filter({ hasText: /Settings/i }).first();
-      if (await settingsTab.isVisible()) {
-        await settingsTab.click();
-      }
+      await settingsTab.click();
 
       // Fill with short password
       const currentPasswordInput = page.locator('input[id*="current"], input[placeholder*="current"]').first();
@@ -367,11 +364,10 @@ test.describe('User Portal', () => {
     test('should show delete notes confirmation modal', async ({ page }) => {
       await page.goto('/user');
 
-      // Navigate to settings tab if present
+      // The form is on the settings tab. click() waits for the tab, which appears
+      // once the session has loaded; isVisible() does not wait, and used to skip it.
       const settingsTab = page.locator('button, a').filter({ hasText: /Settings/i }).first();
-      if (await settingsTab.isVisible()) {
-        await settingsTab.click();
-      }
+      await settingsTab.click();
 
       // Click delete notes button in the danger zone
       await page.locator('button').filter({ hasText: /Delete Notes/i }).first().click();
@@ -397,12 +393,10 @@ test.describe('User Portal', () => {
     test('should show delete confirmation modal with DELETE input', async ({ page }) => {
       await page.goto('/user');
 
-      // Navigate to settings tab if present
+      // The form is on the settings tab. click() waits for the tab, which appears
+      // once the session has loaded; isVisible() does not wait, and used to skip it.
       const settingsTab = page.locator('button, a').filter({ hasText: /Settings/i }).first();
-      if (await settingsTab.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await settingsTab.click();
-        await page.waitForTimeout(300);
-      }
+      await settingsTab.click();
 
       // Click delete button in the danger zone - wait for it to be visible first
       const deleteButton = page.locator('button').filter({ hasText: /^Delete$/i }).first();
@@ -417,12 +411,10 @@ test.describe('User Portal', () => {
     test('should not allow deletion without typing DELETE', async ({ page }) => {
       await page.goto('/user');
 
-      // Navigate to settings tab if present
+      // The form is on the settings tab. click() waits for the tab, which appears
+      // once the session has loaded; isVisible() does not wait, and used to skip it.
       const settingsTab = page.locator('button, a').filter({ hasText: /Settings/i }).first();
-      if (await settingsTab.isVisible({ timeout: 3000 }).catch(() => false)) {
-        await settingsTab.click();
-        await page.waitForTimeout(300);
-      }
+      await settingsTab.click();
 
       // Click delete button - wait for it to be visible first
       const deleteButton = page.locator('button').filter({ hasText: /^Delete$/i }).first();

@@ -12,12 +12,18 @@ use crossterm::{
 };
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io::{self, Stdout, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::app::App;
+
+/// Whether the TUI has the terminal: raw mode, the alternate screen and the mouse.
+/// Set by `Tui::enter` and cleared when the terminal is given back.
+static TUI_ON_SCREEN: AtomicBool = AtomicBool::new(false);
 
 /// Put the terminal back as the shell expects it. Safe to call in any state, and
 /// from a panic, so it reports nothing and keeps going past each failure.
 pub fn restore_terminal() {
+    TUI_ON_SCREEN.store(false, Ordering::SeqCst);
     let _ = disable_raw_mode();
     let _ = execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture, Show);
 }
@@ -41,12 +47,21 @@ pub fn install_panic_hook() {
 ///
 /// Dropping this brings the TUI back, so every way out of the suspended section
 /// restores it, including an early return and a failed launch.
-struct SuspendedTerminal;
+///
+/// If the TUI isn't on screen there is nothing to step aside from or come back to,
+/// and the terminal is left as it is. That is how the tests run; coming back
+/// regardless used to leave the shell that ran `cargo test` in raw mode.
+struct SuspendedTerminal {
+    tui_was_on_screen: bool,
+}
 
 impl SuspendedTerminal {
     fn new() -> Result<Self> {
         // Exists before the first step, so a failure part-way through is undone
-        let suspended = Self;
+        let suspended = Self { tui_was_on_screen: TUI_ON_SCREEN.load(Ordering::SeqCst) };
+        if !suspended.tui_was_on_screen {
+            return Ok(suspended);
+        }
         disable_raw_mode().context("Failed to disable raw mode")?;
         execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)
             .context("Failed to leave alternate screen")?;
@@ -56,6 +71,9 @@ impl SuspendedTerminal {
 
 impl Drop for SuspendedTerminal {
     fn drop(&mut self) {
+        if !self.tui_was_on_screen {
+            return;
+        }
         let mut stdout = io::stdout();
         let _ = execute!(stdout, EnterAlternateScreen, EnableMouseCapture);
         let _ = enable_raw_mode();
@@ -91,6 +109,7 @@ impl Tui {
     /// Enter the terminal UI
     pub fn enter(&mut self) -> Result<()> {
         enable_raw_mode()?;
+        TUI_ON_SCREEN.store(true, Ordering::SeqCst);
         execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture)?;
         // Don't hide cursor - let ratatui manage it via set_cursor()
         self.terminal.clear()?;
@@ -99,6 +118,7 @@ impl Tui {
 
     /// Exit the terminal UI
     pub fn exit(&mut self) -> Result<()> {
+        TUI_ON_SCREEN.store(false, Ordering::SeqCst);
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen, DisableMouseCapture)?;
         self.terminal.show_cursor()?;
@@ -144,6 +164,22 @@ mod tests {
         let result: Result<()> = with_terminal_suspended(&mut app, || anyhow::bail!("no such editor"));
         assert!(result.is_err());
         assert!(app.need_redraw);
+    }
+
+    /// The tests here run with no TUI on screen. Coming back from a suspension used
+    /// to switch the terminal to raw mode and the alternate screen regardless, which
+    /// left the shell that ran `cargo test` unusable. Only seen when the tests run
+    /// on a real terminal: without one, raw mode can't be turned on at all.
+    #[test]
+    fn stepping_aside_with_no_tui_on_screen_leaves_the_terminal_alone() {
+        let mut app = app();
+        with_terminal_suspended(&mut app, || Ok(())).unwrap();
+
+        let raw = crossterm::terminal::is_raw_mode_enabled().unwrap();
+        if raw {
+            restore_terminal();
+        }
+        assert!(!raw, "the terminal was left in raw mode");
     }
 
     #[test]
