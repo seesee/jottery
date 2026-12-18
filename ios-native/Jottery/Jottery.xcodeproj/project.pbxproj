@@ -680,8 +680,8 @@
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/simonbs/Runestone";
 			requirement = {
-				kind = upToNextMajorVersion;
-				minimumVersion = 0.5.1;
+				kind = revision;
+				revision = 7a6d485f2a27711f8954b9060b0ca8054c18f8e9;
 			};
 		};
 		C1000002 /* XCRemoteSwiftPackageReference "TreeSitterLanguages" */ = {
