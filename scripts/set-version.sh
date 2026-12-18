@@ -124,7 +124,10 @@ if [ "$SKIP_E2E" = true ]; then
     echo ""
 else
     echo "→ Running E2E tests (this may take 10-15 minutes)..."
-    if ! npm run test:e2e; then
+    # PLAYWRIGHT_HTML_OPEN=never: after a failed or flaky test Playwright otherwise
+    # serves its HTML report and waits for Ctrl+C, which stops this script for good.
+    # The report is still written; open it with `npx playwright show-report`.
+    if ! PLAYWRIGHT_HTML_OPEN=never npm run test:e2e; then
         echo "✗ E2E tests failed"
         exit 1
     fi
