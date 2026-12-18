@@ -31,7 +31,7 @@ describe('syncService', () => {
   let masterKey: CryptoKey;
 
   beforeAll(() => {
-    server.listen({ onUnhandledRequest: 'error' });
+    server.listen({ onUnhandledFrame: 'error' });
   });
 
   afterAll(() => {
