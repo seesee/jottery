@@ -27,8 +27,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Package.resolved holds the Runestone pin, which the iOS 26 SDK needs,
-      # so resolution must not move it.
+      # Package.resolved holds the package versions the app was tested with,
+      # so resolution must not move them.
       - name: Run tests
         working-directory: ios-native/Jottery
         run: |

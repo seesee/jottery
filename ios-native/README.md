@@ -42,7 +42,8 @@ xcodebuild test \
 
 This is what CI runs (`.github/workflows/ios-tests.yml`), on pull requests that
 touch `ios-native/`. `-disableAutomaticPackageResolution` keeps the packages at the
-versions in `Package.resolved`; Runestone stays at 0.5.2 on purpose. Add
+versions in `Package.resolved`. Runestone is pinned to one commit of its `main`
+branch in the project file (see "Runestone" below). Add
 `-only-testing:JotteryTests/<Suite>` to run one suite.
 
 If Xcode is set to a custom build location, every project shares one set of
@@ -68,11 +69,32 @@ xcodebuild build \
 then install the built `Jottery.app` with Xcode's Devices window or
 `xcrun devicectl device install app`.
 
-Why Release: Runestone 0.5.2 stops the app on purpose in Debug builds when it is
-asked about text it hasn't laid out yet (`RedBlackTree.node(containingLocation:)`),
-and pasting and dictation both ask. Release builds return nothing there and carry
-on. A Debug build on a device therefore stops the first time you paste into a
-note. See also the note in the root `TESTING.md`.
+Why Release: Runestone stops the app on purpose in Debug builds when it is asked
+about text it hasn't laid out yet (`RedBlackTree.node(containingLocation:)`), and
+Release builds return nothing there and carry on. With Runestone 0.5.2 a Debug
+build stopped the first time you pasted or dictated into a note. With the commit
+used now, neither did when tried on an iPhone Duo in December 2026, but the stop
+is still in Runestone's code, and Runestone is much faster in Release. See also
+the note in the root `TESTING.md`.
+
+### Runestone
+
+The editor is [Runestone](https://github.com/simonbs/Runestone). Its newest
+release, 0.5.2 (March 2026), has the Debug stop described above, and upstream has
+made several hundred changes since without a release. So the project file pins one
+commit of its `main` branch (`kind = revision` in `project.pbxproj`), and
+`Package.resolved` records the same commit. That version carries tree-sitter
+itself, so tree-sitter is no longer a separate package.
+
+To move to a newer commit, change the revision in the project file, run
+`xcodebuild -resolvePackageDependencies`, run the tests, and try pasting and
+dictating in a Debug build on a device. Go back to a version requirement when
+upstream releases one.
+
+The text view is made before the note's text is put into it. Until it has been,
+`RunestoneEditorView` keeps it read-only and writes nothing back to the note
+(`Coordinator.hasLoadedText`), so that nothing typed in that moment can replace
+the note.
 
 Signing uses automatic provisioning. The first device build needs an Apple account
 signed in to Xcode, so that the app group is registered for your team.

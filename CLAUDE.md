@@ -18,7 +18,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | Sync server | `server/` | Rust, Axum 0.8, Tokio, SQLite through sqlx 0.9, Argon2id |
 | Admin dashboard and user portal | `admin/` | One Svelte 5 SPA, served by the server at `/admin` (dashboard) and `/user` (portal) |
 | TUI and CLI | `tui/` | Rust, ratatui, crossterm, SQLite through rusqlite (SQLCipher only in the macOS release), blocking `reqwest`, no async runtime of its own. Notes are edited in `$EDITOR`; there is no built-in editor |
-| iOS | `ios-native/` | Swift 6, SwiftUI, GRDB (SQLite), Runestone (editor, pinned at 0.5.2), iOS 17+ |
+| iOS | `ios-native/` | Swift 6, SwiftUI, GRDB (SQLite), Runestone (editor, pinned to an upstream `main` commit), iOS 17+ |
 | Android | `android-native/` | Kotlin, Compose, Room |
 | Editor pages for iOS and Android | `webview-bundles/` | TypeScript; `dist/` is committed |
 
