@@ -2,7 +2,7 @@ services:
   jottery:
     # Pinned so that an upgrade, and its database migrations, happens when you choose
     # and not on the next pull. See "Upgrading" in the README.
-    image: ghcr.io/seesee/jottery:v1.3.1
+    image: ghcr.io/seesee/jottery:v1.5.0
     container_name: jottery
     ports:
       # This port is plain HTTP, and Docker's published ports bypass host firewalls
