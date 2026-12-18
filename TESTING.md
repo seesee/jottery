@@ -14,7 +14,7 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 600 | `server-tests.yml` |
 | TUI | `cd tui && cargo test --no-fail-fast` | about 770 | `tui-tests.yml` |
 | iOS | `xcodebuild test`, see below | about 1,080 | `ios-tests.yml` |
-| Android | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml` |
+| Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
 ### Web client
@@ -89,7 +89,7 @@ in December 2026, but the stop is still in Runestone's code.
 
 ### Editor bundles (`webview-bundles`)
 
-The Markdown preview, calc and outliner pages that iOS and Android show in web views are built from `webview-bundles/` into `webview-bundles/dist`, which is committed. `npm run check:dist` fails if the committed files aren't what the lock file builds; after changing anything there, run `npm run build` and commit `dist`. Android keeps its own copies in `android-native/app/src/main/assets/`.
+The Markdown preview, calc and outliner pages that iOS and Android show in web views are built from `webview-bundles/` into `webview-bundles/dist`, which is committed. `npm run check:dist` fails if the committed files aren't what the lock file builds; after changing anything there, run `npm run build` and commit `dist`. Android has older copies in `android-native/app/src/main/assets/`; that client is parked, so they are no longer updated or checked.
 
 ## Shared fixtures
 
@@ -99,7 +99,7 @@ Three contracts in `docs/` keep the clients in agreement, and each client's suit
 - `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
 - `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
 
-A change to either JSON fixture triggers the TUI, iOS and Android workflows; the web workflow runs on every pull request.
+A change to either JSON fixture triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
 
 ## Continuous integration
 
@@ -115,8 +115,8 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy as a report |
 | `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, the fixtures | `xcodebuild test` on the simulator; an unsigned Release build |
 | `codeql-swift.yml` | `ios-native/**`, plus pushes to `main` that touch it and weekly | CodeQL for Swift |
-| `android-tests.yml` | `android-native/**`, `package.json`, the fixtures | unit tests; a minified release build |
-| `webview-bundles.yml` | `webview-bundles/**`, Android's copies, `.nvmrc` | type check; committed `dist` matches the lock file; warns if Android's copies differ |
+| `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
+| `webview-bundles.yml` | `webview-bundles/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
 | `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image for amd64 without pushing, and starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities |
 | `dependency-audit.yml` | lock files and `audit.toml` | `cargo audit`, and `npm audit` (high and above) over every lock file. Weekly as well, with a check of the build tools pinned in the Dockerfile and workflows; a failed weekly run opens or updates one issue |
 

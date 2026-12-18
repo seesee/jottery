@@ -1,14 +1,15 @@
 name: Webview Bundles
 
-# iOS and Android ship the built files in webview-bundles/dist, which are committed.
-# This rebuilds them from the lock file and fails if the result differs, so that a
-# dependency update can't merge while the apps still carry the old code.
+# iOS ships the built files in webview-bundles/dist, which are committed. This
+# rebuilds them from the lock file and fails if the result differs, so that a
+# dependency update can't merge while the app still carries the old code.
+# Android has copies of its own in android-native/app/src/main/assets, which are
+# no longer checked: that client is parked (see android-native/README.md).
 on:
   pull_request:
     branches: [main]
     paths:
       - 'webview-bundles/**'
-      - 'android-native/app/src/main/assets/*.html'
       - '.nvmrc'
       - '.github/workflows/webview-bundles.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
@@ -62,18 +63,3 @@ jobs:
           name: webview-bundles-dist
           path: webview-bundles/dist/
           retention-days: 7
-
-      # Android has its own copies of the same three files. Compared with what is
-      # committed, not with what was just built, so the two checks fail separately.
-      - name: Check Android's copies match
-        if: always()
-        run: |
-          failed=0
-          while IFS= read -r file; do
-            copy="android-native/app/src/main/assets/$(basename "$file")"
-            if ! git show "HEAD:$file" | cmp --silent - "$copy"; then
-              echo "::error file=$copy::$copy differs from the committed $file. Copy that file over it."
-              failed=1
-            fi
-          done < <(git ls-files -- webview-bundles/dist)
-          exit "$failed"

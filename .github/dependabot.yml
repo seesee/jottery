@@ -97,15 +97,8 @@ updates:
       rust-toolchain:
         patterns: ['*']
 
-  - package-ecosystem: gradle
-    directory: /android-native
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      gradle-minor-and-patch:
-        update-types: [minor, patch]
+  # No entry for /android-native: the Android client is parked (December 2026),
+  # so its Gradle dependencies are not being updated. See android-native/README.md.
 
   # The iOS app's packages. There is no Package.swift: Dependabot reads the Xcode
   # project and its Package.resolved.
