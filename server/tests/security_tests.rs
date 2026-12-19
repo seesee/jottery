@@ -27,24 +27,6 @@ mod password_security {
     }
 
     #[test]
-    fn test_password_minimum_length() {
-        // Passwords should be at least 12 characters (enforced at API level)
-        // This test documents the security requirement
-        let short_password = "short";
-        let long_password = "this_is_a_long_password_12345";
-
-        // Both hash successfully, but API should reject short passwords
-        assert!(hash_password(short_password).is_ok());
-        assert!(hash_password(long_password).is_ok());
-
-        // Verify length requirement is documented
-        assert!(
-            short_password.len() < 12,
-            "Test password should be shorter than minimum"
-        );
-    }
-
-    #[test]
     fn test_unique_salts() {
         // Same password should produce different hashes
         let password = "same_password_123";
@@ -352,28 +334,5 @@ mod security_documentation {
         // A published default would be the first thing an attacker tries; the
         // server generates one instead (see `bootstrap`).
         assert!(default_config().default_admin_password.is_none());
-    }
-
-    #[test]
-    fn document_threat_model() {
-        // Document threats we're protecting against:
-        let threats = vec![
-            "SQL Injection",
-            "XSS (Cross-Site Scripting)",
-            "CSRF (Cross-Site Request Forgery)",
-            "Session Hijacking",
-            "Brute Force Password Attacks",
-            "API Key Theft",
-            "User Data Isolation Bypass",
-            "Privilege Escalation",
-            "Timing Attacks",
-            "Rainbow Table Attacks (via unique salts)",
-        ];
-
-        for threat in &threats {
-            println!("Protected against: {}", threat);
-        }
-
-        assert!(threats.len() >= 10, "Should protect against major threats");
     }
 }
