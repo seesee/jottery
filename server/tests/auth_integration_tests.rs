@@ -503,7 +503,7 @@ async fn test_session_management() {
     // Verify expiry is approximately 7 days from now (default)
     let duration = expires.signed_duration_since(now);
     let days = duration.num_days();
-    assert!(days >= 6 && days <= 8, "Session should expire in approximately 7 days, got {} days", days);
+    assert!((6..=8).contains(&days), "Session should expire in approximately 7 days, got {} days", days);
 }
 
 #[cfg(test)]

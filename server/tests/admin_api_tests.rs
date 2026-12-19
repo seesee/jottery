@@ -213,7 +213,7 @@ async fn test_get_user_details() {
     let user_id = create_regular_user(&pool, true).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}", user_id))
+        .uri(format!("/api/v1/admin/users/{}", user_id))
         .method("GET")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())
@@ -241,7 +241,7 @@ async fn test_approve_user() {
     let user_id = create_regular_user(&pool, false).await; // Not approved
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/approve", user_id))
+        .uri(format!("/api/v1/admin/users/{}/approve", user_id))
         .method("POST")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())
@@ -279,7 +279,7 @@ async fn test_deactivate_user() {
     let user_id = create_regular_user(&pool, true).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/deactivate", user_id))
+        .uri(format!("/api/v1/admin/users/{}/deactivate", user_id))
         .method("POST")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())
@@ -326,7 +326,7 @@ async fn test_activate_user() {
 
     // Now reactivate
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/activate", user_id))
+        .uri(format!("/api/v1/admin/users/{}/activate", user_id))
         .method("POST")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())
@@ -364,7 +364,7 @@ async fn test_toggle_admin_success() {
 
     // Promote to admin
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/toggle-admin", user_id))
+        .uri(format!("/api/v1/admin/users/{}/toggle-admin", user_id))
         .method("POST")
         .header("Authorization", format!("Bearer {}", session_token))
         .header("content-type", "application/json")
@@ -407,7 +407,7 @@ async fn test_toggle_admin_prevent_self_demotion() {
 
     // Try to demote self
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/toggle-admin", admin_id))
+        .uri(format!("/api/v1/admin/users/{}/toggle-admin", admin_id))
         .method("POST")
         .header("Authorization", format!("Bearer {}", session_token))
         .header("content-type", "application/json")
@@ -447,7 +447,7 @@ async fn test_toggle_admin_prevent_last_admin_demotion() {
 
     // Demote first admin (should work, we have 2)
     let request1 = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/toggle-admin", admin_id))
+        .uri(format!("/api/v1/admin/users/{}/toggle-admin", admin_id))
         .method("POST")
         .header("Authorization", format!("Bearer {}", session_token))
         .header("content-type", "application/json")
@@ -480,7 +480,7 @@ async fn test_delete_user_success() {
     let user_id = create_regular_user(&pool, true).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}", user_id))
+        .uri(format!("/api/v1/admin/users/{}", user_id))
         .method("DELETE")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())
@@ -516,7 +516,7 @@ async fn test_delete_user_prevent_self_deletion() {
     let (admin_id, session_token) = create_admin_user_and_session(&pool).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}", admin_id))
+        .uri(format!("/api/v1/admin/users/{}", admin_id))
         .method("DELETE")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())
@@ -553,7 +553,7 @@ async fn test_delete_user_prevent_last_admin_deletion() {
 
     // First, delete second admin (should work)
     let request1 = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}", admin2_id))
+        .uri(format!("/api/v1/admin/users/{}", admin2_id))
         .method("DELETE")
         .header("Authorization", format!("Bearer {}", session_token))
         .body(Body::empty())

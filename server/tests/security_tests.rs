@@ -288,7 +288,11 @@ mod security_documentation {
     #[test]
     fn document_security_requirements() {
         // Password requirements
-        assert!(12 >= 8, "Minimum password length: 12 characters");
+        let min_password_length = 12;
+        assert!(
+            min_password_length >= 8,
+            "Minimum password length: 12 characters"
+        );
 
         // Argon2id parameters
         let memory_cost = 19456; // KiB
