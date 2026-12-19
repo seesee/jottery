@@ -126,9 +126,9 @@ pub struct AuditEntry {
     pub user_agent: Option<String>,
 }
 
-fn push_filters<'a>(
+fn push_filters(
     query: &mut sqlx::QueryBuilder<sqlx::Sqlite>,
-    filter: &'a AuditFilter,
+    filter: &AuditFilter,
 ) {
     query.push(" WHERE 1 = 1");
     if let Some(admin) = &filter.admin_user_id {

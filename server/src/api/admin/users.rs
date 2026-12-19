@@ -689,7 +689,7 @@ pub async fn update_user_settings(
 
     // Validate values
     if let Some(max_upload) = req.max_upload_size_mb {
-        if max_upload < 1 || max_upload > 1000 {
+        if !(1..=1000).contains(&max_upload) {
             return Err(crate::error::AppError::BadRequest(
                 "Max upload size must be between 1 and 1000 MB".to_string(),
             ));
@@ -697,7 +697,7 @@ pub async fn update_user_settings(
     }
 
     if let Some(quota) = req.storage_quota_mb {
-        if quota < 1 || quota > 100000 {
+        if !(1..=100000).contains(&quota) {
             return Err(crate::error::AppError::BadRequest(
                 "Storage quota must be between 1 and 100000 MB".to_string(),
             ));
@@ -706,7 +706,7 @@ pub async fn update_user_settings(
 
     // Validate inbox quota values
     if let Some(max_items) = req.inbox_max_items {
-        if max_items < 1 || max_items > 10000 {
+        if !(1..=10000).contains(&max_items) {
             return Err(crate::error::AppError::BadRequest(
                 "Inbox max items must be between 1 and 10000".to_string(),
             ));
@@ -714,7 +714,7 @@ pub async fn update_user_settings(
     }
 
     if let Some(max_size) = req.inbox_max_size_mb {
-        if max_size < 1 || max_size > 1000 {
+        if !(1..=1000).contains(&max_size) {
             return Err(crate::error::AppError::BadRequest(
                 "Inbox max size must be between 1 and 1000 MB".to_string(),
             ));
