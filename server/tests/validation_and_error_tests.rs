@@ -1305,7 +1305,7 @@ async fn test_sync_push_skips_versions_for_rejected_notes() {
 
     // Parse response to verify note was rejected
     let body = parse_json_response(response.into_body()).await;
-    assert!(body["rejected"].as_array().unwrap().len() > 0, "Note should be rejected due to conflict");
+    assert!(!body["rejected"].as_array().unwrap().is_empty(), "Note should be rejected due to conflict");
     assert_eq!(body["accepted"].as_array().unwrap().len(), 0, "No notes should be accepted");
 
     // Verify version was NOT inserted (because note was rejected)

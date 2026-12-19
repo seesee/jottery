@@ -447,11 +447,10 @@ pub async fn push(
                 {
                     if let Some(server_content_hash) = &existing_note.content_hash {
                         // Case 1: Server hash == incoming parent hash -> clean fast-forward
-                        if server_content_hash == incoming_parent_hash {
-                            true
-                        }
                         // Case 2: Same content hash -> identical content, no-op accept
-                        else if server_content_hash == incoming_content_hash {
+                        if server_content_hash == incoming_parent_hash
+                            || server_content_hash == incoming_content_hash
+                        {
                             true
                         }
                         // Case 3: Check if server hash exists in incoming hash chain
@@ -495,8 +494,7 @@ pub async fn push(
 
             // Serialize hash chain as JSON
             let hash_chain_json = note.hash_chain.as_ref()
-                .map(|chain| serde_json::to_string(chain).ok())
-                .flatten();
+                .and_then(|chain| serde_json::to_string(chain).ok());
 
             let change_seq = next_seq(&mut tx, &client_info.user_id).await?;
 
@@ -1256,7 +1254,7 @@ async fn cursor_page(
     let mut to = upcoming
         .iter()
         .take(limit as usize)
-        .last()
+        .next_back()
         .copied()
         .unwrap_or(from);
 

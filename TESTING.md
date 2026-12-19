@@ -111,8 +111,8 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
-| `server-tests.yml` | `server/**` | `cargo test`; clippy as a report that doesn't fail the run |
-| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy as a report |
+| `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
+| `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
 | `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, the fixtures | `xcodebuild test` on the simulator; an unsigned Release build |
 | `codeql-swift.yml` | `ios-native/**`, plus pushes to `main` that touch it and weekly | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |

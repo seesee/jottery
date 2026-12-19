@@ -210,20 +210,17 @@ impl UserRepository {
         let total = sqlx::query!(r#"SELECT COUNT(*) as count FROM users"#)
             .fetch_one(pool)
             .await?
-            .count
-            .into();
+            .count;
 
         let approved = sqlx::query!(r#"SELECT COUNT(*) as count FROM users WHERE approved = 1"#)
             .fetch_one(pool)
             .await?
-            .count
-            .into();
+            .count;
 
         let pending = sqlx::query!(r#"SELECT COUNT(*) as count FROM users WHERE approved = 0"#)
             .fetch_one(pool)
             .await?
-            .count
-            .into();
+            .count;
 
         Ok((total, approved, pending))
     }
@@ -237,7 +234,7 @@ impl UserRepository {
         .fetch_one(pool)
         .await?;
 
-        Ok(result.count.into())
+        Ok(result.count)
     }
 
     /// Get device count for a user
@@ -249,7 +246,7 @@ impl UserRepository {
         .fetch_one(pool)
         .await?;
 
-        Ok(result.count.into())
+        Ok(result.count)
     }
 
     /// Delete all notes and related data for a user within a transaction

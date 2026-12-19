@@ -323,37 +323,31 @@ impl AdminService {
         let inactive_users: i64 =
             sqlx::query_scalar!("SELECT COUNT(*) FROM users WHERE is_active = 0")
                 .fetch_one(pool)
-                .await?
-                .into();
+                .await?;
 
         let total_devices: i64 = sqlx::query_scalar!("SELECT COUNT(*) FROM clients")
             .fetch_one(pool)
-            .await?
-            .into();
+            .await?;
 
         let active_devices: i64 =
             sqlx::query_scalar!("SELECT COUNT(*) FROM clients WHERE is_active = 1")
                 .fetch_one(pool)
-                .await?
-                .into();
+                .await?;
 
         let total_notes: i64 =
             sqlx::query_scalar!("SELECT COUNT(*) FROM notes WHERE deleted = 0")
                 .fetch_one(pool)
-                .await?
-                .into();
+                .await?;
 
         let deleted_notes: i64 =
             sqlx::query_scalar!("SELECT COUNT(*) FROM notes WHERE deleted = 1")
                 .fetch_one(pool)
-                .await?
-                .into();
+                .await?;
 
         let total_attachments: i64 =
             sqlx::query_scalar!("SELECT COUNT(*) FROM attachments_meta")
                 .fetch_one(pool)
-                .await?
-                .into();
+                .await?;
 
         let total_storage_bytes: i64 =
             sqlx::query_scalar!("SELECT COALESCE(SUM(size), 0) FROM attachments_meta")
@@ -362,8 +356,7 @@ impl AdminService {
 
         let total_versions: i64 = sqlx::query_scalar!("SELECT COUNT(*) FROM note_versions")
             .fetch_one(pool)
-            .await?
-            .into();
+            .await?;
 
         Ok(ServerStats {
             total_users,

@@ -366,7 +366,7 @@ async fn test_sync_delete_note_requires_authentication() {
     let note_id = uuid::Uuid::new_v4().to_string();
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/sync/notes/{}", note_id))
+        .uri(format!("/api/v1/sync/notes/{}", note_id))
         .method("DELETE")
         .body(Body::empty())
         .unwrap();
@@ -427,7 +427,7 @@ async fn test_sync_delete_note_success() {
 
     // Now delete the note
     let delete_request = Request::builder()
-        .uri(&format!("/api/v1/sync/notes/{}", note_id))
+        .uri(format!("/api/v1/sync/notes/{}", note_id))
         .method("DELETE")
         .header("Authorization", format!("Bearer {}", api_key))
         .body(Body::empty())

@@ -284,33 +284,74 @@ mod input_validation {
 
 #[cfg(test)]
 mod security_documentation {
-    /// This test documents security decisions and requirements
+    use jottery_server::config::Config;
+    use jottery_server::utils::password::{hash_password_with_params, validate_password_strength};
+
+    /// The configuration of a server with nothing set, which is what a fresh
+    /// install runs with.
+    fn default_config() -> Config {
+        Config::from_lookup(|_| None)
+    }
+
     #[test]
-    fn document_security_requirements() {
-        // Password requirements
-        assert!(12 >= 8, "Minimum password length: 12 characters");
+    fn a_new_password_needs_twelve_characters_at_every_complexity_level() {
+        // Every character class, so that only the length can be the objection.
+        let eleven = "Aa1!Aa1!Aa1";
+        let twelve = "Aa1!Aa1!Aa1!";
 
-        // Argon2id parameters
-        let memory_cost = 19456; // KiB
-        let time_cost = 2; // iterations
-        let _parallelism = 1; // threads
+        for complexity in ["none", "basic", "standard", "strong"] {
+            assert!(
+                validate_password_strength(eleven, complexity).is_err(),
+                "11 characters were accepted at {complexity}"
+            );
+            assert!(
+                validate_password_strength(twelve, complexity).is_ok(),
+                "12 characters were refused at {complexity}"
+            );
+        }
+    }
 
-        assert!(memory_cost >= 15360, "Memory cost should be >= 15 MiB");
-        assert!(time_cost >= 2, "Time cost should be >= 2 iterations");
+    #[test]
+    fn the_default_password_hashing_is_no_weaker_than_the_owasp_minimum() {
+        // OWASP's minimum for Argon2id: 19 MiB of memory, 2 iterations, 1 thread.
+        let config = default_config();
 
-        // Session expiry
-        let session_expiry_days = 7;
-        assert!(
-            session_expiry_days <= 7,
-            "Sessions should expire within 7 days"
+        assert!(config.argon2_m_cost >= 19456, "memory: {} KiB", config.argon2_m_cost);
+        assert!(config.argon2_t_cost >= 2, "iterations: {}", config.argon2_t_cost);
+        assert!(config.argon2_p_cost >= 1, "threads: {}", config.argon2_p_cost);
+    }
+
+    #[test]
+    fn a_hash_made_with_the_default_configuration_carries_its_parameters() {
+        let config = default_config();
+
+        let hash = hash_password_with_params(
+            "correct horse battery",
+            config.argon2_m_cost,
+            config.argon2_t_cost,
+            config.argon2_p_cost,
+        )
+        .expect("hashing failed");
+
+        let expected = format!(
+            "$argon2id$v=19$m={},t={},p={}$",
+            config.argon2_m_cost, config.argon2_t_cost, config.argon2_p_cost
         );
+        assert!(hash.starts_with(&expected), "{hash} doesn't start with {expected}");
+    }
 
-        // API key length
-        let api_key_bytes = 32;
-        assert!(
-            api_key_bytes >= 32,
-            "API keys should be at least 32 bytes"
-        );
+    #[test]
+    fn a_default_session_lasts_at_least_a_day_and_no_more_than_a_week() {
+        let days = default_config().session_expiry_days;
+
+        assert!((1..=7).contains(&days), "sessions last {days} days by default");
+    }
+
+    #[test]
+    fn a_default_install_has_no_admin_password_to_guess() {
+        // A published default would be the first thing an attacker tries; the
+        // server generates one instead (see `bootstrap`).
+        assert!(default_config().default_admin_password.is_none());
     }
 
     #[test]

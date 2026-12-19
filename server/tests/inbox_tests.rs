@@ -890,7 +890,7 @@ async fn test_delete_inbox_item() {
     let item_id = insert_inbox_item(&pool, &user_id, "To be deleted", &[], None).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/inbox/{}", item_id))
+        .uri(format!("/api/v1/inbox/{}", item_id))
         .method("DELETE")
         .header("Authorization", format!("Bearer {}", api_key))
         .body(Body::empty())
@@ -924,7 +924,7 @@ async fn test_delete_inbox_item_wrong_user() {
 
     // User 2 tries to delete it
     let request = Request::builder()
-        .uri(&format!("/api/v1/inbox/{}", item_id))
+        .uri(format!("/api/v1/inbox/{}", item_id))
         .method("DELETE")
         .header("Authorization", format!("Bearer {}", api_key2))
         .body(Body::empty())
@@ -1171,7 +1171,7 @@ async fn test_admin_update_inbox_quota() {
     let user_id = create_test_user(&pool).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}/settings", user_id))
+        .uri(format!("/api/v1/admin/users/{}/settings", user_id))
         .method("PATCH")
         .header("content-type", "application/json")
         .header("Authorization", format!("Bearer {}", admin_session))
@@ -1212,7 +1212,7 @@ async fn test_admin_user_detail_includes_inbox_info() {
     insert_inbox_item(&pool, &user_id, "Test item", &["tag1"], None).await;
 
     let request = Request::builder()
-        .uri(&format!("/api/v1/admin/users/{}", user_id))
+        .uri(format!("/api/v1/admin/users/{}", user_id))
         .method("GET")
         .header("Authorization", format!("Bearer {}", admin_session))
         .body(Body::empty())
