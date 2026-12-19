@@ -577,8 +577,8 @@ cargo watch -x run
 # Run tests
 cargo test
 
-# Check for issues
-cargo clippy
+# Check for issues, as CI does
+cargo clippy --all-targets -- -D warnings
 ```
 
 ### Database Migrations
