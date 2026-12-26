@@ -501,6 +501,41 @@ struct BackupFormatTests {
         #expect(try target.attachmentRepo?.listBlobIds() == [shared.data])
     }
 
+    /// Numbers aren't unique across clients, so the same key can hold another state.
+    @Test func aRestoreKeepsAVersionAlreadyHereAndAddsTheOnesThatArent() async throws {
+        let state = try await makeVault()
+        let note = try #require(try state.createNote(content: "Y"))
+        let noteRepo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        try noteRepo.markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 1)
+        try state.keepCurrentVersion(ofNote: note.id)
+        var edited = note
+        edited.content = "second"
+        try state.saveNote(edited)
+        try noteRepo.markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 2)
+        try state.keepCurrentVersion(ofNote: note.id)
+        #expect(try versionRepo.getVersions(noteId: note.id).map(\.versionKey) == ["\(note.id):1", "\(note.id):2"])
+        let url = try backup(of: state)
+
+        // Here, number 1 is now another state and number 2 is missing.
+        let key = try #require(state.keyManager.masterKey)
+        var first = try #require(try versionRepo.getVersions(noteId: note.id).first { $0.version == 1 })
+        first.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText("X", key: key))
+        let changed = first
+        try await #require(state.db).dbPool.write { db in
+            try changed.update(db)
+            try db.execute(sql: "DELETE FROM note_versions WHERE version_key = ?", arguments: ["\(note.id):2"])
+        }
+
+        let result = try restore(url, into: state)
+
+        #expect(result.skipped == 0)
+        let contents = try versionRepo.getVersions(noteId: note.id).map {
+            try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0.content), key: key)
+        }
+        #expect(contents == ["X", "second"])
+    }
+
     // MARK: - Streaming
 
     /// Blobs close a batch by size, so a few huge ones never meet in memory.

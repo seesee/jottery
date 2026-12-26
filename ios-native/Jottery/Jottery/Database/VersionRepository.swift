@@ -80,16 +80,10 @@ struct VersionRepository: Sendable {
         }
     }
 
-    // MARK: - Upsert
+    // MARK: - Insert
 
-    /// Insert or replace a version record (used when storing pulled versions from server).
-    func insertOrReplace(_ record: NoteVersionRecord) throws {
-        try db.dbPool.write { db in
-            try record.save(db)
-        }
-    }
-
-    /// Insert a version unless one with this key is already here.
+    /// Insert a version, pulled or from a backup, unless one with this key is
+    /// already here.
     func insertIfAbsent(_ record: NoteVersionRecord) throws {
         try db.dbPool.write { db in
             try record.insert(db, onConflict: .ignore)

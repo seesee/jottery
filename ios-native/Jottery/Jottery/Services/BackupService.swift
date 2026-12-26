@@ -549,7 +549,9 @@ enum BackupService {
                 case "versions":
                     for item in try decryptItems(record.data, as: BackupVersion.self, key: backupKey, result: &result) {
                         do {
-                            try versionRepo.insertOrReplace(reEncrypted(item, from: backupKey, to: currentKey))
+                            // Numbers aren't unique across clients, so one that's
+                            // here may be another state. It stays, as in a pull.
+                            try versionRepo.insertIfAbsent(reEncrypted(item, from: backupKey, to: currentKey))
                         } catch {
                             Log.debug("[Backup] Skipping version \(item.versionKey): \(error)")
                             result.skipped += 1
