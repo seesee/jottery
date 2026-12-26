@@ -374,12 +374,12 @@ struct ImportFormatTests {
 
     @Test func aReferenceResolvesReadingFromAFile() throws {
         let (source, sourceBlobs, key) = try makeServices()
-        let (noteId, _, export) = try exportedNoteWithPicture(source, sourceBlobs, key)
+        let (noteId, _, _) = try exportedNoteWithPicture(source, sourceBlobs, key)
+        let note = try #require(try source.get(id: noteId, key: key))
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("refs-\(UUID().uuidString).json")
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes  // As the web and the TUI write it
-        try encoder.encode(export).write(to: url)
+        #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
         defer { try? FileManager.default.removeItem(at: url) }
+        try ExportService.writeExport(notes: [note], to: url, attachmentRepo: sourceBlobs, key: key)
         let (repo, attachmentRepo, _) = try makeServices()
 
         let result = try ImportService.importNotes(
