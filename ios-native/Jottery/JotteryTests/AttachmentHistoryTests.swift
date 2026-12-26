@@ -171,4 +171,122 @@ struct AttachmentHistoryTests {
         #expect(chain.contains(editedHash))
         #expect(after.needsSync)
     }
+
+    // MARK: - What goes into history
+
+    /// Whether a version is one only this device has, by its key.
+    private func isDeviceLocal(_ version: NoteVersionRecord) -> Bool {
+        version.versionKey.hasPrefix("\(version.noteId):local:")
+    }
+
+    private func history(of id: String, in state: AppState) throws -> [NoteVersionRecord] {
+        try #require(state.versionRepo).getVersions(noteId: id)
+    }
+
+    @Test func twoUnsyncedStatesBothStayInHistory() throws {
+        let state = try makeUnlockedState()
+        var note = try #require(try state.createNote(content: "synced"))
+        try markSynced(note.id, version: 3, in: state)
+        var hashes: [String?] = []
+        for text in ["one", "two"] {
+            note.content = text
+            try state.saveNote(note)
+            hashes.append(try raw(note.id, in: state).contentHash)
+            try state.keepCurrentVersion(ofNote: note.id)
+        }
+
+        let versions = try history(of: note.id, in: state)
+
+        #expect(versions.map(\.contentHash) == hashes)
+        #expect(versions.allSatisfy(isDeviceLocal))
+        #expect(versions.map(\.version) == [3, 3])
+        #expect(Set(versions.map(\.versionKey)).count == 2)
+    }
+
+    @Test func aSyncedStateIsKeptOnceUnderTheServersNumber() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "synced"))
+        try markSynced(note.id, version: 3, in: state)
+
+        try state.keepCurrentVersion(ofNote: note.id)
+        try state.keepCurrentVersion(ofNote: note.id)
+
+        #expect(try history(of: note.id, in: state).map(\.versionKey) == ["\(note.id):3"])
+    }
+
+    /// A pulled version, or one an older build stored, can hold the number.
+    @Test func aSyncedStateNeverReplacesAnotherVersionWithItsNumber() throws {
+        let state = try makeUnlockedState()
+        var note = try #require(try state.createNote(content: "first"))
+        try markSynced(note.id, version: 3, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        let first = try #require(try history(of: note.id, in: state).first)
+        note.content = "second"
+        try state.saveNote(note)
+        try markSynced(note.id, version: 3, in: state)
+
+        try state.keepCurrentVersion(ofNote: note.id)
+
+        let versions = try history(of: note.id, in: state)
+        #expect(versions.count == 2)
+        #expect(versions.first { $0.versionKey == first.versionKey }?.contentHash == first.contentHash)
+        #expect(versions.filter(isDeviceLocal).count == 1)
+    }
+
+    /// Released builds changed a note's attachments without moving its hash on.
+    @Test(arguments: [true, false])
+    func aStaleHashDoesNotHideAStateFromHistory(needsSync: Bool) throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+        try markSynced(note.id, version: 3, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        try TestVaults.execute(
+            state, "UPDATE notes SET attachments = '[]', version = 4, needs_sync = ? WHERE id = ?", [needsSync, note.id]
+        )
+
+        try state.keepCurrentVersion(ofNote: note.id)
+        try state.keepCurrentVersion(ofNote: note.id)
+
+        let versions = try history(of: note.id, in: state)
+        #expect(versions.count == 2)
+        #expect(Set(versions.map(\.contentHash)).count == 1)
+        let added = try #require(versions.first { $0.versionKey != "\(note.id):3" })
+        #expect(added.attachments == "[]")
+        #expect(isDeviceLocal(added))
+        #expect(versions.contains { $0.attachments.contains(ref.id) })
+    }
+
+    /// Clients don't write their timestamps alike, so they're compared as times.
+    @Test func historyIsInTheOrderItsStatesWereMade() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "local"))
+        try state.keepCurrentVersion(ofNote: note.id)
+        try TestVaults.execute(state, "UPDATE note_versions SET created_at = '2026-01-01T12:00:00.500Z'", [])
+        var pulled = try #require(try history(of: note.id, in: state).first)
+        for (number, created) in [(8, "2026-01-01T14:00:00+01:00"), (9, "2026-01-01T12:00:00Z")] {
+            pulled.versionKey = "\(note.id):\(number)"
+            pulled.version = number
+            pulled.createdAt = created
+            try #require(state.versionRepo).insertIfAbsent(pulled)
+        }
+
+        #expect(try history(of: note.id, in: state).map(\.version) == [9, 0, 8])
+    }
+
+    @Test func aNoteDeletedForGoodTakesItsDeviceLocalVersionsWithIt() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        try state.removeAttachment(from: note.id, attachmentId: ref.id)
+        let blobs = try #require(state.attachmentRepo)
+        #expect(try history(of: note.id, in: state).allSatisfy(isDeviceLocal))
+        #expect(try blobs.hasBlob(id: ref.data))
+
+        try state.permanentlyDeleteNote(id: note.id)
+
+        #expect(try history(of: note.id, in: state).isEmpty)
+        #expect(try !blobs.hasBlob(id: ref.data))
+    }
 }
