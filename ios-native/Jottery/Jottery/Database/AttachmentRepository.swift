@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -5,6 +6,25 @@ import GRDB
 struct AttachmentRepository: Sendable {
 
     let db: DatabaseManager
+
+    /// Encrypt a file as a new attachment, storing nothing. The filename in the
+    /// reference is encrypted too.
+    static func seal(
+        _ data: Data, filename: String, mimeType: String, key: SymmetricKey
+    ) throws -> (ref: AttachmentRef, blob: Data) {
+        let blob = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(data, key: key))
+        // One id for the reference and the blob: the server's attachments_data.id
+        // is a foreign key to attachments_meta.id, so they must match.
+        let id = CryptoService.generateUUID()
+        let ref = AttachmentRef(
+            id: id,
+            filename: try AttachmentFilename.encrypted(filename, key: key),
+            mimeType: mimeType,
+            size: data.count,
+            data: id
+        )
+        return (ref, Data(blob.utf8))
+    }
 
     /// Store an attachment blob with metadata from the note's AttachmentRef.
     /// Uses INSERT OR REPLACE so it works for both new and updated blobs.

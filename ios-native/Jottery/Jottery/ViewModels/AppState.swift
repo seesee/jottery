@@ -1550,25 +1550,9 @@ final class AppState {
         key: SymmetricKey,
         in attachmentRepo: AttachmentRepository
     ) throws -> AttachmentRef {
-        let encrypted = try CryptoService.encrypt(fileData, key: key)
-        let encryptedJSON = try CryptoService.serializeEncryptedJSON(encrypted)
-        let blobData = Data(encryptedJSON.utf8)
-
-        // Single ID for both metadata and blob — the server's attachments_data.id
-        // is a FK to attachments_meta.id, so they must match.
-        let attachmentId = CryptoService.generateUUID()
-
-        // Store encrypted blob with the same ID used for the attachment ref
-        try attachmentRepo.storeBlob(id: attachmentId, mimeType: mimeType, size: fileData.count, data: blobData)
-
-        // data = attachmentId so blob lookup matches
-        return AttachmentRef(
-            id: attachmentId,
-            filename: try AttachmentFilename.encrypted(filename, key: key),
-            mimeType: mimeType,
-            size: fileData.count,
-            data: attachmentId
-        )
+        let (ref, blob) = try AttachmentRepository.seal(fileData, filename: filename, mimeType: mimeType, key: key)
+        try attachmentRepo.storeBlob(id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob)
+        return ref
     }
 
     /// As `addAttachment(to:data:filename:mimeType:)`, with the encryption and
@@ -1620,6 +1604,28 @@ final class AppState {
         attachmentThumbnails.remove(attachmentId)
 
         refreshNoteFromStore(id: noteId)
+    }
+
+    /// Put new contents in place of one of a note's attachments, keeping the old
+    /// one in the note's history. Returns the new attachment, its name in the clear.
+    ///
+    /// Synchronous on purpose: it's for saving as the app locks or goes to the
+    /// background, when there may be no later.
+    func replaceAttachment(
+        in noteId: String, attachmentId: String, data: Data, filename rawFilename: String, mimeType: String
+    ) throws -> AttachmentRef {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        let filename = AttachmentFilename.safe(rawFilename)
+
+        var new = try noteRepo.replaceAttachment(
+            noteId: noteId, attachmentId: attachmentId, data: data, filename: filename, mimeType: mimeType, key: key
+        )
+        attachmentThumbnails.remove(attachmentId)
+        refreshNoteFromStore(id: noteId)
+
+        new.filename = filename
+        return new
     }
 
     /// Replace the in-memory copy of a note with the current database state.

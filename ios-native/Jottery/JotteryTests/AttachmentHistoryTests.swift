@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import GRDB
 import Testing
+import UIKit
 
 @testable import Jottery
 
@@ -438,5 +439,179 @@ struct AttachmentHistoryTests {
         version.createdAt = "2026-01-01T12:00:41.000Z"
 
         #expect(version.historyDate != first)
+    }
+
+    // MARK: - Replacing
+
+    private func replace(_ ref: AttachmentRef, with text: String, on id: String, in state: AppState) throws -> AttachmentRef {
+        try state.replaceAttachment(
+            in: id, attachmentId: ref.id, data: Data(text.utf8), filename: "\(text).png", mimeType: "image/png"
+        )
+    }
+
+    /// A synced note with two attachments, the first named twice in its text.
+    private func noteWithDrawing(in state: AppState) throws -> (id: String, drawing: AttachmentRef, other: AttachmentRef) {
+        var note = try #require(try state.createNote(content: "x"))
+        let drawing = try attach("one", to: note.id, in: state)
+        let other = try attach("other", to: note.id, in: state)
+        note.content = "![a](attachment:\(drawing.id))\n![b](attachment:\(other.id))\n![a](attachment:\(drawing.id))"
+        try state.saveNote(note)
+        try markSynced(note.id, version: 3, in: state)
+        return (note.id, drawing, other)
+    }
+
+    @Test func replacingAnAttachmentSwapsListTextAndHashTogether() throws {
+        let state = try makeUnlockedState()
+        let (id, old, other) = try noteWithDrawing(in: state)
+        let before = try raw(id, in: state)
+
+        let new = try replace(old, with: "two", on: id, in: state)
+
+        let key = try #require(state.keyManager.masterKey)
+        let blobs = try #require(state.attachmentRepo)
+        let note = try #require(try state.noteRepo?.get(id: id, key: key))
+        #expect(new.id != old.id)
+        #expect(new.filename == "two.png")
+        #expect(note.attachments.map(\.id) == [new.id, other.id])
+        #expect(note.content == "![a](attachment:\(new.id))\n![b](attachment:\(other.id))\n![a](attachment:\(new.id))")
+        #expect(state.notes.first { $0.id == id }?.content == note.content)
+        #expect(try !raw(id, in: state).attachments.contains("two.png"))
+        try expectEdit(from: before, to: raw(id, in: state))
+
+        let sealed = try CryptoService.parseEncryptedJSON(
+            String(decoding: #require(try blobs.getBlob(id: new.data)), as: UTF8.self)
+        )
+        #expect(try CryptoService.decrypt(sealed, key: key) == Data("two".utf8))
+        #expect(try blobs.hasBlob(id: old.data))
+        let version = try #require(try state.versionRepo?.getVersions(noteId: id).last)
+        #expect(version.contentHash == before.contentHash)
+        #expect(version.content == before.content)
+        #expect(version.attachments == before.attachments)
+    }
+
+    @Test func everyDrawingReplacedBetweenSyncsStaysInHistory() throws {
+        let state = try makeUnlockedState()
+        let (id, first, _) = try noteWithDrawing(in: state)
+        let second = try replace(first, with: "two", on: id, in: state)
+        let third = try replace(second, with: "three", on: id, in: state)
+        _ = try replace(third, with: "four", on: id, in: state)
+
+        let history = try #require(state.versionRepo).getVersions(noteId: id)
+        for ref in [first, second, third] {
+            #expect(history.contains { $0.attachments.contains(ref.id) })
+            #expect(try #require(state.attachmentRepo).hasBlob(id: ref.data))
+        }
+    }
+
+    @Test func aStateAlreadyInHistoryIsNotSnapshottedAgain() throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        try state.keepCurrentVersion(ofNote: id)
+        let versions = try #require(state.versionRepo)
+        let count = try versions.getVersions(noteId: id).count
+
+        _ = try replace(old, with: "two", on: id, in: state)
+
+        #expect(try versions.getVersions(noteId: id).count == count)
+    }
+
+    @Test func aReplaceThatFailsChangesNothing() throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        try TestVaults.execute(state, """
+            CREATE TRIGGER refuse BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'refused'); END
+        """, [])
+        let before = try TestVaults.snapshot(state)
+
+        #expect(throws: DatabaseError.self) { try replace(old, with: "two", on: id, in: state) }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    @Test func replacingAnAttachmentTheNoteLacksChangesNothing() throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        _ = try replace(old, with: "two", on: id, in: state)
+        let before = try TestVaults.snapshot(state)
+
+        #expect(throws: NoteRepository.ReplaceAttachmentError.attachmentNotFound) {
+            try replace(old, with: "stale", on: id, in: state)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    @Test func twoReplacesBetweenSyncsKeepBothEarlierStates() throws {
+        let state = try makeUnlockedState()
+        let (id, first, _) = try noteWithDrawing(in: state)
+        let earlier = try history(of: id, in: state)
+        let synced = try raw(id, in: state)
+        let second = try replace(first, with: "two", on: id, in: state)
+        let unsynced = try raw(id, in: state)
+
+        let third = try replace(second, with: "three", on: id, in: state)
+
+        let versions = try history(of: id, in: state)
+        let added = versions.filter { version in !earlier.contains { $0.versionKey == version.versionKey } }
+        #expect(versions.count == earlier.count + 2)
+        #expect(added.map(\.contentHash) == [synced.contentHash, unsynced.contentHash])
+        #expect(added.map(\.attachments) == [synced.attachments, unsynced.attachments])
+        #expect(added.map(\.content) == [synced.content, unsynced.content])
+        #expect(added.first?.versionKey == "\(id):3")
+        #expect(added.last.map(isDeviceLocal) == true)
+        for version in earlier {
+            #expect(versions.first { $0.versionKey == version.versionKey }?.contentHash == version.contentHash)
+        }
+        for ref in [first, second, third] {
+            #expect(try #require(state.attachmentRepo).hasBlob(id: ref.data))
+        }
+    }
+
+    @Test(arguments: ["locked", "deleted"])
+    func replacingAnAttachmentOnALockedOrDeletedNoteChangesNothing(flag: String) throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        let notes = try #require(state.noteRepo)
+        if flag == "locked" { try notes.toggleLock(id: id) } else { try notes.softDelete(id: id) }
+        let before = try TestVaults.snapshot(state)
+
+        #expect(throws: NoteRepository.ReplaceAttachmentError.noteNotFound) {
+            try replace(old, with: "two", on: id, in: state)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    /// The trigger only refuses once the new blob is in the table, so this can't
+    /// pass by failing early.
+    @Test func aReplaceThatFailsPartWayLeavesNoBlobBehind() throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        let blobs = try #require(state.attachmentRepo)
+        let before = try blobs.listBlobIds().sorted()
+        try TestVaults.execute(state, """
+            CREATE TRIGGER refuse BEFORE UPDATE ON notes
+            WHEN (SELECT COUNT(*) FROM attachments) > \(before.count)
+            BEGIN SELECT RAISE(ABORT, 'refused'); END
+        """, [])
+
+        #expect(throws: DatabaseError.self) { try replace(old, with: "two", on: id, in: state) }
+
+        #expect(try blobs.listBlobIds().sorted() == before)
+    }
+
+    @Test func replacingAnAttachmentForgetsItsThumbnail() async throws {
+        let state = try makeUnlockedState()
+        state.attachmentThumbnails = AttachmentThumbnails()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        let bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let picture = UIGraphicsImageRenderer(bounds: bounds).pngData { $0.fill(bounds) }
+        _ = await state.attachmentThumbnails.image(for: old) { picture }
+        #expect(state.attachmentThumbnails.cached(old.id) != nil)
+
+        let new = try replace(old, with: "two", on: id, in: state)
+
+        #expect(state.attachmentThumbnails.cached(old.id) == nil)
+        #expect(state.attachmentThumbnails.cached(new.id) == nil)
     }
 }

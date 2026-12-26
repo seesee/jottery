@@ -145,7 +145,8 @@ struct NoteRepository: Sendable {
     /// Attachments stay as they're stored. `note.attachments` holds decrypted
     /// filenames, so writing it back would put them in the clear, and sync would
     /// send them to the server. It can also be older than the stored list.
-    /// `addAttachment` and `removeAttachment` are the only way to change them.
+    /// `addAttachment`, `removeAttachment`, `replaceAttachment` and
+    /// `restoreVersion` change them.
     func update(_ note: DecryptedNote, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
