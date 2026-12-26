@@ -14,13 +14,31 @@ private final class HealthServer: URLProtocol, @unchecked Sendable {
 
     nonisolated(unsafe) private static var replies: [String: Reply] = [:]
     nonisolated(unsafe) private static var requests: [(method: String, path: String, body: Data)] = []
+    /// While set, requests are recorded and their replies wait for `release`.
+    nonisolated(unsafe) private static var holding = false
+    nonisolated(unsafe) private static var held: [HealthServer] = []
     private static let lock = NSLock()
 
     static func reset() {
         lock.withLock {
             replies = [:]
             requests = []
+            holding = false
+            held = []
         }
+    }
+
+    static func holdReplies() {
+        lock.withLock { holding = true }
+    }
+
+    static func release() {
+        let waiting = lock.withLock {
+            holding = false
+            defer { held = [] }
+            return held
+        }
+        waiting.forEach { $0.answer() }
     }
 
     static func reply(_ method: String, _ path: String, status: Int, body: Data = Data()) {
@@ -38,10 +56,17 @@ private final class HealthServer: URLProtocol, @unchecked Sendable {
         let method = request.httpMethod ?? "?"
         let path = request.url?.path ?? "?"
         let body = request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data()
-        let reply = Self.lock.withLock {
+        let isHeld = Self.lock.withLock {
             Self.requests.append((method, path, body))
-            return Self.replies["\(method) \(path)"] ?? Reply(status: 404)
+            if Self.holding { Self.held.append(self) }
+            return Self.holding
         }
+        if !isHeld { answer() }
+    }
+
+    private func answer() {
+        let route = "\(request.httpMethod ?? "?") \(request.url?.path ?? "?")"
+        let reply = Self.lock.withLock { Self.replies[route] ?? Reply(status: 404) }
         let response = HTTPURLResponse(
             url: request.url!, statusCode: reply.status, httpVersion: "HTTP/1.1", headerFields: nil
         )!
@@ -228,7 +253,8 @@ struct VaultHealthTests {
         let state = try await makeVault()
         let (_, ref) = try noteWithAttachment(in: state, keepBlob: false)
         let other = try #require(try state.createNote(content: "Shares the file"))
-        try state.noteRepo?.addAttachment(noteId: other.id, ref: ref)
+        let key = try #require(state.keyManager.masterKey)
+        try state.noteRepo?.addAttachment(noteId: other.id, ref: ref, key: key)
 
         #expect(try scan(state).missingAttachments.count == 1)
     }
@@ -613,5 +639,141 @@ struct VaultHealthTests {
 
         #expect(model.report?.missingAttachments.count == 1)
         #expect(model.repairResults.isEmpty)
+    }
+
+    // MARK: - Restoring a version whose files aren't here
+
+    /// A note whose only version names two files, neither on this device or on the note now.
+    private func versionWithMissingFiles(
+        in state: AppState
+    ) throws -> (noteId: String, version: NoteVersionRecord, refs: [AttachmentRef]) {
+        let (note, first) = try noteWithAttachment(in: state, keepBlob: true)
+        let second = try #require(try state.addAttachment(
+            to: note.id, data: Data("second".utf8), filename: "second.txt", mimeType: "text/plain"
+        ))
+        try state.keepCurrentVersion(ofNote: note.id)
+        let version = try #require(try state.versionRepo?.getVersions(noteId: note.id).last)
+        for ref in [first, second] {
+            try state.removeAttachment(from: note.id, attachmentId: ref.id)
+            try state.attachmentRepo?.deleteBlob(id: ref.data)
+        }
+        return (note.id, version, [first, second])
+    }
+
+    @Test func restoringAVersionFetchesItsMissingFiles() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        let (noteId, version, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        for ref in refs {
+            HealthServer.reply("GET", blobPath + ref.id, status: 200,
+                               body: jsonBody(id: ref.id, data: blob.base64EncodedString()))
+        }
+
+        try await state.restoreVersion(noteId: noteId, version: version)
+
+        let restored = try #require(try state.noteRepo?.get(id: noteId, key: key))
+        #expect(restored.attachments.map(\.id) == refs.map(\.id))
+        for ref in refs {
+            #expect(try state.attachmentRepo?.getBlob(id: ref.data) == blob)
+            #expect(try state.attachmentRepo?.getBlobToUpload(id: ref.data) == nil)
+        }
+    }
+
+    @Test func aRestoreMissingOneFileChangesNothing() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        let (noteId, version, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        HealthServer.reply("GET", blobPath + refs[0].id, status: 200,
+                           body: jsonBody(id: refs[0].id, data: blob.base64EncodedString()))
+        let before = try TestVaults.snapshot(state)
+
+        await #expect(throws: AppStateError.versionAttachmentUnavailable(filename: "second.txt")) {
+            try await state.restoreVersion(noteId: noteId, version: version)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    @Test func aRestoreWithNoServerToAskChangesNothing() async throws {
+        let state = try await makeVault()
+        let (noteId, version, _) = try versionWithMissingFiles(in: state)
+        let before = try TestVaults.snapshot(state)
+
+        await #expect(throws: AppStateError.versionAttachmentUnavailable(filename: "hello.txt")) {
+            try await state.restoreVersion(noteId: noteId, version: version)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    /// Whatever the fetch was started under is gone, so what it brought back
+    /// can't be stored.
+    @Test(arguments: [false, true])
+    func aRestoreInterruptedByAReKeyChangesNothing(reKeyFinishes: Bool) async throws {
+        let password = "vault-health-correct-horse"
+        let state = try TestVaults.makeState()
+        try await state.createVault(password: password)
+        let key = try #require(state.keyManager.masterKey)
+        let (noteId, version, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        for ref in refs {
+            HealthServer.reply("GET", blobPath + ref.id, status: 200,
+                               body: jsonBody(id: ref.id, data: blob.base64EncodedString()))
+        }
+        HealthServer.holdReplies()
+
+        let restore = Task { try await state.restoreVersion(noteId: noteId, version: version) }
+        await waitUntil { !HealthServer.requested.isEmpty }
+        if reKeyFinishes {
+            try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+        } else {
+            state.isReKeying = true
+        }
+        let before = try TestVaults.snapshot(state)
+        HealthServer.release()
+
+        await #expect(throws: AppStateError.vaultBusy) { try await restore.value }
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    @Test func aRestoreDuringAReKeyAsksTheServerForNothing() async throws {
+        let state = try await makeVault()
+        let (noteId, version, _) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        state.isReKeying = true
+
+        await #expect(throws: AppStateError.vaultBusy) {
+            try await state.restoreVersion(noteId: noteId, version: version)
+        }
+
+        #expect(HealthServer.requested.isEmpty)
+    }
+
+    /// The sheet would close as if the restore had worked.
+    @Test func aRestoreOfANoteDeletedMeanwhileSaysSo() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        let (noteId, version, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        for ref in refs {
+            HealthServer.reply("GET", blobPath + ref.id, status: 200,
+                               body: jsonBody(id: ref.id, data: blob.base64EncodedString()))
+        }
+        HealthServer.holdReplies()
+
+        let restore = Task { try await state.restoreVersion(noteId: noteId, version: version) }
+        await waitUntil { !HealthServer.requested.isEmpty }
+        try state.permanentlyDeleteNote(id: noteId)
+        let before = try TestVaults.snapshot(state)
+        HealthServer.release()
+
+        await #expect(throws: AppStateError.noteNotFound) { try await restore.value }
+        #expect(try TestVaults.snapshot(state) == before)
     }
 }

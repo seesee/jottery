@@ -253,7 +253,7 @@ actor SyncService {
     private func buildSyncVersions(for records: [NoteRecord]) throws -> [SyncNoteVersion] {
         var syncVersions: [SyncNoteVersion] = []
         for record in records {
-            let versions = try versionRepo.getVersions(noteId: record.id)
+            let versions = try versionRepo.getVersionsToPush(noteId: record.id)
             for ver in versions {
                 // Convert storage-format tags to sync-format for the version
                 let verSyncTags = Self.storageTagsToSyncTags(ver.tags, key: key)
@@ -1273,14 +1273,9 @@ actor SyncService {
     /// Copy each attachment's blob under a freshly generated id and return refs
     /// pointing at the copies, leaving the originals untouched.
     ///
-    /// Blob-sharing investigation (see task-5-report.md): `AttachmentRepository`
-    /// has no cascade delete when a note is hard-deleted (`NoteRepository.hardDelete`
-    /// only issues `DELETE FROM notes`), but `AppState.removeAttachment` — the
-    /// normal single-attachment-removal path — deletes the blob by explicit id
-    /// (`attachmentRepo.deleteBlob(id: ref.data)`) after stripping the ref from
-    /// just one note. If a "Keep Both" duplicate shared blob ids with the
-    /// original, removing an attachment from either note would delete a blob the
-    /// other note's ref still points at. Copying under new ids avoids that.
+    /// Sharing the ids wouldn't lose a blob: removing an attachment, or deleting
+    /// a note for good, takes its blob only when no note or version refers to it.
+    /// But the two notes are separate from here on, so each gets its own.
     ///
     /// A file this device never had is still listed, as it is on the original.
     private static func copyAttachments(_ refs: [AttachmentRef], in db: Database) throws -> [AttachmentRef] {

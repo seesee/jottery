@@ -16,6 +16,7 @@ import { keyManager } from './keyManager';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { attachmentRepository } from './attachmentRepository';
 import { repairAttachment } from './vaultHealthService';
+import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { ApplicationLockedError, CryptoError, NotFoundError } from '../errors';
 
 export type ConflictResolution = 'keep-mine' | 'keep-server' | 'keep-both' | 'merge';
@@ -171,9 +172,13 @@ function withServerAttachments(note: Note, conflict: ConflictData | undefined): 
  * Copy the server's attachments under new ids, so that the two notes don't share a
  * blob and deleting one can't damage the other. Fetches what this device never had.
  * Runs before anything changes, because a missing blob must stop the resolution.
+ * The map takes each old id and blob key to the new id, for references in the text.
  */
-async function copyServerAttachments(conflict: ConflictData): Promise<Attachment[]> {
-  const copies: Attachment[] = [];
+async function copyServerAttachments(
+  conflict: ConflictData
+): Promise<{ attachments: Attachment[]; idMap: Map<string, string> }> {
+  const attachments: Attachment[] = [];
+  const idMap = new Map<string, string>();
 
   for (const reference of conflict.serverAttachments as Attachment[]) {
     let blob = await attachmentRepository.getBlob(reference.data);
@@ -186,10 +191,12 @@ async function copyServerAttachments(conflict: ConflictData): Promise<Attachment
 
     const id = crypto.randomUUID();
     await attachmentRepository.storeBlob(id, blob);
-    copies.push({ ...reference, id, data: id });
+    attachments.push({ ...reference, id, data: id });
+    idMap.set(reference.id, id);
+    idMap.set(reference.data, id);
   }
 
-  return copies;
+  return { attachments, idMap };
 }
 
 /**
@@ -324,10 +331,10 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
   // Add a tag to indicate this is a conflict copy
   serverTags.push('conflict-copy');
 
-  const attachments = await copyServerAttachments(conflict);
+  const { attachments, idMap } = await copyServerAttachments(conflict);
 
   // Create new note from server version
-  const newNote = await noteService.createNote(serverContent, serverTags, {
+  const newNote = await noteService.createNote(rewriteAttachmentReferences(serverContent, idMap), serverTags, {
     pinned: conflict.serverPinned,
     syntaxLanguage: conflict.serverSyntaxLanguage as 'markdown' | 'javascript' | 'python' | 'json' | 'css' | 'bash' | 'sql' | 'plain' | 'html' | undefined,
     wordWrap: conflict.serverWordWrap,

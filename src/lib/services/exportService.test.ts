@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { exportAllNotes, exportNotes, downloadExport, importNotes, type ExportProgressCallback } from './exportService';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
+import { attachmentService } from './attachmentService';
 import type { Note } from '../types';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
@@ -375,6 +376,45 @@ describe('exportService', () => {
       expect(exportedNote.syntaxLanguage).toBe('javascript');
       expect(exportedNote.createdAt).toBeDefined();
       expect(exportedNote.modifiedAt).toBeDefined();
+    });
+  });
+
+  describe('inline attachment references', () => {
+    const NOTE_ID = 'a0000000-0000-4000-8000-000000000050';
+
+    async function exportedNoteWithFile() {
+      const attachment = await attachmentService.addAttachment(new File(['hello'], 'a.txt', { type: 'text/plain' }));
+      await noteService.createNote(`see [a](attachment:${attachment.id})`, [], { id: NOTE_ID, attachments: [attachment] });
+      return { attachment, data: JSON.parse(JSON.stringify(await exportAllNotes())) };
+    }
+
+    async function expectReferenceResolves(id: string) {
+      const note = await noteService.getNote(id);
+      expect(note?.attachments).toHaveLength(1);
+      expect(note?.content).toBe(`see [a](attachment:${note?.attachments[0].id})`);
+      expect(await (await attachmentService.getAttachmentData(note!.attachments[0])).text()).toBe('hello');
+    }
+
+    it('exports each attachment with its id', async () => {
+      const { attachment, data } = await exportedNoteWithFile();
+      expect(data.version).toBe('1.0');
+      expect(data.notes[0].attachments[0].id).toBe(attachment.id);
+    });
+
+    it.each(['skip', 'replace', 'merge'] as const)('resolve after %s into a vault without the note', async (strategy) => {
+      const { attachment, data } = await exportedNoteWithFile();
+      await noteRepository.delete(NOTE_ID);
+      await attachmentService.deleteAttachment(attachment);
+      await importNotes(data, strategy);
+      await expectReferenceResolves(NOTE_ID);
+    });
+
+    it.each(['skip', 'replace', 'merge'] as const)('resolve after %s into a vault with the note', async (strategy) => {
+      const { data } = await exportedNoteWithFile();
+      await importNotes(data, strategy);
+      const notes = await noteRepository.getAll();
+      expect(notes).toHaveLength(strategy === 'merge' ? 2 : 1);
+      for (const note of notes) await expectReferenceResolves(note.id);
     });
   });
 });

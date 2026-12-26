@@ -7,7 +7,9 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
 
     // MARK: - Columns
 
-    var versionKey: String         // "{noteId}:{version}" — PRIMARY KEY
+    /// The primary key: `<noteId>:<version>`, or `<noteId>:local:<uuid>` for a
+    /// state the server never had (see `isDeviceLocal`).
+    var versionKey: String
     var noteId: String
     var version: Int
     var createdAt: String          // ISO 8601
@@ -19,7 +21,7 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var wordWrap: Bool?
     var showPreview: Bool?
     var color: String?
-    var reason: String             // "sync" | "manual-sync"
+    var reason: String             // The values are listed in docs/backup-format.md
     var contentHash: String?
     var parentHash: String?
 
@@ -65,9 +67,46 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case parentHash = "parent_hash"
     }
 
+    // MARK: - Versions Only This Device Has
+
+    /// Whether this is a state the server never had, so there's no server number
+    /// to file it under. Its key can't equal a numbered one, and `version` only
+    /// says which version the note was at. It's never sent to the server, nor
+    /// put in a backup: another client restoring it would send it. If the server
+    /// later takes the state as it is, `VersionRepository.createVersion` gives
+    /// it a number.
+    var isDeviceLocal: Bool { versionKey.hasPrefix("\(noteId):local:") }
+
+    /// `isDeviceLocal`, for a query on `note_versions`.
+    static let isDeviceLocalSQL = "substr(version_key, length(note_id) + 1, 7) = ':local:'"
+
+    static func deviceLocalKey(noteId: String) -> String { "\(noteId):local:\(UUID().uuidString)" }
+
+    /// Whether this holds the same content and attachments as `note`. The hash
+    /// alone can't say: released builds changed attachments without moving it on.
+    func isSameState(as note: NoteRecord) -> Bool {
+        guard hasSameAttachments(as: note) else { return false }
+        guard contentHash != nil || note.contentHash != nil else {
+            return content == note.content && tags == note.tags
+        }
+        return contentHash == note.contentHash
+    }
+
+    func hasSameAttachments(as note: NoteRecord) -> Bool {
+        if attachments == note.attachments { return true }
+        guard let mine = Self.attachmentIds(attachments), let theirs = Self.attachmentIds(note.attachments) else {
+            return false
+        }
+        return mine == theirs
+    }
+
+    private static func attachmentIds(_ json: String) -> [String]? {
+        try? JSONDecoder().decode([AttachmentRef].self, from: Data(json.utf8)).map(\.id).sorted()
+    }
+
     // MARK: - Factory
 
-    /// Create a version snapshot from a NoteRecord.
+    /// A version snapshot of a NoteRecord, under the server's number.
     static func from(_ note: NoteRecord, reason: String) -> NoteVersionRecord {
         let now = ISO8601DateFormatter.jottery.string(from: Date())
         return NoteVersionRecord(

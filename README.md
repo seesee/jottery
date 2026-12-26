@@ -14,7 +14,7 @@ Most note-taking apps are either too heavy (designed for long-form documents) or
 *   **Multi-User Support**: several users can share a server, each with their own encrypted notes and devices. New accounts need an admin's approval.
 *   **Device Management**: each device gets its own API key, and can be revoked on its own.
 *   **Inbox API**: submit notes from scripts with a simple REST API, no encryption password needed. Items are held unencrypted on the server until a client accepts them. See [docs/INBOX-API.md](docs/INBOX-API.md).
-*   **Version History**: earlier versions of each note are kept and synced, and can be restored.
+*   **Version History**: earlier versions of each note are kept and synced, and can be restored. On iOS, history of states that were never synced stays on the device and is not in backups.
 *   **Search**: tags, phrases, wildcards, `|` for OR, `-` to exclude, and modifiers such as `has:attachment`, `created:>2024-01-01`, `words:<50`, `color:red`, `category:"Work Stuff"` and `archived`. The same query finds the same notes in every client.
 *   **Multi-Select & Bulk Operations**: add or remove tags, colour, archive, export, delete or combine several notes at once.
 *   **Encrypted Backups**: a `.jottery-backup` file that any client can restore. See [docs/backup-format.md](docs/backup-format.md).
@@ -350,7 +350,7 @@ The release notes name the image's digest.
 
 There are two file formats:
 
-- **Encrypted backup** (`.jottery-backup`): the whole vault, encrypted with its master key, so the notes password opens it. Every client writes and restores it. Use this for backups. The web client offers a restore only when it has no vault yet; iOS and the TUI merge a backup into the vault they have. See [docs/backup-format.md](docs/backup-format.md).
+- **Encrypted backup** (`.jottery-backup`): the whole vault, encrypted with its master key, so the notes password opens it. Every client writes and restores it. Use this for backups. The web client offers a restore only when it has no vault yet; iOS and the TUI merge a backup into the vault they have. On iOS, history of states that were never synced stays on the device and is not in the backup. See [docs/backup-format.md](docs/backup-format.md).
 - **JSON export**: notes in **plain text**, for moving notes between vaults or into other tools. Anyone who can read the file can read the notes, so store it carefully and delete it when you're done.
 
 ### Export Format
@@ -364,10 +364,11 @@ There are two file formats:
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "createdAt": "2025-12-25T10:00:00.000Z",
       "modifiedAt": "2025-12-29T15:30:00.000Z",
-      "content": "# Meeting Notes\n\nDiscussed project timeline...",
+      "content": "# Meeting Notes\n\nDiscussed project timeline...\n\n![diagram](attachment:7c9e6679-7425-40de-944b-e07fc1f90ae7)",
       "tags": ["work", "meetings", "project-alpha"],
       "attachments": [
         {
+          "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
           "filename": "diagram.png",
           "mimeType": "image/png",
           "data": "iVBORw0KGgoAAAANSUhEUgAAAAUA..."
@@ -396,7 +397,7 @@ There are two file formats:
 | `settings` | No | `colorPalette` (colour key to `light`, `dark` and `displayName`) and `tagColors` (tag to colour key). Category names and tag colours travel this way between clients |
 | `skipped` | No | Web only: how many notes and attachments couldn't be read when exporting, so a partial export is never silent |
 
-Each note has `id` (a UUID), `createdAt` and `modifiedAt` (ISO 8601 with a timezone), `content` and `tags` (decrypted), `attachments` (`filename`, `mimeType`, and the file as base64 `data`; may be empty) and `pinned`. Optional: `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview` and `color`.
+Each note has `id` (a UUID), `createdAt` and `modifiedAt` (ISO 8601 with a timezone), `content` and `tags` (decrypted), `attachments` (optional `id`, `filename`, `mimeType`, and the file as base64 `data`; may be empty) and `pinned`. Optional: `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview` and `color`.
 
 The TUI's export also includes notes in its recycle bin, marked `deleted: true` with a `deletedAt`. **The web, iOS and TUI importers skip entries marked `deleted: true`**, so they don't come back as live notes.
 
@@ -410,6 +411,8 @@ When a note in the file has the same id as one you already have, you choose what
 
 The TUI also offers **newer**, its default: take the file's copy if it is newer (`jottery import --strategy`).
 
+Imported attachments can get new ids. When the file gives an attachment's `id`, `attachment:<id>` references in the note's text are changed to match. Files from older versions have no `id`, and import as before.
+
 Attachments are base64-encoded, which makes an export about a third larger than the files. The format is plain JSON, so `jq` and other tools can read it:
 
 ```bash
@@ -422,27 +425,31 @@ Jottery supports embedding attachments directly in your markdown notes. This all
 
 ### Attachment Syntax
 
-Use markdown link syntax to reference attachments by their filename:
+Use markdown link syntax with the attachment's id. The text in square brackets is only a label:
 
 **Images** (will be displayed inline when previewing markdown):
 ```markdown
-![description](attachment:filename.png)
+![description](attachment:3f2b8c1e-7d4a-4e9b-8a6f-1c2d3e4f5a6b)
 ```
 
 **Other files** (PDFs, documents, etc. - will show as clickable links):
 ```markdown
-[Attachment: filename.pdf](attachment:filename.pdf)
+[Attachment: filename.pdf](attachment:9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d)
 ```
+
+The web client's preview also accepts a filename in place of the id, such as `attachment:filename.png`, if the name has no spaces. iOS follows only ids, so prefer the id.
+
+The TUI doesn't write these links or show attachments inline: open them from the note's attachment list instead.
 
 ### How to Get the Markdown Link
 
-1. **Upload an attachment** to your note using the attachment area at the bottom
-2. **Click the 📋 (clipboard) button** next to the attachment
+1. **Add an attachment** to your note
+2. **Copy its markdown link**: in the web client, click the 📋 (clipboard) button next to the attachment; on iOS, use its Copy Markdown action
 3. **Paste the markdown link** into your note content
 
 The correct syntax will be copied automatically:
-- Images use `![filename](attachment:filename)` syntax
-- Other files use `[Attachment: filename](attachment:filename)` syntax
+- Images use `![filename](attachment:id)` syntax
+- Other files use `[Attachment: filename](attachment:id)` syntax
 
 ### Preview Behaviour
 
@@ -469,24 +476,24 @@ When you preview a markdown note with attachment links:
 
 Here's the architecture diagram:
 
-![System architecture](attachment:architecture.png)
+![System architecture](attachment:3f2b8c1e-7d4a-4e9b-8a6f-1c2d3e4f5a6b)
 
 And here's the detailed specification:
 
-[Attachment: specifications.pdf](attachment:specifications.pdf)
+[Attachment: specifications.pdf](attachment:9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d)
 
 ## Audio Notes
 
 Meeting recording:
 
-[Attachment: meeting-2025-01-02.mp3](attachment:meeting-2025-01-02.mp3)
+[Attachment: meeting-2025-01-02.mp3](attachment:1f2e3d4c-5b6a-4798-8a9b-0c1d2e3f4a5b)
 ```
 
 ### Notes
 
 - Attachment filenames are **encrypted** in the database
-- The markdown preview decrypts and resolves filenames automatically
-- Renaming attachments will break existing markdown links (references are by filename)
+- The markdown preview decrypts attachments and resolves references automatically
+- A reference by id keeps working when the attachment is renamed; only a link written by hand with a filename (web) breaks
 - You can reference the same attachment multiple times in one note
 
 ## Documentation

@@ -310,8 +310,11 @@ struct BackupFormatTests {
         _ = try state.createNote(content: "no tags at all", tags: [])
         let key = try #require(state.keyManager.masterKey)
         var edited = try #require(try state.noteRepo?.get(id: note.id, key: key))
+        // As a sync leaves it: only a version the server has goes into a backup.
+        try #require(state.noteRepo).markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 1)
+        try state.keepCurrentVersion(ofNote: note.id)
         edited.content = "From iOS\nwith a file"
-        try state.saveNote(edited)  // the first edit snapshots a version
+        try state.saveNote(edited)
         try state.saveSearch(name: "iOS search", query: "#ios")
         return state
     }
@@ -469,6 +472,68 @@ struct BackupFormatTests {
         for ref in refs {
             #expect(AttachmentFilename.display(stored: ref.filename, key: key) == "from-ios.txt")
         }
+    }
+
+    /// Another client would push one to the server, so they stay here, and a file
+    /// only they need would be out of reach on the other side.
+    @Test func versionsOnlyThisDeviceHasAreLeftOut() async throws {
+        let source = try await makeVault()
+        let note = try #require(try source.createNote(content: "hello"))
+        let shared = try #require(try source.addAttachment(
+            to: note.id, data: Data("shared".utf8), filename: "shared.txt", mimeType: "text/plain"
+        ))
+        try #require(source.noteRepo).markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 1)
+        try source.keepCurrentVersion(ofNote: note.id)
+        let onlyLocal = try #require(try source.addAttachment(
+            to: note.id, data: Data("local".utf8), filename: "local.txt", mimeType: "text/plain"
+        ))
+        try source.keepCurrentVersion(ofNote: note.id)
+        try source.removeAttachment(from: note.id, attachmentId: onlyLocal.id)
+        try source.removeAttachment(from: note.id, attachmentId: shared.id)
+        #expect(try source.versionRepo?.getVersions(noteId: note.id).count == 2)
+        #expect(try source.attachmentRepo?.hasBlob(id: onlyLocal.data) == true)
+
+        let target = try await makeVault()
+        let result = try restore(backup(of: source), into: target)
+
+        #expect(result.skipped == 0)
+        #expect(try target.versionRepo?.getVersions(noteId: note.id).map(\.versionKey) == ["\(note.id):1"])
+        #expect(try target.attachmentRepo?.listBlobIds() == [shared.data])
+    }
+
+    /// Numbers aren't unique across clients, so the same key can hold another state.
+    @Test func aRestoreKeepsAVersionAlreadyHereAndAddsTheOnesThatArent() async throws {
+        let state = try await makeVault()
+        let note = try #require(try state.createNote(content: "Y"))
+        let noteRepo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        try noteRepo.markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 1)
+        try state.keepCurrentVersion(ofNote: note.id)
+        var edited = note
+        edited.content = "second"
+        try state.saveNote(edited)
+        try noteRepo.markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 2)
+        try state.keepCurrentVersion(ofNote: note.id)
+        #expect(try versionRepo.getVersions(noteId: note.id).map(\.versionKey) == ["\(note.id):1", "\(note.id):2"])
+        let url = try backup(of: state)
+
+        // Here, number 1 is now another state and number 2 is missing.
+        let key = try #require(state.keyManager.masterKey)
+        var first = try #require(try versionRepo.getVersions(noteId: note.id).first { $0.version == 1 })
+        first.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText("X", key: key))
+        let changed = first
+        try await #require(state.db).dbPool.write { db in
+            try changed.update(db)
+            try db.execute(sql: "DELETE FROM note_versions WHERE version_key = ?", arguments: ["\(note.id):2"])
+        }
+
+        let result = try restore(url, into: state)
+
+        #expect(result.skipped == 0)
+        let contents = try versionRepo.getVersions(noteId: note.id).map {
+            try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0.content), key: key)
+        }
+        #expect(contents == ["X", "second"])
     }
 
     // MARK: - Streaming

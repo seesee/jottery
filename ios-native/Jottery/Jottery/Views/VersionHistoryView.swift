@@ -9,6 +9,7 @@ struct VersionHistoryView: View {
     @State private var versions: [NoteVersionRecord] = []
     @State private var selectedVersion: NoteVersionRecord?
     @State private var previewContent: String?
+    @State private var isRestoring = false
 
     var body: some View {
         NavigationStack {
@@ -20,7 +21,7 @@ struct VersionHistoryView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(L.versionHistoryVersion(version.version))
+                                Text(version.historyTitle)
                                     .font(.headline)
                                 Spacer()
                                 Text(version.reason)
@@ -31,7 +32,7 @@ struct VersionHistoryView: View {
                                     .background(.quaternary)
                                     .clipShape(Capsule())
                             }
-                            Text(formatDate(version.createdAt))
+                            Text(version.historyDate)
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
@@ -60,19 +61,38 @@ struct VersionHistoryView: View {
                 VersionPreviewSheet(
                     version: version,
                     content: previewContent ?? "",
-                    onRestore: {
-                        do {
-                            try appState.restoreVersion(noteId: note.id, version: version)
-                            dismiss()
-                        } catch {
-                            selectedVersion = nil
-                            appState.reportError(L.errorCouldntRestoreVersion)
-                        }
-                    }
+                    isRestoring: isRestoring,
+                    onRestore: { restore(version) }
                 )
             }
             .onAppear {
                 loadVersions()
+            }
+        }
+        // A sheet covers MainView's toast, so this has its own, as
+        // RecycleBinView does.
+        .overlay {
+            ToastView()
+        }
+    }
+
+    /// Can take a while, as files may have to come from the server.
+    private func restore(_ version: NoteVersionRecord) {
+        guard !isRestoring else { return }
+        isRestoring = true
+        Task {
+            defer { isRestoring = false }
+            do {
+                try await appState.restoreVersion(noteId: note.id, version: version)
+                dismiss()
+            } catch {
+                // Close the preview, or it would cover the toast.
+                selectedVersion = nil
+                if case AppStateError.versionAttachmentUnavailable = error {
+                    appState.reportError(error.localizedDescription)
+                } else {
+                    appState.reportError(L.errorCouldntRestoreVersion)
+                }
             }
         }
     }
@@ -91,12 +111,23 @@ struct VersionHistoryView: View {
             previewContent = L.versionHistoryCouldntDecrypt
         }
     }
+}
 
-    private func formatDate(_ iso: String) -> String {
-        guard let date = Date(iso8601: iso) else { return iso }
+// MARK: - How a Version Is Listed
+
+extension NoteVersionRecord {
+
+    /// A device-local version has no number of its own to show.
+    var historyTitle: String {
+        isDeviceLocal ? L.versionHistoryDeviceOnly : L.versionHistoryVersion(version)
+    }
+
+    /// With seconds, as several device-local versions can share a minute.
+    var historyDate: String {
+        guard let date = Date(iso8601: createdAt) else { return createdAt }
         let fmt = DateFormatter()
         fmt.dateStyle = .medium
-        fmt.timeStyle = .short
+        fmt.timeStyle = .medium
         return fmt.string(from: date)
     }
 }
@@ -106,18 +137,22 @@ struct VersionHistoryView: View {
 private struct VersionPreviewSheet: View {
     let version: NoteVersionRecord
     let content: String
+    let isRestoring: Bool
     let onRestore: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             ScrollView {
+                // Selectable, as copying is the only way to get the text back from
+                // a version whose attachment can't be had: it can't be restored.
                 Text(content)
                     .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
-            .navigationTitle(L.versionHistoryVersion(version.version))
+            .navigationTitle(version.historyTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -128,6 +163,7 @@ private struct VersionPreviewSheet: View {
                         onRestore()
                     }
                     .bold()
+                    .disabled(isRestoring)
                 }
             }
         }

@@ -145,7 +145,8 @@ struct NoteRepository: Sendable {
     /// Attachments stay as they're stored. `note.attachments` holds decrypted
     /// filenames, so writing it back would put them in the clear, and sync would
     /// send them to the server. It can also be older than the stored list.
-    /// `addAttachment` and `removeAttachment` are the only way to change them.
+    /// `addAttachment`, `removeAttachment`, `replaceAttachment` and
+    /// `restoreVersion` change them.
     func update(_ note: DecryptedNote, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
@@ -153,53 +154,27 @@ struct NoteRepository: Sendable {
         let contentJSON = try CryptoService.serializeEncryptedJSON(encContent)
         let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
 
-        let now = Date().iso8601
-
-        // Fetch the current DB record so we can read the previous hash and version
-        let currentRecord = try getRaw(id: note.id)
-        let attachmentsString = currentRecord?.attachments ?? "[]"
-        let storedAttachments = (try? JSONDecoder().decode(
-            [AttachmentRef].self, from: Data(attachmentsString.utf8)
-        )) ?? []
-        let previousHash = currentRecord?.contentHash
-        let previousChain: [String]
-        if let chainStr = currentRecord?.hashChain, let data = chainStr.data(using: .utf8) {
-            previousChain = (try? JSONDecoder().decode([String].self, from: data)) ?? []
-        } else {
-            previousChain = []
-        }
-
-        // Compute content hash using sync-format tags
-        let syncTags = try encryptTagsToSyncFormat(note.tags, key: key)
-        let contentHash = HashChainService.computeContentHash(
-            encryptedContent: contentJSON,
-            encryptedTags: syncTags,
-            attachmentIds: storedAttachments.map(\.id).sorted(),
-            pinned: note.pinned,
-            archived: note.archived,
-            locked: note.locked,
-            syntaxLanguage: note.syntaxLanguage,
-            wordWrap: note.wordWrap,
-            showPreview: note.showPreview,
-            color: note.color
-        )
-        let parentHash = previousHash
-        // With nothing pending, the hash being replaced is the one the server has.
-        let serverHash = currentRecord?.needsSync == false ? previousHash : currentRecord?.syncHash
-        let hashChain = HashChainService.updateHashChain(
-            currentHash: contentHash, parentChain: previousChain, keeping: serverHash
-        )
-        let hashChainStr = String(data: try JSONEncoder().encode(hashChain), encoding: .utf8)
+        guard let currentRecord = try getRaw(id: note.id) else { return }
+        var record = currentRecord
+        record.content = contentJSON
+        record.tags = tagsJSON
+        record.pinned = note.pinned
+        record.archived = note.archived
+        record.locked = note.locked
+        record.syntaxLanguage = note.syntaxLanguage
+        record.wordWrap = note.wordWrap
+        record.showPreview = note.showPreview
+        record.color = note.color
+        try stampEdit(&record, key: key)
 
         // First-edit snapshot: when version is 0, create a snapshot of the original state
         // then advance version to 1
-        let currentVersion = currentRecord?.version ?? note.version
         let newVersion: Int
-        if currentVersion == 0, let currentRecord {
+        if currentRecord.version == 0 {
             try versionRepo.createVersion(from: currentRecord, reason: "manual-sync")
             newVersion = 1
         } else {
-            newVersion = currentVersion
+            newVersion = currentRecord.version
         }
 
         try db.dbPool.write { db in
@@ -231,8 +206,8 @@ struct NoteRepository: Sendable {
             """, arguments: [
                 contentJSON,
                 tagsJSON,
-                now,
-                attachmentsString,
+                record.modifiedAt,
+                record.attachments,
                 note.pinned,
                 note.archived,
                 note.archivedAt?.iso8601,
@@ -245,14 +220,96 @@ struct NoteRepository: Sendable {
                 note.syntaxLanguage,
                 note.showPreview,
                 note.color,
-                contentHash,
-                parentHash,
-                hashChainStr,
-                serverHash,
+                record.contentHash,
+                record.parentHash,
+                record.hashChain,
+                record.syncHash,
                 note.showPreview,
                 note.id,
             ])
         }
+    }
+
+    /// Put a version's text, tags, attachments and display settings back on its
+    /// note, as an edit like any other. The state being replaced goes into
+    /// history first, and all of it happens or none does.
+    ///
+    /// `fetchedBlobs` holds the files the version needs that weren't on this
+    /// device, by `AttachmentRef.data`. They came from the server, so it has them.
+    func restoreVersion(
+        _ version: NoteVersionRecord, noteId: String, fetchedBlobs: [String: Data], key: SymmetricKey
+    ) throws {
+        // Encrypted afresh, so the hash is a new one. The old one is in the
+        // note's chain, and the server would take it for a state it has seen.
+        let content = try CryptoService.decryptText(CryptoService.parseEncryptedJSON(version.content), key: key)
+        let tags = try decryptTags(version.tags, key: key)
+        let contentJSON = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(content, key: key))
+        let tagsJSON = try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(tags, key: key))
+        let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
+
+        try db.dbPool.write { db in
+            // It can have been deleted for good while the files were fetched.
+            guard var record = try NoteRecord.fetchOne(db, key: noteId) else { throw AppStateError.noteNotFound }
+            try VersionRepository.createVersion(from: record, reason: "pre-restore", in: db)
+
+            for ref in refs {
+                guard let blob = fetchedBlobs[ref.data] else { continue }
+                try AttachmentRepository.storeBlob(
+                    id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob, uploaded: true, in: db
+                )
+            }
+
+            record.content = contentJSON
+            record.tags = tagsJSON
+            record.attachments = version.attachments
+            record.syntaxLanguage = version.syntaxLanguage ?? record.syntaxLanguage
+            record.wordWrap = version.wordWrap ?? record.wordWrap
+            record.showPreview = version.showPreview ?? record.showPreview
+            record.color = version.color
+            // As `update` does.
+            record.version = max(record.version, 1)
+            if record.showPreview { record.fromInbox = false }
+            try stampEdit(&record, key: key)
+            try record.update(db)
+        }
+    }
+
+    /// Mark `record` as edited now: a new content hash, the old one as its
+    /// parent and in its chain, and a push pending. Call it after changing the
+    /// fields, while the hash, chain and `needsSync` are still the stored ones.
+    /// The hash covers the tags as sync sends them, hence the key.
+    func stampEdit(_ record: inout NoteRecord, key: SymmetricKey) throws {
+        let previousHash = record.contentHash
+        let previousChain = record.hashChain.flatMap {
+            try? JSONDecoder().decode([String].self, from: Data($0.utf8))
+        } ?? []
+
+        // Compute content hash using sync-format tags
+        let syncTags = try encryptTagsToSyncFormat(decryptTags(record.tags, key: key), key: key)
+        let contentHash = HashChainService.computeContentHash(
+            encryptedContent: record.content,
+            encryptedTags: syncTags,
+            attachmentIds: Self.attachments(in: record).map(\.id).sorted(),
+            pinned: record.pinned,
+            archived: record.archived,
+            locked: record.locked,
+            syntaxLanguage: record.syntaxLanguage,
+            wordWrap: record.wordWrap,
+            showPreview: record.showPreview,
+            color: record.color
+        )
+        // With nothing pending, the hash being replaced is the one the server has.
+        let serverHash = record.needsSync ? record.syncHash : previousHash
+        let hashChain = HashChainService.updateHashChain(
+            currentHash: contentHash, parentChain: previousChain, keeping: serverHash
+        )
+
+        record.contentHash = contentHash
+        record.parentHash = previousHash
+        record.hashChain = String(data: try JSONEncoder().encode(hashChain), encoding: .utf8)
+        record.syncHash = serverHash
+        record.modifiedAt = Date().iso8601
+        record.needsSync = true
     }
 
     /// Update a raw record (used during sync).
@@ -523,34 +580,41 @@ struct NoteRepository: Sendable {
 
     // MARK: - Attachment Management
 
-    /// Add an attachment reference to a note's attachments JSON array.
-    func addAttachment(noteId: String, ref: AttachmentRef) throws {
-        guard var record = try getRaw(id: noteId) else { return }
-        var attachments: [AttachmentRef] = []
-        if let data = record.attachments.data(using: .utf8) {
-            attachments = (try? JSONDecoder().decode([AttachmentRef].self, from: data)) ?? []
+    /// Add an attachment reference to a note's attachments JSON array. An edit
+    /// like any other, so the note's hash moves on (see `stampEdit`).
+    func addAttachment(noteId: String, ref: AttachmentRef, key: SymmetricKey) throws {
+        try db.dbPool.write { db in
+            guard var record = try NoteRecord.fetchOne(db, key: noteId) else { return }
+            try setAttachments(Self.attachments(in: record) + [ref], on: &record, key: key)
+            try record.update(db)
         }
-        attachments.append(ref)
-        let attachmentsJSON = try JSONEncoder().encode(attachments)
-        record.attachments = String(data: attachmentsJSON, encoding: .utf8) ?? "[]"
-        record.modifiedAt = Date().iso8601
-        record.needsSync = true
-        try updateRaw(record)
     }
 
-    /// Remove an attachment reference from a note's attachments JSON array.
-    func removeAttachment(noteId: String, attachmentId: String) throws {
-        guard var record = try getRaw(id: noteId) else { return }
-        var attachments: [AttachmentRef] = []
-        if let data = record.attachments.data(using: .utf8) {
-            attachments = (try? JSONDecoder().decode([AttachmentRef].self, from: data)) ?? []
+    /// Remove an attachment reference from a note's attachments JSON array, and
+    /// its blob unless another note or a stored version still needs it. An edit
+    /// like any other, so the note's hash moves on (see `stampEdit`); if the
+    /// note doesn't have the attachment, nothing changes.
+    func removeAttachment(noteId: String, attachmentId: String, key: SymmetricKey) throws {
+        try db.dbPool.write { db in
+            guard var record = try NoteRecord.fetchOne(db, key: noteId) else { return }
+            let current = Self.attachments(in: record)
+            let removed = current.filter { $0.id == attachmentId }
+            guard !removed.isEmpty else { return }
+            try setAttachments(current.filter { $0.id != attachmentId }, on: &record, key: key)
+            try record.update(db)
+            let removedJSON = String(decoding: try JSONEncoder().encode(removed), as: UTF8.self)
+            try Self.removeUnreferencedBlobs(listedIn: [removedJSON], in: db)
         }
-        attachments.removeAll { $0.id == attachmentId }
-        let attachmentsJSON = try JSONEncoder().encode(attachments)
-        record.attachments = String(data: attachmentsJSON, encoding: .utf8) ?? "[]"
-        record.modifiedAt = Date().iso8601
-        record.needsSync = true
-        try updateRaw(record)
+    }
+
+    private func setAttachments(_ attachments: [AttachmentRef], on record: inout NoteRecord, key: SymmetricKey) throws {
+        record.attachments = String(decoding: try JSONEncoder().encode(attachments), as: UTF8.self)
+        try stampEdit(&record, key: key)
+    }
+
+    /// The attachment references as stored, with their filenames encrypted.
+    private static func attachments(in record: NoteRecord) -> [AttachmentRef] {
+        (try? JSONDecoder().decode([AttachmentRef].self, from: Data(record.attachments.utf8))) ?? []
     }
 
     /// Encrypt any filename older builds stored in plaintext, in notes and in
@@ -675,24 +739,25 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// Decrypt the tags as a record stores them: one blob for the whole list.
+    private func decryptTags(_ stored: String, key: SymmetricKey) throws -> [String] {
+        let text = try CryptoService.decryptText(CryptoService.parseEncryptedJSON(stored), key: key)
+        if text.isEmpty { return [] }
+        if text.hasPrefix("[") {
+            return (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? []
+        }
+        // Plain string — single tag or comma-separated
+        return text.split(separator: ",")
+            .map { String($0).trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
     /// Decrypt a `NoteRecord` to a `DecryptedNote`.
     func decrypt(_ record: NoteRecord, key: SymmetricKey) throws -> DecryptedNote {
         let encContent = try CryptoService.parseEncryptedJSON(record.content)
         let content = try CryptoService.decryptText(encContent, key: key)
 
-        let encTags = try CryptoService.parseEncryptedJSON(record.tags)
-        let tags: [String]
-        let decryptedTagsText = try CryptoService.decryptText(encTags, key: key)
-        if decryptedTagsText.isEmpty {
-            tags = []
-        } else if decryptedTagsText.hasPrefix("[") {
-            tags = (try? JSONDecoder().decode([String].self, from: Data(decryptedTagsText.utf8))) ?? []
-        } else {
-            // Plain string — single tag or comma-separated
-            tags = decryptedTagsText.split(separator: ",")
-                .map { String($0).trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
-        }
+        let tags = try decryptTags(record.tags, key: key)
 
         let rawAttachments: [AttachmentRef]
         if let data = record.attachments.data(using: .utf8) {
