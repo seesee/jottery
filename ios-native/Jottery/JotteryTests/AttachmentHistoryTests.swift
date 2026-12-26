@@ -638,6 +638,47 @@ struct AttachmentHistoryTests {
         #expect(try blobs.listBlobIds().sorted() == before)
     }
 
+    /// Locking writes the editor's staged text over the note.
+    @Test func aReplaceKeepsUnsavedEditorTextAndItsNewId() throws {
+        let state = try makeUnlockedState()
+        let (id, old, other) = try noteWithDrawing(in: state)
+        var staged = try #require(state.displayedNote(id: id))
+        staged.content += "\nunsaved, and again ![a](attachment:\(old.id))"
+        state.pendingEditorNote = staged
+
+        let new = try replace(old, with: "two", on: id, in: state)
+
+        let replaced = try raw(id, in: state)
+        let shown = try #require(state.displayedNote(id: id))
+        #expect(state.pendingEditorNote?.attachments == shown.attachments)
+
+        state.lock()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+
+        let key = try #require(state.keyManager.masterKey)
+        let stored = try #require(try state.noteRepo?.get(id: id, key: key))
+        #expect(stored.content == staged.content.replacingOccurrences(of: old.id, with: new.id))
+        #expect(try storedAttachmentIds(of: id, in: state) == [new.id, other.id])
+        let after = try raw(id, in: state)
+        let chain = try JSONDecoder().decode([String].self, from: Data(#require(after.hashChain).utf8))
+        #expect(after.contentHash != replaced.contentHash)
+        #expect(after.parentHash == replaced.contentHash)
+        #expect(after.syncHash == replaced.syncHash)
+        #expect(chain.first == after.contentHash)
+    }
+
+    @Test func aReplaceLeavesAnotherNotesUnsavedTextAlone() throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        var other = try #require(try state.createNote(content: "other"))
+        other.content = "names ![a](attachment:\(old.id))"
+        state.pendingEditorNote = other
+
+        _ = try replace(old, with: "two", on: id, in: state)
+
+        #expect(state.pendingEditorNote?.content == other.content)
+    }
+
     @Test func replacingAnAttachmentForgetsItsThumbnail() async throws {
         let state = try makeUnlockedState()
         state.attachmentThumbnails = AttachmentThumbnails()

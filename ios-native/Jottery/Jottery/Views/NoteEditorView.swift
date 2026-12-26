@@ -390,6 +390,9 @@ struct NoteEditorView: View {
                 noteChanged(to: incoming)
             }
         }
+        .onChange(of: replacedAttachments) { _, _ in
+            showReplacedAttachments()
+        }
         .shareTemporaryFile($shareFile)
         .focusedSceneValue(\.noteEditorCommands, editorCommands)
         .sheet(isPresented: $showVersionHistory) {
@@ -467,7 +470,12 @@ struct NoteEditorView: View {
         fields.applied(to: note)
     }
 
-    /// What's in the editor now.
+    private var replacedAttachments: [String: String] {
+        appState.replacedAttachments(ofNote: baseline.noteId)
+    }
+
+    /// What's in the editor now, naming any replaced attachment by its new id even
+    /// before the text on screen does: a save can come first.
     private var fields: NoteEditorFields {
         var fields = baseline
         fields.content = content
@@ -476,11 +484,24 @@ struct NoteEditorView: View {
         fields.wordWrap = wordWrap
         fields.color = color
         fields.showPreview = showPreview
-        return fields
+        return fields.following(replacedAttachments)
+    }
+
+    /// The baseline, in the same terms as `fields`.
+    private var followedBaseline: NoteEditorFields {
+        baseline.following(replacedAttachments)
     }
 
     private var hasChanges: Bool {
-        fields != baseline
+        fields != followedBaseline
+    }
+
+    /// Put the new ids in the text on screen.
+    private func showReplacedAttachments() {
+        let followed = fields.content
+        guard followed != content else { return }
+        content = followed
+        editorGeneration += 1
     }
 
     private func load(_ incoming: NoteEditorFields) {
@@ -497,7 +518,7 @@ struct NoteEditorView: View {
     /// The stored note changed while it's open: a sync, a version restore, or the
     /// editor's own save coming back.
     private func noteChanged(to incoming: NoteEditorFields) {
-        switch NoteEditorFields.reconcile(editor: fields, baseline: baseline, incoming: incoming) {
+        switch NoteEditorFields.reconcile(editor: fields, baseline: followedBaseline, incoming: incoming) {
         case .nothing:
             baseline = incoming
         case .adopt:

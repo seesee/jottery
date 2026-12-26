@@ -61,6 +61,11 @@ final class AppState {
     /// done: under the old key it would be unreadable once the switch is made.
     var isReKeying = false
 
+    /// The attachments replaced this session, new id by old, by note. For an
+    /// open editor, whose text can still name an old one
+    /// (see `replacedAttachments(ofNote:)`).
+    private var replacedAttachmentIds: [String: [String: String]] = [:]
+
     // MARK: - User-Facing Errors
 
     /// A transient, localised error message surfaced to the user via a
@@ -903,6 +908,7 @@ final class AppState {
         selectedNoteId = nil
         endSelectingNotes()
         recentSearches.clear()
+        replacedAttachmentIds = [:]
         presentedSheet = nil
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
@@ -1624,8 +1630,25 @@ final class AppState {
         attachmentThumbnails.remove(attachmentId)
         refreshNoteFromStore(id: noteId)
 
+        // Text that isn't saved yet names the old one, and would put it back.
+        let earlier = replacedAttachmentIds[noteId, default: [:]].mapValues { $0 == attachmentId ? new.id : $0 }
+        replacedAttachmentIds[noteId] = earlier.merging([attachmentId: new.id]) { $1 }
+        if var pending = pendingEditorNote, pending.id == noteId {
+            pending.content = NoteCombining.content(pending.content, followingCopies: [attachmentId: new.id])
+            pending.attachments = displayedNote(id: noteId)?.attachments ?? pending.attachments
+            pendingEditorNote = pending
+        }
+
         new.filename = filename
         return new
+    }
+
+    /// The replaced attachments that text of this note should now name by their
+    /// new ids. One the note lists again, after a version was restored, is left out.
+    func replacedAttachments(ofNote id: String) -> [String: String] {
+        guard let newIds = replacedAttachmentIds[id], let note = displayedNote(id: id) else { return [:] }
+        let listed = Set(note.attachments.map(\.id))
+        return newIds.filter { !listed.contains($0.key) && listed.contains($0.value) }
     }
 
     /// Replace the in-memory copy of a note with the current database state.
