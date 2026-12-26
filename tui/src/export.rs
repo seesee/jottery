@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use regex::{Captures, Regex};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Write};
 use std::path::Path;
@@ -309,30 +309,55 @@ fn attachment_target() -> &'static Regex {
     regex!(r#"(?m)(\]\(\s*<?|^[ \t>]*\[(?:\\.|[^\\\]\n])+\]:[ \t]*<?)attachment:([^\s<>()"']+)"#)
 }
 
-/// `reference` pointed at `new_id`, if it refers to `old_id`: the id itself, or the id
-/// without hyphens and then anything, such as ".png". It keeps the form it was written in.
-fn repoint(reference: &str, old_id: &str, new_id: &str) -> Option<String> {
-    if reference == old_id {
-        return Some(new_id.to_string());
+#[cfg(test)]
+thread_local! {
+    /// How often this thread has looked at a reference, so a test can tell that the work
+    /// grows with the text and not with the text times the attachments
+    static REFERENCE_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_reference_step() {
+    #[cfg(test)]
+    REFERENCE_STEPS.with(|steps| steps.set(steps.get() + 1));
+}
+
+/// Length of a UUID written without hyphens
+const UNHYPHENATED_LENGTH: usize = 32;
+
+/// Every id a note's text may refer to an attachment by: each reference as written, and
+/// what would be the id if it's one without hyphens, which anything may follow.
+fn referenced_ids(content: &str) -> HashSet<&str> {
+    let mut ids = HashSet::new();
+    for found in attachment_target().captures_iter(content) {
+        count_reference_step();
+        let reference = found.get(2).expect("the group isn't optional").as_str();
+        ids.insert(reference);
+        ids.extend(reference.get(..UNHYPHENATED_LENGTH));
     }
-    let suffix = reference.strip_prefix(&old_id.replace('-', ""))?;
-    Some(format!("{}{suffix}", new_id.replace('-', "")))
+    ids
 }
 
-/// Whether a note's text has a reference to this attachment
-fn refers_to(content: &str, id: &str) -> bool {
-    attachment_target().captures_iter(content).any(|found| repoint(&found[2], id, id).is_some())
-}
-
-/// Point attachment references in a note's text at new ids, given by old id. Any other
-/// reference stays as written, and so does an id that isn't a link's target.
+/// Point attachment references in a note's text at new ids, given by old id. A reference
+/// is the id itself, or the id without hyphens and then anything, such as ".png", and it
+/// keeps the form it was written in. Any other reference stays as written, and so does an
+/// id that isn't a link's target.
 fn rewrite_attachment_references(content: &str, new_ids: &HashMap<String, String>) -> String {
+    let unhyphenated: HashMap<String, String> = new_ids.iter()
+        .map(|(old, new)| (old.replace('-', ""), new.replace('-', "")))
+        .collect();
+    let repoint = |reference: &str| {
+        count_reference_step();
+        if let Some(new) = new_ids.get(reference) {
+            return Some(new.clone());
+        }
+        let (id, suffix) = reference.split_at_checked(UNHYPHENATED_LENGTH)?;
+        Some(format!("{}{suffix}", unhyphenated.get(id)?))
+    };
+
     attachment_target()
-        .replace_all(content, |found: &Captures| {
-            match new_ids.iter().find_map(|(old, new)| repoint(&found[2], old, new)) {
-                Some(reference) => format!("{}attachment:{reference}", &found[1]),
-                None => found[0].to_string(),
-            }
+        .replace_all(content, |found: &Captures| match repoint(&found[2]) {
+            Some(reference) => format!("{}attachment:{reference}", &found[1]),
+            None => found[0].to_string(),
         })
         .into_owned()
 }
@@ -400,10 +425,13 @@ fn store_referenced(
     let mut stored = Vec::new();
     let mut new_ids = HashMap::new();
     let mut failed = 0;
+    let referenced = referenced_ids(&imported.content);
+    let local_ids: HashSet<&str> = local.iter().map(|a| a.id.as_str()).collect();
 
     for attachment in &imported.attachments {
         let Some(id) = &attachment.id else { continue };
-        if new_ids.contains_key(id) || local.iter().any(|a| a.id == *id) || !refers_to(&imported.content, id) {
+        let is_referenced = referenced.contains(id.as_str()) || referenced.contains(id.replace('-', "").as_str());
+        if new_ids.contains_key(id) || local_ids.contains(id.as_str()) || !is_referenced {
             continue;
         }
 
@@ -1143,5 +1171,42 @@ mod tests {
     fn an_unknown_id_or_a_filename_is_left_alone() {
         let text = "![a](attachment:00000000-0000-4000-8000-000000000000) [b](attachment:report.pdf)";
         assert_eq!(rewritten(text), text);
+    }
+
+    /// A file can hold any number of both, and the vault is locked while it's imported
+    #[test]
+    fn each_reference_is_looked_at_once_however_many_attachments_there_are() {
+        const COUNT: usize = 500;
+        let ids: Vec<String> = (0..COUNT).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+        // Every other one in the unhyphenated form
+        let text = |ids: &[String]| ids.iter().enumerate()
+            .map(|(i, id)| if i % 2 == 0 { format!("![a](attachment:{id})\n") } else { format!("![a](attachment:{}.png)\n", id.replace('-', "")) })
+            .collect::<String>();
+        let note = Note::new("No pictures".to_string());
+        let mut entry = exported(&note, &text(&ids), note.modified_at);
+        entry["attachments"] = ids.iter().enumerate()
+            .map(|(i, id)| serde_json::json!({ "id": id, "filename": format!("{i}.png"), "mimeType": "image/png", "data": BASE64.encode("png") }))
+            .collect();
+        let file = file_holding(serde_json::json!([entry]));
+
+        // A new note's text is rewritten; an updated one's is also searched for what it refers to
+        let (with_note, key) = vault_with(&note);
+        let empty = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        for (db, passes) in [(empty, 1), (with_note, 2)] {
+            REFERENCE_STEPS.set(0);
+            import_notes(&db, &key, file.path(), ImportStrategy::Replace).unwrap();
+            assert_eq!(REFERENCE_STEPS.get(), passes * COUNT);
+
+            let stored = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
+            let new_ids: Vec<String> = stored.attachments.iter().map(|a| a.id.clone()).collect();
+            assert_eq!(new_ids.len(), COUNT);
+            assert_eq!(stored.content, text(&new_ids));
+        }
+    }
+
+    #[test]
+    fn a_reference_with_a_character_across_the_ids_end_is_left_alone() {
+        let text = format!("![a](attachment:{}é.png)", "a".repeat(31));
+        assert_eq!(rewritten(&text), text);
     }
 }
