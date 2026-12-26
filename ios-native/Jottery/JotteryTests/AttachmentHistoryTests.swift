@@ -58,4 +58,117 @@ struct AttachmentHistoryTests {
         try state.removeAttachment(from: note.id, attachmentId: ref.id)
         try expectEdit(from: added, to: raw(note.id, in: state))
     }
+
+    @Test func removingAnAttachmentKeepsABlobAVersionNeeds() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+
+        try state.removeAttachment(from: note.id, attachmentId: ref.id)
+
+        #expect(try #require(state.attachmentRepo).hasBlob(id: ref.data))
+    }
+
+    @Test func removingAnAttachmentKeepsABlobAnotherNoteLists() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let other = try #require(try state.createNote(content: "other"))
+        let ref = try attach("one", to: note.id, in: state)
+        let key = try #require(state.keyManager.masterKey)
+        try #require(state.noteRepo).addAttachment(noteId: other.id, ref: ref, key: key)
+        let blobs = try #require(state.attachmentRepo)
+
+        try state.removeAttachment(from: note.id, attachmentId: ref.id)
+        #expect(try blobs.hasBlob(id: ref.data))
+
+        try state.removeAttachment(from: other.id, attachmentId: ref.id)
+        #expect(try !blobs.hasBlob(id: ref.data))
+    }
+
+    @Test func removingAnAttachmentDeletesABlobNothingNeeds() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+
+        try state.removeAttachment(from: note.id, attachmentId: ref.id)
+
+        #expect(try !#require(state.attachmentRepo).hasBlob(id: ref.data))
+    }
+
+    /// Asked of the repository, since `AppState` looks for the attachment first.
+    @Test func removingAnAttachmentTheNoteLacksChangesNothing() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+        try markSynced(note.id, version: 1, in: state)
+        let before = try raw(note.id, in: state)
+        let key = try #require(state.keyManager.masterKey)
+
+        try #require(state.noteRepo).removeAttachment(
+            noteId: note.id, attachmentId: UUID().uuidString, key: key
+        )
+
+        let after = try raw(note.id, in: state)
+        #expect(!after.needsSync)
+        #expect(after.contentHash == before.contentHash)
+        #expect(after.hashChain == before.hashChain)
+        #expect(after.modifiedAt == before.modifiedAt)
+        #expect(after.attachments == before.attachments)
+        #expect(try #require(state.attachmentRepo).hasBlob(id: ref.data))
+    }
+
+    /// Without tags, whose encryption differs each time, the hash can be
+    /// computed again from what is stored.
+    @Test func theHashCoversTheAttachmentList() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+        let stored = try raw(note.id, in: state)
+
+        func hash(attachmentIds: [String]) -> String {
+            HashChainService.computeContentHash(
+                encryptedContent: stored.content,
+                encryptedTags: [],
+                attachmentIds: attachmentIds,
+                pinned: stored.pinned,
+                archived: stored.archived,
+                locked: stored.locked,
+                syntaxLanguage: stored.syntaxLanguage,
+                wordWrap: stored.wordWrap,
+                showPreview: stored.showPreview,
+                color: stored.color
+            )
+        }
+        let listed = try JSONDecoder().decode([AttachmentRef].self, from: Data(stored.attachments.utf8))
+
+        #expect(listed.map(\.id) == [ref.id])
+        #expect(stored.contentHash == hash(attachmentIds: listed.map(\.id)))
+        #expect(stored.contentHash != hash(attachmentIds: []))
+    }
+
+    @Test func anAttachmentChangeDuringAPendingEditKeepsTheServersHash() throws {
+        let state = try makeUnlockedState()
+        var note = try #require(try state.createNote(content: "hello"))
+        try markSynced(note.id, version: 1, in: state)
+        let serverHash = try #require(try raw(note.id, in: state).contentHash)
+        note.content = "hello again"
+        try state.saveNote(note)
+        let edited = try raw(note.id, in: state)
+        let editedHash = try #require(edited.contentHash)
+        #expect(edited.needsSync)
+        #expect(edited.syncHash == serverHash)
+        #expect(editedHash != serverHash)
+
+        _ = try attach("one", to: note.id, in: state)
+
+        let after = try raw(note.id, in: state)
+        let chain = try JSONDecoder().decode([String].self, from: Data(#require(after.hashChain).utf8))
+        #expect(after.contentHash != editedHash)
+        #expect(after.syncHash == serverHash)
+        #expect(after.parentHash == editedHash)
+        #expect(chain.contains(serverHash))
+        #expect(chain.contains(editedHash))
+        #expect(after.needsSync)
+    }
 }

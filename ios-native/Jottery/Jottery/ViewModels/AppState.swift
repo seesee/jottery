@@ -1295,9 +1295,8 @@ final class AppState {
 
     /// Make a new note from this one: its type, colour and attachments too, or a
     /// calc note would come back as plain markdown. Attachments are copied under
-    /// new ids, because removing one deletes its blob, so sharing would take it
-    /// from the other note as well. A pinned, locked or archived note's copy is
-    /// none of those, as on the web.
+    /// new ids, so the two notes share no blobs. A pinned, locked or archived
+    /// note's copy is none of those, as on the web.
     func duplicateNote(id: String) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
@@ -1612,17 +1611,12 @@ final class AppState {
     }
 
     func removeAttachment(from noteId: String, attachmentId: String) throws {
-        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
+        guard let noteRepo, let key = keyManager.masterKey else { return }
         guard let note = try noteRepo.get(id: noteId, key: key) else { return }
+        guard note.attachments.contains(where: { $0.id == attachmentId }) else { return }
 
-        // Find the attachment to get its blob ID
-        guard let ref = note.attachments.first(where: { $0.id == attachmentId }) else { return }
-
-        // Remove from note
+        // Takes the blob too, unless something else still needs it.
         try noteRepo.removeAttachment(noteId: noteId, attachmentId: attachmentId, key: key)
-
-        // Delete blob
-        try? attachmentRepo.deleteBlob(id: ref.data)
         attachmentThumbnails.remove(attachmentId)
 
         refreshNoteFromStore(id: noteId)

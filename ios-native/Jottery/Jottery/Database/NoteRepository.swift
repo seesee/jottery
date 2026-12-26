@@ -545,14 +545,20 @@ struct NoteRepository: Sendable {
         }
     }
 
-    /// Remove an attachment reference from a note's attachments JSON array. An
-    /// edit like any other, so the note's hash moves on (see `stampEdit`).
+    /// Remove an attachment reference from a note's attachments JSON array, and
+    /// its blob unless another note or a stored version still needs it. An edit
+    /// like any other, so the note's hash moves on (see `stampEdit`); if the
+    /// note doesn't have the attachment, nothing changes.
     func removeAttachment(noteId: String, attachmentId: String, key: SymmetricKey) throws {
         try db.dbPool.write { db in
             guard var record = try NoteRecord.fetchOne(db, key: noteId) else { return }
-            let remaining = Self.attachments(in: record).filter { $0.id != attachmentId }
-            try setAttachments(remaining, on: &record, key: key)
+            let current = Self.attachments(in: record)
+            let removed = current.filter { $0.id == attachmentId }
+            guard !removed.isEmpty else { return }
+            try setAttachments(current.filter { $0.id != attachmentId }, on: &record, key: key)
             try record.update(db)
+            let removedJSON = String(decoding: try JSONEncoder().encode(removed), as: UTF8.self)
+            try Self.removeUnreferencedBlobs(listedIn: [removedJSON], in: db)
         }
     }
 
