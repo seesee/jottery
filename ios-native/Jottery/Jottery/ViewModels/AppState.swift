@@ -1528,7 +1528,7 @@ final class AppState {
         )
 
         // Save with encrypted filename in the raw record
-        try noteRepo.addAttachment(noteId: noteId, ref: ref)
+        try noteRepo.addAttachment(noteId: noteId, ref: ref, key: key)
 
         // Re-fetch so the in-memory copy carries the bumped modifiedAt —
         // DecryptedNote's Equatable ignores `attachments`, so a stale
@@ -1603,7 +1603,7 @@ final class AppState {
             return nil
         }
 
-        try noteRepo.addAttachment(noteId: noteId, ref: ref)
+        try noteRepo.addAttachment(noteId: noteId, ref: ref, key: key)
         refreshNoteFromStore(id: noteId)
 
         var added = ref
@@ -1619,7 +1619,7 @@ final class AppState {
         guard let ref = note.attachments.first(where: { $0.id == attachmentId }) else { return }
 
         // Remove from note
-        try noteRepo.removeAttachment(noteId: noteId, attachmentId: attachmentId)
+        try noteRepo.removeAttachment(noteId: noteId, attachmentId: attachmentId, key: key)
 
         // Delete blob
         try? attachmentRepo.deleteBlob(id: ref.data)

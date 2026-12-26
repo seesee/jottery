@@ -690,7 +690,7 @@ struct SyncProtocolTests {
         try fixture.attachmentRepo.storeBlob(id: blobId, mimeType: "text/plain", size: 1, data: Data("x".utf8))
         try fixture.repo.addAttachment(noteId: note.id, ref: AttachmentRef(
             id: blobId, filename: "name", mimeType: "text/plain", size: 1, data: blobId
-        ))
+        ), key: key)
 
         try await fixture.service.push()
         note.content = "edited"

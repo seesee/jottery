@@ -228,7 +228,8 @@ struct VaultHealthTests {
         let state = try await makeVault()
         let (_, ref) = try noteWithAttachment(in: state, keepBlob: false)
         let other = try #require(try state.createNote(content: "Shares the file"))
-        try state.noteRepo?.addAttachment(noteId: other.id, ref: ref)
+        let key = try #require(state.keyManager.masterKey)
+        try state.noteRepo?.addAttachment(noteId: other.id, ref: ref, key: key)
 
         #expect(try scan(state).missingAttachments.count == 1)
     }
