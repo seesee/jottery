@@ -55,6 +55,47 @@ describe('rewriteAttachmentReferences', () => {
       .toContain(`data-attachment-id="${NEW}"`);
   });
 
+  it('leaves an unhyphenated id in another case alone, as the other clients do', () => {
+    const text = `![a](attachment:${bare(ID).toUpperCase()}.png)`;
+    expect(rewriteAttachmentReferences(text, ids)).toBe(text);
+  });
+
+  it('leaves a reference shorter than an unhyphenated id alone', () => {
+    const text = `![a](attachment:${bare(ID).slice(0, 31)}.png)`;
+    expect(rewriteAttachmentReferences(text, ids)).toBe(text);
+  });
+
+  it('takes the same number of steps for each reference however many ids there are', () => {
+    // An import file can hold any number of both, and the tab waits for them
+    const COUNT = 500;
+    let steps = 0;
+    class CountingMap extends Map<string, string> {
+      override get(key: string) {
+        steps++;
+        return super.get(key);
+      }
+      override *[Symbol.iterator]() {
+        for (const entry of super[Symbol.iterator]()) {
+          steps++;
+          yield entry;
+        }
+        return undefined;
+      }
+    }
+    const uuid = (n: number) => `00000000-0000-4000-8000-${n.toString().padStart(12, '0')}`;
+    const oldIds = Array.from({ length: COUNT }, (_, i) => uuid(i));
+    const newIds = Array.from({ length: COUNT }, (_, i) => uuid(COUNT + i));
+    const map = new CountingMap(oldIds.map((id, i): [string, string] => [id, newIds[i]]));
+    // Every other one in the unhyphenated form
+    const text = (all: string[]) =>
+      all.map((id, i) => `![a](attachment:${i % 2 === 0 ? id : `${bare(id)}.png`})\n`).join('');
+
+    steps = 0;
+    expect(rewriteAttachmentReferences(text(oldIds), map)).toBe(text(newIds));
+    // One for each id, to index them, and one for each reference
+    expect(steps).toBe(2 * COUNT);
+  });
+
   it('leaves the same id alone outside an attachment link target', () => {
     const text = `${ID}\nattachment:${ID}\n[x](https://example.com/${ID})\n[attachment:${ID}](note:abc)`;
     expect(rewriteAttachmentReferences(text, ids)).toBe(text);
