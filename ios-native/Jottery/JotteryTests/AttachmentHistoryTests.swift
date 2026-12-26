@@ -449,6 +449,10 @@ struct AttachmentHistoryTests {
         )
     }
 
+    private func storedAttachmentIds(of id: String, in state: AppState) throws -> [String] {
+        try JSONDecoder().decode([AttachmentRef].self, from: Data(raw(id, in: state).attachments.utf8)).map(\.id)
+    }
+
     /// A synced note with two attachments, the first named twice in its text.
     private func noteWithDrawing(in state: AppState) throws -> (id: String, drawing: AttachmentRef, other: AttachmentRef) {
         var note = try #require(try state.createNote(content: "x"))
@@ -463,18 +467,22 @@ struct AttachmentHistoryTests {
     @Test func replacingAnAttachmentSwapsListTextAndHashTogether() throws {
         let state = try makeUnlockedState()
         let (id, old, other) = try noteWithDrawing(in: state)
+        let blobs = try #require(state.attachmentRepo)
+        try blobs.markUploaded(ids: [old.data, other.data])
         let before = try raw(id, in: state)
 
         let new = try replace(old, with: "two", on: id, in: state)
 
         let key = try #require(state.keyManager.masterKey)
-        let blobs = try #require(state.attachmentRepo)
         let note = try #require(try state.noteRepo?.get(id: id, key: key))
         #expect(new.id != old.id)
         #expect(new.filename == "two.png")
         #expect(note.attachments.map(\.id) == [new.id, other.id])
         #expect(note.content == "![a](attachment:\(new.id))\n![b](attachment:\(other.id))\n![a](attachment:\(new.id))")
-        #expect(state.notes.first { $0.id == id }?.content == note.content)
+        #expect(try storedAttachmentIds(of: id, in: state) == [new.id, other.id])
+        let shown = try #require(state.displayedNote(id: id))
+        #expect(shown.content == note.content)
+        #expect(shown.attachments == note.attachments)
         #expect(try !raw(id, in: state).attachments.contains("two.png"))
         try expectEdit(from: before, to: raw(id, in: state))
 
@@ -483,6 +491,9 @@ struct AttachmentHistoryTests {
         )
         #expect(try CryptoService.decrypt(sealed, key: key) == Data("two".utf8))
         #expect(try blobs.hasBlob(id: old.data))
+        // Only the new one goes up with the next push.
+        #expect(try blobs.getBlobToUpload(id: new.data) == blobs.getBlob(id: new.data))
+        #expect(try blobs.uploadSizes(ids: [old.data, new.data, other.data]).keys.sorted() == [new.data])
         let version = try #require(try state.versionRepo?.getVersions(noteId: id).last)
         #expect(version.contentHash == before.contentHash)
         #expect(version.content == before.content)
@@ -567,17 +578,44 @@ struct AttachmentHistoryTests {
         }
     }
 
-    @Test(arguments: ["locked", "deleted"])
-    func replacingAnAttachmentOnALockedOrDeletedNoteChangesNothing(flag: String) throws {
+    @Test(arguments: [("locked", NoteRepository.ReplaceAttachmentError.noteLocked), ("deleted", .noteNotFound)])
+    func replacingAnAttachmentOnALockedOrDeletedNoteChangesNothing(
+        flag: String, error: NoteRepository.ReplaceAttachmentError
+    ) throws {
         let state = try makeUnlockedState()
         let (id, old, _) = try noteWithDrawing(in: state)
         let notes = try #require(state.noteRepo)
         if flag == "locked" { try notes.toggleLock(id: id) } else { try notes.softDelete(id: id) }
         let before = try TestVaults.snapshot(state)
 
-        #expect(throws: NoteRepository.ReplaceAttachmentError.noteNotFound) {
-            try replace(old, with: "two", on: id, in: state)
-        }
+        #expect(throws: error) { try replace(old, with: "two", on: id, in: state) }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    /// A sync can archive a note while its drawing is being edited, and refusing
+    /// would lose what's been drawn.
+    @Test func anAttachmentOnAnArchivedNoteCanBeReplaced() throws {
+        let state = try makeUnlockedState()
+        let (id, old, other) = try noteWithDrawing(in: state)
+        try state.archiveNote(id: id)
+
+        let new = try replace(old, with: "two", on: id, in: state)
+
+        let stored = try raw(id, in: state)
+        #expect(stored.archived)
+        #expect(try storedAttachmentIds(of: id, in: state) == [new.id, other.id])
+        #expect(state.archivedNotes.first { $0.id == id }?.attachments.map(\.id) == [new.id, other.id])
+    }
+
+    @Test(arguments: [AppStateError.vaultBusy, .notInitialised])
+    func replacingAnAttachmentWithoutAUsableKeyChangesNothing(error: AppStateError) throws {
+        let state = try makeUnlockedState()
+        let (id, old, _) = try noteWithDrawing(in: state)
+        if error == .vaultBusy { state.isReKeying = true } else { state.keyManager.lock() }
+        let before = try TestVaults.snapshot(state)
+
+        #expect(throws: error) { try replace(old, with: "two", on: id, in: state) }
 
         #expect(try TestVaults.snapshot(state) == before)
     }

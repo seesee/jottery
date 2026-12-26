@@ -5,8 +5,9 @@ import GRDB
 extension NoteRepository {
 
     enum ReplaceAttachmentError: Error, Equatable {
-        /// The note is gone, in the bin or locked, so it can't be changed.
+        /// The note is gone, or in the bin.
         case noteNotFound
+        case noteLocked
         case attachmentNotFound
     }
 
@@ -16,6 +17,11 @@ extension NoteRepository {
     ///
     /// One transaction, so it all happens or none does. The state being replaced
     /// goes into history first, and the old blob stays because that needs it.
+    ///
+    /// An archived note is accepted, though the editor won't change one: a sync
+    /// can archive a note while its drawing is being edited, and refusing would
+    /// strand the unsaved ink. Whether to open an archived note for editing is
+    /// the caller's decision.
     func replaceAttachment(
         noteId: String, attachmentId: String, data: Data, filename: String, mimeType: String, key: SymmetricKey
     ) throws -> AttachmentRef {
@@ -23,9 +29,10 @@ extension NoteRepository {
         let (new, blob) = try AttachmentRepository.seal(data, filename: filename, mimeType: mimeType, key: key)
 
         try db.dbPool.write { db in
-            guard var record = try NoteRecord.fetchOne(db, key: noteId), !record.deleted, !record.locked else {
+            guard var record = try NoteRecord.fetchOne(db, key: noteId), !record.deleted else {
                 throw ReplaceAttachmentError.noteNotFound
             }
+            guard !record.locked else { throw ReplaceAttachmentError.noteLocked }
             var refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(record.attachments.utf8))
             guard let index = refs.firstIndex(where: { $0.id == attachmentId }) else {
                 throw ReplaceAttachmentError.attachmentNotFound
