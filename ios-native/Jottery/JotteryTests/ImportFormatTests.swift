@@ -329,6 +329,25 @@ struct ImportFormatTests {
         for note in notes { try expectReferenceResolves(note, attachmentRepo, key) }
     }
 
+    @Test func aReferenceResolvesReadingFromAFile() throws {
+        let (source, sourceBlobs, key) = try makeServices()
+        let (noteId, _, export) = try exportedNoteWithPicture(source, sourceBlobs, key)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("refs-\(UUID().uuidString).json")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes  // As the web and the TUI write it
+        try encoder.encode(export).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let (repo, attachmentRepo, _) = try makeServices()
+
+        let result = try ImportService.importNotes(
+            from: ImportService.open(url), strategy: .skip,
+            noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+
+        #expect(result.imported == 1)
+        try expectReferenceResolves(#require(try repo.get(id: noteId, key: key)), attachmentRepo, key)
+    }
+
     @Test(arguments: ["", #""id": 42,"#, #""id": "not-a-uuid","#])
     func anUnusableAttachmentIdCountsAsAbsent(idField: String) throws {
         let (repo, attachmentRepo, key) = try makeServices()

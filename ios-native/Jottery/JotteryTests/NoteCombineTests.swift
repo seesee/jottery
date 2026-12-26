@@ -322,3 +322,79 @@ struct NoteCombineTests {
         #expect(state.notes.count == 2)
     }
 }
+
+/// Which attachment references move when attachments are copied. The same rule as
+/// the web's `rewriteAttachmentReferences` and the TUI's `rewrite_attachment_references`.
+struct AttachmentReferenceRewritingTests {
+    private let oldId = "1f2e3d4c-5b6a-4798-8a9b-0c1d2e3f4a5b"
+    private let newId = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d"
+
+    private func rewritten(_ text: String) -> String {
+        NoteCombining.content(text, followingCopies: [oldId: newId])
+    }
+
+    private func bare(_ id: String) -> String {
+        id.replacingOccurrences(of: "-", with: "")
+    }
+
+    @Test func anUnhyphenatedReferenceKeepsItsFormAndSuffix() throws {
+        let copy = AttachmentRef(id: newId, filename: "a.png", mimeType: "image/png", size: 3, data: newId)
+
+        let text = rewritten("![a](attachment:\(bare(oldId)).png) ![b](attachment:\(bare(oldId)))")
+
+        #expect(text == "![a](attachment:\(bare(newId)).png) ![b](attachment:\(bare(newId)))")
+        #expect(PreviewAttachments.find("\(bare(newId)).png", in: [copy]) == copy)
+    }
+
+    @Test(arguments: [
+        "![a \\[1\\]](attachment:ID)\n[Attachment: b](attachment:ID \"title\")",
+        "![c](<attachment:ID>)",
+        "![c]( \n attachment:ID)",
+        "![a][pic]\n\n[pic]: attachment:ID",
+        "  [a \\] b]:<attachment:ID>\r\n> [quoted]:\tattachment:ID",
+        "[é 👩‍👩‍👧](attachment:ID)é",
+    ])
+    func everyKindOfLinkTargetIsRewritten(template: String) {
+        let text = template.replacingOccurrences(of: "ID", with: oldId)
+        #expect(rewritten(text) == template.replacingOccurrences(of: "ID", with: newId))
+    }
+
+    @Test(arguments: [
+        "ID",
+        "see attachment:ID here",
+        "`attachment:ID`",
+        "[x](https://example.com/ID)",
+        "[attachment:ID](note:abc)",
+        "text [pic]: attachment:ID",
+        "[]: attachment:ID",
+        "[a\nb]: attachment:ID",
+    ])
+    func anIdThatIsNotALinkTargetIsLeftAlone(template: String) {
+        let text = template.replacingOccurrences(of: "ID", with: oldId)
+        #expect(rewritten(text) == text)
+    }
+
+    @Test(arguments: [
+        "![a](attachment:00000000-0000-4000-8000-000000000000) [b](attachment:report.pdf)",
+        "![a](attachment:0000000000004000800000000000000.png)",
+        "![a](attachment:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaé.png)",
+    ])
+    func anUnknownReferenceIsLeftAlone(text: String) {
+        #expect(rewritten(text) == text)
+    }
+
+    /// The text comes from a file, so it can stop anywhere.
+    @Test(arguments: ["", "[", "[a", "[a\\", "[a]", "[a]:", "[a]: <", "](", "](<", "](attach", "](attachment:", "[a]: attachment:"])
+    func textThatStopsShortIsLeftAlone(text: String) {
+        #expect(rewritten(text) == text)
+    }
+
+    @Test func eachReferenceMovesToItsOwnCopy() {
+        let ids = (0..<500).map { _ in (old: CryptoService.generateUUID(), new: CryptoService.generateUUID()) }
+        func text(_ ids: [String]) -> String {
+            ids.enumerated().map { $0 % 2 == 0 ? "![a](attachment:\($1))\n" : "![a](attachment:\(bare($1)).png)\n" }.joined()
+        }
+        let newIds = Dictionary(uniqueKeysWithValues: ids.map { ($0.old, $0.new) })
+        #expect(NoteCombining.content(text(ids.map(\.old)), followingCopies: newIds) == text(ids.map(\.new)))
+    }
+}
