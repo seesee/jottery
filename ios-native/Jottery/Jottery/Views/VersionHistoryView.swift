@@ -144,8 +144,11 @@ private struct VersionPreviewSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
+                // Selectable, as copying is the only way to get the text back from
+                // a version whose attachment can't be had: it can't be restored.
                 Text(content)
                     .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
