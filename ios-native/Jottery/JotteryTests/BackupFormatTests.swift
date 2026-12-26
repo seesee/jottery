@@ -428,6 +428,28 @@ struct BackupFormatTests {
         #expect(BackupService.defaultFilename().hasSuffix(".jottery-backup"))
     }
 
+    @Test func aMultiLineNoteAndItsPictureSurviveARoundTrip() async throws {
+        let source = try await makeVault()
+        let content = "# Shopping\n\n- \"milk\"\n- eggs / flour"
+        let note = try #require(try source.createNote(content: content))
+        try source.addAttachment(to: note.id, data: Data("png".utf8), filename: "a.png", mimeType: "image/png")
+        let url = try backup(of: source)
+        let target = try await makeVault()
+
+        let result = try restore(url, into: target)
+
+        #expect(result.notes == 1)
+        #expect(result.skipped == 0)
+        let key = try #require(target.keyManager.masterKey)
+        let restored = try #require(try target.noteRepo?.get(id: note.id, key: key))
+        #expect(restored.content == content)
+        let picture = try #require(restored.attachments.first)
+        #expect(picture.filename == "a.png")
+        #expect(picture.mimeType == "image/png")
+        let blob = try #require(try target.attachmentRepo?.getBlob(id: picture.data))
+        #expect(try decryptBlob(blob, key: key) == Data("png".utf8))
+    }
+
     @Test func savedSearchesAndVersionsSurviveARoundTrip() async throws {
         let source = try await makeFullVault()
         let url = try backup(of: source)
