@@ -113,7 +113,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | Archive, unarchive | ✓ | ✓ | ✓ | iOS pin, lock and archive don't advance the content hash, so an edit elsewhere can undo them |
 | Duplicate | ✓ | ✓ | ✓ | The copy is never pinned |
 | Recycle bin, 30-day purge | ✓ | ✓ | ✓ | Purged at unlock, by the device's clock |
-| Version history, restore | ✓ | ✓ | ✓ | |
+| Version history, restore | ✓ | ✓ | ✓ | On iOS, history of states that were never synced stays on the device and is not in backups |
 | Note info | ✓ | ✓ | ✓ | |
 | Copy content | ✓ | ✓ | ✓ `o`, OSC 52 | TUI refuses notes over 100,000 bytes |
 | Copy link `[](link:UUID)` | ✓ | ✓ | ✓ `Shift+O` | |
@@ -155,7 +155,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | **Data** | | | | |
 | Export all (JSON 1.0) | ✓ | ✓ | ✓ CLI | TUI includes binned notes; importers skip them |
 | Import with a strategy | ✓ skip, replace, merge | ✓ skip, replace, merge | ✓ newer, skip, replace, merge | Default skip, skip, newer |
-| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | |
+| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | iOS leaves out history that was never synced |
 | Restore at first run | ✓ | ✓ | ✓ CLI | |
 | Restore into an existing vault | ✗ | ✓ merges | ✓ CLI, merges | |
 | Colour settings in a backup | ✓ all settings | ✓ names and tag colours | ✓ | |

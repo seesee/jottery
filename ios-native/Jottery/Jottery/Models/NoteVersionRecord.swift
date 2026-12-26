@@ -21,7 +21,7 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var wordWrap: Bool?
     var showPreview: Bool?
     var color: String?
-    var reason: String             // "sync" | "manual-sync"
+    var reason: String             // The values are listed in docs/backup-format.md
     var contentHash: String?
     var parentHash: String?
 

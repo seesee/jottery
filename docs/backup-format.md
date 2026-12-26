@@ -180,8 +180,22 @@ still counts towards `summary.attachments`.
 }
 ```
 
-`reason` is `sync` or `manual-sync`. Optional: `syntaxLanguage`, `wordWrap`, `showPreview`,
-`color`, `contentHash`, `parentHash`.
+Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `parentHash`.
+
+`reason` says why the version was kept:
+
+| Value | Written by | When |
+|---|---|---|
+| `sync` | iOS, TUI | The note was synced |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time or restored. TUI: before an edit or a restore. iOS: before a note's first edit |
+| `pre-overwrite` | iOS | Before unsaved edits, or an import, replaced a stored copy |
+| `pre-restore` | iOS | Before an earlier version was restored |
+| `pre-replace` | iOS | Before one of the note's attachments was replaced |
+| `sync-conflict-resolved` | iOS | A conflict was settled with the server's copy |
+| `backup-restore` | iOS | Restored from a backup that gave no reason |
+
+Versions sync, so a client's backup can hold values another client wrote. Treat a value
+you don't know as you would `sync` or `manual-sync`; don't refuse the version.
 
 An iOS backup holds the versions that carry a server number. History of states that were
 never synced stays on the device that made it and is not in the backup.
