@@ -4,6 +4,7 @@
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
+use regex::{Captures, Regex};
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -15,6 +16,7 @@ use crate::{
     db::Database,
     models::{validation::is_uuid, Attachment, ColorDefinition, Note},
     repository::{attachment::AttachmentRepository, NoteRepository, SettingsRepository},
+    ui::regex,
 };
 
 /// Export format (matches web app)
@@ -103,9 +105,20 @@ fn import_settings(conn: &rusqlite::Connection, imported: ExportSettings, key: &
     repo.update_with_key(&settings, Some(key))
 }
 
+/// An id from a file, which may come from anywhere: anything but a UUID counts as absent.
+fn uuid_or_none<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::String(id) if is_uuid(&id) => Some(id),
+        _ => None,
+    })
+}
+
 /// An attachment in an export, with its contents
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExportAttachment {
+    /// What references in the note's text call it. Older exports have none.
+    #[serde(default, deserialize_with = "uuid_or_none", skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub filename: String,
     #[serde(rename = "mimeType", default)]
     pub mime_type: String,
@@ -149,6 +162,7 @@ pub fn export_note(note: &Note, attachments: &AttachmentRepository<'_>, key: &[u
     let attachments = note.attachments.iter()
         .filter_map(|attachment| match attachments.get(&attachment.id, key) {
             Ok(Some((_, _, _, data))) => Some(ExportAttachment {
+                id: Some(attachment.id.clone()),
                 filename: attachment.filename.clone(),
                 mime_type: attachment.mime_type.clone(),
                 data: BASE64.encode(data),
@@ -289,14 +303,50 @@ pub struct ImportSummary {
     pub binned: usize,
 }
 
-/// Store an imported note's attachments under new ids, returning what was stored and
-/// how many couldn't be. New ids because the file's aren't known to be unique here.
+/// The target of a link, image or `[label]:` definition that points at an attachment.
+/// The same pattern as the web's `rewriteAttachmentReferences`.
+fn attachment_target() -> &'static Regex {
+    regex!(r#"(?m)(\]\(\s*<?|^[ \t>]*\[(?:\\.|[^\\\]\n])+\]:[ \t]*<?)attachment:([^\s<>()"']+)"#)
+}
+
+/// `reference` pointed at `new_id`, if it refers to `old_id`: the id itself, or the id
+/// without hyphens and then anything, such as ".png". It keeps the form it was written in.
+fn repoint(reference: &str, old_id: &str, new_id: &str) -> Option<String> {
+    if reference == old_id {
+        return Some(new_id.to_string());
+    }
+    let suffix = reference.strip_prefix(&old_id.replace('-', ""))?;
+    Some(format!("{}{suffix}", new_id.replace('-', "")))
+}
+
+/// Whether a note's text has a reference to this attachment
+fn refers_to(content: &str, id: &str) -> bool {
+    attachment_target().captures_iter(content).any(|found| repoint(&found[2], id, id).is_some())
+}
+
+/// Point attachment references in a note's text at new ids, given by old id. Any other
+/// reference stays as written, and so does an id that isn't a link's target.
+fn rewrite_attachment_references(content: &str, new_ids: &HashMap<String, String>) -> String {
+    attachment_target()
+        .replace_all(content, |found: &Captures| {
+            match new_ids.iter().find_map(|(old, new)| repoint(&found[2], old, new)) {
+                Some(reference) => format!("{}attachment:{reference}", &found[1]),
+                None => found[0].to_string(),
+            }
+        })
+        .into_owned()
+}
+
+/// Store an imported note's attachments under new ids, returning what was stored, the new
+/// id for each of the file's, and how many couldn't be stored. New ids because the file's
+/// aren't known to be unique here. If the file repeats an id, the first one stored has it.
 fn store_attachments(
     repo: &AttachmentRepository<'_>,
     attachments: &[ExportAttachment],
     key: &[u8; 32],
-) -> (Vec<Attachment>, usize) {
+) -> (Vec<Attachment>, HashMap<String, String>, usize) {
     let mut stored = Vec::new();
+    let mut new_ids = HashMap::new();
     let mut failed = 0;
 
     for attachment in attachments {
@@ -313,14 +363,19 @@ fn store_attachments(
         });
 
         match saved {
-            Ok(size) => stored.push(Attachment {
-                id: id.clone(),
-                filename: attachment.filename.clone(),
-                mime_type: mime_type.to_string(),
-                size,
-                data: id,
-                thumbnail_data: None,
-            }),
+            Ok(size) => {
+                if let Some(old_id) = &attachment.id {
+                    new_ids.entry(old_id.clone()).or_insert_with(|| id.clone());
+                }
+                stored.push(Attachment {
+                    id: id.clone(),
+                    filename: attachment.filename.clone(),
+                    mime_type: mime_type.to_string(),
+                    size,
+                    data: id,
+                    thumbnail_data: None,
+                });
+            }
             Err(e) => {
                 tracing::warn!("Skipping an attachment that couldn't be imported: {e}");
                 failed += 1;
@@ -328,13 +383,56 @@ fn store_attachments(
         }
     }
 
-    (stored, failed)
+    (stored, new_ids, failed)
+}
+
+/// Store the attachments that a file's text for a note refers to and the vault's copy of
+/// the note lacks. Returns the same as [`store_attachments`].
+///
+/// One the note holds under another id, as after an earlier import, isn't stored again:
+/// its references go to the one that's there.
+fn store_referenced(
+    repo: &AttachmentRepository<'_>,
+    local: &[Attachment],
+    imported: &ExportNote,
+    key: &[u8; 32],
+) -> (Vec<Attachment>, HashMap<String, String>, usize) {
+    let mut stored = Vec::new();
+    let mut new_ids = HashMap::new();
+    let mut failed = 0;
+
+    for attachment in &imported.attachments {
+        let Some(id) = &attachment.id else { continue };
+        if new_ids.contains_key(id) || local.iter().any(|a| a.id == *id) || !refers_to(&imported.content, id) {
+            continue;
+        }
+
+        let held = BASE64.decode(&attachment.data).ok().and_then(|data| {
+            local.iter().find(|a| {
+                a.filename == attachment.filename
+                    && a.size == data.len() as i64
+                    && matches!(repo.get(&a.id, key), Ok(Some((_, _, _, held))) if held == data)
+            })
+        });
+        if let Some(held) = held {
+            new_ids.insert(id.clone(), held.id.clone());
+            continue;
+        }
+
+        let (added, ids, failures) = store_attachments(repo, std::slice::from_ref(attachment), key);
+        stored.extend(added);
+        new_ids.extend(ids);
+        failed += failures;
+    }
+
+    (stored, new_ids, failed)
 }
 
 /// Bring a note this vault already has up to date with a newer copy from a file.
 ///
 /// The file only speaks for what it holds. Attachments stay, because an export may have
 /// none of them, and so does being in the bin, which a file saying nothing doesn't undo.
+/// The caller adds the files the new text refers to, with [`store_referenced`].
 fn update_from_file(local: &mut Note, imported: ExportNote, modified_at: DateTime<Utc>) {
     local.modified_at = modified_at;
     local.content = imported.content;
@@ -360,9 +458,9 @@ fn create_from_file(
     key: &[u8; 32],
 ) -> Result<usize> {
     let (created_at, modified_at) = timestamps;
-    let (stored, failed) = store_attachments(attachments, &imported.attachments, key);
+    let (stored, new_ids, failed) = store_attachments(attachments, &imported.attachments, key);
 
-    let mut note = Note::new(imported.content);
+    let mut note = Note::new(rewrite_attachment_references(&imported.content, &new_ids));
     note.id = id;
     note.created_at = created_at;
     note.modified_at = modified_at;
@@ -412,7 +510,7 @@ pub fn import_notes<P: AsRef<Path>>(
         import_settings(&transaction, settings, key)?;
     }
 
-    for imported in export_data.notes {
+    for mut imported in export_data.notes {
         // A note from someone's bin is not brought back, by this or any other client
         if imported.deleted {
             summary.binned += 1;
@@ -439,7 +537,11 @@ pub fn import_notes<P: AsRef<Path>>(
                 ImportStrategy::Skip => summary.skipped += 1,
                 ImportStrategy::Newer if local.modified_at >= modified_at => summary.skipped += 1,
                 ImportStrategy::Newer | ImportStrategy::Replace => {
+                    let (stored, new_ids, failed) = store_referenced(&attachments, &local.attachments, &imported, key);
+                    imported.content = rewrite_attachment_references(&imported.content, &new_ids);
                     update_from_file(&mut local, imported, modified_at);
+                    local.attachments.extend(stored);
+                    summary.failed += failed;
                     repo.update(&local, key)?;
                     summary.updated += 1;
                 }
@@ -865,5 +967,181 @@ mod tests {
 
         assert_eq!(std::fs::read(&path).unwrap(), b"decrypted");
         assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    const STRATEGIES: [ImportStrategy; 4] =
+        [ImportStrategy::Newer, ImportStrategy::Skip, ImportStrategy::Replace, ImportStrategy::Merge];
+
+    /// A vault whose one note refers to its file, and that vault's export
+    fn vault_with_a_reference() -> (Database, [u8; 32], Note, NamedTempFile) {
+        let id = uuid::Uuid::new_v4().to_string();
+        let mut note = Note::new(format!("![a](attachment:{id})"));
+        note.attachments.push(Attachment {
+            id: id.clone(), filename: "a.png".to_string(), mime_type: "image/png".to_string(),
+            size: 3, data: id.clone(), thumbnail_data: None,
+        });
+        let (db, key) = vault_with(&note);
+        AttachmentRepository::new(db.connection()).store(&id, "a.png", "image/png", 3, b"png", &key).unwrap();
+        let file = NamedTempFile::new().unwrap();
+        export_notes(&db, &key, file.path(), true).unwrap();
+        (db, key, note, file)
+    }
+
+    fn assert_reference_resolves(db: &Database, key: &[u8; 32], note: &Note) {
+        assert_eq!(note.attachments.len(), 1);
+        let id = &note.attachments[0].id;
+        assert_eq!(note.content, format!("![a](attachment:{id})"));
+        let (_, _, _, data) = AttachmentRepository::new(db.connection()).get(id, key).unwrap().unwrap();
+        assert_eq!(data, b"png");
+    }
+
+    #[test]
+    fn an_export_names_each_attachments_id() {
+        let (_db, _key, note, file) = vault_with_a_reference();
+        let json: serde_json::Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        assert_eq!(json["version"], "1.0");
+        assert_eq!(json["notes"][0]["attachments"][0]["id"], note.attachments[0].id.as_str());
+    }
+
+    #[test]
+    fn references_resolve_in_an_empty_vault() {
+        for strategy in STRATEGIES {
+            let (_source, key, note, file) = vault_with_a_reference();
+            let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+            import_notes(&db, &key, file.path(), strategy).unwrap();
+            let imported = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
+            assert_reference_resolves(&db, &key, &imported);
+        }
+    }
+
+    #[test]
+    fn references_resolve_in_a_vault_with_the_note() {
+        for strategy in STRATEGIES {
+            let (db, key, _, file) = vault_with_a_reference();
+            import_notes(&db, &key, file.path(), strategy).unwrap();
+            let notes = NoteRepository::new(db.connection()).list(false, &key).unwrap();
+            assert_eq!(notes.len(), if strategy == ImportStrategy::Merge { 2 } else { 1 });
+            for note in &notes {
+                assert_reference_resolves(&db, &key, note);
+            }
+        }
+    }
+
+    /// The vault's note lost the file, or got it under another id from an earlier import
+    #[test]
+    fn an_updated_note_gets_the_file_its_new_text_refers_to_once() {
+        for strategy in [ImportStrategy::Newer, ImportStrategy::Replace] {
+            let (_source, key, note, file) = vault_with_a_reference();
+            let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+            let repo = NoteRepository::new(db.connection());
+            let mut bare = note.clone();
+            bare.content = "No picture".to_string();
+            bare.attachments.clear();
+            bare.modified_at = note.modified_at - chrono::Duration::days(1);
+            repo.create(&bare, &key).unwrap();
+
+            for _ in 0..2 {
+                let summary = import_notes(&db, &key, file.path(), strategy).unwrap();
+                assert_eq!(summary.failed, 0);
+                assert_reference_resolves(&db, &key, &repo.get(&note.id, &key).unwrap().unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn an_unusable_attachment_id_counts_as_absent() {
+        for id in [None, Some(serde_json::json!(42)), Some(serde_json::json!("not-a-uuid"))] {
+            let note = Note::new(String::new());
+            let key = CryptoService::new().generate_master_key();
+            let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+            let mut attachment = serde_json::json!({ "filename": "a.png", "mimeType": "image/png", "data": BASE64.encode("png") });
+            if let Some(id) = id {
+                attachment["id"] = id;
+            }
+            let mut entry = exported(&note, "![a](attachment:not-a-uuid)", note.modified_at);
+            entry["attachments"] = serde_json::json!([attachment]);
+            let file = file_holding(serde_json::json!([entry]));
+
+            let summary = import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
+
+            assert_eq!(summary, ImportSummary { created: 1, ..Default::default() });
+            let stored = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
+            assert_eq!(stored.content, "![a](attachment:not-a-uuid)");
+            assert_eq!(stored.attachments.len(), 1);
+        }
+    }
+
+    /// Unusual but valid: the first one stored is the one a reference shows
+    #[test]
+    fn a_repeated_attachment_id_maps_to_the_first_one_stored() {
+        let id = uuid::Uuid::new_v4().to_string();
+        let note = Note::new(String::new());
+        let key = CryptoService::new().generate_master_key();
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let mut entry = exported(&note, &format!("![a](attachment:{id})"), note.modified_at);
+        entry["attachments"] = serde_json::json!([
+            { "id": id, "filename": "a.png", "mimeType": "image/png", "data": BASE64.encode("first") },
+            { "id": id, "filename": "a.png", "mimeType": "image/png", "data": BASE64.encode("second") },
+        ]);
+        let file = file_holding(serde_json::json!([entry]));
+
+        import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
+
+        let stored = NoteRepository::new(db.connection()).get(&note.id, &key).unwrap().unwrap();
+        let files: Vec<Vec<u8>> = stored.attachments.iter()
+            .map(|a| AttachmentRepository::new(db.connection()).get(&a.id, &key).unwrap().unwrap().3)
+            .collect();
+        assert_eq!(files, [b"first".to_vec(), b"second".to_vec()]);
+        assert_eq!(stored.content, format!("![a](attachment:{})", stored.attachments[0].id));
+    }
+
+    #[test]
+    fn a_reference_to_another_notes_attachment_is_left_as_written() {
+        let (_source, key, a, file) = vault_with_a_reference();
+        let b = Note::new(String::new());
+        let b_text = format!("![theirs](attachment:{})", a.attachments[0].id);
+        let mut data: serde_json::Value = serde_json::from_slice(&std::fs::read(file.path()).unwrap()).unwrap();
+        data["notes"].as_array_mut().unwrap().push(exported(&b, &b_text, b.modified_at));
+        let file = file_holding(data["notes"].take());
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+
+        import_notes(&db, &key, file.path(), ImportStrategy::Newer).unwrap();
+
+        let repo = NoteRepository::new(db.connection());
+        assert_eq!(repo.get(&b.id, &key).unwrap().unwrap().content, b_text);
+        assert_reference_resolves(&db, &key, &repo.get(&a.id, &key).unwrap().unwrap());
+    }
+
+    const OLD: &str = "1f2e3d4c-5b6a-4798-8a9b-0c1d2e3f4a5b";
+    const NEW: &str = "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d";
+
+    fn rewritten(content: &str) -> String {
+        rewrite_attachment_references(content, &HashMap::from([(OLD.to_string(), NEW.to_string())]))
+    }
+
+    #[test]
+    fn image_link_and_definition_targets_are_rewritten() {
+        let text = |id: &str| format!(
+            "![a \\[1\\]](attachment:{id})\n[Attachment: b](attachment:{id} \"title\")\n![c](<attachment:{id}>)\n\n[pic]: attachment:{id}\n> [quoted]: <attachment:{id}>",
+        );
+        assert_eq!(rewritten(&text(OLD)), text(NEW));
+    }
+
+    #[test]
+    fn an_unhyphenated_reference_keeps_its_form_and_suffix() {
+        let text = |id: &str| format!("![a](attachment:{0}.png) ![b](attachment:{0})", id.replace('-', ""));
+        assert_eq!(rewritten(&text(OLD)), text(NEW));
+    }
+
+    #[test]
+    fn an_id_outside_an_attachment_target_is_left_alone() {
+        let text = format!("{OLD}\nattachment:{OLD}\n[x](https://example.com/{OLD})\n[attachment:{OLD}](note:abc)");
+        assert_eq!(rewritten(&text), text);
+    }
+
+    #[test]
+    fn an_unknown_id_or_a_filename_is_left_alone() {
+        let text = "![a](attachment:00000000-0000-4000-8000-000000000000) [b](attachment:report.pdf)";
+        assert_eq!(rewritten(text), text);
     }
 }
