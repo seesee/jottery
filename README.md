@@ -364,10 +364,11 @@ There are two file formats:
       "id": "550e8400-e29b-41d4-a716-446655440000",
       "createdAt": "2025-12-25T10:00:00.000Z",
       "modifiedAt": "2025-12-29T15:30:00.000Z",
-      "content": "# Meeting Notes\n\nDiscussed project timeline...",
+      "content": "# Meeting Notes\n\nDiscussed project timeline...\n\n![diagram](attachment:7c9e6679-7425-40de-944b-e07fc1f90ae7)",
       "tags": ["work", "meetings", "project-alpha"],
       "attachments": [
         {
+          "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
           "filename": "diagram.png",
           "mimeType": "image/png",
           "data": "iVBORw0KGgoAAAANSUhEUgAAAAUA..."
@@ -396,7 +397,7 @@ There are two file formats:
 | `settings` | No | `colorPalette` (colour key to `light`, `dark` and `displayName`) and `tagColors` (tag to colour key). Category names and tag colours travel this way between clients |
 | `skipped` | No | Web only: how many notes and attachments couldn't be read when exporting, so a partial export is never silent |
 
-Each note has `id` (a UUID), `createdAt` and `modifiedAt` (ISO 8601 with a timezone), `content` and `tags` (decrypted), `attachments` (`filename`, `mimeType`, and the file as base64 `data`; may be empty) and `pinned`. Optional: `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview` and `color`.
+Each note has `id` (a UUID), `createdAt` and `modifiedAt` (ISO 8601 with a timezone), `content` and `tags` (decrypted), `attachments` (optional `id`, `filename`, `mimeType`, and the file as base64 `data`; may be empty) and `pinned`. Optional: `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview` and `color`.
 
 The TUI's export also includes notes in its recycle bin, marked `deleted: true` with a `deletedAt`. **The web, iOS and TUI importers skip entries marked `deleted: true`**, so they don't come back as live notes.
 
@@ -409,6 +410,8 @@ When a note in the file has the same id as one you already have, you choose what
 - **merge**: keep yours, and add the file's copy as a new note
 
 The TUI also offers **newer**, its default: take the file's copy if it is newer (`jottery import --strategy`).
+
+Imported attachments can get new ids. When the file gives an attachment's `id`, `attachment:<id>` references in the note's text are changed to match. Files from older versions have no `id`, and import as before.
 
 Attachments are base64-encoded, which makes an export about a third larger than the files. The format is plain JSON, so `jq` and other tools can read it:
 
