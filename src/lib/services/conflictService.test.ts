@@ -681,13 +681,13 @@ describe('what a resolved conflict does to tags and attachments', () => {
   const encrypted = async (text: string) => JSON.stringify(await cryptoService.encryptText(text, masterKey));
   const syncTag = async (tag: string) => encrypted(JSON.stringify(tag));
 
-  async function conflictOver(serverTags: string[], serverAttachments: Attachment[] = []): Promise<void> {
+  async function conflictOver(serverTags: string[], serverAttachments: Attachment[] = [], serverText = 'theirs'): Promise<void> {
     await noteRepository.create(createTestNote({
       id: noteId, content: await encrypted('mine'), tags: [], needsSync: false,
       contentHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa=', hashChain: ['aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa='],
     }));
     await storeConflict(noteId, {
-      serverContent: await encrypted('theirs'), serverTags, serverModifiedAt: '2026-11-05T01:02:03.000Z',
+      serverContent: await encrypted(serverText), serverTags, serverModifiedAt: '2026-11-05T01:02:03.000Z',
       serverVersion: 2, serverAttachments, serverPinned: false,
       serverContentHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=', serverParentHash: null,
       serverHashChain: ['bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb='],
@@ -752,6 +752,31 @@ describe('what a resolved conflict does to tags and attachments', () => {
 
   describe('Keep Both', () => {
     const copyOf = async (id: string) => noteRepository.getById(id) as Promise<Note>;
+    const textOf = async (note: Note) => cryptoService.decryptText(JSON.parse(note.content), masterKey);
+
+    it('points the copy\'s text at its own attachments', async () => {
+      const bare = attachmentId.replace(/-/g, '');
+      await conflictOver([], [reference],
+        `![a](attachment:${attachmentId}) [Attachment: a](attachment:${bare}) id ${attachmentId}`);
+      await attachmentRepository.storeBlob(attachmentId, new Uint8Array([1]).buffer);
+
+      const copy = await copyOf(await resolveKeepBoth(noteId));
+
+      const newId = copy.attachments[0].id;
+      expect(await textOf(copy)).toBe(
+        `![a](attachment:${newId}) [Attachment: a](attachment:${newId.replace(/-/g, '')}) id ${attachmentId}`);
+      expect(copy.contentHash).toBe(await cryptoService.computeContentHash(copy));
+    });
+
+    it('rewrites a reference made by blob key when that differs from the id', async () => {
+      const blobKey = 'c0000000-0000-4000-8000-000000000040';
+      await conflictOver([], [{ ...reference, data: blobKey }], `![a](attachment:${blobKey})`);
+      await attachmentRepository.storeBlob(blobKey, new Uint8Array([1]).buffer);
+
+      const copy = await copyOf(await resolveKeepBoth(noteId));
+
+      expect(await textOf(copy)).toBe(`![a](attachment:${copy.attachments[0].id})`);
+    });
 
     it('copies the server\'s attachments to the new note, under ids of their own', async () => {
       await conflictOver([], [reference]);

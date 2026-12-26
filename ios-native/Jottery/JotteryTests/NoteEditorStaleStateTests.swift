@@ -143,7 +143,7 @@ struct NoteEditorStaleStateTests {
         let version = try #require(try versionRepo.getVersions(noteId: note.id).first)
 
         let editor = await open(note.id, in: state)
-        try state.restoreVersion(noteId: note.id, version: version)
+        try await state.restoreVersion(noteId: note.id, version: version)
         await editor.waitToShow("the earlier text")
         await editor.leave()
 
@@ -196,6 +196,82 @@ struct NoteEditorStaleStateTests {
         #expect(stored.contains("typed"))
         let versions = try versionRepo.getVersions(noteId: note.id)
         #expect(versions.contains { $0.reason == "pre-overwrite" })
+    }
+
+    // MARK: - Replacing an attachment while the note is open
+
+    /// A note showing its text editor, with an attachment its text names if
+    /// `isNamed`.
+    private func noteWithDrawing(isNamed: Bool = true, in state: AppState) throws -> (id: String, drawing: AttachmentRef) {
+        var note = try editableNote(in: state)
+        let drawing = try #require(try state.addAttachment(
+            to: note.id, data: Data("one".utf8), filename: "one.png", mimeType: "image/png"
+        ))
+        if isNamed {
+            note.content = "start ![a](attachment:\(drawing.id))"
+            try state.saveNote(note)
+        }
+        return (note.id, drawing)
+    }
+
+    private func replace(_ drawing: AttachmentRef, on id: String, in state: AppState) throws -> AttachmentRef {
+        try state.replaceAttachment(
+            in: id, attachmentId: drawing.id, data: Data("two".utf8), filename: "two.png", mimeType: "image/png"
+        )
+    }
+
+    /// With `savesFirst`, the editor sees only the note as it is after both.
+    @Test(arguments: [false, true])
+    func typingSurvivesAReplaceAndNamesTheNewAttachment(savesFirst: Bool) async throws {
+        let state = try await makeVault()
+        let (id, old) = try noteWithDrawing(in: state)
+        let editor = await open(id, in: state)
+        try await editor.typeText("typed ")
+
+        if savesFirst { #expect(state.saveEditorEdits(toNotes: [id])) }
+        let new = try replace(old, on: id, in: state)
+        await waitUntil { editor.shownText?.contains(new.id) == true }
+        let shown = try #require(editor.shownText)
+        #expect(shown.contains("typed "))
+        #expect(!shown.contains(old.id))
+        await editor.leave()
+
+        #expect(try storedContent(of: id, in: state) == shown)
+        // The replace isn't a change from elsewhere for the editor to set aside.
+        let versions = try #require(state.versionRepo).getVersions(noteId: id)
+        #expect(!versions.contains { $0.reason == "pre-overwrite" })
+    }
+
+    /// The stored text doesn't change then, only the attachment.
+    @Test func aReferenceNotYetSavedFollowsAReplace() async throws {
+        let state = try await makeVault()
+        let (id, old) = try noteWithDrawing(isNamed: false, in: state)
+        let editor = await open(id, in: state)
+        try await editor.typeText("![a](attachment:\(old.id))")
+
+        let new = try replace(old, on: id, in: state)
+        await waitUntil { editor.shownText?.contains(new.id) == true }
+        await editor.leave()
+
+        let stored = try #require(try storedContent(of: id, in: state))
+        #expect(stored.contains("![a](attachment:\(new.id))"))
+        #expect(!stored.contains(old.id))
+    }
+
+    /// Leaving at once, before the editor has been told of the change.
+    @Test func leavingStraightAfterAReplaceSavesTheNewId() async throws {
+        let state = try await makeVault()
+        let (id, old) = try noteWithDrawing(in: state)
+        let editor = await open(id, in: state)
+        try await editor.typeText("typed ")
+
+        let new = try replace(old, on: id, in: state)
+        await editor.leave()
+
+        let stored = try #require(try storedContent(of: id, in: state))
+        #expect(stored.contains("typed "))
+        #expect(stored.contains(new.id))
+        #expect(!stored.contains(old.id))
     }
 
     @Test func aPinMadeAfterTheEditorLoadedIsKeptWhenItSaves() async throws {
@@ -251,6 +327,44 @@ struct NoteEditorStaleStateTests {
         var editor = loaded
         editor.content = "same on both"
         #expect(NoteEditorFields.reconcile(editor: editor, baseline: loaded, incoming: editor) == .nothing)
+    }
+
+    @Test func aReplacedAttachmentIsFollowedWithoutLosingEdits() throws {
+        let old = UUID().uuidString.lowercased()
+        let new = UUID().uuidString.lowercased()
+        var loaded = NoteEditorFields(note: try sampleNote())
+        loaded.content = "![a](attachment:\(old))"
+        var editor = loaded
+        editor.content += " being typed"
+        var incoming = loaded
+        incoming.content = "![a](attachment:\(new))"
+
+        let baseline = loaded.following([old: new])
+
+        #expect(baseline == incoming)
+        #expect(editor.following([old: new]).content == "![a](attachment:\(new)) being typed")
+        #expect(NoteEditorFields.reconcile(
+            editor: editor.following([old: new]), baseline: baseline, incoming: incoming
+        ) == .nothing)
+    }
+
+    @Test func onlyAnAttachmentTheNoteNoLongerListsIsFollowed() async throws {
+        let state = try await makeVault()
+        let (id, first) = try noteWithDrawing(in: state)
+        #expect(state.replacedAttachments(ofNote: id).isEmpty)
+
+        let second = try replace(first, on: id, in: state)
+        let third = try replace(second, on: id, in: state)
+        #expect(state.replacedAttachments(ofNote: id) == [first.id: third.id, second.id: third.id])
+
+        let version = try #require(try state.versionRepo?.getVersions(noteId: id).first {
+            $0.attachments.contains(first.id)
+        })
+        try await state.restoreVersion(noteId: id, version: version)
+        #expect(state.replacedAttachments(ofNote: id).isEmpty)
+
+        let fourth = try replace(first, on: id, in: state)
+        #expect(state.replacedAttachments(ofNote: id) == [first.id: fourth.id])
     }
 
     private func sampleNote() throws -> DecryptedNote {

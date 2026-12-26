@@ -33,6 +33,15 @@ struct NoteEditorFields: Equatable {
         return updated
     }
 
+    /// With references to replaced attachments, given by old id, moved to the new
+    /// ones. It goes for the editor and its baseline alike, so that a replace
+    /// isn't taken for an edit, nor for a change from elsewhere.
+    func following(_ replaced: [String: String]) -> Self {
+        var followed = self
+        followed.content = NoteCombining.content(content, followingCopies: replaced)
+        return followed
+    }
+
     /// What to do when the stored note changes while it's open.
     enum Reconciliation: Equatable {
         /// Nothing new: it's the editor's own save coming back.

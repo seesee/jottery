@@ -96,6 +96,8 @@ enum ExportService {
     }
 
     struct ExportAttachment: Codable {
+        /// What the note's text refers to the attachment by. Absent from older files.
+        var id: String? = nil
         let filename: String
         let mimeType: String
         let data: String  // Base64 encoded
@@ -200,6 +202,7 @@ enum ExportService {
                 return nil
             }
             return ExportAttachment(
+                id: ref.id,
                 filename: ref.filename,
                 mimeType: ref.mimeType,
                 data: decrypted.base64EncodedString()
@@ -212,5 +215,18 @@ enum ExportService {
     static func defaultFilename() -> String {
         let date = ISO8601DateFormatter.jottery.string(from: Date()).prefix(10)
         return "jottery-export-\(date).json"
+    }
+}
+
+/// In an extension, so the memberwise initialiser stays.
+extension ExportService.ExportAttachment {
+    /// An `id` of the wrong type counts as absent: the file itself can still be
+    /// imported.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? container.decodeIfPresent(String.self, forKey: .id)
+        filename = try container.decode(String.self, forKey: .filename)
+        mimeType = try container.decode(String.self, forKey: .mimeType)
+        data = try container.decode(String.self, forKey: .data)
     }
 }

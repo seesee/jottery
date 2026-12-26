@@ -155,14 +155,10 @@ enum ImportService {
             let noteId = useNewId ? UUID().uuidString : exportNote.id
             let replacing = strategy == .replace ? existing : nil
 
-            // Encrypt content and tags
-            let encContent = try CryptoService.encryptText(exportNote.content, key: key)
-            let encTags = try CryptoService.encryptStringArray(exportNote.tags, key: key)
-            let contentJSON = try CryptoService.serializeEncryptedJSON(encContent)
-            let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
-
             // Build attachment refs (re-encrypt blobs)
             var attachmentRefs: [AttachmentRef] = []
+            // Id in the file to id stored under, so the note's text can follow.
+            var newIds: [String: String] = [:]
             for exportAtt in exportNote.attachments {
                 let attId = UUID().uuidString
                 if let rawData = Data(base64Encoded: exportAtt.data) {
@@ -177,6 +173,9 @@ enum ImportService {
                         data: blobData
                     )
                     storedBlobIds.append(attId)
+                    if let oldId = exportAtt.id, SyncValidation.isId(oldId), newIds[oldId] == nil {
+                        newIds[oldId] = attId
+                    }
                     let encFilenameJSON = try AttachmentFilename.encrypted(filename, key: key)
                     attachmentRefs.append(AttachmentRef(
                         id: attId,
@@ -187,6 +186,13 @@ enum ImportService {
                     ))
                 }
             }
+
+            // Encrypt content and tags
+            let content = NoteCombining.content(exportNote.content, followingCopies: newIds)
+            let encContent = try CryptoService.encryptText(content, key: key)
+            let encTags = try CryptoService.encryptStringArray(exportNote.tags, key: key)
+            let contentJSON = try CryptoService.serializeEncryptedJSON(encContent)
+            let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
 
             let attachmentsStr = String(
                 data: try JSONEncoder().encode(attachmentRefs),

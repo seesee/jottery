@@ -61,6 +61,11 @@ final class AppState {
     /// done: under the old key it would be unreadable once the switch is made.
     var isReKeying = false
 
+    /// The attachments replaced this session, new id by old, by note. For an
+    /// open editor, whose text can still name an old one
+    /// (see `replacedAttachments(ofNote:)`).
+    private var replacedAttachmentIds: [String: [String: String]] = [:]
+
     // MARK: - User-Facing Errors
 
     /// A transient, localised error message surfaced to the user via a
@@ -903,6 +908,7 @@ final class AppState {
         selectedNoteId = nil
         endSelectingNotes()
         recentSearches.clear()
+        replacedAttachmentIds = [:]
         presentedSheet = nil
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
@@ -1295,9 +1301,8 @@ final class AppState {
 
     /// Make a new note from this one: its type, colour and attachments too, or a
     /// calc note would come back as plain markdown. Attachments are copied under
-    /// new ids, because removing one deletes its blob, so sharing would take it
-    /// from the other note as well. A pinned, locked or archived note's copy is
-    /// none of those, as on the web.
+    /// new ids, so the two notes share no blobs. A pinned, locked or archived
+    /// note's copy is none of those, as on the web.
     func duplicateNote(id: String) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
@@ -1528,7 +1533,7 @@ final class AppState {
         )
 
         // Save with encrypted filename in the raw record
-        try noteRepo.addAttachment(noteId: noteId, ref: ref)
+        try noteRepo.addAttachment(noteId: noteId, ref: ref, key: key)
 
         // Re-fetch so the in-memory copy carries the bumped modifiedAt —
         // DecryptedNote's Equatable ignores `attachments`, so a stale
@@ -1551,25 +1556,9 @@ final class AppState {
         key: SymmetricKey,
         in attachmentRepo: AttachmentRepository
     ) throws -> AttachmentRef {
-        let encrypted = try CryptoService.encrypt(fileData, key: key)
-        let encryptedJSON = try CryptoService.serializeEncryptedJSON(encrypted)
-        let blobData = Data(encryptedJSON.utf8)
-
-        // Single ID for both metadata and blob — the server's attachments_data.id
-        // is a FK to attachments_meta.id, so they must match.
-        let attachmentId = CryptoService.generateUUID()
-
-        // Store encrypted blob with the same ID used for the attachment ref
-        try attachmentRepo.storeBlob(id: attachmentId, mimeType: mimeType, size: fileData.count, data: blobData)
-
-        // data = attachmentId so blob lookup matches
-        return AttachmentRef(
-            id: attachmentId,
-            filename: try AttachmentFilename.encrypted(filename, key: key),
-            mimeType: mimeType,
-            size: fileData.count,
-            data: attachmentId
-        )
+        let (ref, blob) = try AttachmentRepository.seal(fileData, filename: filename, mimeType: mimeType, key: key)
+        try attachmentRepo.storeBlob(id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob)
+        return ref
     }
 
     /// As `addAttachment(to:data:filename:mimeType:)`, with the encryption and
@@ -1603,7 +1592,7 @@ final class AppState {
             return nil
         }
 
-        try noteRepo.addAttachment(noteId: noteId, ref: ref)
+        try noteRepo.addAttachment(noteId: noteId, ref: ref, key: key)
         refreshNoteFromStore(id: noteId)
 
         var added = ref
@@ -1612,20 +1601,54 @@ final class AppState {
     }
 
     func removeAttachment(from noteId: String, attachmentId: String) throws {
-        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
+        guard let noteRepo, let key = keyManager.masterKey else { return }
         guard let note = try noteRepo.get(id: noteId, key: key) else { return }
+        guard note.attachments.contains(where: { $0.id == attachmentId }) else { return }
 
-        // Find the attachment to get its blob ID
-        guard let ref = note.attachments.first(where: { $0.id == attachmentId }) else { return }
-
-        // Remove from note
-        try noteRepo.removeAttachment(noteId: noteId, attachmentId: attachmentId)
-
-        // Delete blob
-        try? attachmentRepo.deleteBlob(id: ref.data)
+        // Takes the blob too, unless something else still needs it.
+        try noteRepo.removeAttachment(noteId: noteId, attachmentId: attachmentId, key: key)
         attachmentThumbnails.remove(attachmentId)
 
         refreshNoteFromStore(id: noteId)
+    }
+
+    /// Put new contents in place of one of a note's attachments, keeping the old
+    /// one in the note's history. Returns the new attachment, its name in the clear.
+    ///
+    /// Synchronous on purpose: it's for saving as the app locks or goes to the
+    /// background, when there may be no later.
+    func replaceAttachment(
+        in noteId: String, attachmentId: String, data: Data, filename rawFilename: String, mimeType: String
+    ) throws -> AttachmentRef {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        let filename = AttachmentFilename.safe(rawFilename)
+
+        var new = try noteRepo.replaceAttachment(
+            noteId: noteId, attachmentId: attachmentId, data: data, filename: filename, mimeType: mimeType, key: key
+        )
+        attachmentThumbnails.remove(attachmentId)
+        refreshNoteFromStore(id: noteId)
+
+        // Text that isn't saved yet names the old one, and would put it back.
+        let earlier = replacedAttachmentIds[noteId, default: [:]].mapValues { $0 == attachmentId ? new.id : $0 }
+        replacedAttachmentIds[noteId] = earlier.merging([attachmentId: new.id]) { $1 }
+        if var pending = pendingEditorNote, pending.id == noteId {
+            pending.content = NoteCombining.content(pending.content, followingCopies: [attachmentId: new.id])
+            pending.attachments = displayedNote(id: noteId)?.attachments ?? pending.attachments
+            pendingEditorNote = pending
+        }
+
+        new.filename = filename
+        return new
+    }
+
+    /// The replaced attachments that text of this note should now name by their
+    /// new ids. One the note lists again, after a version was restored, is left out.
+    func replacedAttachments(ofNote id: String) -> [String: String] {
+        guard let newIds = replacedAttachmentIds[id], let note = displayedNote(id: id) else { return [:] }
+        let listed = Set(note.attachments.map(\.id))
+        return newIds.filter { !listed.contains($0.key) && listed.contains($0.value) }
     }
 
     /// Replace the in-memory copy of a note with the current database state.
@@ -1749,41 +1772,38 @@ final class AppState {
         inboxItems.removeAll()
     }
 
-    /// Restore a note to a previous version. Creates a snapshot of current state first.
-    func restoreVersion(noteId: String, version: NoteVersionRecord) throws {
-        guard let noteRepo, let versionRepo, let key = keyManager.masterKey else { return }
+    /// Restore a note to a previous version, attachments and all. The current
+    /// state goes into history first.
+    ///
+    /// Files this device lacks are fetched before anything is written, and if
+    /// one can't be had nothing changes: the note would list a file it hasn't got.
+    func restoreVersion(noteId: String, version: NoteVersionRecord) async throws {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
 
-        // Snapshot current state before restoring
-        if let currentRecord = try noteRepo.getRaw(id: noteId) {
-            try versionRepo.createVersion(from: currentRecord, reason: "pre-restore")
+        let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
+        var fetched: [String: Data] = [:]
+        for ref in refs where try fetched[ref.data] == nil && !attachmentRepo.hasBlob(id: ref.data) {
+            guard let syncClient, case .fetched(let blob) = await VaultHealthService.fetchBlob(
+                attachmentId: ref.id, blobId: ref.data, client: syncClient, key: key
+            ) else {
+                // Under a changed key, nothing the server sent would open.
+                try requireUnchangedKey(key)
+                throw AppStateError.versionAttachmentUnavailable(
+                    filename: AttachmentFilename.display(stored: ref.filename, key: key)
+                )
+            }
+            fetched[ref.data] = blob
         }
+        try requireUnchangedKey(key)
 
-        // Decrypt the version's content and tags
-        let encContent = try CryptoService.parseEncryptedJSON(version.content)
-        let content = try CryptoService.decryptText(encContent, key: key)
-
-        let encTags = try CryptoService.parseEncryptedJSON(version.tags)
-        let tagsText = try CryptoService.decryptText(encTags, key: key)
-        let tags: [String]
-        if tagsText.isEmpty {
-            tags = []
-        } else if tagsText.hasPrefix("[") {
-            tags = (try? JSONDecoder().decode([String].self, from: Data(tagsText.utf8))) ?? []
-        } else {
-            tags = tagsText.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-        }
-
-        // Get current decrypted note and update with restored content
-        guard var note = try noteRepo.get(id: noteId, key: key) else { return }
-        note.content = content
-        note.tags = tags
-        note.syntaxLanguage = version.syntaxLanguage ?? note.syntaxLanguage
-        note.wordWrap = version.wordWrap ?? note.wordWrap
-        note.showPreview = version.showPreview ?? note.showPreview
-        note.color = version.color
-        try noteRepo.update(note, key: key)
-
+        try noteRepo.restoreVersion(version, noteId: noteId, fetchedBlobs: fetched, key: key)
         refreshNoteFromStore(id: noteId)
+    }
+
+    /// For after an `await`: `key` still being the vault's, with no change under way.
+    private func requireUnchangedKey(_ key: SymmetricKey) throws {
+        guard !isReKeying, keyManager.masterKey.map({ $0 == key }) == true else { throw AppStateError.vaultBusy }
     }
 
     // MARK: - Sync
@@ -2487,6 +2507,10 @@ enum AppStateError: LocalizedError, Equatable {
     case vaultBusy
     /// A new notes password is shorter than `PasswordPolicy` allows.
     case passwordTooShort
+    /// A version can't be restored, as this file of its can't be had.
+    case versionAttachmentUnavailable(filename: String)
+    /// The note was deleted before the change could be made.
+    case noteNotFound
 
     var errorDescription: String? {
         switch self {
@@ -2497,6 +2521,8 @@ enum AppStateError: LocalizedError, Equatable {
         case .syncBusy: return L.appErrorSyncBusy
         case .vaultBusy: return L.vaultBusy
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
+        case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
+        case .noteNotFound: return L.previewNoteNotFound
         }
     }
 }

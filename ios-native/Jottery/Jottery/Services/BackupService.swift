@@ -310,11 +310,16 @@ enum BackupService {
             throw BackupError.noVault
         }
 
-        // Everything goes in, including deleted notes, as raw encrypted records.
+        // Everything goes in, including deleted notes, as raw encrypted records,
+        // but for the versions only this device has. The web and TUI send every
+        // version they restore to the server, where those must never go.
         let database = noteRepo.db.dbPool
         let noteIds = try database.read { try String.fetchAll($0, sql: "SELECT id FROM notes") }
-        let versionKeys = try database.read { try String.fetchAll($0, sql: "SELECT version_key FROM note_versions") }
-        let blobIds = try attachmentRepo.listBlobIds()
+        let versionKeys = try database.read { try String.fetchAll($0, sql: """
+            SELECT version_key FROM note_versions WHERE NOT \(NoteVersionRecord.isDeviceLocalSQL)
+        """) }
+        let leftOut = try database.read(blobsOnlyDeviceLocalVersionsNeed)
+        let blobIds = try attachmentRepo.listBlobIds().filter { !leftOut.contains($0) }
         let savedSearches = try savedSearchRepo.db.dbPool.read {
             try SavedSearchRepository.SavedSearchRecord.fetchAll($0)
         }
@@ -408,6 +413,21 @@ enum BackupService {
         )
         try writer.finish(summary: summary)
         return summary
+    }
+
+    /// Files that nothing in the backup would refer to. Ids are UUIDs, so a
+    /// substring match is exact.
+    private static func blobsOnlyDeviceLocalVersionsNeed(in db: Database) throws -> Set<String> {
+        let lists = try String.fetchAll(db, sql: """
+            SELECT attachments FROM note_versions WHERE \(NoteVersionRecord.isDeviceLocalSQL)
+        """)
+        return try Set(lists.flatMap { decodedRefs($0).map(\.data) }).filter { blobId in
+            try !(Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM notes WHERE instr(attachments, ?1) > 0)
+                    OR EXISTS (SELECT 1 FROM note_versions
+                               WHERE instr(attachments, ?1) > 0 AND NOT \(NoteVersionRecord.isDeviceLocalSQL))
+            """, arguments: [blobId]) ?? true)
+        }
     }
 
     /// Writes the file in the layout `downloadBackup` in `backupService.ts` uses.
@@ -529,7 +549,9 @@ enum BackupService {
                 case "versions":
                     for item in try decryptItems(record.data, as: BackupVersion.self, key: backupKey, result: &result) {
                         do {
-                            try versionRepo.insertOrReplace(reEncrypted(item, from: backupKey, to: currentKey))
+                            // Numbers aren't unique across clients, so one that's
+                            // here may be another state. It stays, as in a pull.
+                            try versionRepo.insertIfAbsent(reEncrypted(item, from: backupKey, to: currentKey))
                         } catch {
                             Log.debug("[Backup] Skipping version \(item.versionKey): \(error)")
                             result.skipped += 1

@@ -10,6 +10,7 @@ import { keyManager } from './keyManager';
 import { cryptoService, decryptStringArray } from './crypto';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64';
 import { isUuid, safeColour, safeLanguage, safeMimeType } from './syncValidation';
+import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { toIsoTimestamp } from '../utils/timestamps';
 
 const EXPORT_VERSION = '1.0';
@@ -208,6 +209,7 @@ async function convertNoteToExport(note: Note, key: CryptoKey): Promise<ExportNo
       const decryptedData = await cryptoService.decryptBinary(encryptedData, key);
 
       exportAttachments.push({
+        id: attachment.id,
         filename,
         mimeType: attachment.mimeType,
         data: arrayBufferToBase64(decryptedData),
@@ -331,6 +333,8 @@ export async function importNotes(
 
       // Process attachments: re-encrypt and store
       const noteAttachments: Attachment[] = [];
+      // Id in the file to id stored under, so the note's text can follow
+      const attachmentIds = new Map<string, string>();
       if (exportNote.attachments && exportNote.attachments.length > 0) {
         for (const exportAttachment of exportNote.attachments) {
           try {
@@ -370,6 +374,10 @@ export async function importNotes(
               size: fileData.byteLength,
               data: attachmentId, // Reference to blob storage
             });
+
+            if (isUuid(exportAttachment.id) && !attachmentIds.has(exportAttachment.id)) {
+              attachmentIds.set(exportAttachment.id, attachmentId);
+            }
           } catch (attachmentError) {
             console.error('Failed to import attachment:', attachmentError);
             errors.push(`An attachment on note ${i + 1} could not be imported`);
@@ -386,7 +394,8 @@ export async function importNotes(
         await noteRepository.delete(replaced.id);
       }
       try {
-        await noteService.createNote(exportNote.content, exportNote.tags, {
+        const content = rewriteAttachmentReferences(exportNote.content, attachmentIds);
+        await noteService.createNote(content, exportNote.tags, {
           id: useOriginalId ? exportNote.id : undefined,
           createdAt: exportNote.createdAt,
           modifiedAt: exportNote.modifiedAt,

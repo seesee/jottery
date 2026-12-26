@@ -309,4 +309,150 @@ struct ImportFormatTests {
         // What was replaced can still be got back.
         #expect(try repo.versionRepo.getVersions(noteId: original.id).map(\.reason) == ["pre-overwrite"])
     }
+
+    // MARK: - Inline attachment references
+
+    private func exportedNoteWithPicture(
+        _ repo: NoteRepository, _ attachmentRepo: AttachmentRepository, _ key: SymmetricKey
+    ) throws -> (noteId: String, attachmentId: String, export: ExportService.ExportData) {
+        let id = CryptoService.generateUUID()
+        let blob = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(Data("png".utf8), key: key))
+        try attachmentRepo.storeBlob(id: id, mimeType: "image/png", size: 3, data: Data(blob.utf8))
+        let ref = AttachmentRef(
+            id: id, filename: try AttachmentFilename.encrypted("a.png", key: key), mimeType: "image/png", size: 3, data: id
+        )
+        let created = try repo.create(content: "![a](attachment:\(id))", attachments: [ref], key: key)
+        let note = try #require(try repo.get(id: created.id, key: key))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("refs-\(UUID().uuidString).json")
+        #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ExportService.writeExport(notes: [note], to: url, attachmentRepo: attachmentRepo, key: key)
+        return (note.id, id, try ImportService.parse(Data(contentsOf: url)))
+    }
+
+    private func expectReferenceResolves(
+        _ note: DecryptedNote, _ attachmentRepo: AttachmentRepository, _ key: SymmetricKey
+    ) throws {
+        #expect(note.attachments.count == 1)
+        let ref = try #require(note.attachments.first)
+        #expect(note.content == "![a](attachment:\(ref.id))")
+        let blob = try #require(try attachmentRepo.getBlob(id: ref.id))
+        let encrypted = try CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self))
+        #expect(try CryptoService.decrypt(encrypted, key: key) == Data("png".utf8))
+    }
+
+    @Test func anExportNamesEachAttachmentsId() throws {
+        let (repo, attachmentRepo, key) = try makeServices()
+        let (_, attachmentId, export) = try exportedNoteWithPicture(repo, attachmentRepo, key)
+        #expect(export.version == "1.0")
+        #expect(export.notes.first?.attachments.first?.id == attachmentId)
+    }
+
+    @Test(arguments: ImportService.Strategy.allCases)
+    func referencesResolveInAnEmptyVault(strategy: ImportService.Strategy) throws {
+        let (source, sourceBlobs, key) = try makeServices()
+        let (noteId, _, export) = try exportedNoteWithPicture(source, sourceBlobs, key)
+        let (repo, attachmentRepo, _) = try makeServices()
+        let result = try ImportService.importNotes(
+            export, strategy: strategy, noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+        #expect(result.imported == 1)
+        try expectReferenceResolves(#require(try repo.get(id: noteId, key: key)), attachmentRepo, key)
+    }
+
+    @Test(arguments: ImportService.Strategy.allCases)
+    func referencesResolveInAVaultWithTheNote(strategy: ImportService.Strategy) throws {
+        let (repo, attachmentRepo, key) = try makeServices()
+        let (_, _, export) = try exportedNoteWithPicture(repo, attachmentRepo, key)
+        _ = try ImportService.importNotes(
+            export, strategy: strategy, noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+        let notes = try repo.listActive(key: key)
+        #expect(notes.count == (strategy == .merge ? 2 : 1))
+        for note in notes { try expectReferenceResolves(note, attachmentRepo, key) }
+    }
+
+    @Test func aReferenceResolvesReadingFromAFile() throws {
+        let (source, sourceBlobs, key) = try makeServices()
+        let (noteId, _, _) = try exportedNoteWithPicture(source, sourceBlobs, key)
+        let note = try #require(try source.get(id: noteId, key: key))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("refs-\(UUID().uuidString).json")
+        #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ExportService.writeExport(notes: [note], to: url, attachmentRepo: sourceBlobs, key: key)
+        let (repo, attachmentRepo, _) = try makeServices()
+
+        let result = try ImportService.importNotes(
+            from: ImportService.open(url), strategy: .skip,
+            noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+
+        #expect(result.imported == 1)
+        try expectReferenceResolves(#require(try repo.get(id: noteId, key: key)), attachmentRepo, key)
+    }
+
+    @Test(arguments: ["", #""id": 42,"#, #""id": "not-a-uuid","#])
+    func anUnusableAttachmentIdCountsAsAbsent(idField: String) throws {
+        let (repo, attachmentRepo, key) = try makeServices()
+        let json = """
+            {"version":"1.0","exportDate":"2026-01-01T00:00:00Z","notes":[{"id":"n1",
+            "createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z",
+            "content":"![a](attachment:not-a-uuid)","tags":[],"pinned":false,
+            "attachments":[{\(idField)"filename":"a.png","mimeType":"image/png","data":"AAAA"}]}]}
+            """
+        let result = try ImportService.importNotes(
+            ImportService.parse(Data(json.utf8)), strategy: .skip,
+            noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+        #expect(result.errors.isEmpty)
+        let note = try #require(try repo.get(id: "n1", key: key))
+        #expect(note.content == "![a](attachment:not-a-uuid)")
+        #expect(note.attachments.count == 1)
+    }
+
+    /// Import `notes`, the JSON of the array's elements, into an empty vault.
+    private func importIntoEmptyVault(_ notes: String) throws -> (NoteRepository, AttachmentRepository, SymmetricKey) {
+        let (repo, attachmentRepo, key) = try makeServices()
+        let json = #"{"version":"1.0","exportDate":"2026-01-01T00:00:00Z","notes":[\#(notes)]}"#
+        let result = try ImportService.importNotes(
+            ImportService.parse(Data(json.utf8)), strategy: .skip,
+            noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+        #expect(result.errors.isEmpty)
+        return (repo, attachmentRepo, key)
+    }
+
+    @Test func aRepeatedAttachmentIdMapsToTheFirstOneStored() throws {
+        let id = CryptoService.generateUUID()
+        let (repo, attachmentRepo, key) = try importIntoEmptyVault("""
+            {"id":"n1","createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z",
+            "content":"![a](attachment:\(id))","tags":[],"pinned":false,"attachments":[
+            {"id":"\(id)","filename":"a.png","mimeType":"image/png","data":"AAAA"},
+            {"id":"\(id)","filename":"b.png","mimeType":"image/png","data":"BBBB"}]}
+            """)
+        let note = try #require(try repo.get(id: "n1", key: key))
+        #expect(note.attachments.map(\.filename) == ["a.png", "b.png"])
+        let first = try #require(note.attachments.first)
+        #expect(note.content == "![a](attachment:\(first.id))")
+        let data = try note.attachments.map { ref in
+            let blob = try #require(try attachmentRepo.getBlob(id: ref.id))
+            let encrypted = try CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self))
+            return try CryptoService.decrypt(encrypted, key: key).base64EncodedString()
+        }
+        #expect(data == ["AAAA", "BBBB"])
+    }
+
+    @Test func aReferenceToAnotherNotesAttachmentIsLeftAsWritten() throws {
+        let id = CryptoService.generateUUID()
+        let content = "![a](attachment:\(id))"
+        let (repo, attachmentRepo, key) = try importIntoEmptyVault("""
+            {"id":"a","createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z",
+            "content":"\(content)","tags":[],"pinned":false,"attachments":[
+            {"id":"\(id)","filename":"a.png","mimeType":"image/png","data":"\(Data("png".utf8).base64EncodedString())"}]},
+            {"id":"b","createdAt":"2026-01-01T00:00:00Z","modifiedAt":"2026-01-01T00:00:00Z",
+            "content":"\(content)","tags":[],"pinned":false,"attachments":[]}
+            """)
+        try expectReferenceResolves(#require(try repo.get(id: "a", key: key)), attachmentRepo, key)
+        #expect(try repo.get(id: "b", key: key)?.content == content)
+    }
 }

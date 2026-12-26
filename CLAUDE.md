@@ -118,7 +118,7 @@ Web, iOS and the TUI must agree on these (details in [docs/ARCHITECTURE.md](docs
 - **Tags** keep the case they were typed in; two tags differing only in case are the same tag, so adding the second does nothing (single and bulk add).
 - **Titles** follow `docs/note-title-fixture.json`: a `t:`/`title:` tag, else the first non-empty line with leading `#`s and `**`, `__`, `*`, `_` and backticks removed. Used for wiki links (case-insensitive), alphabetical sort and display.
 - **Search** follows `docs/search-query-fixture.json` (see Search Syntax below).
-- **Import** skips entries with `deleted: true`, offers skip, replace and merge, and defaults to skip (the TUI also has `newer`, its default).
+- **Import** skips entries with `deleted: true`, offers skip, replace and merge, and defaults to skip (the TUI also has `newer`, its default). An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
 - **Colour names and tag colours** travel in JSON exports and backups as `settings.colorPalette` and `settings.tagColors`; they are not synced.
 - **Restore**: web replaces the vault (first run only); iOS and the TUI merge. Intended; don't change it.
@@ -262,7 +262,7 @@ When searching, the UI displays `matches/total` (e.g., "87/456") to show how man
 
 Two formats; don't confuse them:
 
-- **JSON export** (`version: "1.0"`, plaintext): `{ version, exportDate, notes, settings?, skipped? }`. Each note has `id`, `createdAt`, `modifiedAt`, `content`, `tags`, `attachments` (`filename`, `mimeType`, base64 `data`), `pinned`, and optionally `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview`, `color`. The TUI also writes recycle-bin notes with `deleted: true` and `deletedAt`, which the web, iOS and TUI importers skip. `settings` holds `colorPalette` and `tagColors`. The README has an example; `ExportData` in `src/lib/types/models.ts` is the reference.
+- **JSON export** (`version: "1.0"`, plaintext): `{ version, exportDate, notes, settings?, skipped? }`. Each note has `id`, `createdAt`, `modifiedAt`, `content`, `tags`, `attachments` (optional `id`, `filename`, `mimeType`, base64 `data`), `pinned`, and optionally `archived`, `locked`, `wordWrap`, `syntaxLanguage`, `showPreview`, `color`. The TUI also writes recycle-bin notes with `deleted: true` and `deletedAt`, which the web, iOS and TUI importers skip. `settings` holds `colorPalette` and `tagColors`. The README has an example; `ExportData` in `src/lib/types/models.ts` is the reference.
 - **Encrypted backup** (`.jottery-backup`, version 3.0): see [docs/backup-format.md](docs/backup-format.md).
 
 ## Internationalization

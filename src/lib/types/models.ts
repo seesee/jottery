@@ -356,6 +356,7 @@ export interface ExportNote {
  * Exported attachment format
  */
 export interface ExportAttachment {
+  id?: string; // Optional: absent from older files. Note text refers to attachments by it
   filename: string; // Decrypted
   mimeType: string;
   data: string; // Base64 encoded

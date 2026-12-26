@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -5,6 +6,25 @@ import GRDB
 struct AttachmentRepository: Sendable {
 
     let db: DatabaseManager
+
+    /// Encrypt a file as a new attachment, storing nothing. The filename in the
+    /// reference is encrypted too.
+    static func seal(
+        _ data: Data, filename: String, mimeType: String, key: SymmetricKey
+    ) throws -> (ref: AttachmentRef, blob: Data) {
+        let blob = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(data, key: key))
+        // One id for the reference and the blob: the server's attachments_data.id
+        // is a foreign key to attachments_meta.id, so they must match.
+        let id = CryptoService.generateUUID()
+        let ref = AttachmentRef(
+            id: id,
+            filename: try AttachmentFilename.encrypted(filename, key: key),
+            mimeType: mimeType,
+            size: data.count,
+            data: id
+        )
+        return (ref, Data(blob.utf8))
+    }
 
     /// Store an attachment blob with metadata from the note's AttachmentRef.
     /// Uses INSERT OR REPLACE so it works for both new and updated blobs.
@@ -14,11 +34,17 @@ struct AttachmentRepository: Sendable {
     /// already holds this blob, as it does one that was pulled.
     func storeBlob(id: String, mimeType: String, size: Int, data: Data, uploaded: Bool = false) throws {
         try db.dbPool.write { db in
-            try db.execute(sql: """
-                INSERT OR REPLACE INTO attachments (id, filename, mime_type, size, data, uploaded)
-                VALUES (?, '', ?, ?, ?, ?)
-            """, arguments: [id, mimeType, size, data, uploaded])
+            try Self.storeBlob(id: id, mimeType: mimeType, size: size, data: data, uploaded: uploaded, in: db)
         }
+    }
+
+    static func storeBlob(
+        id: String, mimeType: String, size: Int, data: Data, uploaded: Bool, in db: Database
+    ) throws {
+        try db.execute(sql: """
+            INSERT OR REPLACE INTO attachments (id, filename, mime_type, size, data, uploaded)
+            VALUES (?, '', ?, ?, ?, ?)
+        """, arguments: [id, mimeType, size, data, uploaded])
     }
 
     /// Blank up to `limit` of the plaintext filenames older builds left in this

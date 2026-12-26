@@ -109,7 +109,7 @@ struct ConflictAttachmentTests {
             attachmentRepo: attachmentRepo, key: key, filename: "local.txt", blobData: localBlob
         )
         let note = try noteRepo.create(content: "local content", tags: [], key: key)
-        try noteRepo.addAttachment(noteId: note.id, ref: localRef)
+        try noteRepo.addAttachment(noteId: note.id, ref: localRef, key: key)
 
         // Server side has a different (already-known) attachment ref.
         let serverBlob = Data("server attachment bytes".utf8)
@@ -162,7 +162,7 @@ struct ConflictAttachmentTests {
             attachmentRepo: attachmentRepo, key: key, filename: "local.txt", blobData: localBlob
         )
         let note = try noteRepo.create(content: "local content", tags: [], key: key)
-        try noteRepo.addAttachment(noteId: note.id, ref: localRef)
+        try noteRepo.addAttachment(noteId: note.id, ref: localRef, key: key)
 
         let serverBlob = Data("server attachment bytes".utf8)
         let serverRef = try makeStoredAttachment(
@@ -194,7 +194,7 @@ struct ConflictAttachmentTests {
             attachmentRepo: attachmentRepo, key: key, filename: "local.png", blobData: Data("picture".utf8)
         )
         let note = try noteRepo.create(content: "original", tags: [], key: key)
-        try noteRepo.addAttachment(noteId: note.id, ref: localRef)
+        try noteRepo.addAttachment(noteId: note.id, ref: localRef, key: key)
         let conflict = try makeConflict(
             noteId: note.id,
             localContent: "![a](attachment:\(localRef.id))",
@@ -221,7 +221,7 @@ struct ConflictAttachmentTests {
             attachmentRepo: attachmentRepo, key: key, filename: "local.txt", blobData: localBlob
         )
         let note = try noteRepo.create(content: "local content", tags: [], key: key)
-        try noteRepo.addAttachment(noteId: note.id, ref: localRef)
+        try noteRepo.addAttachment(noteId: note.id, ref: localRef, key: key)
 
         let conflict = try makeConflict(
             noteId: note.id,

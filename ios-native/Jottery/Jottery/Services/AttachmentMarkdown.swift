@@ -3,10 +3,9 @@ import Foundation
 /// How a note's text points at one of its attachments.
 ///
 /// The shape is the web's: `![name](attachment:id)` for a picture, and
-/// `[Attachment: name](attachment:id)` for anything else. The web's Copy Markdown
-/// puts the filename in the URL instead, but only the web can follow that: the
-/// preview here resolves ids, and a space in a name ends the URL. An id reads the
-/// same on every client.
+/// `[Attachment: name](attachment:id)` for anything else. The web also follows a
+/// filename in place of the id, as in older notes, but the preview here resolves
+/// ids only, and a space in a name ends the URL.
 enum AttachmentMarkdown {
 
     static func reference(to attachment: AttachmentRef) -> String {

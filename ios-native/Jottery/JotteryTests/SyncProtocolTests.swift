@@ -690,7 +690,7 @@ struct SyncProtocolTests {
         try fixture.attachmentRepo.storeBlob(id: blobId, mimeType: "text/plain", size: 1, data: Data("x".utf8))
         try fixture.repo.addAttachment(noteId: note.id, ref: AttachmentRef(
             id: blobId, filename: "name", mimeType: "text/plain", size: 1, data: blobId
-        ))
+        ), key: key)
 
         try await fixture.service.push()
         note.content = "edited"
@@ -1494,6 +1494,58 @@ struct SyncProtocolTests {
 
         let kept = try #require(try fixture.versionRepo.getVersions(noteId: record.id).first)
         #expect(kept.content == mine.content)
+    }
+
+    // MARK: - Versions only this device has
+
+    /// A state the server never had has no server number, so sending it would
+    /// put it under one that belongs to something else.
+    @Test func deviceLocalVersionsAreNeverPushedAndOutliveASync() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "first", key: key)
+        try fixture.repo.markSynced(id: note.id, syncedAt: Date().iso8601, serverVersion: 1)
+        try fixture.versionRepo.createVersion(from: #require(try fixture.repo.getRaw(id: note.id)), reason: "sync")
+        var edited = try #require(try fixture.repo.get(id: note.id, key: key))
+        for text in ["one", "two"] {
+            edited.content = text
+            try fixture.repo.update(edited, key: key)
+            try fixture.versionRepo.createVersion(
+                from: #require(try fixture.repo.getRaw(id: note.id)), reason: "pre-restore"
+            )
+        }
+        edited.content = "three"
+        try fixture.repo.update(edited, key: key)
+        let local = try fixture.versionRepo.getVersions(noteId: note.id).filter { $0.reason == "pre-restore" }
+        #expect(local.count == 2)
+
+        ScriptedServerProtocol.pushHandler = { request in
+            let response = SyncPushResponse(
+                accepted: request.notes.map { SyncAccepted(id: $0.id, serverVersion: 2, syncedAt: nil) }, rejected: []
+            )
+            return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
+        }
+        let pulled = SyncPullResponse(
+            notes: [], deletions: nil, attachments: [],
+            versions: [SyncNoteVersion(
+                versionKey: "\(note.id):3", noteId: note.id, version: 3,
+                createdAt: "2026-11-05T09:00:00Z", syncedAt: "2026-11-05T09:00:00Z",
+                content: "from another device", tags: [], attachments: [],
+                syntaxLanguage: "markdown", wordWrap: true, showPreview: false, reason: "sync"
+            )],
+            syncedAt: "2026-11-05T09:23:45Z", hasMore: false, nextCursor: nil
+        )
+        ScriptedServerProtocol.pullReplies = [.init(body: try JSONEncoder().encode(pulled))]
+        try await fixture.service.sync()
+
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.versions).map(\.versionKey) == ["\(note.id):1"])
+        let after = try fixture.versionRepo.getVersions(noteId: note.id)
+        for version in local {
+            let kept = try #require(after.first { $0.versionKey == version.versionKey })
+            #expect(kept.content == version.content)
+            #expect(kept.version == version.version)
+        }
+        #expect(Set(after.map(\.versionKey)).subtracting(local.map(\.versionKey))
+            == ["\(note.id):1", "\(note.id):2", "\(note.id):3"])
     }
 
     // MARK: - A sync that didn't run (jottery-bp2j)

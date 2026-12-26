@@ -230,6 +230,41 @@ describe('importing notes', () => {
       const result = await importNotes(file([exported({ attachments: 'x' })]), 'skip');
       expect(result.imported).toBe(1);
     });
+
+    it.each([undefined, 42, 'not-a-uuid'])('leaves the text alone when the attachment id is %s', async (id) => {
+      const content = '![a](attachment:not-a-uuid) ![b](attachment:42)';
+      const result = await importNotes(file([exported({ content, attachments: [attachment({ id })] })]), 'skip');
+      expect(result.errors).toEqual([]);
+      expect(result.attachments).toBe(1);
+      expect((await noteService.getNote(GOOD_ID))?.content).toBe(content);
+    });
+
+    it('maps a repeated attachment id to the first one stored', async () => {
+      const id = 'a0000000-0000-4000-8000-000000000060';
+      const attachments = [attachment({ id }), attachment({ id, data: 'BBBB' })];
+
+      await importNotes(file([exported({ content: `![a](attachment:${id})`, attachments })]), 'skip');
+
+      const note = await noteService.getNote(GOOD_ID);
+      expect(note?.attachments).toHaveLength(2);
+      expect(note?.content).toBe(`![a](attachment:${note?.attachments[0].id})`);
+    });
+
+    it("leaves a reference to another note's attachment as written", async () => {
+      const id = 'a0000000-0000-4000-8000-000000000060';
+      const otherNoteId = 'a0000000-0000-4000-8000-000000000031';
+      const content = `![a](attachment:${id})`;
+
+      const result = await importNotes(file([
+        exported({ content, attachments: [attachment({ id })] }),
+        exported({ id: otherNoteId, content }),
+      ]), 'skip');
+
+      expect(result.errors).toEqual([]);
+      const owner = await noteService.getNote(GOOD_ID);
+      expect(owner?.content).toBe(`![a](attachment:${owner?.attachments[0].id})`);
+      expect((await noteService.getNote(otherNoteId))?.content).toBe(content);
+    });
   });
 
   describe('notes that cannot be imported', () => {

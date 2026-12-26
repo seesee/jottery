@@ -8,51 +8,82 @@ struct VersionRepository: Sendable {
 
     // MARK: - Create
 
-    /// Create a version snapshot from a NoteRecord.
-    /// Deduplicates: skips if the latest version for this note already has the same contentHash.
+    /// Put a note's state into its history. See `createVersion(from:reason:in:)`.
     func createVersion(from record: NoteRecord, reason: String) throws {
-        // Deduplicate: skip if latest version has same contentHash
-        if let hash = record.contentHash {
-            let existing = try db.dbPool.read { db in
-                try NoteVersionRecord
-                    .filter(Column("note_id") == record.id)
-                    .order(Column("version").desc)
-                    .limit(1)
-                    .fetchOne(db)
-            }
-            if existing?.contentHash == hash {
-                return
-            }
-        }
-
-        let version = NoteVersionRecord.from(record, reason: reason)
         try db.dbPool.write { db in
-            try version.save(db)
+            try Self.createVersion(from: record, reason: reason, in: db)
         }
+    }
+
+    /// Put a note's state into its history, unless it's there already. Never
+    /// overwrites another version.
+    ///
+    /// A state the server has goes under the server's number. Any other is this
+    /// device's alone (`NoteVersionRecord.isDeviceLocal`): with changes waiting
+    /// to go up, `record.version` is still the number of an earlier state. Once
+    /// the server takes that state, its version is given the number too, so that
+    /// it's sent like any other.
+    static func createVersion(from record: NoteRecord, reason: String, in db: Database) throws {
+        let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
+        let sameState = history.filter { $0.isSameState(as: record) }
+        guard sameState.allSatisfy(\.isDeviceLocal) else { return }
+
+        var version = NoteVersionRecord.from(record, reason: reason)
+        // The same hash with other attachments is what a released build left
+        // behind, so what the server has under this number isn't certain.
+        let hashIsStale = record.contentHash != nil && history.contains {
+            $0.contentHash == record.contentHash && !$0.hasSameAttachments(as: record)
+        }
+        let numberIsTaken = history.contains { $0.versionKey == version.versionKey }
+        let isNumbered = !record.needsSync && !hashIsStale && !numberIsTaken
+
+        if let held = sameState.first {
+            guard isNumbered else { return }
+            try db.execute(sql: """
+                UPDATE note_versions SET version_key = ?, version = ?, synced_at = ?, reason = ? WHERE version_key = ?
+            """, arguments: [version.versionKey, version.version, version.syncedAt, version.reason, held.versionKey])
+            return
+        }
+        if !isNumbered {
+            version.versionKey = NoteVersionRecord.deviceLocalKey(noteId: record.id)
+        }
+        try version.insert(db)
     }
 
     // MARK: - Read
 
-    /// Fetch all version snapshots for a note, ordered by version ascending.
+    /// Every version of a note, oldest state first. Numbers can't give the order,
+    /// as a device-local version repeats the one its note was at, and clients
+    /// don't format their timestamps alike, so those are compared as times.
     func getVersions(noteId: String) throws -> [NoteVersionRecord] {
+        let versions = try db.dbPool.read { db in
+            try NoteVersionRecord
+                .filter(Column("note_id") == noteId)
+                .order(Column.rowID)
+                .fetchAll(db)
+        }
+        return versions.enumerated()
+            .map { (created: Date(iso8601: $1.createdAt) ?? .distantPast, position: $0, version: $1) }
+            .sorted { ($0.created, $0.position) < ($1.created, $1.position) }
+            .map(\.version)
+    }
+
+    /// The versions of a note that may go to the server: those with a server
+    /// number, in its order.
+    func getVersionsToPush(noteId: String) throws -> [NoteVersionRecord] {
         try db.dbPool.read { db in
             try NoteVersionRecord
                 .filter(Column("note_id") == noteId)
+                .filter(sql: "NOT \(NoteVersionRecord.isDeviceLocalSQL)")
                 .order(Column("version").asc)
                 .fetchAll(db)
         }
     }
 
-    // MARK: - Upsert
+    // MARK: - Insert
 
-    /// Insert or replace a version record (used when storing pulled versions from server).
-    func insertOrReplace(_ record: NoteVersionRecord) throws {
-        try db.dbPool.write { db in
-            try record.save(db)
-        }
-    }
-
-    /// Insert a version unless one with this key is already here.
+    /// Insert a version, pulled or from a backup, unless one with this key is
+    /// already here.
     func insertIfAbsent(_ record: NoteVersionRecord) throws {
         try db.dbPool.write { db in
             try record.insert(db, onConflict: .ignore)

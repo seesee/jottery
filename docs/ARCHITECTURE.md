@@ -93,7 +93,7 @@ Decided in December 2026 so that the clients agree:
 - **Tags** keep the case they were typed in. Two tags that differ only in case are the same tag: adding one when the other is there does nothing, for a single add and a bulk add.
 - **Titles.** A `t:` or `title:` tag gives the title. Otherwise it is the first non-empty line, with leading `#`s and every `**`, `__`, `*`, `_` and backtick removed, trimmed. The same title is used for `[[wiki links]]` (matched ignoring case), alphabetical sort and display. iOS may cut it to 80 characters for display only.
 - **Search modifiers.** `category:` takes one word, or a quoted name (`category:"Work Stuff"`). Two `color:` terms are ORed. Only the whole tokens `archived`, `archived:true` and `archived:false`, outside quotes, are the archive modifier; `archive`, `#archive`, `-archive` and quoted text are ordinary search terms. Modifiers never join a `|` group.
-- **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`).
+- **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`). An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
 - **Colour names and tag colours** travel in JSON exports (`settings.colorPalette` and `settings.tagColors`, in the web's shape) and in backups' `settings` batch, between all three clients. They are not synced through the server.
 - **Restoring a backup**: web replaces the vault, and only when there isn't one yet; iOS and the TUI merge into the vault they open. This difference is intended.
@@ -113,7 +113,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | Archive, unarchive | ✓ | ✓ | ✓ | iOS pin, lock and archive don't advance the content hash, so an edit elsewhere can undo them |
 | Duplicate | ✓ | ✓ | ✓ | The copy is never pinned |
 | Recycle bin, 30-day purge | ✓ | ✓ | ✓ | Purged at unlock, by the device's clock |
-| Version history, restore | ✓ | ✓ | ✓ | |
+| Version history, restore | ✓ | ✓ | ✓ | On iOS, history of states that were never synced stays on the device and is not in backups |
 | Note info | ✓ | ✓ | ✓ | |
 | Copy content | ✓ | ✓ | ✓ `o`, OSC 52 | TUI refuses notes over 100,000 bytes |
 | Copy link `[](link:UUID)` | ✓ | ✓ | ✓ `Shift+O` | |
@@ -155,7 +155,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | **Data** | | | | |
 | Export all (JSON 1.0) | ✓ | ✓ | ✓ CLI | TUI includes binned notes; importers skip them |
 | Import with a strategy | ✓ skip, replace, merge | ✓ skip, replace, merge | ✓ newer, skip, replace, merge | Default skip, skip, newer |
-| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | |
+| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | iOS leaves out history that was never synced |
 | Restore at first run | ✓ | ✓ | ✓ CLI | |
 | Restore into an existing vault | ✗ | ✓ merges | ✓ CLI, merges | |
 | Colour settings in a backup | ✓ all settings | ✓ names and tag colours | ✓ | |
