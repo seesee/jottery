@@ -21,7 +21,7 @@ struct VersionHistoryView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
-                                Text(L.versionHistoryVersion(version.version))
+                                Text(version.historyTitle)
                                     .font(.headline)
                                 Spacer()
                                 Text(version.reason)
@@ -32,7 +32,7 @@ struct VersionHistoryView: View {
                                     .background(.quaternary)
                                     .clipShape(Capsule())
                             }
-                            Text(formatDate(version.createdAt))
+                            Text(version.historyDate)
                                 .font(.caption)
                                 .foregroundStyle(.tertiary)
                         }
@@ -111,12 +111,23 @@ struct VersionHistoryView: View {
             previewContent = L.versionHistoryCouldntDecrypt
         }
     }
+}
 
-    private func formatDate(_ iso: String) -> String {
-        guard let date = Date(iso8601: iso) else { return iso }
+// MARK: - How a Version Is Listed
+
+extension NoteVersionRecord {
+
+    /// A device-local version has no number of its own to show.
+    var historyTitle: String {
+        isDeviceLocal ? L.versionHistoryDeviceOnly : L.versionHistoryVersion(version)
+    }
+
+    /// With seconds, as several device-local versions can share a minute.
+    var historyDate: String {
+        guard let date = Date(iso8601: createdAt) else { return createdAt }
         let fmt = DateFormatter()
         fmt.dateStyle = .medium
-        fmt.timeStyle = .short
+        fmt.timeStyle = .medium
         return fmt.string(from: date)
     }
 }
@@ -138,7 +149,7 @@ private struct VersionPreviewSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
-            .navigationTitle(L.versionHistoryVersion(version.version))
+            .navigationTitle(version.historyTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

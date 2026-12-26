@@ -411,4 +411,32 @@ struct AttachmentHistoryTests {
         #expect(after.map(\.versionKey) == before.map(\.versionKey))
         #expect(after.map(\.contentHash) == before.map(\.contentHash))
     }
+
+    // MARK: - How a version is listed
+
+    @Test func onlyAVersionTheServerHasIsShownByNumber() throws {
+        let state = try makeUnlockedState()
+        var note = try #require(try state.createNote(content: "first"))
+        try acceptAsPushed(note.id, version: 4, in: state)
+        note.content = "second"
+        try state.saveNote(note)
+        try state.keepCurrentVersion(ofNote: note.id)
+
+        let titles = try history(of: note.id, in: state).map(\.historyTitle)
+
+        #expect(titles == [L.versionHistoryVersion(4), L.versionHistoryDeviceOnly])
+    }
+
+    @Test func versionsMadeInTheSameMinuteShowDifferentTimes() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "first"))
+        try state.keepCurrentVersion(ofNote: note.id)
+        var version = try #require(try history(of: note.id, in: state).first)
+
+        version.createdAt = "2026-01-01T12:00:05.000Z"
+        let first = version.historyDate
+        version.createdAt = "2026-01-01T12:00:41.000Z"
+
+        #expect(version.historyDate != first)
+    }
 }

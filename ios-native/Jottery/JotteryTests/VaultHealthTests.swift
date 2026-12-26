@@ -753,4 +753,27 @@ struct VaultHealthTests {
 
         #expect(HealthServer.requested.isEmpty)
     }
+
+    /// The sheet would close as if the restore had worked.
+    @Test func aRestoreOfANoteDeletedMeanwhileSaysSo() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        let (noteId, version, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        for ref in refs {
+            HealthServer.reply("GET", blobPath + ref.id, status: 200,
+                               body: jsonBody(id: ref.id, data: blob.base64EncodedString()))
+        }
+        HealthServer.holdReplies()
+
+        let restore = Task { try await state.restoreVersion(noteId: noteId, version: version) }
+        await waitUntil { !HealthServer.requested.isEmpty }
+        try state.permanentlyDeleteNote(id: noteId)
+        let before = try TestVaults.snapshot(state)
+        HealthServer.release()
+
+        await #expect(throws: AppStateError.noteNotFound) { try await restore.value }
+        #expect(try TestVaults.snapshot(state) == before)
+    }
 }

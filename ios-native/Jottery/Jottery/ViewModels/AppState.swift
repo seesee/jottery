@@ -2480,6 +2480,8 @@ enum AppStateError: LocalizedError, Equatable {
     case passwordTooShort
     /// A version can't be restored, as this file of its can't be had.
     case versionAttachmentUnavailable(filename: String)
+    /// The note was deleted before the change could be made.
+    case noteNotFound
 
     var errorDescription: String? {
         switch self {
@@ -2491,6 +2493,7 @@ enum AppStateError: LocalizedError, Equatable {
         case .vaultBusy: return L.vaultBusy
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
         case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
+        case .noteNotFound: return L.previewNoteNotFound
         }
     }
 }

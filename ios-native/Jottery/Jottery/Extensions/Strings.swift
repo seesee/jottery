@@ -194,6 +194,7 @@ enum L {
     static func versionHistoryVersion(_ num: Int) -> String {
         String(format: String(localized: "versionHistory.version"), num)
     }
+    static var versionHistoryDeviceOnly: String { String(localized: "versionHistory.deviceOnly") }
 
     // MARK: - Unlock
 

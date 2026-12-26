@@ -247,7 +247,8 @@ struct NoteRepository: Sendable {
         let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
 
         try db.dbPool.write { db in
-            guard var record = try NoteRecord.fetchOne(db, key: noteId) else { return }
+            // It can have been deleted for good while the files were fetched.
+            guard var record = try NoteRecord.fetchOne(db, key: noteId) else { throw AppStateError.noteNotFound }
             try VersionRepository.createVersion(from: record, reason: "pre-restore", in: db)
 
             for ref in refs {
