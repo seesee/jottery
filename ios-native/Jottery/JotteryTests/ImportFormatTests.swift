@@ -156,6 +156,49 @@ struct ImportFormatTests {
         #expect(reimported.color == "blue")
     }
 
+    /// The app imports from a file, reading a note at a time. What iOS writes has
+    /// escapes in it: `\n` in the text, and `image\/png`.
+    @Test func whatIOSExportsImportsFromItsFile() throws {
+        let (source, sourceBlobs, key) = try makeServices()
+        let blobId = CryptoService.generateUUID()
+        let blob = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(Data("png".utf8), key: key))
+        try sourceBlobs.storeBlob(id: blobId, mimeType: "image/png", size: 3, data: Data(blob.utf8))
+        let picture = AttachmentRef(
+            id: blobId, filename: try AttachmentFilename.encrypted("a.png", key: key),
+            mimeType: "image/png", size: 3, data: blobId
+        )
+        let content = "# Shopping\n\n- \"milk\"\n- eggs"
+        let first = try source.create(content: content, attachments: [picture], key: key)
+        let second = try source.create(content: "the next note", key: key)
+        let notes = try [first, second].map { try #require(try source.get(id: $0.id, key: key)) }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ios-export-\(UUID().uuidString).json")
+        #expect(FileManager.default.createFile(atPath: url.path, contents: nil))
+        defer { try? FileManager.default.removeItem(at: url) }
+        try ExportService.writeExport(notes: notes, to: url, attachmentRepo: sourceBlobs, key: key)
+        let written = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        #expect(written.contains(#"# Shopping\n\n"#))
+        #expect(written.contains(#"image\/png"#))
+        let (repo, attachmentRepo, _) = try makeServices()
+
+        let result = try ImportService.importNotes(
+            from: ImportService.open(url), strategy: .skip,
+            noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+
+        #expect(result.imported == 2)
+        #expect(result.errors.isEmpty)
+        let imported = try #require(try repo.get(id: first.id, key: key))
+        #expect(imported.content == content)
+        #expect(imported.attachments.count == 1)
+        let ref = try #require(imported.attachments.first)
+        #expect(ref.filename == "a.png")
+        #expect(ref.mimeType == "image/png")
+        let stored = try #require(try attachmentRepo.getBlob(id: ref.data))
+        let encrypted = try CryptoService.parseEncryptedJSON(String(decoding: stored, as: UTF8.self))
+        #expect(try CryptoService.decrypt(encrypted, key: key) == Data("png".utf8))
+        #expect(try repo.get(id: second.id, key: key)?.content == "the next note")
+    }
+
     // MARK: - Replacing a note (jottery-bhp5)
 
     private func makeRepos() throws -> (DatabaseManager, NoteRepository, AttachmentRepository) {

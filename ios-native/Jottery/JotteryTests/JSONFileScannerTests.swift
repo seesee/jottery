@@ -77,6 +77,39 @@ struct JSONFileScannerTests {
     }
 
     @Test(arguments: [
+        #"a\nb"#, #"a\tb"#, #"image\/png"#, #"caf\u00e9!"#, #"say \"hi\" now"#, #"C:\\dir"#,
+        #"\n"#, #"\n\n"#, #"\\n"#, #"\\\n"#, #"\"\n"#, #"\n\""#, #"\ud83d\ude00"#,
+        #"a\nb\tc\/d\u00e9e\"f\\g } ] , {"#,
+        #"ends \n"#, #"ends \t"#, #"ends \/"#, #"ends \u00e9"#, #"ends \""#, #"ends \\"#,
+    ])
+    func anEscapeInAStringDoesntMoveWhereElementsEnd(string: String) throws {
+        let escaped = [#"{"a":"\#(string)"}"#, #"{"a":"\#(string)","b":"\#(string)"}"#, #""\#(string)""#]
+        for element in escaped {
+            let url = try file(#"{"notes":[\#(element),{"next":"one"},2],"version":"1.0"}"#)
+
+            let index = try JSONFileScanner.scan(url, array: "notes")
+
+            #expect(try elements(index, of: url) == [element, #"{"next":"one"}"#, "2"])
+            #expect(index.values["version"] == Data(#""1.0""#.utf8))
+        }
+    }
+
+    /// The scanner reads a megabyte at a time. The backslash is the last byte of
+    /// the first read, and what it escapes is the first of the second.
+    @Test(arguments: [#"\n"#, #"\/"#, #"\u00e9"#, #"\""#, #"\\"#])
+    func anEscapeCanSpanReadChunks(escape: String) throws {
+        let start = #"{"notes":[{"a":""#
+        let filler = String(repeating: "x", count: (1 << 20) - 1 - start.utf8.count)
+        let url = try file(start + filler + escape + #"tail"},{"b":1}],"version":"1.0"}"#)
+        #expect(try Data(contentsOf: url)[(1 << 20) - 1] == UInt8(ascii: "\\"))
+
+        let index = try JSONFileScanner.scan(url, array: "notes")
+
+        #expect(try elements(index, of: url) == [#"{"a":""# + filler + escape + #"tail"}"#, #"{"b":1}"#])
+        #expect(index.values["version"] == Data(#""1.0""#.utf8))
+    }
+
+    @Test(arguments: [
         "",
         "[1,2]",
         #"{"notes":[{"a":1}"#,

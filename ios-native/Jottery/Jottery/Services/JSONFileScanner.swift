@@ -68,7 +68,7 @@ private struct ValueTracker {
 
     private var depth = 0
     private(set) var inString = false
-    private var escaped = false
+    private(set) var escaped = false
     private var isScalar = false
 
     init(firstByte: UInt8) {
@@ -141,8 +141,9 @@ private struct Scanner {
     mutating func consume(_ bytes: UnsafeBufferPointer<UInt8>, startingAt offset: UInt64) throws {
         var position = 0
         while position < bytes.count {
-            // Almost all of a large file is the inside of a long string.
-            if case .inElement(let tracker, _) = phase, tracker.inString {
+            // Almost all of a large file is the inside of a long string. The byte
+            // after a backslash can't be skipped: the tracker has to see it.
+            if case .inElement(let tracker, _) = phase, tracker.inString, !tracker.escaped {
                 while position < bytes.count, bytes[position] != quote, bytes[position] != backslash {
                     position += 1
                 }
