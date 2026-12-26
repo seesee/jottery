@@ -20,17 +20,31 @@ struct VersionRepository: Sendable {
     ///
     /// A state the server has goes under the server's number. Any other is this
     /// device's alone (`NoteVersionRecord.isDeviceLocal`): with changes waiting
-    /// to go up, `record.version` is still the number of an earlier state.
+    /// to go up, `record.version` is still the number of an earlier state. Once
+    /// the server takes that state, its version is given the number too, so that
+    /// it's sent like any other.
     static func createVersion(from record: NoteRecord, reason: String, in db: Database) throws {
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
-        guard !history.contains(where: { $0.isSameState(as: record) }) else { return }
+        let sameState = history.filter { $0.isSameState(as: record) }
+        guard sameState.allSatisfy(\.isDeviceLocal) else { return }
 
         var version = NoteVersionRecord.from(record, reason: reason)
         // The same hash with other attachments is what a released build left
         // behind, so what the server has under this number isn't certain.
-        let hashIsStale = record.contentHash != nil && history.contains { $0.contentHash == record.contentHash }
+        let hashIsStale = record.contentHash != nil && history.contains {
+            $0.contentHash == record.contentHash && !$0.hasSameAttachments(as: record)
+        }
         let numberIsTaken = history.contains { $0.versionKey == version.versionKey }
-        if record.needsSync || hashIsStale || numberIsTaken {
+        let isNumbered = !record.needsSync && !hashIsStale && !numberIsTaken
+
+        if let held = sameState.first {
+            guard isNumbered else { return }
+            try db.execute(sql: """
+                UPDATE note_versions SET version_key = ?, version = ?, synced_at = ?, reason = ? WHERE version_key = ?
+            """, arguments: [version.versionKey, version.version, version.syncedAt, version.reason, held.versionKey])
+            return
+        }
+        if !isNumbered {
             version.versionKey = NoteVersionRecord.deviceLocalKey(noteId: record.id)
         }
         try version.insert(db)

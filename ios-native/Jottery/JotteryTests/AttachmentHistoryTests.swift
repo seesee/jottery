@@ -361,4 +361,54 @@ struct AttachmentHistoryTests {
 
         #expect(try TestVaults.snapshot(state) == before)
     }
+
+    // MARK: - A device-local state the server then takes
+
+    /// Sync the note's current state as a push would, and take its snapshot.
+    private func acceptAsPushed(_ id: String, version: Int, in state: AppState) throws {
+        try markSynced(id, version: version, in: state)
+        try #require(state.versionRepo).createVersion(from: raw(id, in: state), reason: "sync")
+    }
+
+    /// Without it other devices would miss the state, and the server would have
+    /// no text for it to merge from.
+    @Test func aDeviceLocalStateTakesItsNumberOnceTheServerHasIt() throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        let ref = try attach("one", to: note.id, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        let local = try #require(try history(of: note.id, in: state).first)
+        #expect(isDeviceLocal(local))
+
+        try acceptAsPushed(note.id, version: 4, in: state)
+
+        let versions = try history(of: note.id, in: state)
+        #expect(versions.map(\.versionKey) == ["\(note.id):4"])
+        let numbered = try #require(versions.first)
+        #expect(numbered.version == 4)
+        #expect(numbered.reason == "sync")
+        #expect(numbered.contentHash == local.contentHash)
+        #expect(numbered.content == local.content)
+        #expect(numbered.createdAt == local.createdAt)
+        #expect(numbered.attachments.contains(ref.id))
+        let toPush = try #require(state.versionRepo).getVersionsToPush(noteId: note.id)
+        #expect(toPush.map(\.contentHash) == [local.contentHash])
+    }
+
+    @Test func aDeviceLocalStateStaysAsItIsWhenItsNumberIsTaken() throws {
+        let state = try makeUnlockedState()
+        var note = try #require(try state.createNote(content: "first"))
+        try acceptAsPushed(note.id, version: 4, in: state)
+        note.content = "second"
+        try state.saveNote(note)
+        try state.keepCurrentVersion(ofNote: note.id)
+        let before = try history(of: note.id, in: state)
+        #expect(before.count == 2)
+
+        try acceptAsPushed(note.id, version: 4, in: state)
+
+        let after = try history(of: note.id, in: state)
+        #expect(after.map(\.versionKey) == before.map(\.versionKey))
+        #expect(after.map(\.contentHash) == before.map(\.contentHash))
+    }
 }

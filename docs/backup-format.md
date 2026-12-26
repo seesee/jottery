@@ -183,6 +183,9 @@ still counts towards `summary.attachments`.
 `reason` is `sync` or `manual-sync`. Optional: `syntaxLanguage`, `wordWrap`, `showPreview`,
 `color`, `contentHash`, `parentHash`.
 
+An iOS backup holds the versions that carry a server number. History of states that were
+never synced stays on the device that made it and is not in the backup.
+
 ### `saved_searches`
 
 ```json

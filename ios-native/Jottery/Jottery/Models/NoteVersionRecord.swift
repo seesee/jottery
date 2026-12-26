@@ -72,7 +72,9 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     /// Whether this is a state the server never had, so there's no server number
     /// to file it under. Its key can't equal a numbered one, and `version` only
     /// says which version the note was at. It's never sent to the server, nor
-    /// put in a backup: another client restoring it would send it.
+    /// put in a backup: another client restoring it would send it. If the server
+    /// later takes the state as it is, `VersionRepository.createVersion` gives
+    /// it a number.
     var isDeviceLocal: Bool { versionKey.hasPrefix("\(noteId):local:") }
 
     /// `isDeviceLocal`, for a query on `note_versions`.
