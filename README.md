@@ -492,8 +492,8 @@ Meeting recording:
 ### Notes
 
 - Attachment filenames are **encrypted** in the database
-- The markdown preview decrypts and resolves filenames automatically
-- Renaming attachments will break existing markdown links (references are by filename)
+- The markdown preview decrypts attachments and resolves references automatically
+- A reference by id keeps working when the attachment is renamed; only a link written by hand with a filename (web) breaks
 - You can reference the same attachment multiple times in one note
 
 ## Documentation
