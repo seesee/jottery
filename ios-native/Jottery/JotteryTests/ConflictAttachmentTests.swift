@@ -193,7 +193,7 @@ struct ConflictAttachmentTests {
         let localRef = try makeStoredAttachment(
             attachmentRepo: attachmentRepo, key: key, filename: "local.png", blobData: Data("picture".utf8)
         )
-        let note = try noteRepo.create(content: "original", tags: [], key: key)
+        let note = try noteRepo.create(content: "![a](attachment:\(localRef.id))", tags: [], key: key)
         try noteRepo.addAttachment(noteId: note.id, ref: localRef)
         let conflict = try makeConflict(
             noteId: note.id,

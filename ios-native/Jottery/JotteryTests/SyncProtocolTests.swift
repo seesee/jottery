@@ -1449,6 +1449,7 @@ struct SyncProtocolTests {
     @Test func keepBothWritesBothNotesOrNeither() async throws {
         let fixture = try makeFixture()
         let note = try fixture.repo.create(content: "the local side", key: key)
+        let attachment = try attach("a file", named: "file.txt", to: note.id, in: fixture)
         let serverCopy = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText("the server's copy", key: key))
         refuseWith(serverContent: serverCopy)
         try await fixture.service.sync()
@@ -1466,7 +1467,192 @@ struct SyncProtocolTests {
         }
 
         #expect(try fixture.repo.get(id: note.id, key: key)?.content == "the local side")
+        #expect(try fixture.attachmentRepo.listBlobIds() == [attachment.id], "no copied file is left behind")
         #expect(await fixture.service.pendingConflicts.count == 1)
+    }
+
+    // MARK: - Keep Both after the note has changed again
+
+    private func serverCopy(_ content: String = "the server's copy") throws -> String {
+        try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(content, key: key))
+    }
+
+    /// A stored attachment, as `AppState.addAttachment` would make it.
+    private func attach(_ data: String, named filename: String, to noteId: String, in fixture: Fixture) throws -> AttachmentRef {
+        let id = CryptoService.generateUUID()
+        let blob = Data(data.utf8)
+        try fixture.attachmentRepo.storeBlob(id: id, mimeType: "text/plain", size: blob.count, data: blob)
+        let ref = AttachmentRef(
+            id: id, filename: try AttachmentFilename.encrypted(filename, key: key),
+            mimeType: "text/plain", size: blob.count, data: id
+        )
+        try fixture.repo.addAttachment(noteId: noteId, ref: ref)
+        return ref
+    }
+
+    /// The conflict holds the note as it was when the push was refused. What was
+    /// typed after that is in the note alone, and the server's copy replaces it.
+    @Test func keepBothCopiesTextAndTagsChangedAfterTheConflict() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "as pushed", tags: ["old"], key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        note.content = "typed after the conflict"
+        note.tags = ["old", "new"]
+        note.color = "red"
+        try fixture.repo.update(note, key: key)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        let notes = try fixture.repo.listActive(key: key)
+        #expect(notes.count == 2)
+        let copy = try #require(notes.first { $0.id != note.id })
+        #expect(copy.content == "typed after the conflict")
+        #expect(copy.tags == ["old", "new"])
+        #expect(copy.color == "red")
+        #expect(copy.needsSync)
+        let original = try #require(notes.first { $0.id == note.id })
+        #expect(original.content == "the server's copy")
+        #expect(!original.needsSync)
+    }
+
+    @Test func keepBothCopiesAttachmentsChangedAfterTheConflict() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "as pushed", key: key)
+        let removed = try attach("removed later", named: "old.txt", to: note.id, in: fixture)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        try fixture.repo.removeAttachment(noteId: note.id, attachmentId: removed.id)
+        let added = try attach("added later", named: "new.txt", to: note.id, in: fixture)
+        note.content = "see ![new](attachment:\(added.id))"
+        try fixture.repo.update(note, key: key)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        let copy = try #require(try fixture.repo.listActive(key: key).first { $0.id != note.id })
+        #expect(copy.attachments.map(\.filename) == ["new.txt"])
+        let copied = try #require(copy.attachments.first)
+        #expect(copied.id != added.id)
+        #expect(copy.content == "see ![new](attachment:\(copied.id))")
+        #expect(try fixture.attachmentRepo.getBlob(id: copied.data) == Data("added later".utf8))
+        #expect(try fixture.repo.get(id: note.id, key: key)?.attachments.isEmpty == true)
+    }
+
+    /// Binning the note doesn't outrank asking for both: the copy is a note in
+    /// use, and holds what the note said when it was binned.
+    @Test func keepBothCopiesANoteBinnedAfterTheConflict() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        note.content = "typed, then binned"
+        try fixture.repo.update(note, key: key)
+        try fixture.repo.softDelete(id: note.id)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        let copy = try #require(try fixture.repo.listActive(key: key).first { $0.id != note.id })
+        #expect(copy.content == "typed, then binned")
+        #expect(try fixture.repo.get(id: note.id, key: key)?.content == "the server's copy")
+    }
+
+    /// The copy of a locked note can be edited, as a duplicate's can.
+    @Test func keepBothCopiesANoteLockedAfterTheConflict() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        note.content = "typed, then locked"
+        try fixture.repo.update(note, key: key)
+        try fixture.repo.toggleLock(id: note.id)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        let copy = try #require(try fixture.repo.listActive(key: key).first { $0.id != note.id })
+        #expect(copy.content == "typed, then locked")
+        #expect(!copy.locked)
+    }
+
+    /// The snapshot can be read, but it isn't what the note says now, so taking it
+    /// instead would lose the rest without a word.
+    @Test func keepBothStopsWhenTheNoteCanNoLongerBeRead() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        var record = try #require(try fixture.repo.getRaw(id: note.id))
+        record.content = try undecryptable()
+        try fixture.repo.updateRaw(record)
+
+        await #expect(throws: ConflictResolutionError.unreadable) {
+            try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBoth)
+        }
+
+        #expect(try fixture.repo.getRaw(id: note.id)?.content == record.content)
+        #expect(await fixture.service.pendingConflicts.count == 1)
+    }
+
+    /// An edit whose save failed is only in memory. Left there, it isn't in the
+    /// copy, and the next lock writes it over the server's version.
+    @Test @MainActor func keepBothCopiesAnEditTheEditorCouldNotSave() async throws {
+        ScriptedServerProtocol.reset()
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        var note = try #require(try state.createNote(content: "as pushed"))
+        let repo = try #require(state.noteRepo)
+        let service = try scriptedService(for: state)
+        state.syncService = service
+        refuseWith(serverContent: try serverCopy())
+        try await service.sync()
+        note.content = "not saved yet"
+        state.pendingEditorNote = note
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepBoth)
+        state.flushPendingEditorNote()
+
+        let copy = try #require(try repo.listActive(key: key).first { $0.id != note.id })
+        #expect(copy.content == "not saved yet")
+        #expect(try repo.get(id: note.id, key: key)?.content == "the server's copy")
+    }
+
+    /// If it still can't be saved, nothing is resolved and the edit stays staged.
+    @Test @MainActor func keepBothWaitsForAnEditThatStillCannotBeSaved() async throws {
+        ScriptedServerProtocol.reset()
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        var note = try #require(try state.createNote(content: "as pushed"))
+        let service = try scriptedService(for: state)
+        state.syncService = service
+        refuseWith(serverContent: try serverCopy())
+        try await service.sync()
+        note.content = "not saved yet"
+        state.pendingEditorNote = note
+        try await state.db?.dbPool.write { db in
+            try db.execute(sql: "CREATE TRIGGER no_writes BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+
+        await #expect(throws: ConflictResolutionError.unsavedEdit) {
+            try await state.resolveConflict(noteId: note.id, strategy: .keepBoth)
+        }
+
+        #expect(state.pendingEditorNote?.content == "not saved yet")
+        #expect(await service.pendingConflicts.count == 1)
+    }
+
+    @MainActor private func scriptedService(for state: AppState) throws -> SyncService {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedServerProtocol.self]
+        return SyncService(
+            syncClient: SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration),
+            noteRepo: try #require(state.noteRepo),
+            syncRepo: try #require(state.syncRepo),
+            versionRepo: try #require(state.versionRepo),
+            attachmentRepo: try #require(state.attachmentRepo),
+            savedSearchRepo: try #require(state.savedSearchRepo),
+            key: try #require(state.keyManager.masterKey)
+        )
     }
 
     // MARK: - Version keys collide across devices (R2-076)

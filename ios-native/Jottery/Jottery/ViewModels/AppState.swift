@@ -1495,6 +1495,12 @@ final class AppState {
 
     func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy) async throws {
         guard let syncService else { return }
+        // The editor has closed by now, and saved. If that failed, its edit is only
+        // staged: it has to be in the copy, not written over the server's version
+        // by the next lock.
+        if strategy == .keepBoth, !saveEditorEdits(toNotes: [noteId]) {
+            throw ConflictResolutionError.unsavedEdit
+        }
         try await syncService.resolveConflict(noteId: noteId, strategy: strategy)
         pendingConflicts = await syncService.pendingConflicts
         try? await loadNotes()

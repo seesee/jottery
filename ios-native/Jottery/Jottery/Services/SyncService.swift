@@ -1046,37 +1046,19 @@ actor SyncService {
             try versionRepo.createVersion(from: updated, reason: "sync-conflict-resolved")
 
         case .keepBoth:
-            // Accept server version for the existing note
-            let record = try recreateRecordIfMissing(noteId: noteId, conflict: conflict)
-            let serverRecord = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
-
-            // Copy attachment blobs under new ids rather than sharing them with
-            // the original — see copyAttachments' doc comment for why sharing
-            // ids is unsafe (single-attachment removal deletes by explicit id).
-            let duplicateAttachments = try copyAttachments(conflict.localAttachments)
-            let newIds = Dictionary(
-                zip(conflict.localAttachments.map(\.id), duplicateAttachments.map(\.id)),
-                uniquingKeysWith: { first, _ in first }
-            )
-
-            // Create a duplicate note with the local content, whose references
-            // have to name its own attachments.
-            let localContent = NoteCombining.content(conflict.localContent, followingCopies: newIds)
-            let encContent = try CryptoService.encryptText(localContent, key: key)
-            let encTags = try CryptoService.encryptStringArray(conflict.localTags, key: key)
-            let contentJSON = try CryptoService.serializeEncryptedJSON(encContent)
-            let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
-            var duplicate = NoteRecord.new(encryptedContent: contentJSON, encryptedTags: tagsJSON)
-            duplicate.pinned = record.pinned
-            duplicate.syntaxLanguage = record.syntaxLanguage
-            duplicate.wordWrap = record.wordWrap
-            duplicate.showPreview = record.showPreview
-            duplicate.color = record.color
-            duplicate.attachments = Self.encodeAttachments(duplicateAttachments)
-            // Together, or stopping between them would lose the local side:
-            // the original overwritten, and no copy made. A copied blob left
-            // behind costs space and nothing else.
-            try noteRepo.insertOrReplace([serverRecord, duplicate])
+            // The copy is made from the note as it stands, not from the conflict's
+            // snapshot of it: whatever was typed, tagged or attached since is
+            // nowhere else, and the server's version is about to replace it. One
+            // transaction, so no edit can land between reading the note and
+            // replacing it, and it's both notes and the copied files or nothing.
+            let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
+            try noteRepo.rewrite(id: noteId) { stored, db in
+                let record = stored ?? fallback
+                return [
+                    try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key),
+                    try Self.copyOfLocalSide(record, key: key, in: db),
+                ]
+            }
         }
 
         pendingConflicts.remove(at: conflictIndex)
@@ -1126,15 +1108,44 @@ actor SyncService {
         return updated
     }
 
+    /// A new note holding what `record` says, for Keep Both. Its attachments are
+    /// its own copies, and the references in its text name those.
+    private static func copyOfLocalSide(_ record: NoteRecord, key: SymmetricKey, in db: Database) throws -> NoteRecord {
+        guard let local = decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) else {
+            throw ConflictResolutionError.unreadable
+        }
+        let originals = decodeAttachments(record.attachments)
+        let copies = try copyAttachments(originals, in: db)
+        let newIds = Dictionary(
+            zip(originals.map(\.id), copies.map(\.id)),
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let content = NoteCombining.content(local.content, followingCopies: newIds)
+        var copy = NoteRecord.new(
+            encryptedContent: try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(content, key: key)),
+            encryptedTags: try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(local.tags, key: key))
+        )
+        copy.pinned = record.pinned
+        copy.syntaxLanguage = record.syntaxLanguage
+        copy.wordWrap = record.wordWrap
+        copy.showPreview = record.showPreview
+        copy.color = record.color
+        copy.attachments = encodeAttachments(copies)
+        return copy
+    }
+
     /// Fetch the note row backing a conflict, or recreate it from the conflict's
     /// local snapshot if it has vanished (e.g. a remote deletion raced the
     /// conflict). Every resolution strategy needs a starting record to mutate;
     /// without this fallback a missing row silently discarded the user's choice
     /// while still clearing the conflict.
     private func recreateRecordIfMissing(noteId: String, conflict: ConflictInfo) throws -> NoteRecord {
-        if let existing = try noteRepo.getRaw(id: noteId) {
-            return existing
-        }
+        try noteRepo.getRaw(id: noteId) ?? snapshotRecord(noteId: noteId, conflict: conflict)
+    }
+
+    /// The local side as it was when the conflict was found, as a note row.
+    private func snapshotRecord(noteId: String, conflict: ConflictInfo) throws -> NoteRecord {
         let encContent = try CryptoService.encryptText(conflict.localContent, key: key)
         let encTags = try CryptoService.encryptStringArray(conflict.localTags, key: key)
         var recreated = NoteRecord.new(
@@ -1270,20 +1281,13 @@ actor SyncService {
     /// just one note. If a "Keep Both" duplicate shared blob ids with the
     /// original, removing an attachment from either note would delete a blob the
     /// other note's ref still points at. Copying under new ids avoids that.
-    private func copyAttachments(_ refs: [AttachmentRef]) throws -> [AttachmentRef] {
-        var copied: [AttachmentRef] = []
-        copied.reserveCapacity(refs.count)
-        for ref in refs {
+    ///
+    /// A file this device never had is still listed, as it is on the original.
+    private static func copyAttachments(_ refs: [AttachmentRef], in db: Database) throws -> [AttachmentRef] {
+        try refs.map { ref in
             let newId = CryptoService.generateUUID()
-            if let blobData = try attachmentRepo.getBlob(id: ref.data) {
-                try attachmentRepo.storeBlob(
-                    id: newId,
-                    mimeType: ref.mimeType,
-                    size: ref.size,
-                    data: blobData
-                )
-            }
-            copied.append(AttachmentRef(
+            try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db)
+            return AttachmentRef(
                 id: newId,
                 filename: ref.filename,
                 mimeType: ref.mimeType,
@@ -1291,9 +1295,8 @@ actor SyncService {
                 data: newId,
                 // Would name the original's blob, the sharing this exists to avoid.
                 thumbnailData: nil
-            ))
+            )
         }
-        return copied
     }
 
     // MARK: - Force Full Sync
