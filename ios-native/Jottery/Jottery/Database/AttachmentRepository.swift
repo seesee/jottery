@@ -14,11 +14,17 @@ struct AttachmentRepository: Sendable {
     /// already holds this blob, as it does one that was pulled.
     func storeBlob(id: String, mimeType: String, size: Int, data: Data, uploaded: Bool = false) throws {
         try db.dbPool.write { db in
-            try db.execute(sql: """
-                INSERT OR REPLACE INTO attachments (id, filename, mime_type, size, data, uploaded)
-                VALUES (?, '', ?, ?, ?, ?)
-            """, arguments: [id, mimeType, size, data, uploaded])
+            try Self.storeBlob(id: id, mimeType: mimeType, size: size, data: data, uploaded: uploaded, in: db)
         }
+    }
+
+    static func storeBlob(
+        id: String, mimeType: String, size: Int, data: Data, uploaded: Bool, in db: Database
+    ) throws {
+        try db.execute(sql: """
+            INSERT OR REPLACE INTO attachments (id, filename, mime_type, size, data, uploaded)
+            VALUES (?, '', ?, ?, ?, ?)
+        """, arguments: [id, mimeType, size, data, uploaded])
     }
 
     /// Blank up to `limit` of the plaintext filenames older builds left in this

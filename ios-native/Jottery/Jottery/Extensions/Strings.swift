@@ -490,6 +490,9 @@ enum L {
     static var previewNoteNotFound: String { String(localized: "preview.noteNotFound") }
     static var errorCouldntSaveSettings: String { String(localized: "error.couldntSaveSettings") }
     static var errorCouldntRestoreVersion: String { String(localized: "error.couldntRestoreVersion") }
+    static func errorVersionAttachmentUnavailable(_ filename: String) -> String {
+        String(format: String(localized: "error.versionAttachmentUnavailable"), filename)
+    }
     static var unlockDeleteAuthReason: String { String(localized: "unlock.deleteAuthReason") }
     static func attachmentsDeleteTitle(_ filename: String) -> String {
         String(format: String(localized: "attachments.deleteTitle"), filename)

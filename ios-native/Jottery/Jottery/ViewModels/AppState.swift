@@ -1743,41 +1743,38 @@ final class AppState {
         inboxItems.removeAll()
     }
 
-    /// Restore a note to a previous version. Creates a snapshot of current state first.
-    func restoreVersion(noteId: String, version: NoteVersionRecord) throws {
-        guard let noteRepo, let versionRepo, let key = keyManager.masterKey else { return }
+    /// Restore a note to a previous version, attachments and all. The current
+    /// state goes into history first.
+    ///
+    /// Files this device lacks are fetched before anything is written, and if
+    /// one can't be had nothing changes: the note would list a file it hasn't got.
+    func restoreVersion(noteId: String, version: NoteVersionRecord) async throws {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
 
-        // Snapshot current state before restoring
-        if let currentRecord = try noteRepo.getRaw(id: noteId) {
-            try versionRepo.createVersion(from: currentRecord, reason: "pre-restore")
+        let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
+        var fetched: [String: Data] = [:]
+        for ref in refs where try fetched[ref.data] == nil && !attachmentRepo.hasBlob(id: ref.data) {
+            guard let syncClient, case .fetched(let blob) = await VaultHealthService.fetchBlob(
+                attachmentId: ref.id, blobId: ref.data, client: syncClient, key: key
+            ) else {
+                // Under a changed key, nothing the server sent would open.
+                try requireUnchangedKey(key)
+                throw AppStateError.versionAttachmentUnavailable(
+                    filename: AttachmentFilename.display(stored: ref.filename, key: key)
+                )
+            }
+            fetched[ref.data] = blob
         }
+        try requireUnchangedKey(key)
 
-        // Decrypt the version's content and tags
-        let encContent = try CryptoService.parseEncryptedJSON(version.content)
-        let content = try CryptoService.decryptText(encContent, key: key)
-
-        let encTags = try CryptoService.parseEncryptedJSON(version.tags)
-        let tagsText = try CryptoService.decryptText(encTags, key: key)
-        let tags: [String]
-        if tagsText.isEmpty {
-            tags = []
-        } else if tagsText.hasPrefix("[") {
-            tags = (try? JSONDecoder().decode([String].self, from: Data(tagsText.utf8))) ?? []
-        } else {
-            tags = tagsText.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespaces) }
-        }
-
-        // Get current decrypted note and update with restored content
-        guard var note = try noteRepo.get(id: noteId, key: key) else { return }
-        note.content = content
-        note.tags = tags
-        note.syntaxLanguage = version.syntaxLanguage ?? note.syntaxLanguage
-        note.wordWrap = version.wordWrap ?? note.wordWrap
-        note.showPreview = version.showPreview ?? note.showPreview
-        note.color = version.color
-        try noteRepo.update(note, key: key)
-
+        try noteRepo.restoreVersion(version, noteId: noteId, fetchedBlobs: fetched, key: key)
         refreshNoteFromStore(id: noteId)
+    }
+
+    /// For after an `await`: `key` still being the vault's, with no change under way.
+    private func requireUnchangedKey(_ key: SymmetricKey) throws {
+        guard !isReKeying, keyManager.masterKey.map({ $0 == key }) == true else { throw AppStateError.vaultBusy }
     }
 
     // MARK: - Sync
@@ -2481,6 +2478,8 @@ enum AppStateError: LocalizedError, Equatable {
     case vaultBusy
     /// A new notes password is shorter than `PasswordPolicy` allows.
     case passwordTooShort
+    /// A version can't be restored, as this file of its can't be had.
+    case versionAttachmentUnavailable(filename: String)
 
     var errorDescription: String? {
         switch self {
@@ -2491,6 +2490,7 @@ enum AppStateError: LocalizedError, Equatable {
         case .syncBusy: return L.appErrorSyncBusy
         case .vaultBusy: return L.vaultBusy
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
+        case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
         }
     }
 }

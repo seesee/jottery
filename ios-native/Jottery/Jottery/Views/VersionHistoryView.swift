@@ -9,6 +9,7 @@ struct VersionHistoryView: View {
     @State private var versions: [NoteVersionRecord] = []
     @State private var selectedVersion: NoteVersionRecord?
     @State private var previewContent: String?
+    @State private var isRestoring = false
 
     var body: some View {
         NavigationStack {
@@ -60,19 +61,38 @@ struct VersionHistoryView: View {
                 VersionPreviewSheet(
                     version: version,
                     content: previewContent ?? "",
-                    onRestore: {
-                        do {
-                            try appState.restoreVersion(noteId: note.id, version: version)
-                            dismiss()
-                        } catch {
-                            selectedVersion = nil
-                            appState.reportError(L.errorCouldntRestoreVersion)
-                        }
-                    }
+                    isRestoring: isRestoring,
+                    onRestore: { restore(version) }
                 )
             }
             .onAppear {
                 loadVersions()
+            }
+        }
+        // A sheet covers MainView's toast, so this has its own, as
+        // RecycleBinView does.
+        .overlay {
+            ToastView()
+        }
+    }
+
+    /// Can take a while, as files may have to come from the server.
+    private func restore(_ version: NoteVersionRecord) {
+        guard !isRestoring else { return }
+        isRestoring = true
+        Task {
+            defer { isRestoring = false }
+            do {
+                try await appState.restoreVersion(noteId: note.id, version: version)
+                dismiss()
+            } catch {
+                // Close the preview, or it would cover the toast.
+                selectedVersion = nil
+                if case AppStateError.versionAttachmentUnavailable = error {
+                    appState.reportError(error.localizedDescription)
+                } else {
+                    appState.reportError(L.errorCouldntRestoreVersion)
+                }
             }
         }
     }
@@ -106,6 +126,7 @@ struct VersionHistoryView: View {
 private struct VersionPreviewSheet: View {
     let version: NoteVersionRecord
     let content: String
+    let isRestoring: Bool
     let onRestore: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -128,6 +149,7 @@ private struct VersionPreviewSheet: View {
                         onRestore()
                     }
                     .bold()
+                    .disabled(isRestoring)
                 }
             }
         }

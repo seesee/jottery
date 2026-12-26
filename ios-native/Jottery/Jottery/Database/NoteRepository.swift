@@ -229,6 +229,49 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// Put a version's text, tags, attachments and display settings back on its
+    /// note, as an edit like any other. The state being replaced goes into
+    /// history first, and all of it happens or none does.
+    ///
+    /// `fetchedBlobs` holds the files the version needs that weren't on this
+    /// device, by `AttachmentRef.data`. They came from the server, so it has them.
+    func restoreVersion(
+        _ version: NoteVersionRecord, noteId: String, fetchedBlobs: [String: Data], key: SymmetricKey
+    ) throws {
+        // Encrypted afresh, so the hash is a new one. The old one is in the
+        // note's chain, and the server would take it for a state it has seen.
+        let content = try CryptoService.decryptText(CryptoService.parseEncryptedJSON(version.content), key: key)
+        let tags = try decryptTags(version.tags, key: key)
+        let contentJSON = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(content, key: key))
+        let tagsJSON = try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(tags, key: key))
+        let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
+
+        try db.dbPool.write { db in
+            guard var record = try NoteRecord.fetchOne(db, key: noteId) else { return }
+            try VersionRepository.createVersion(from: record, reason: "pre-restore", in: db)
+
+            for ref in refs {
+                guard let blob = fetchedBlobs[ref.data] else { continue }
+                try AttachmentRepository.storeBlob(
+                    id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob, uploaded: true, in: db
+                )
+            }
+
+            record.content = contentJSON
+            record.tags = tagsJSON
+            record.attachments = version.attachments
+            record.syntaxLanguage = version.syntaxLanguage ?? record.syntaxLanguage
+            record.wordWrap = version.wordWrap ?? record.wordWrap
+            record.showPreview = version.showPreview ?? record.showPreview
+            record.color = version.color
+            // As `update` does.
+            record.version = max(record.version, 1)
+            if record.showPreview { record.fromInbox = false }
+            try stampEdit(&record, key: key)
+            try record.update(db)
+        }
+    }
+
     /// Mark `record` as edited now: a new content hash, the old one as its
     /// parent and in its chain, and a push pending. Call it after changing the
     /// fields, while the hash, chain and `needsSync` are still the stored ones.

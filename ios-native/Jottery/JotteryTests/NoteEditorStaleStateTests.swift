@@ -143,7 +143,7 @@ struct NoteEditorStaleStateTests {
         let version = try #require(try versionRepo.getVersions(noteId: note.id).first)
 
         let editor = await open(note.id, in: state)
-        try state.restoreVersion(noteId: note.id, version: version)
+        try await state.restoreVersion(noteId: note.id, version: version)
         await editor.waitToShow("the earlier text")
         await editor.leave()
 

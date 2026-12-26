@@ -289,4 +289,76 @@ struct AttachmentHistoryTests {
         #expect(try history(of: note.id, in: state).isEmpty)
         #expect(try !blobs.hasBlob(id: ref.data))
     }
+
+    // MARK: - Restoring
+
+    @Test func restoringAVersionBringsBackItsAttachmentsAndKeepsBothStates() async throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "first"))
+        let ref = try attach("one", to: note.id, in: state)
+        try markSynced(note.id, version: 3, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        let versions = try #require(state.versionRepo)
+        let version = try #require(try versions.getVersions(noteId: note.id).first)
+        try state.removeAttachment(from: note.id, attachmentId: ref.id)
+        let later = try attach("two", to: note.id, in: state)
+        let before = try raw(note.id, in: state)
+
+        try await state.restoreVersion(noteId: note.id, version: version)
+
+        let key = try #require(state.keyManager.masterKey)
+        let restored = try #require(try state.noteRepo?.get(id: note.id, key: key))
+        #expect(restored.content == "first")
+        #expect(restored.attachments.map(\.id) == [ref.id])
+        let after = try raw(note.id, in: state)
+        #expect(after.attachments == version.attachments)
+        #expect(after.contentHash != version.contentHash)
+        #expect(after.parentHash == before.contentHash)
+        #expect(after.syncHash == before.syncHash)
+        #expect(after.needsSync)
+        let history = try versions.getVersions(noteId: note.id)
+        #expect(history.contains { $0.contentHash == version.contentHash })
+        #expect(history.contains { $0.attachments.contains(later.id) })
+        #expect(Set(history.map(\.versionKey)).count == history.count)
+        #expect(try #require(state.attachmentRepo).hasBlob(id: later.data))
+    }
+
+    /// The state restored from here is one only this device has.
+    @Test func aDeviceLocalVersionRestoresLikeAnyOther() async throws {
+        let state = try makeUnlockedState()
+        var note = try #require(try state.createNote(content: "never synced", tags: ["a", "b"]))
+        let ref = try attach("one", to: note.id, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        let version = try #require(try history(of: note.id, in: state).first)
+        #expect(isDeviceLocal(version))
+        try state.removeAttachment(from: note.id, attachmentId: ref.id)
+        note.content = "later"
+        note.tags = []
+        try state.saveNote(note)
+
+        try await state.restoreVersion(noteId: note.id, version: version)
+
+        let restored = try #require(state.displayedNote(id: note.id))
+        #expect(restored.content == "never synced")
+        #expect(restored.tags == ["a", "b"])
+        #expect(restored.attachments.map(\.id) == [ref.id])
+        #expect(try history(of: note.id, in: state).contains { $0.versionKey == version.versionKey })
+    }
+
+    /// Restoring an empty list instead would take the note's files away.
+    @Test func aVersionWithAnUnreadableAttachmentListIsntRestored() async throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "hello"))
+        _ = try attach("one", to: note.id, in: state)
+        try state.keepCurrentVersion(ofNote: note.id)
+        var version = try #require(try history(of: note.id, in: state).first)
+        version.attachments = "not a list"
+        let before = try TestVaults.snapshot(state)
+
+        await #expect(throws: (any Error).self) {
+            try await state.restoreVersion(noteId: note.id, version: version)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
 }

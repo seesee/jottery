@@ -70,6 +70,12 @@ enum VaultHealthService {
         case failed
     }
 
+    /// What asking the server for a blob brought. The cases mean what they do
+    /// in `RepairResult`.
+    enum BlobFetch: Sendable, Equatable {
+        case fetched(Data), notOnServer, unreadable, failed
+    }
+
     enum UploadResult: Sendable, Equatable {
         case uploaded
         /// The server took the request, and still doesn't have the blob.
@@ -165,24 +171,14 @@ enum VaultHealthService {
         attachmentRepo: AttachmentRepository,
         key: SymmetricKey
     ) async -> RepairResult {
-        // Notes come from the server, and this one goes into a URL.
-        guard SyncValidation.isId(missing.attachmentId), SyncValidation.isId(missing.blobId) else {
-            return .unreadable
-        }
-
-        let response: SyncAttachment?
-        do {
-            response = try await client.fetchAttachment(id: missing.attachmentId)
-        } catch {
-            Log.debug("[VaultHealth] Couldn't fetch attachment \(missing.attachmentId): \(error)")
-            return .failed
-        }
-        guard let response else { return .notOnServer }
-
-        guard response.id == missing.attachmentId,
-              let blob = Data(base64Encoded: response.data),
-              await opens(blob, key: key) else {
-            return .unreadable
+        let blob: Data
+        switch await fetchBlob(
+            attachmentId: missing.attachmentId, blobId: missing.blobId, client: client, key: key
+        ) {
+        case .fetched(let data): blob = data
+        case .notOnServer: return .notOnServer
+        case .unreadable: return .unreadable
+        case .failed: return .failed
         }
 
         do {
@@ -198,6 +194,31 @@ enum VaultHealthService {
             Log.debug("[VaultHealth] Couldn't store attachment \(missing.attachmentId): \(error)")
             return .failed
         }
+    }
+
+    /// Ask the server for an attachment's blob, and check what it sends. Stores
+    /// nothing.
+    static func fetchBlob(
+        attachmentId: String, blobId: String, client: SyncClient, key: SymmetricKey
+    ) async -> BlobFetch {
+        // Notes come from the server, and this one goes into a URL.
+        guard SyncValidation.isId(attachmentId), SyncValidation.isId(blobId) else { return .unreadable }
+
+        let response: SyncAttachment?
+        do {
+            response = try await client.fetchAttachment(id: attachmentId)
+        } catch {
+            Log.debug("[VaultHealth] Couldn't fetch attachment \(attachmentId): \(error)")
+            return .failed
+        }
+        guard let response else { return .notOnServer }
+
+        guard response.id == attachmentId,
+              let blob = Data(base64Encoded: response.data),
+              await opens(blob, key: key) else {
+            return .unreadable
+        }
+        return .fetched(blob)
     }
 
     /// Whether `blob` is really something encrypted with this vault's key. It's
