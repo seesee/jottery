@@ -1,6 +1,7 @@
 import { get } from 'svelte/store';
 import { isLocked, isLocking } from '../stores/appStore';
 import { toast } from './toast.svelte';
+import { translate } from './translate';
 
 /**
  * Lets anything about to leave the page ask the editor to save what it's holding.
@@ -25,19 +26,54 @@ export async function flushPendingSave(): Promise<void> {
   await flush?.();
 }
 
-let untold: string | null = null;
+type Kind = 'error' | 'info';
 
-/** Say that something was lost: now, or after the next unlock, as a lock clears every message */
-export function tellOnceUnlocked(message: string): void {
-  if (get(isLocked) || get(isLocking)) {
-    untold = message;
-  } else {
-    toast.error(message);
-  }
+/** Messages by their text, so that each is shown once */
+const untold = new Map<string, Kind>();
+
+const canBeSeen = () =>
+  !get(isLocked) && !get(isLocking) && (typeof document === 'undefined' || document.visibilityState !== 'hidden');
+
+/**
+ * Say what became of the user's work when it isn't where they'd expect: now, or as soon as
+ * they can see it. A lock clears every message, and one shown in a hidden tab is gone by
+ * the time they come back.
+ */
+export function tellOnceUnlocked(message: string, kind: Kind = 'error'): void {
+  untold.set(message, kind);
+  tell();
 }
 
-isLocked.subscribe(locked => {
-  if (locked || untold === null) return;
-  toast.error(untold);
-  untold = null;
-});
+function tell(): void {
+  if (!canBeSeen()) return;
+  for (const [message, kind] of untold) toast[kind](message);
+  untold.clear();
+}
+
+isLocked.subscribe(tell);
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', tell);
+}
+
+/** How long a vault stays open for a last save, which needs no network */
+export const FINAL_SAVE_LIMIT_MS = 30_000;
+
+/**
+ * Save before a lock, which nothing may prevent. A failed save is for whoever holds the
+ * work to report. One that isn't done in time is reported here, as the lock ends it.
+ */
+export async function flushBeforeLock(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<'late'>(resolve => {
+    timer = setTimeout(() => resolve('late'), FINAL_SAVE_LIMIT_MS);
+  });
+  try {
+    if (await Promise.race([flushPendingSave(), limit]) === 'late') {
+      tellOnceUnlocked(translate('editor.saveFailed'));
+    }
+  } catch (error) {
+    console.error('[Lock] Error during pre-lock save:', error);
+  } finally {
+    clearTimeout(timer);
+  }
+}

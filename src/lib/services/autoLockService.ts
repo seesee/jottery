@@ -18,7 +18,7 @@ import { lock } from './initService';
 import { settingsRepository } from './settingsRepository';
 import { hasStoredSession, hasValidSession } from './sessionStorageService';
 import { hasStoredPassword } from './passwordStorageService';
-import { flushPendingSave } from '../utils/pendingSave';
+import { flushBeforeLock } from '../utils/pendingSave';
 
 let lastActivityTime: number = Date.now();
 let autoLockTimeout: number = DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES * 60 * 1000;
@@ -31,9 +31,6 @@ const ACTIVITY_EVENTS = ['pointerdown', 'mousedown', 'keydown', 'scroll', 'touch
 const ACTIVITY_LISTENER = { passive: true, capture: true };
 
 const CHECK_INTERVAL_MS = 15 * 1000;
-
-/** How long an unattended vault stays open for a last save, which needs no network */
-const FINAL_SAVE_LIMIT_MS = 30 * 1000;
 
 /**
  * Whether the absolute persist-session window has elapsed.
@@ -84,21 +81,6 @@ async function checkAutoLock() {
   }
 }
 
-/** Save what the editor or an open drawing holds, but don't let that prevent the lock */
-async function finalSave(): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<void>(resolve => {
-    timer = setTimeout(resolve, FINAL_SAVE_LIMIT_MS);
-  });
-  try {
-    await Promise.race([flushPendingSave(), limit]);
-  } catch (error) {
-    console.error('[AutoLock] Error during pre-lock save:', error);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /**
  * Lock the application, unless Remember Password would unlock it again at once.
  * Persist Session doesn't count: it survives a reload, not walking away, and locking
@@ -122,7 +104,7 @@ async function performLock() {
   if (get(isLocking)) return;
   isLocking.set(true);
   stopAutoLock();
-  await finalSave();
+  await flushBeforeLock();
 
   lock();
   isLocked.set(true);

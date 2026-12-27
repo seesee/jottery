@@ -30,4 +30,25 @@ describe('tellOnceUnlocked', () => {
     isLocked.set(false);
     expect(toast.error).toHaveBeenCalledTimes(1);
   });
+
+  it('waits while the page is hidden', () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    tellOnceUnlocked('kept');
+    expect(toast.error).not.toHaveBeenCalled();
+
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('kept');
+  });
+
+  it('keeps every message, each once', () => {
+    const info = vi.spyOn(toast, 'info').mockImplementation(() => {});
+    isLocked.set(true);
+    tellOnceUnlocked('lost');
+    tellOnceUnlocked('lost');
+    tellOnceUnlocked('kept', 'info');
+    isLocked.set(false);
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('lost');
+    expect(info).toHaveBeenCalledExactlyOnceWith('kept');
+  });
 });
