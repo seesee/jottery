@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "file": "valid.ink.png",
+      "expect": "drawing",
+      "strokes": 3,
+      "points": 6,
+      "why": "three strokes, one with each tool"
+    },
+    {
+      "file": "unknown-fields.ink.png",
+      "expect": "drawing",
+      "strokes": 1,
+      "points": 3,
+      "why": "fields this version does not know, at every level, are kept"
+    },
+    {
+      "file": "newer-version.ink.png",
+      "expect": "newer",
+      "why": "v is 2: show the picture, do not offer editing"
+    },
+    {
+      "file": "plain.png",
+      "expect": "none",
+      "why": "a picture with no ink chunk"
+    },
+    {
+      "file": "bad-crc.ink.png",
+      "expect": "none",
+      "why": "the CRC of the ink chunk is wrong"
+    },
+    {
+      "file": "chunk-after-idat.ink.png",
+      "expect": "none",
+      "why": "the ink chunk comes after the pixels"
+    },
+    {
+      "file": "two-chunks.ink.png",
+      "expect": "none",
+      "why": "two ink chunks, each valid"
+    },
+    {
+      "file": "not-deflate.ink.png",
+      "expect": "none",
+      "why": "the payload is JSON that was not compressed"
+    },
+    {
+      "file": "not-json.ink.png",
+      "expect": "none",
+      "why": "the payload is compressed, but is not JSON"
+    },
+    {
+      "file": "bomb.ink.png",
+      "expect": "none",
+      "why": "a valid drawing padded to 16 MiB, past the 8 MiB limit"
+    },
+    {
+      "file": "bad-colour.ink.png",
+      "expect": "none",
+      "why": "a colour that is not #rrggbb"
+    },
+    {
+      "file": "out-of-range.ink.png",
+      "expect": "none",
+      "why": "the second point is at x 10001 once its delta is added"
+    },
+    {
+      "file": "too-many-points.ink.png",
+      "expect": "none",
+      "why": "one stroke of 20,001 points, one past the limit"
+    },
+    {
+      "file": "truncated.ink.png",
+      "expect": "none",
+      "why": "the file ends half-way through the ink chunk"
+    }
+  ]
+}

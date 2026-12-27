@@ -93,13 +93,14 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 
 ## Shared fixtures
 
-Three contracts in `docs/` keep the clients in agreement, and each client's suite reads them from there rather than from a copy:
+Four contracts in `docs/` keep the clients in agreement, and each suite that runs one reads it from there rather than from a copy:
 
 - `docs/search-query-fixture.json`: search queries and the notes each should find. Run by `src/lib/services/searchService.query.test.ts`, `tui/src/search.rs`, `JotteryTests/SearchQueryFixtureTests.swift` and Android's `SearchFixtureTest.kt`.
 - `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
 - `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
+- `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts` and `src/lib/utils/inkCodec.test.ts`; only web reads drawings so far.
 
-A change to either JSON fixture triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
+A change to the search or title fixture triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
 
 ## Continuous integration
 

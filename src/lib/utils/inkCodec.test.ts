@@ -1,4 +1,6 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { deflateSync } from 'node:zlib';
 import pako from 'pako';
 import { LIMITS, newDrawing, readInk, writeInk } from '../../../ink/src';
@@ -75,5 +77,18 @@ describe('inkCodec', () => {
     expect(readInk(testPng(inkCodec, { before: [pngChunk('joIK', BOMB)] }), inkCodec)).toEqual({
       kind: 'none',
     });
+  });
+});
+
+describe('ink fixture, read with pako', () => {
+  const directory = path.resolve(__dirname, '../../../docs/ink-fixture');
+  const { cases } = JSON.parse(fs.readFileSync(path.join(directory, 'cases.json'), 'utf-8')) as {
+    cases: Array<{ file: string; expect: string }>;
+  };
+
+  it.each(cases)('$file: $expect', ({ file, expect: kind }) => {
+    const png = new Uint8Array(fs.readFileSync(path.join(directory, file)));
+
+    expect(readInk(png, inkCodec).kind).toBe(kind);
   });
 });

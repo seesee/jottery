@@ -88,13 +88,14 @@ Settings (themes, colour names, shortcuts) are not synced.
 
 ## Shared contracts
 
-Three files in `docs/` define behaviour every client must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
+Four contracts in `docs/` define behaviour clients must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
 
 | Contract | What it fixes | Run by |
 |---|---|---|
 | [search-query-fixture.json](search-query-fixture.json) | The search language: text, tags, `\|`, exclusions, wildcards and every modifier | web `searchService.query.test.ts`, TUI `src/search.rs`, iOS `SearchQueryFixtureTests.swift`, Android `SearchFixtureTest.kt` |
 | [note-title-fixture.json](note-title-fixture.json) | A note's title | web `noteTitle.fixture.test.ts`, TUI `src/models/virtual_tags.rs`, iOS `NoteTitleFixtureTests.swift` |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
+| [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`; no other client reads drawings yet |
 
 Change behaviour in one client and you change the contract: update the fixture, and make every client pass it.
 

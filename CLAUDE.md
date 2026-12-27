@@ -289,7 +289,7 @@ Every component has its own suite; [TESTING.md](TESTING.md) has the commands and
 - **Unit Tests**: Encryption/decryption, search query parsing, conflict resolution, data validation
 - **Integration Tests**: IndexedDB operations, import/export, sync process, encryption round-trips
 - **E2E Tests**: User workflows (Playwright, Chromium in CI)
-- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite
+- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite. `docs/ink-fixture/` (drawing files, described in `docs/ink-format.md`) is run by web only so far
 
 ## Git Workflow and Commit Practices
 
