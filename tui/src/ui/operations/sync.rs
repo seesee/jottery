@@ -172,6 +172,12 @@ impl Refusals {
         }
         !known
     }
+
+    /// Mention everything again next time, because a lock has cleared the screen. What's
+    /// held back stays held back.
+    pub(crate) fn forget_told(&mut self) {
+        self.told = None;
+    }
 }
 
 /// Shared by the app and its syncs.
@@ -1702,8 +1708,12 @@ fn sync_vault(
 
     let mut outcome = SyncOutcome::default();
     let result = push_and_pull(&run, metadata, force, &mut outcome);
-    if !link.is_cancelled() {
-        outcome.refusals_due = link.refused_uploads().due(&outcome.refused_ids, outcome.refused_notes, now);
+    {
+        // Taken before asking, so that a lock can't come between the two and be undone
+        let mut refusals = link.refused_uploads();
+        if !link.is_cancelled() {
+            outcome.refusals_due = refusals.due(&outcome.refused_ids, outcome.refused_notes, now);
+        }
     }
 
     match result {
@@ -4962,6 +4972,29 @@ mod tests {
         // Asked for by the user, so it's tried and answered at once
         assert!(perform_sync_at(&mut app, true, minutes(62)).unwrap().too_large_message().is_some());
         assert_eq!(server.too_large().len(), uploads + 2);
+    }
+
+    /// The lock takes the message off the screen, perhaps before anyone saw it.
+    #[test]
+    fn a_refused_blob_is_mentioned_again_after_a_lock_but_not_uploaded() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_syncing_in_background(&server.endpoint);
+        add_note_with_blobs(&app, &[2048]);
+        trigger_sync(&mut app);
+        finish_background_sync_now(&mut app);
+        let refusal = t!("sync.refused_attachments", names = "file-0.png").to_string();
+        assert_eq!(app.error, Some(refusal.clone()));
+        let uploads = server.too_large().len();
+
+        let password = app.unlock_password.clone().unwrap();
+        app.lock();
+        assert_eq!(app.error, None);
+        app.db = Some(Database::open(&app.db_path, &password).unwrap());
+        app.key = Some(*key());
+
+        assert_eq!(perform_sync(&mut app, false).unwrap().too_large_message(), Some(refusal));
+        assert_eq!(server.too_large().len(), uploads);
     }
 
     #[test]

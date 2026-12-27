@@ -611,6 +611,7 @@ impl App {
         self.sync_status = None;
         self.sync_status_set_at = None;
         self.error = None;
+        self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget_told();
         self.save_failed = false;
         self.editing_note_id = None;
         self.selected_note = 0;
