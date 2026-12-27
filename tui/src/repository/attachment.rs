@@ -122,10 +122,11 @@ impl<'a> AttachmentRepository<'a> {
             .optional()?)
     }
 
-    /// The owed files that a note outside the bin still has, oldest first.
+    /// The owed files that a note outside the bin, or its history, still has, oldest first.
     ///
     /// Checked here, when they're about to go, because a note can lose an attachment in
     /// more ways than a push. A note in the bin still owes its files, as it can be restored.
+    /// A version the server hasn't got doesn't count: no other device can restore it.
     pub fn list_owed(&self) -> Result<Vec<String>> {
         let mut stmt = self.conn.prepare("SELECT id FROM attachments WHERE pushed = ?1 ORDER BY rowid")?;
         let mut owed = stmt.query_map(params![OWED], |row| row.get(0))?
@@ -135,7 +136,12 @@ impl<'a> AttachmentRepository<'a> {
         }
 
         let in_use: std::collections::HashSet<String> = self
-            .references("SELECT attachments FROM notes WHERE deleted = 0 AND attachments != '[]'")?
+            .references(
+                "SELECT attachments FROM notes WHERE deleted = 0 AND attachments != '[]'
+                 UNION ALL
+                 SELECT v.attachments FROM note_versions v JOIN notes n ON n.id = v.note_id
+                 WHERE n.deleted = 0 AND v.pushed = 1 AND v.attachments != '[]'",
+            )?
             .into_iter()
             .map(|attachment| attachment.id)
             .collect();

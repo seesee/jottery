@@ -4804,15 +4804,56 @@ mod tests {
         assert!(sent_blobs(&server.all_pushes()[1..]).is_empty());
     }
 
+    /// The version made when the note was accepted lists it, and goes with the edit.
     #[test]
-    fn a_blob_owed_for_an_attachment_since_removed_is_not_sent() {
+    fn an_owed_blob_history_still_holds_is_sent() {
         let server = StubServer::start(vec![], vec![]);
-        let (mut app, note, _) = app_owing_a_blob(&server);
+        let (mut app, note, id) = app_owing_a_blob(&server);
 
         edit_note(&app, &note.id, |note| note.attachments.clear());
         perform_sync(&mut app, false).unwrap();
 
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id.clone()]);
+        assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_pushed(&id).unwrap());
+    }
+
+    #[test]
+    fn an_owed_blob_nothing_holds_is_not_sent() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        app.db.as_ref().unwrap().connection()
+            .execute("DELETE FROM note_versions WHERE note_id = ?1", [&note.id])
+            .unwrap();
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(!stored_note(&app, &note.id).needs_sync);
         assert!(sent_blobs(&server.all_pushes()).is_empty());
+        assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&id).unwrap());
+    }
+
+    #[test]
+    fn a_binned_notes_version_held_blob_waits() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| {
+            note.attachments.clear();
+            note.deleted = true;
+            note.deleted_at = Some(Utc::now());
+        });
+        perform_sync(&mut app, false).unwrap();
+        perform_sync(&mut app, false).unwrap();
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+
+        edit_note(&app, &note.id, |note| {
+            note.deleted = false;
+            note.deleted_at = None;
+        });
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id]);
     }
 
     #[test]
