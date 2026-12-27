@@ -77,6 +77,22 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
+   * Create a note from a pull, unless it was permanently deleted here and the server
+   * hasn't been told. A pull returns this device's own pushes, so it can hold a note
+   * deleted since it was sent, and creating that would also cancel the deletion.
+   * @returns Whether it was created
+   */
+  async createUnlessDeleted(note: Note): Promise<boolean> {
+    return writeTogether([STORES.NOTES, STORES.DELETIONS], async tx => {
+      const deletion = await tx.objectStore(STORES.DELETIONS).get(note.id);
+      if (deletion && !deletion.synced) return false;
+
+      await tx.objectStore(STORES.NOTES).add(note);
+      return true;
+    });
+  }
+
+  /**
    * Update an existing note
    * @param updateModifiedAt - If false, preserves the existing modifiedAt timestamp (for UI-only changes)
    * @param skipSyncFlag - If true, doesn't set needsSync flag (used when clearing flag after sync)

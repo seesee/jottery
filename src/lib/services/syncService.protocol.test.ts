@@ -23,6 +23,7 @@ import { syncService } from './syncService';
 import { syncRepository } from './syncRepository';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
+import { versionRepository } from './versionRepository';
 import { attachmentService } from './attachmentService';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
@@ -155,13 +156,13 @@ describe('sync protocol', () => {
 
     it('does not save a cursor for a page it failed to apply, so the page comes again', async () => {
       await onCursor('c0');
-      const original = noteRepository.create.bind(noteRepository);
-      noteRepository.create = async () => { throw new Error('storage failed'); };
+      const original = noteRepository.createUnlessDeleted.bind(noteRepository);
+      noteRepository.createUnlessDeleted = async () => { throw new Error('storage failed'); };
       const note = await remoteNote(1);
       serve(() => ({ notes: [note], nextCursor: 'c1' }));
 
       const result = await syncService.syncNow();
-      noteRepository.create = original;
+      noteRepository.createUnlessDeleted = original;
 
       expect(result.success).toBe(false);
       expect((await metadata())?.pullCursor).toBe('c0');
@@ -2173,17 +2174,137 @@ describe('sync protocol', () => {
       expect(await textOf(note)).toBe(TEXT(swap.newId!));
     });
 
-    it.each(['push', 'pull'])('a note permanently deleted during a %s does not come back', async kind => {
-      const { id } = await noteShowingAttachment({ needsSync: kind === 'push', syncedAt: NOW });
-      const deletion = beforeTheSyncWrites(() => noteRepository.permanentDelete(id));
+    it('a note permanently deleted during a push stays gone when the pull returns it, and its deletion is sent', async () => {
+      const { id } = await noteShowingAttachment({ needsSync: true });
+      const deletion = beforeTheSyncWrites(() => noteService.permanentlyDeleteNote(id));
+      const version = { noteId: id, version: 1, content: await encrypted('v'), tags: [], createdAt: NOW, syncedAt: NOW, reason: 'manual-sync', attachments: [] };
+      // A push's own notes come back on the next pull, which is in the same sync
+      serve((_, index) => (index === 0
+        ? { notes: pushes.flatMap(push => push.notes) as SyncNote[], versions: [version] as never }
+        : {}), accept);
+
+      expect((await syncService.syncNow()).success).toBe(true);
+
+      expect(deletion.ran()).toBe(true);
+      expect(pushes[0].notes.map(n => n.id)).toEqual([id]);
+      expect(await noteRepository.getById(id)).toBeNull();
+      expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
+      expect((await noteRepository.getPendingDeletions()).map(d => d.id)).toEqual([id]);
+
+      pushes = [];
+      await syncService.syncNow();
+
+      expect(pushes.flatMap(push => push.deletions ?? []).map(d => d.id)).toEqual([id]);
+      expect(await noteRepository.getPendingDeletions()).toEqual([]);
+      expect(await noteRepository.getById(id)).toBeNull();
+    });
+
+    it('a note permanently deleted during a pull does not come back', async () => {
+      const { id } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      const deletion = beforeTheSyncWrites(() => noteService.permanentlyDeleteNote(id));
       const pulled = await remoteNote(1, { id });
-      serve(() => ({ notes: kind === 'pull' ? [pulled] : [] }), accept);
+      serve(() => ({ notes: [pulled] }), accept);
 
       expect((await syncService.syncNow()).success).toBe(true);
 
       expect(deletion.ran()).toBe(true);
       expect(await noteRepository.getById(id)).toBeNull();
       expect((await noteRepository.getPendingDeletions()).map(d => d.id)).toEqual([id]);
+    });
+
+    it('a long run of saves after a change made mid-push still names the hash the server took', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: true });
+      const swap = swapBeforeTheSyncWrites(id, old);
+      serve(() => ({}), accept);
+      await syncService.syncNow();
+      expect(swap.newId).toBeDefined();
+      const onServer = pushes[0].notes[0].contentHash as string;
+
+      for (let n = 0; n < 60; n++) {
+        await noteService.updateNote(id, { content: `edit ${n}` });
+      }
+      pushes = [];
+      await syncService.syncNow();
+
+      // The server's rule: its hash is the pushed parent, the pushed hash, or in the chain
+      const [pushed] = pushes[0].notes;
+      expect([pushed.parentHash, pushed.contentHash, ...(pushed.hashChain ?? [])]).toContain(onServer);
+    });
+
+    it('a note binned during a pull takes the pulled text and stays in the bin', async () => {
+      const { id } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      const { contentHash } = await stored(id);
+      beforeTheSyncWrites(() => noteRepository.softDelete(id));
+      const pulled = await remoteNote(1, { id, parentHash: contentHash, hashChain: [HASH('b'), contentHash] });
+      serve(() => ({ notes: [pulled] }), accept);
+
+      await syncService.syncNow();
+
+      const note = await stored(id);
+      expect(note).toMatchObject({ deleted: true, needsSync: true, contentHash: HASH('b') });
+      expect(note.deletedAt).toBeTruthy();
+      expect(await textOf(note)).toBe('remote 1');
+
+      serve(() => ({}), accept);
+      await syncService.syncNow();
+
+      expect(pushes[0].notes[0]).toMatchObject({ id, deleted: true, deletedAt: note.deletedAt, contentHash: HASH('b') });
+    });
+
+    it('a note restored from the bin during a pull stays restored', async () => {
+      const { id } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW, deleted: true, deletedAt: NOW });
+      const { contentHash } = await stored(id);
+      beforeTheSyncWrites(() => noteRepository.restore(id));
+      const pulled = await remoteNote(1, { id, deleted: true, deletedAt: NOW, parentHash: contentHash, hashChain: [HASH('b'), contentHash] });
+      serve(() => ({ notes: [pulled] }));
+
+      await syncService.syncNow();
+
+      expect(await stored(id)).toMatchObject({ deleted: false, needsSync: true, contentHash: HASH('b') });
+    });
+
+    describe('a conflict over a note permanently deleted meanwhile', () => {
+      const refusal = async (id: string) => ({
+        id, reason: 'conflict', serverContent: await encrypted('theirs'), serverTags: [], serverModifiedAt: LATER, serverVersion: 2,
+        serverAttachments: [], serverPinned: false, serverContentHash: HASH('b'), serverHashChain: [HASH('b')],
+      });
+
+      it.each(['push', 'pull'])('is not kept or announced after a %s', async kind => {
+        const { id } = await noteShowingAttachment({ needsSync: true, syncedAt: NOW });
+        const info = vi.spyOn(toast, 'info');
+        const refused = await refusal(id);
+        const pulled = await remoteNote(1, { id });
+        const record = syncRepository.updateNoteSyncMetadata.bind(syncRepository);
+        const spy = vi.spyOn(syncRepository, 'updateNoteSyncMetadata').mockImplementation(async (noteId, state) => {
+          if (state.lastSyncStatus === 'conflict') await noteService.permanentlyDeleteNote(id);
+          return record(noteId, state);
+        });
+        serve(
+          (_, index) => ({ notes: kind === 'pull' && index === 0 ? [pulled] : [] }),
+          () => (kind === 'push' ? { rejected: [refused] as never } : {}),
+        );
+
+        await syncService.syncNow();
+        spy.mockRestore();
+        await syncService.syncNow();
+
+        expect(await noteRepository.getById(id)).toBeNull();
+        expect(await syncRepository.getConflictCount()).toBe(0);
+        expect(info).not.toHaveBeenCalled();
+      });
+
+      it('goes with the note if it is recorded while the note is being deleted', async () => {
+        const { id } = await noteShowingAttachment();
+        const remove = noteRepository.permanentDelete.bind(noteRepository);
+        vi.spyOn(noteRepository, 'permanentDelete').mockImplementation(async noteId => {
+          await syncRepository.updateNoteSyncMetadata(id, { lastSyncStatus: 'conflict' });
+          return remove(noteId);
+        });
+
+        await noteService.permanentlyDeleteNote(id);
+
+        expect(await syncRepository.getConflictCount()).toBe(0);
+      });
     });
   });
 });

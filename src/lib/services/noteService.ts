@@ -818,8 +818,9 @@ class NoteService {
     // Its versions can't be reached once the note has gone, and they would keep its
     // attachments in use for good
     await versionRepository.deleteVersionsForNote(id);
-    await syncRepository.deleteNoteSyncMetadata(id);
     await noteRepository.permanentDelete(id);
+    // After the note, so a conflict that a sync records meanwhile goes too
+    await syncRepository.deleteNoteSyncMetadata(id);
 
     await deleteUnreferencedAttachments(note?.attachments.map(attachment => attachment.id) ?? []);
   }

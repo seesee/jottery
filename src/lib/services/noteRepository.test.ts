@@ -815,4 +815,54 @@ describe('NoteRepository', () => {
       expect(retrieved?.tags).toEqual(note.tags);
     });
   });
+
+  describe('writes that must not lose another', () => {
+    // The competing write starts between the first one's read and its write. If those
+    // weren't one transaction, it would read the note as it was and one would be lost.
+    test('amend keeps a write that starts while it is changing the note', async () => {
+      const note = await noteRepository.create(createTestNote({ pinned: false, color: undefined }));
+      let competing: Promise<unknown> | undefined;
+
+      await noteRepository.amend(note.id, current => {
+        competing = noteRepository.amend(note.id, other => { other.color = 'red'; });
+        current.pinned = true;
+      });
+      await competing;
+
+      expect(await noteRepository.getById(note.id)).toMatchObject({ pinned: true, color: 'red' });
+    });
+
+    test('replaceIfUnchanged keeps a write that starts while it is comparing', async () => {
+      const note = await noteRepository.create(createTestNote({ contentHash: 'a', color: undefined }));
+      let competing: Promise<unknown> | undefined;
+      // Read during the comparison, which is after the note has been read again
+      const read = Object.defineProperty({ ...note }, 'contentHash', {
+        get: () => {
+          competing ??= noteRepository.amend(note.id, other => { other.color = 'red'; });
+          return 'a';
+        },
+      });
+
+      expect(await noteRepository.replaceIfUnchanged(read, { ...note, content: 'replaced' })).toBe(true);
+      await competing;
+
+      expect(competing).toBeDefined();
+      expect(await noteRepository.getById(note.id)).toMatchObject({ content: 'replaced', color: 'red' });
+    });
+  });
+
+  describe('createUnlessDeleted', () => {
+    test('leaves out a note whose deletion is still to be sent, and takes it once that is settled', async () => {
+      const note = await noteRepository.create(createTestNote());
+      await noteRepository.permanentDelete(note.id);
+
+      expect(await noteRepository.createUnlessDeleted(note)).toBe(false);
+      expect(await noteRepository.getById(note.id)).toBeNull();
+
+      await noteRepository.markDeletionsSynced([note.id]);
+
+      expect(await noteRepository.createUnlessDeleted(note)).toBe(true);
+      expect(await noteRepository.getById(note.id)).toEqual(note);
+    });
+  });
 });
