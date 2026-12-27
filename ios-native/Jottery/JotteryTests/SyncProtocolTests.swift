@@ -1022,6 +1022,32 @@ struct SyncProtocolTests {
         #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == blobs)
     }
 
+    @Test func aRefusedAttachmentOnlyHistoryHoldsIsRetriedWithoutAMessage() async throws {
+        let fixture = try makeFixture()
+        let (note, blobs) = try noteWithBlobs(fixture, sizes: [2_000_000])
+        limitPushes(to: 1024 * 1024)
+        try await fixture.service.push()
+        #expect(await fixture.service.tooLarge == TooLargeToSync(attachments: ["plan.png"]))
+
+        try fixture.repo.removeAttachment(noteId: note, attachmentId: blobs[0], key: key)
+        try await fixture.service.sync()
+        #expect(await fixture.service.tooLarge == nil)
+        #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == blobs)
+
+        // Tried again, and refused again
+        ScriptedServerProtocol.pushRequests = []
+        try await fixture.service.forceFullSync()
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).map(\.id) == blobs)
+        #expect(await fixture.service.tooLarge == nil)
+        #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == blobs)
+
+        ScriptedServerProtocol.pushRequests = []
+        limitPushes(to: 5 * 1024 * 1024)
+        try await fixture.service.forceFullSync()
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).map(\.id) == blobs)
+        #expect(try fixture.attachmentRepo.owedSizes().isEmpty)
+    }
+
     @Test func aNoteTooLargeIsMentionedAlongWithTheAttachment() async throws {
         let fixture = try makeFixture()
         _ = try noteWithBlobs(fixture, sizes: [2_000_000])
