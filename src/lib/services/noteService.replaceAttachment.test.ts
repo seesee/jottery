@@ -232,6 +232,22 @@ describe('replaceAttachment', () => {
       expect(await everything()).toEqual(before);
     });
 
+    it('cannot encrypt the new text', async () => {
+      const a = await add('A');
+      const { id } = await noteShowing(a);
+      const before = await everything();
+      const encryptText = cryptoService.encryptText.bind(cryptoService);
+      vi.spyOn(cryptoService, 'encryptText').mockImplementation(async (text, key) => {
+        // The filename is encrypted the same way, and has to get past this
+        if (text.includes('attachment:')) throw new Error('no text');
+        return encryptText(text, key);
+      });
+
+      await expect(noteService.replaceAttachment(id, a.id, file('B'))).rejects.toThrow('no text');
+
+      expect(await everything()).toEqual(before);
+    });
+
     it('finds the note changed since it was read', async () => {
       const a = await add('A');
       const { id } = await noteShowing(a);
