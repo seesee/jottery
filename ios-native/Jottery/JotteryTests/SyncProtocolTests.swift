@@ -1656,6 +1656,38 @@ struct SyncProtocolTests {
         #expect(await service.pendingConflicts.count == 1)
     }
 
+    /// The copy is where the local side goes, so the edit goes there, whatever has
+    /// become of the original since it was typed (jottery-agrr).
+    @Test(arguments: NoLongerEditable.allCases)
+    @MainActor func keepBothCopiesAnUnsavedEditToANoteThatCantTakeIt(now: NoLongerEditable) async throws {
+        let (state, note, server) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        switch now {
+        case .locked: try repo.toggleLock(id: note.id)
+        case .archived: try repo.archive(id: note.id)
+        case .binned: try repo.softDelete(id: note.id)
+        case .deletedForGood: try repo.permanentlyDelete(id: note.id)
+        }
+        try await state.loadNotes()
+        var staged = note
+        staged.content = "not saved yet"
+        staged.tags = ["staged"]
+        state.pendingEditorNote = staged
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        #expect(state.pendingEditorNote == nil)
+        #expect(state.flushPendingEditorNote(), "nothing is held either")
+        state.lock()
+        let copy = try #require(try repo.listActive(key: key).first { $0.id != note.id })
+        #expect(copy.content == "not saved yet")
+        #expect(copy.tags == ["staged"])
+        #expect(!copy.locked)
+        try expectServerVersion(repo.getRaw(id: note.id), content: server, returning: now == .deletedForGood)
+        #expect(try onlyVersion(saying: "as pushed", of: note.id, in: versionRepo).isDeviceLocal, "what the edit replaced")
+    }
+
     // MARK: - Keep Server leaves the local side in history
 
     /// The one version holding this text. Encrypted afresh or not, it's the text
@@ -1670,8 +1702,9 @@ struct SyncProtocolTests {
         return try #require(matching.first)
     }
 
-    /// The note is the server's version and nothing else, with nothing to push.
-    private func expectServerVersion(_ record: NoteRecord?, content: String) throws {
+    /// The note is the server's version and nothing else, with nothing to push
+    /// unless it's `returning` from having been deleted for good.
+    private func expectServerVersion(_ record: NoteRecord?, content: String, returning: Bool = false) throws {
         let record = try #require(record)
         #expect(record.content == content)
         #expect(record.contentHash == "server-hash")
@@ -1679,7 +1712,7 @@ struct SyncProtocolTests {
         #expect(record.hashChain == #"["server-hash"]"#)
         #expect(record.syncHash == "server-hash")
         #expect(record.version == 9)
-        #expect(!record.needsSync)
+        #expect(record.needsSync == returning)
     }
 
     @Test func keepServerPutsTheLocalSideInHistory() async throws {
@@ -1821,7 +1854,7 @@ struct SyncProtocolTests {
 
         try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepServer)
 
-        try expectServerVersion(fixture.repo.getRaw(id: note.id), content: server)
+        try expectServerVersion(fixture.repo.getRaw(id: note.id), content: server, returning: true)
         let kept = try onlyVersion(saying: "as pushed", of: note.id, in: fixture.versionRepo)
         #expect(kept.isDeviceLocal)
     }
@@ -1901,7 +1934,7 @@ struct SyncProtocolTests {
 
         #expect(state.pendingEditorNote == nil)
         state.lock()
-        try expectServerVersion(repo.getRaw(id: note.id), content: server)
+        try expectServerVersion(repo.getRaw(id: note.id), content: server, returning: now == .deletedForGood)
         _ = try onlyVersion(saying: "as pushed", of: note.id, in: versionRepo)
         let kept = try onlyVersion(saying: "not saved yet", of: note.id, in: versionRepo)
         #expect(kept.isDeviceLocal)
@@ -2351,6 +2384,132 @@ struct SyncProtocolTests {
         #expect(await fixture.service.pendingConflicts.count == 1)
     }
 
+    // MARK: - A note deleted for good after the conflict was found (jottery-5q0x)
+
+    /// What a real server does with the note `id`, by "How a note is accepted" and
+    /// "An edit beats an older deletion" in docs/sync-protocol.md.
+    private final class ServerNote: @unchecked Sendable {
+        let id: String
+        var note: SyncNote?
+        var tombstone: String?
+        /// Each time the note or its deletion is sent, in order.
+        var log: [String] = []
+
+        init(_ note: SyncNote) {
+            id = note.id
+            self.note = note
+        }
+
+        func answer(_ request: SyncPushRequest) -> ScriptedServerProtocol.Reply {
+            var accepted = request.notes.filter { $0.id != id }
+            var rejected: [SyncRejected] = []
+            var skipped: [String] = []
+            for pushed in request.notes where pushed.id == id {
+                log.append("note")
+                if let deletedAt = tombstone, !Date.isLater(pushed.modifiedAt, than: deletedAt) {
+                    skipped.append(id)
+                    continue
+                }
+                if let held = note {
+                    let builds = if let hash = held.contentHash, pushed.contentHash != nil, pushed.parentHash != nil {
+                        [pushed.parentHash, pushed.contentHash].contains(hash) || pushed.hashChain?.contains(hash) == true
+                    } else {
+                        !Date.isLater(held.modifiedAt, than: pushed.modifiedAt)
+                    }
+                    guard builds else {
+                        rejected.append(SyncRejected(
+                            id: id, reason: "conflict", serverModifiedAt: held.modifiedAt,
+                            serverContent: held.content, serverTags: held.tags, serverVersion: held.version,
+                            serverAttachments: [], serverPinned: false,
+                            serverContentHash: held.contentHash, serverHashChain: held.hashChain
+                        ))
+                        continue
+                    }
+                }
+                tombstone = nil
+                note = pushed
+                accepted.append(pushed)
+            }
+            for deletion in request.deletions ?? [] where deletion.id == id {
+                log.append("deletion")
+                guard let held = note, !Date.isLater(held.modifiedAt, than: deletion.deletedAt) else { continue }
+                note = nil
+                tombstone = deletion.deletedAt
+            }
+            var response = SyncPushResponse(
+                accepted: accepted.map { SyncAccepted(id: $0.id, serverVersion: $0.version, syncedAt: nil) },
+                rejected: rejected
+            )
+            response.skippedDeleted = skipped
+            return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
+        }
+    }
+
+    /// Whether the deletion was still queued when the user chose, or the server
+    /// had already carried it out.
+    enum DeletionState: CaseIterable { case queued, sent }
+
+    /// The choice comes after the deletion, and all three are to keep the note.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth], DeletionState.allCases)
+    func resolvingAConflictKeepsANoteDeletedForGood(
+        strategy: ConflictResolutionStrategy, deletion: DeletionState
+    ) async throws {
+        let fixture = try makeFixture()
+        var record = try #require(try fixture.repo.getRaw(id: fixture.repo.create(content: "mine", key: key).id))
+        record.modifiedAt = "2026-11-05T08:00:00Z"
+        try fixture.repo.updateRaw(record)
+        let server = ServerNote(try remoteNote(
+            id: record.id, content: "theirs", contentHash: "server-hash", hashChain: ["server-hash"]
+        ))
+        ScriptedServerProtocol.pushHandler = { server.answer($0) }
+        try await fixture.service.sync()
+        #expect(await fixture.service.pendingConflicts.count == 1)
+        try fixture.repo.permanentlyDelete(id: record.id, deletedAt: "2026-11-05T10:00:00Z")
+        if deletion == .sent {
+            try await fixture.service.sync()
+            #expect(server.note == nil)
+        }
+        server.log = []
+
+        try await fixture.service.resolveConflict(noteId: record.id, strategy: strategy)
+        try await fixture.service.sync()
+        try await fixture.service.sync()
+
+        #expect(server.log == ["note"], "once, and no deletion after it")
+        let expected = strategy == .keepLocal ? "mine" : "theirs"
+        let kept = try #require(try fixture.repo.getRaw(id: record.id))
+        #expect(!kept.deleted)
+        #expect(!kept.needsSync)
+        #expect(try fixture.repo.decrypt(kept, key: key).content == expected)
+        #expect(await fixture.service.pendingConflicts.isEmpty)
+        let queued = try await fixture.db.dbPool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM note_deletions") }
+        #expect(queued == 0)
+        let sent = try #require(server.note)
+        #expect(!sent.deleted)
+        #expect(sent.contentHash != nil)
+        #expect(try CryptoService.decryptText(CryptoService.parseEncryptedJSON(sent.content), key: key) == expected)
+    }
+
+    /// All or nothing: a resolution that fails leaves the deletion queued.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    func aFailedResolutionLeavesTheDeletionQueued(strategy: ConflictResolutionStrategy) async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "mine", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        try fixture.repo.permanentlyDelete(id: note.id)
+        try await fixture.db.dbPool.write { db in
+            try db.execute(sql: "CREATE TRIGGER no_new_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+
+        await #expect(throws: (any Error).self) {
+            try await fixture.service.resolveConflict(noteId: note.id, strategy: strategy)
+        }
+
+        #expect(try fixture.syncRepo.getPendingDeletions().map(\.id) == [note.id])
+        #expect(await fixture.service.pendingConflicts.count == 1)
+    }
+
     // MARK: - An edit handed to a resolution that fails
 
     @MainActor private func failNoteUpdates(in state: AppState) async throws {
@@ -2399,7 +2558,7 @@ struct SyncProtocolTests {
         return (state, note.id, other.id)
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer])
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
     @MainActor func anEditHandedToAFailedResolutionIsSavedIfAnotherIsStaged(
         strategy: ConflictResolutionStrategy
     ) async throws {
@@ -2415,7 +2574,7 @@ struct SyncProtocolTests {
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer])
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
     @MainActor func anEditHandedToAFailedResolutionWaitsUntilItCanBeSaved(
         strategy: ConflictResolutionStrategy
     ) async throws {
@@ -2511,6 +2670,158 @@ struct SyncProtocolTests {
 
         #expect(try repo.get(id: note.id, key: key)?.content == "newest on the server")
         #expect(try onlyVersion(saying: "not saved yet", of: note.id, in: versionRepo).isDeviceLocal)
+    }
+
+    /// An edit to a note that can't be read, handed to a resolution that failed.
+    /// The note has the hash the server's copy has, as when only the text here was
+    /// damaged. `hash` nil is a note from before hashes.
+    @MainActor private func stateWithAnEditToAnUnreadableNote(
+        hash: String?
+    ) async throws -> (AppState, noteId: String) {
+        let (state, note, _) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        var record = try #require(try repo.getRaw(id: note.id))
+        record.content = try undecryptable()
+        record.contentHash = hash
+        try repo.updateRaw(record)
+        let service = try #require(state.syncService)
+        // The conflict's server side is damaged as well, so that Keep Mine is
+        // allowed: it gets as far as the edit and fails to write.
+        ScriptedServerProtocol.pullReplies = [page(notes: [
+            try remoteNote(id: note.id, ciphertext: undecryptable(), contentHash: "damaged-hash"),
+        ])]
+        try await service.pull()
+        try await state.loadNotes()
+        var staged = note
+        staged.content = "not saved yet"
+        state.pendingEditorNote = staged
+        try await failNoteUpdates(in: state)
+        await #expect(throws: (any Error).self) {
+            try await state.resolveConflict(noteId: note.id, strategy: .keepLocal)
+        }
+        try allowNoteUpdates(in: state)
+        #expect(state.pendingEditorNote == nil)
+        return (state, note.id)
+    }
+
+    /// Held in memory until the note is repaired, it would go if the app did.
+    @Test @MainActor func anEditToANoteNobodyCanReadGoesStraightIntoHistory() async throws {
+        let (state, noteId) = try await stateWithAnEditToAnUnreadableNote(hash: "newest-hash")
+
+        #expect(state.waitingEdits.isEmpty)
+        #expect(try onlyVersion(saying: "not saved yet", of: noteId, in: #require(state.versionRepo)).isDeviceLocal)
+        // `VaultReKeyService` stops at anything it can't read, so nothing else may
+        // have gone in with it.
+        #expect(try #require(state.versionRepo).getVersions(noteId: noteId).count == 1)
+    }
+
+    /// The hash is no sign that nothing has happened: the repair leaves it as it
+    /// was, and the user chose the server's text.
+    @Test(arguments: ["newest-hash", nil])
+    @MainActor func anEditHeldForANoteKeepServerRepairsStaysOffIt(hash: String?) async throws {
+        let (state, noteId) = try await stateWithAnEditToAnUnreadableNote(hash: hash)
+        let repo = try #require(state.noteRepo)
+        ScriptedServerProtocol.pullReplies = [page(notes: [
+            try remoteNote(id: noteId, content: "newest on the server", contentHash: hash),
+        ])]
+        try await #require(state.syncService).pull()
+
+        try await state.resolveConflict(noteId: noteId, strategy: .keepServer)
+        state.lock()
+
+        #expect(try repo.get(id: noteId, key: key)?.content == "newest on the server")
+        #expect(try repo.getRaw(id: noteId)?.needsSync == false)
+        #expect(try onlyVersion(saying: "not saved yet", of: noteId, in: #require(state.versionRepo)).isDeviceLocal)
+    }
+
+    /// An edit another attempt at the same conflict couldn't save, held just as this
+    /// one goes through. The user chose after typing it.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer])
+    @MainActor func anEditHeldWhileItsConflictWasResolvedStaysOffTheNote(
+        strategy: ConflictResolutionStrategy
+    ) async throws {
+        let (state, note, _) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        let hash = strategy == .keepServer ? "server-hash" : try repo.getRaw(id: note.id)?.contentHash
+        var edit = note
+        edit.content = "not saved yet"
+        let held = AppState.WaitingEdit(note: edit, baseHash: hash, heldAt: "2026-11-05T09:00:00Z")
+        // Queued on the main thread as the resolution commits, so it runs ahead of
+        // what `resolveConflict` does once the service has answered.
+        try await state.db?.dbPool.writeWithoutTransaction { db in
+            db.afterNextTransaction { _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { state.waitingEdits.append(held) } }
+            }
+        }
+
+        try await state.resolveConflict(noteId: note.id, strategy: strategy)
+
+        #expect(state.waitingEdits.isEmpty)
+        let expected = strategy == .keepServer ? "the server's copy" : "as pushed"
+        #expect(try repo.get(id: note.id, key: key)?.content == expected)
+        _ = try onlyVersion(saying: "not saved yet", of: note.id, in: #require(state.versionRepo))
+    }
+
+    /// Two notes without a hash aren't known to be the same.
+    @Test @MainActor func anEditHeldForANoteWithoutAHashGoesIntoHistory() throws {
+        let (state, noteId) = try stateWithTwoWaitingEdits(hashed: false)
+        let repo = try #require(state.noteRepo)
+        state.waitingEdits.removeFirst()
+
+        state.lock()
+
+        #expect(try repo.get(id: noteId, key: key)?.content == "as saved")
+        _ = try onlyVersion(saying: "newer", of: noteId, in: #require(state.versionRepo))
+        #expect(state.waitingEdits.isEmpty)
+    }
+
+    /// If the older one went on the note while the newer couldn't, the newer would
+    /// find the note changed next time and go into history, behind older text.
+    @Test @MainActor func twoWaitingEditsNeverSwapOrder() async throws {
+        let (state, noteId) = try stateWithTwoWaitingEdits()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        // Only the newer edit is red.
+        try await state.db?.dbPool.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER no_red BEFORE UPDATE ON notes WHEN NEW.color = 'red'
+                BEGIN SELECT RAISE(ABORT, 'disk full'); END
+            """)
+        }
+
+        #expect(!state.flushPendingEditorNote())
+
+        #expect(state.waitingEdits.map(\.note.content) == ["older", "newer"])
+        #expect(try repo.get(id: noteId, key: key)?.content == "as saved")
+        try await state.db?.dbPool.write { try $0.execute(sql: "DROP TRIGGER no_red") }
+
+        #expect(state.flushPendingEditorNote())
+
+        #expect(try repo.get(id: noteId, key: key)?.content == "newer")
+        _ = try onlyVersion(saying: "older", of: noteId, in: versionRepo)
+        _ = try onlyVersion(saying: "as saved", of: noteId, in: versionRepo)
+    }
+
+    /// An unlocked app with a note, "as saved", and two edits held for it, "older"
+    /// and "newer", since it was as it is now.
+    @MainActor private func stateWithTwoWaitingEdits(hashed: Bool = true) throws -> (AppState, noteId: String) {
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        var edit = try #require(try state.createNote(content: "as saved"))
+        let repo = try #require(state.noteRepo)
+        var stored = try #require(try repo.getRaw(id: edit.id))
+        if !hashed {
+            stored.contentHash = nil
+            try repo.updateRaw(stored)
+        }
+        let base = stored.contentHash
+        edit.content = "older"
+        state.waitingEdits.append(.init(note: edit, baseHash: base, heldAt: "2026-11-05T09:00:00Z"))
+        edit.content = "newer"
+        edit.color = "red"
+        state.waitingEdits.append(.init(note: edit, baseHash: base, heldAt: "2026-11-05T10:00:00Z"))
+        return (state, edit.id)
     }
 
     /// There's no note to put it on, and it's still the user's text.
