@@ -29,15 +29,15 @@ export const LIMITS = {
 const MAX_DEPTH = 64;
 
 /** Numbers per point in `pts`: x, y, pressure, tilt. */
-const POINT_SIZE = 4;
+export const POINT_SIZE = 4;
 /** Coordinates are in tenths of a unit. */
-const MAX_X = PAGE_WIDTH * 10;
-const MAX_Y = PAGE_HEIGHT * 10;
-const MAX_PRESSURE = 255;
-const MAX_TILT = 90;
-const MAX_WIDTH = 2000;
+export const MAX_X = PAGE_WIDTH * 10;
+export const MAX_Y = PAGE_HEIGHT * 10;
+export const MAX_PRESSURE = 255;
+export const MAX_TILT = 90;
+export const MAX_WIDTH = 2000;
 
-const PAPERS = ['plain', 'ruled', 'grid', 'dots'] as const;
+export const PAPERS = ['plain', 'ruled', 'grid', 'dots'] as const;
 const TOOLS = ['pen', 'pencil', 'shade'] as const;
 
 export type Paper = (typeof PAPERS)[number];
@@ -141,7 +141,7 @@ function arePoints(value: unknown): value is number[] {
   return true;
 }
 
-function isStroke(value: unknown): value is Stroke {
+export function isStroke(value: unknown): value is Stroke {
   return (
     isObject(value) &&
     matches(value.id, UUID_V4) &&

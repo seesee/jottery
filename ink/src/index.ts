@@ -11,3 +11,6 @@ export {
 } from './format';
 export type { Drawing, InkCodec, InkRead, Paper, Stroke, Tool } from './format';
 export { readInk, writeInk } from './png';
+export { strokeBounds, strokesInLasso, strokesNear } from './hit';
+export { openSession } from './session';
+export type { Affine, NewStroke, Session } from './session';

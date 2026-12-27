@@ -219,17 +219,28 @@ describe('isInkFilename', () => {
 });
 
 describe('the directory', () => {
+  const library = fs
+    .readdirSync(__dirname)
+    .filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts') && !/^test[A-Z]/.test(name));
+
   // webview-bundles builds from here with only its own node_modules installed
   it('imports nothing from outside itself', () => {
-    const library = fs
-      .readdirSync(__dirname)
-      .filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts') && name !== 'testPng.ts');
-
     expect(library).toContain('png.ts');
     for (const name of library) {
       const source = fs.readFileSync(path.join(__dirname, name), 'utf-8');
       const imported = [...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)].map(m => m[1]);
       for (const from of imported) expect(from).toMatch(/^\.\/[\w]+$/);
+    }
+  });
+
+  it('uses no page, clock or chance: those are passed in', () => {
+    for (const name of library) {
+      const code = fs
+        .readFileSync(path.join(__dirname, name), 'utf-8')
+        .replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+      expect(code, name).not.toMatch(
+        /\b(document|window|HTMLCanvasElement|performance|crypto|Date|setTimeout|Intl)\b|Math\.random|toLocale/
+      );
     }
   });
 });
