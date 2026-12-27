@@ -153,13 +153,15 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
 
     /// Whether a tag is a virtual title tag (`t:` or `title:` prefix).
     static func isTitleTag(_ tag: String) -> Bool {
-        tag.hasPrefix("t:") || tag.hasPrefix("title:")
+        titleTagValue(tag) != nil
     }
 
     /// Extract the value from a title tag, or nil if not a title tag.
+    /// Read by Unicode scalar: `hasPrefix` would miss a colon that a combining
+    /// mark follows.
     static func titleTagValue(_ tag: String) -> String? {
         for prefix in ["t:", "title:"] {
-            if tag.hasPrefix(prefix) {
+            if tag.unicodeScalars.starts(with: prefix.unicodeScalars) {
                 return String(trimmedForTitle(tag.unicodeScalars.dropFirst(prefix.unicodeScalars.count)))
             }
         }
