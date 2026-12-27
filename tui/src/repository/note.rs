@@ -517,8 +517,7 @@ impl<'a> NoteRepository<'a> {
 
     /// Keep a note that was deleted elsewhere at `deleted_at`, or no earlier than that, for
     /// its unsent change. The server takes back only a note modified later than its deletion,
-    /// so unless it was, it's dated now. A conflict is left for the user, who dates it by
-    /// resolving it.
+    /// so unless it was, it's dated now. A conflict is left for the user to resolve.
     pub fn outlast_deletion(&self, id: &str, deleted_at: DateTime<Utc>) -> Result<()> {
         let modified_at: Option<String> = self.conn
             .query_row(
