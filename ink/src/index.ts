@@ -16,9 +16,18 @@ export { openSession } from './session';
 export type { Affine, NewStroke, Session } from './session';
 export { centreLine, outline, shapePoints, sharpen, straighten, widthAt } from './geometry';
 export type { Sample, ShapeKind } from './geometry';
-export { PAPER_COLOUR, RULE_COLOUR, inkBox, renderDrawing, renderPaper, renderStrokes } from './render';
+export {
+  PAPER_COLOUR,
+  RULE_COLOUR,
+  clipToPage,
+  groupsOf,
+  inkBox,
+  renderDrawing,
+  renderPaper,
+  renderStrokes,
+} from './render';
 export type { Box, Context2D, View } from './render';
 export { DrawingTooLargeError, MAX_DRAWING_BYTES, exportDrawing } from './export';
 export type { Rasterise } from './export';
 export { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, openInput } from './input';
-export type { InkPointer, Input, InputState, ToolChoice, ToolStyle } from './input';
+export type { InkPointer, Input, InputState, Refusal, ToolChoice, ToolStyle } from './input';

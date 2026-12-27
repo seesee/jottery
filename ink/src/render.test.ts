@@ -3,6 +3,8 @@ import {
   PAPER_COLOUR,
   RULE_COLOUR,
   centreLine,
+  clipToPage,
+  groupsOf,
   inkBox,
   outline,
   renderDrawing,
@@ -218,5 +220,76 @@ describe('inkBox', () => {
     expect(furthest).toBeGreaterThan(x + w + 240);
     const box = inkBox(drawingOf([bend]));
     expect(box.x + box.w).toBeCloseTo(Math.min(1000, furthest / 10 + 24), 9);
+  });
+});
+
+describe('drawing only what can be seen', () => {
+  const G = uuid(0x99);
+  const line = (id: number, y: number, more = {}) => stroke(id, [1000, y * 10, 255, 0, 1000, 0, 255, 0], more);
+  const top: Box = { x: 0, y: 0, w: 1000, h: 200 };
+
+  it('skips the strokes outside the box, and keeps one whose width reaches in', () => {
+    const ctx = fakeContext();
+    renderStrokes(ctx, [line(1, 100), line(2, 500), line(3, 210, { width: 300, colour: '#00ff00' })], VIEW, top);
+    expect(ctx.painted.map(p => p.colour)).toEqual(['#1a1a1a', '#00ff00']);
+  });
+
+  it('keeps one whose curve swings into the box between its points', () => {
+    const swing = stroke(1, [1000, 2100, 255, 0, 4000, 0, 255, 0, 300, 3000, 255, 0]);
+    expect(Math.min(...centreLine(swing).map(s => s.y))).toBeLessThan(1900);
+    const ctx = fakeContext();
+    renderStrokes(ctx, [swing], VIEW, top);
+    expect(ctx.painted).toHaveLength(1);
+  });
+
+  it('fills the whole of a shade group if any of it is inside', () => {
+    const shade = { tool: 'shade', opacity: 40, group: G };
+    const ctx = fakeContext();
+    renderStrokes(ctx, [line(1, 100, shade), line(2, 900, shade)], VIEW, top);
+    expect(ctx.painted.map(p => p.shapes.length)).toEqual([2]);
+  });
+
+  it('gives a pencil the tone of its whole group', () => {
+    const pencil = { tool: 'pencil', group: G };
+    const strokes = [line(1, 100, pencil), stroke(2, [1000, 9000, 1, 0], pencil)];
+    const [all, some] = [fakeContext(), fakeContext()];
+    renderStrokes(all, strokes, VIEW);
+    renderStrokes(some, strokes, VIEW, top);
+    expect(some.painted[0]).toEqual(all.painted[0]);
+  });
+
+  it('clips to the page, wherever the view has it', () => {
+    const ctx = fakeContext();
+    ctx.save();
+    clipToPage(ctx, VIEW);
+    expect(ctx.clips).toEqual([{ transform: [1.5, 0, 0, 1.5, 30, -40], shapes: [[0, 0, 1000, 1414]] }]);
+    ctx.restore();
+  });
+});
+
+describe('groupsOf', () => {
+  const G = uuid(0x99);
+  const H = uuid(0x98);
+  const dot = (id: number, more = {}) => stroke(id, [100 * id, 500, 10 * id, 0], more);
+  const shade = (id: number, more = {}) => dot(id, { tool: 'shade', opacity: 40, ...more });
+  const pencil = (id: number, more = {}) => dot(id, { tool: 'pencil', ...more });
+
+  it('keeps shade groups together, beneath the rest', () => {
+    const strokes = [dot(1), shade(2, { group: G }), shade(3), pencil(4), shade(5, { group: G })];
+    expect(groupsOf(strokes)).toEqual([[strokes[1], strokes[4]], [strokes[2]], [strokes[0]], [strokes[3]]]);
+    expect(groupsOf([])).toEqual([]);
+  });
+
+  it('draws the same picture one group at a time', () => {
+    const strokes = [
+      pencil(1, { group: G }), dot(2), shade(3, { group: G }), pencil(4, { group: H }), pencil(5, { group: G }),
+      shade(6, { group: G, colour: '#ff0000' }), pencil(7, { group: H }), dot(8, { group: G }), shade(9, { group: G }), pencil(10),
+    ];
+    const [all, parts] = [fakeContext(), fakeContext()];
+    renderStrokes(all, strokes, VIEW);
+    const groups = groupsOf(strokes);
+    for (const group of groups) renderStrokes(parts, group, VIEW);
+    expect(parts.painted).toEqual(all.painted);
+    expect(groups.length).toBeGreaterThan(3);
   });
 });

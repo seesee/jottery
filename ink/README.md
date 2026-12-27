@@ -50,14 +50,18 @@ canvas, onChange, onRefused)` changes it. A user interface has to:
 - call `move` again with the last pointer once `HOLD_TO_STRAIGHTEN_MS` have
   passed without an event. A pointer held still sends none, and the engine has no
   timer, so otherwise the shape snaps only when the pointer lifts;
+- call `resize()` when the canvas gets another size;
+- give each `renderStrokes` call whole groups, as `groupsOf` makes them, or simply
+  every stroke with a `clip` box, which passes over what can't be seen;
 - draw again by itself after `session.undo()`, `redo()` or `setPaper()`. `onChange`
   reports only what came through the input. While a pointer is down, `undo` and
   `redo` may do nothing;
 - keep finished strokes on canvases of their own, one for shade and one above it
   for pen and pencil, and draw only `state.preview` each frame. Drawing thousands
   of strokes takes tens of milliseconds;
-- tell the user that the drawing is full when `onRefused` is called: what they
-  just did had no effect. After calling the session itself, look at
+- tell the user when `state.refusal` is set: what they just did had no effect, as the
+  drawing is full or it would have left the page. `onRefused` is called for the
+  first of these. After calling the session itself, look at
   `session.refusedByLimit`;
 - call `reset()` before saving when the app is locked or goes to the background, or
   when the pointers may have been lost: it keeps the stroke being drawn;

@@ -19,12 +19,17 @@ export interface Context2D {
   lineTo(x: number, y: number): void;
   closePath(): void;
   arc(x: number, y: number, r: number, a0: number, a1: number): void;
+  rect(x: number, y: number, w: number, h: number): void;
+  clip(): void;
   fill(): void;
   stroke(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
+  clearRect(x: number, y: number, w: number, h: number): void;
   fillStyle: string;
   strokeStyle: string;
   lineWidth: number;
+  lineCap: 'butt' | 'round' | 'square';
+  lineJoin: 'bevel' | 'miter' | 'round';
   globalAlpha: number;
 }
 
@@ -60,6 +65,14 @@ const TENTHS = 10;
 
 function useView(ctx: Context2D, view: View): void {
   ctx.setTransform(view.scale, 0, 0, view.scale, view.dx, view.dy);
+}
+
+/** Lets nothing be drawn outside the page until the caller's `restore()`. Call it after `save()`. */
+export function clipToPage(ctx: Context2D, view: View): void {
+  useView(ctx, view);
+  ctx.beginPath();
+  ctx.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  ctx.clip();
 }
 
 /** The multiples of the gap from `first` that are on the page. */
@@ -137,6 +150,59 @@ function fillsOf(strokes: Stroke[]): Stroke[][] {
   return fills;
 }
 
+const isShade = (stroke: Stroke) => stroke.tool === 'shade';
+
+/**
+ * The strokes in the least sets that can each be drawn by a `renderStrokes` of
+ * its own, in this order, and give the same picture as all of them in one. A set
+ * has every shade stroke that is filled with another, or every pencil stroke that
+ * shares a tone, and whatever lies between those.
+ */
+export function groupsOf(strokes: Stroke[]): Stroke[][] {
+  const groups = fillsOf(strokes.filter(isShade));
+  const others = strokes.filter(stroke => !isShade(stroke));
+  const lasts = new Map<string, number>();
+  others.forEach(({ tool, group }, i) => {
+    if (tool === 'pencil' && group !== undefined) lasts.set(group, i);
+  });
+  /** Where the set being made ends. */
+  let end = -1;
+  others.forEach((stroke, i) => {
+    if (i > end) groups.push([]);
+    groups[groups.length - 1].push(stroke);
+    const last = stroke.tool === 'pencil' && stroke.group !== undefined ? lasts.get(stroke.group)! : i;
+    end = Math.max(end, last);
+  });
+  return groups;
+}
+
+/** The box around a stroke's curve, in tenths. Kept, as strokes are never changed. */
+const curves = new WeakMap<Stroke, Box>();
+
+function curveBounds(stroke: Stroke): Box {
+  let box = curves.get(stroke);
+  if (!box) {
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const { x, y, w } of centreLine(stroke)) {
+      x0 = Math.min(x0, x - w / 2);
+      y0 = Math.min(y0, y - w / 2);
+      x1 = Math.max(x1, x + w / 2);
+      y1 = Math.max(y1, y + w / 2);
+    }
+    box = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    curves.set(stroke, box);
+  }
+  return box;
+}
+
+/** Whether any of the stroke's ink could be in the box, which is in units. */
+function reaches(stroke: Stroke, clip: Box): boolean {
+  const meets = ({ x, y, w, h }: Box) =>
+    x <= (clip.x + clip.w) * TENTHS && x + w >= clip.x * TENTHS && y <= (clip.y + clip.h) * TENTHS && y + h >= clip.y * TENTHS;
+  // The curve can swing outside its points, but takes longer to measure
+  return meets(strokeBounds(stroke)) || meets(curveBounds(stroke));
+}
+
 /** The mean pressure of all the points of the pencil strokes in each group. */
 function groupPressures(strokes: Stroke[]): Map<string, number> {
   const sums = new Map<string, { pressure: number; points: number }>();
@@ -162,9 +228,12 @@ function totalPressure(pts: number[]): number {
  * darkens it. Shade strokes of one group count as one stroke here.
  *
  * Give it every stroke of a group at once: a group's shading is one fill, and its
- * pencil strokes share a tone.
+ * pencil strokes share a tone. See `groupsOf`.
+ *
+ * With `clip`, in units, it passes over what lies wholly outside it. It doesn't cut
+ * anything off there.
  */
-export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View): void {
+export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View, clip?: Box): void {
   const pressures = groupPressures(strokes);
   const alphaOf = ({ tool, group, opacity, pts }: Stroke): number => {
     if (tool !== 'pencil') return opacity / 100;
@@ -175,8 +244,8 @@ export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View): vo
 
   ctx.save();
   useView(ctx, view);
-  const isShade = (stroke: Stroke) => stroke.tool === 'shade';
   for (const fill of [...fillsOf(strokes.filter(isShade)), ...fillsOf(strokes.filter(s => !isShade(s)))]) {
+    if (clip && !fill.some(stroke => reaches(stroke, clip))) continue;
     ctx.globalAlpha = alphaOf(fill[0]);
     ctx.fillStyle = fill[0].colour;
     ctx.beginPath();

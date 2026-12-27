@@ -19,13 +19,19 @@ export interface Painted {
 
 export interface FakeContext extends Context2D {
   painted: Painted[];
+  /** Every `clip`, with the rectangles it was given. */
+  clips: { transform: Transform; shapes: number[][] }[];
+  /** How many times something was cleared. */
+  readonly cleared: number;
   /** How many `save`s have no `restore` yet. */
   readonly depth: number;
 }
 
 export function fakeContext(): FakeContext {
   const painted: Painted[] = [];
-  const saved: (Pick<Context2D, 'fillStyle' | 'strokeStyle' | 'lineWidth' | 'globalAlpha'> & { transform: Transform })[] = [];
+  const clips: FakeContext['clips'] = [];
+  let cleared = 0;
+  const saved: (Pick<Context2D, 'fillStyle' | 'strokeStyle' | 'lineWidth' | 'lineCap' | 'lineJoin' | 'globalAlpha'> & { transform: Transform })[] = [];
   let transform: Transform = [1, 0, 0, 1, 0, 0];
   let shapes: number[][] = [];
   let arcs: Painted['arcs'] = [];
@@ -43,23 +49,29 @@ export function fakeContext(): FakeContext {
 
   const context: FakeContext = {
     painted,
+    clips,
+    get cleared() {
+      return cleared;
+    },
     get depth() {
       return saved.length;
     },
     fillStyle: '#000000',
     strokeStyle: '#000000',
     lineWidth: 1,
+    lineCap: 'butt',
+    lineJoin: 'miter',
     globalAlpha: 1,
     save() {
-      const { fillStyle, strokeStyle, lineWidth, globalAlpha } = context;
-      saved.push({ fillStyle, strokeStyle, lineWidth, globalAlpha, transform });
+      const { fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, globalAlpha } = context;
+      saved.push({ fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, globalAlpha, transform });
     },
     restore() {
       const state = saved.pop();
       if (!state) return;
       transform = state.transform;
-      const { fillStyle, strokeStyle, lineWidth, globalAlpha } = state;
-      Object.assign(context, { fillStyle, strokeStyle, lineWidth, globalAlpha });
+      const { fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, globalAlpha } = state;
+      Object.assign(context, { fillStyle, strokeStyle, lineWidth, lineCap, lineJoin, globalAlpha });
     },
     setTransform(...next) {
       transform = next;
@@ -75,11 +87,20 @@ export function fakeContext(): FakeContext {
       shapes.at(-1)?.push(x, y);
     },
     closePath() {},
+    rect(x, y, w, h) {
+      shapes.push([x, y, w, h]);
+    },
+    clip() {
+      clips.push({ transform, shapes: shapes.map(shape => shape.slice()) });
+    },
     arc(x, y, r) {
       arcs.push([x, y, r]);
     },
     fill: () => paint('fill', context.fillStyle),
     stroke: () => paint('stroke', context.strokeStyle),
+    clearRect() {
+      cleared++;
+    },
     fillRect: (x, y, w, h) => paint('fillRect', context.fillStyle, [[x, y, w, h]]),
   };
   return context;
