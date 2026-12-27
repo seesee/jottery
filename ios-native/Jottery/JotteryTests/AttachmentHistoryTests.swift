@@ -449,8 +449,12 @@ struct AttachmentHistoryTests {
         )
     }
 
+    private func storedAttachments(of id: String, in state: AppState) throws -> [AttachmentRef] {
+        try JSONDecoder().decode([AttachmentRef].self, from: Data(raw(id, in: state).attachments.utf8))
+    }
+
     private func storedAttachmentIds(of id: String, in state: AppState) throws -> [String] {
-        try JSONDecoder().decode([AttachmentRef].self, from: Data(raw(id, in: state).attachments.utf8)).map(\.id)
+        try storedAttachments(of: id, in: state).map(\.id)
     }
 
     /// A synced note with two attachments, the first named twice in its text.
@@ -649,6 +653,26 @@ struct AttachmentHistoryTests {
         #expect(state.pendingEditorNote?.content == staged.content.replacingOccurrences(of: old.id, with: new.id))
         #expect(state.replacedAttachments(ofNote: id) == [old.id: new.id])
         #expect(state.attachmentThumbnails.cached(old.id) == nil)
+    }
+
+    @Test("of two attachments whose ids differ only in case, the exact one is replaced", arguments: [false, true])
+    func theExactIdIsReplaced(upperCaseIsFirst: Bool) throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "x"))
+        let lower = try attach("one", to: note.id, in: state)
+        let upper = AttachmentRef(
+            id: lower.id.uppercased(), filename: try #require(try storedAttachments(of: note.id, in: state).first).filename,
+            mimeType: lower.mimeType, size: lower.size, data: lower.data
+        )
+        let stored = try storedAttachments(of: note.id, in: state)
+        let both = upperCaseIsFirst ? [upper] + stored : stored + [upper]
+        try TestVaults.execute(state, "UPDATE notes SET attachments = ? WHERE id = ?", [
+            String(decoding: try JSONEncoder().encode(both), as: UTF8.self), note.id,
+        ])
+
+        let new = try replace(lower, with: "two", on: note.id, in: state)
+
+        #expect(try storedAttachmentIds(of: note.id, in: state) == (upperCaseIsFirst ? [upper.id, new.id] : [new.id, upper.id]))
     }
 
     @Test(arguments: [AppStateError.vaultBusy, .notInitialised])
