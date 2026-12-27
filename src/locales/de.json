@@ -1262,6 +1262,7 @@
     "syncing": "Synchronisiere...",
     "syncProgress": "Synchronisierung: {percentage}% abgeschlossen",
     "notesRefused": "Einige Notizen überschreiten das Upload-Limit Ihres Kontos und wurden nicht synchronisiert. Alles andere wurde synchronisiert.",
+    "attachmentsRefused": "Zu groß für das Upload-Limit Ihres Kontos und daher nicht synchronisiert: {names}. Die Datei ist auf diesem Gerät sicher, und alles andere wurde synchronisiert.",
     "accountDisabled": "Ihr Konto ist deaktiviert oder wartet auf Freigabe, daher wurde die Synchronisierung angehalten. Ihre Notizen auf diesem Gerät sind sicher. Wenden Sie sich an Ihren Administrator.",
     "storageQuotaExceeded": "Ihr Konto hat sein Speicherlimit erreicht, daher können Änderungen auf diesem Gerät nicht hochgeladen werden. Löschen Sie einige Notizen oder Anhänge endgültig, um Platz zu schaffen.",
     "massDeletionHeld": "Der Server wollte {count} Notizen auf einmal löschen. Sie liegen im Papierkorb, falls das nicht von Ihnen kam. Stellen Sie sie dort wieder her oder leeren Sie den Papierkorb, wenn es gewollt war.",

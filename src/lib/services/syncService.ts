@@ -18,6 +18,7 @@ import type { Attachment, AttachmentWarning, InboxItem, SyncPushResponse } from 
 import { syncRepository } from './syncRepository';
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
+import { attachmentService } from './attachmentService';
 import { settingsRepository } from './settingsRepository';
 import { keyManager } from './keyManager';
 import { versionRepository } from './versionRepository';
@@ -1121,7 +1122,11 @@ class SyncService {
     await syncRepository.updateMetadata({ lastPushAt: new Date().toISOString() });
 
     // Last, so that every note they belong to is there, and a failure holds back no note
-    await this.sendOwedBlobs(endpoint, apiKey);
+    const refusedBlobs = await this.sendOwedBlobs(endpoint, apiKey);
+    if (refusedBlobs.length > 0) {
+      const names = await this.attachmentNames(refusedBlobs);
+      toast.error(get(_)('sync.attachmentsRefused', { values: { names: names.join(', ') } }));
+    }
 
     return totalAccepted;
   }
@@ -1166,6 +1171,13 @@ class SyncService {
     const notes = await noteRepository.getAll();
     const inUse = new Set(notes.filter(note => !note.deleted).flatMap(note => note.attachments.map(a => a.id)));
     return owed.filter(id => inUse.has(id));
+  }
+
+  /** What the user calls these attachments, which only the notes holding them say */
+  private async attachmentNames(ids: string[]): Promise<string[]> {
+    const references = (await noteRepository.getAll()).flatMap(note => note.attachments);
+    const found = ids.map(id => references.find(attachment => attachment.id === id)).filter(attachment => !!attachment);
+    return Promise.all(found.map(attachment => attachmentService.getDecryptedFilename(attachment)));
   }
 
   /**

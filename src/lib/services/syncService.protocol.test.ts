@@ -5,10 +5,15 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 
-// The message key is what matters here, not its translation
+// The message key is what matters here, not its translation, and any names put into it
 vi.mock('svelte-i18n', async importOriginal => ({
   ...await importOriginal<object>(),
-  _: { subscribe: (run: (format: (key: string) => string) => void) => { run((key: string) => key); return () => undefined; } },
+  _: {
+    subscribe: (run: (format: (key: string, options?: { values?: { names?: string } }) => string) => void) => {
+      run((key, options) => options?.values?.names ? `${key}: ${options.values.names}` : key);
+      return () => undefined;
+    },
+  },
 }));
 
 import { http, HttpResponse } from 'msw';
@@ -795,6 +800,21 @@ describe('sync protocol', () => {
       expect(pushes).toHaveLength(1);
       expect(pushes[0].deletions?.map(d => d.id)).toEqual([ID(1)]);
       expect(sentIds()).toEqual([]);
+    });
+
+    it('names an attachment too large on its own, and syncs the rest', async () => {
+      const error = vi.spyOn(toast, 'error');
+      const [big, small] = await noteWithBlobs(1, [2 * MB, 16]);
+      await noteWithBlob(2, 16);
+      serveWithLimit(MB);
+      const result = await syncService.syncNow();
+      expect(error).toHaveBeenCalledWith('sync.attachmentsRefused: plan.png');
+      expect(error).not.toHaveBeenCalledWith('sync.notesRefused');
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([big]);
+      expect((await syncRepository.getNoteSyncMetadata(ID(1)))?.uploadedAttachmentIds).toContain(small);
+      expect((await noteRepository.getById(ID(2)))?.needsSync).toBe(false);
+      expect(pulls).toHaveLength(1);
+      expect(result.success).toBe(true);
     });
 
     it('keeps the blobs still to go if the account fills up part-way', async () => {

@@ -1262,6 +1262,7 @@
     "syncing": "Sincronizzazione...",
     "syncProgress": "Sincronizzazione: {percentage}% completato",
     "notesRefused": "Alcune note superano il limite di caricamento del tuo account e non sono state sincronizzate. Tutto il resto sì.",
+    "attachmentsRefused": "Troppo grande per il limite di caricamento del tuo account, quindi non sincronizzato: {names}. Il file è al sicuro su questo dispositivo e tutto il resto è stato sincronizzato.",
     "accountDisabled": "Il tuo account è disattivato o in attesa di approvazione, quindi la sincronizzazione si è interrotta. Le tue note su questo dispositivo sono al sicuro. Contatta il tuo amministratore.",
     "storageQuotaExceeded": "Il tuo account ha raggiunto il limite di archiviazione, quindi le modifiche su questo dispositivo non possono essere caricate. Elimina definitivamente alcune note o allegati per fare spazio.",
     "massDeletionHeld": "Il server ha chiesto di eliminare {count} note in una volta. Sono nel cestino nel caso non sia stata una tua azione. Ripristinale da lì, oppure svuota il cestino se è stata tua.",
