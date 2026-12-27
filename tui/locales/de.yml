@@ -180,6 +180,8 @@ sync:
   key_refused: "Der Server hat den API-Schlüssel dieses Geräts nicht akzeptiert. Registrieren Sie das Gerät erneut."
   server_busy: "Der Server ist ausgelastet. Jottery versucht es in %{seconds} Sekunden erneut."
   quota_exceeded: "Ihr Konto hat sein Speicherlimit erreicht, daher konnten Änderungen nicht hochgeladen werden. Sie sind auf diesem Gerät sicher. Leeren Sie den Papierkorb oder entfernen Sie Anhänge, um Platz zu schaffen."
+  refused_attachments: "Zu groß für das Upload-Limit Ihres Kontos und daher nicht synchronisiert: %{names}. Es geht nichts verloren: Alles bleibt auf diesem Gerät."
+  refused_notes: "%{count} Notizen sind zu groß für das Upload-Limit Ihres Kontos und wurden nicht synchronisiert. Sie sind auf diesem Gerät sicher."
   deletions_held_title: "Viele Notizen gelöscht"
   deletions_held: "Laut Server wurden %{count} Notizen anderswo endgültig gelöscht. Waren Sie das?"
   deletions_held_warning: "y: hier in den Papierkorb verschieben. n: behalten und wieder auf den Server stellen."

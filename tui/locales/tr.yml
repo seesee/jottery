@@ -180,6 +180,8 @@ sync:
   key_refused: "Sunucu bu cihazın API anahtarını kabul etmedi. Cihazı yeniden kaydedin."
   server_busy: "Sunucu meşgul. Jottery %{seconds} saniye sonra yeniden deneyecek."
   quota_exceeded: "Hesabınız depolama sınırına ulaştı, bu yüzden değişiklikler yüklenemedi. Bu cihazda güvendeler. Yer açmak için çöp kutusunu boşaltın veya ekleri kaldırın."
+  refused_attachments: "Hesabınızın yükleme sınırını aştığı için senkronize edilmedi: %{names}. Hiçbir şey kaybolmadı: hepsi bu cihazda duruyor."
+  refused_notes: "%{count} not hesabınızın yükleme sınırını aştığı için senkronize edilmedi. Bu cihazda güvendeler."
   deletions_held_title: "Çok sayıda not silindi"
   deletions_held: "Sunucuya göre %{count} not başka bir yerde kalıcı olarak silindi. Bunu siz mi yaptınız?"
   deletions_held_warning: "y: burada çöp kutusuna taşı. n: sakla ve sunucuya geri koy."

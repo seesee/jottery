@@ -11,7 +11,7 @@ use reqwest::blocking::Client;
 use rusqlite::Connection;
 use rust_i18n::t;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -43,8 +43,9 @@ const PULL_PAGE_SIZE: i64 = 100;
 /// Notes per push. The server holds its write lock for the whole of one.
 const PUSH_NOTES_PER_BATCH: usize = 100;
 
-/// Roughly how much blob data goes in one push. A single larger blob still goes alone.
-const PUSH_BYTES_PER_BATCH: usize = 8 * 1024 * 1024;
+/// Roughly how much note text and blob data goes in one push. The server doesn't say what
+/// its limit is, and its default is 5 MB. A single larger note or blob still goes alone.
+const PUSH_BYTES_PER_BATCH: usize = 4 * 1024 * 1024;
 
 /// How long the server may take to accept a connection, and to answer a request. Long
 /// enough for a push of blobs on a slow line, and short enough to give up on a dead one.
@@ -78,7 +79,7 @@ const SYNC_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_BLOB_FETCHES_PER_SYNC: usize = 50;
 
 /// What a sync achieved.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SyncOutcome {
     /// Notes pushed, or changed by the pull
     pub synced: usize,
@@ -93,10 +94,33 @@ pub struct SyncOutcome {
     /// Changes dated too far ahead of the server's clock for it to take. They stay here,
     /// and go once this device's clock is right.
     pub clock_ahead: bool,
+    /// Notes over the account's upload limit even without their files. They stay pending.
+    pub refused_notes: usize,
+    /// Files over the account's upload limit by themselves, by name. Their notes went,
+    /// and the files are still owed.
+    pub refused_attachments: Vec<String>,
     /// The latest date on any note the server said nothing about. A server skips what's
     /// dated too far ahead without saying so, and only a pull says what time it is there.
     unanswered_until: Option<DateTime<Utc>>,
 }
+
+impl SyncOutcome {
+    /// What to tell the user about anything over the account's upload limit, if anything was.
+    pub fn too_large_message(&self) -> Option<String> {
+        let mut messages = Vec::new();
+        if !self.refused_attachments.is_empty() {
+            messages.push(t!("sync.refused_attachments", names = self.refused_attachments.join(", ")).to_string());
+        }
+        if self.refused_notes > 0 {
+            messages.push(t!("sync.refused_notes", count = self.refused_notes).to_string());
+        }
+        (!messages.is_empty()).then(|| messages.join(" "))
+    }
+}
+
+/// Files the server refused as too large by themselves, by id. They stay owed, but each
+/// try uploads the whole file, so only a full sync tries one again while this lasts.
+pub type RefusedBlobs = Arc<Mutex<HashSet<String>>>;
 
 /// The server turned this device away, and retrying at once won't help.
 #[derive(Debug, thiserror::Error)]
@@ -111,6 +135,10 @@ pub enum SyncRefused {
     /// Nothing was written. Pushes that only delete still work.
     #[error("{0}")]
     QuotaExceeded(String),
+    /// The push is over the account's upload limit. Nothing was written, and a smaller one
+    /// may still go.
+    #[error("{0}")]
+    TooLarge(String),
 }
 
 /// A background sync was told to stop, because the vault locked or the account changed.
@@ -174,11 +202,16 @@ impl VaultGate {
 pub(crate) struct SyncLink {
     gate: VaultGate,
     cancelled: Arc<AtomicBool>,
+    refused_blobs: RefusedBlobs,
 }
 
 impl SyncLink {
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
+    }
+
+    fn refused_blobs(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.refused_blobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Change the vault, unless this sync has been cancelled.
@@ -347,6 +380,7 @@ impl Run<'_> {
             403 => SyncRefused::AccountDisabled(t!("sync.account_deactivated").to_string()).into(),
             429 => SyncRefused::Wait { seconds: wait, message: t!("sync.rate_limited", seconds = wait).to_string() }.into(),
             503 => SyncRefused::Wait { seconds: wait, message: t!("sync.server_busy", seconds = wait).to_string() }.into(),
+            413 => SyncRefused::TooLarge(format!("{} {}: {}", path, status, char_prefix(&body, 200))).into(),
             507 => SyncRefused::QuotaExceeded(t!("sync.quota_exceeded").to_string()).into(),
             401 => anyhow::anyhow!("{}", t!("sync.key_refused")),
             _ => anyhow::anyhow!("{} {}: {}", path, status, char_prefix(&body, 200)),
@@ -454,6 +488,8 @@ struct PushBatch {
     notes: Vec<Note>,
     request: SyncPushRequest,
     version_keys: Vec<String>,
+    /// Blobs the notes need that go later, in pushes of their own
+    deferred: HashSet<String>,
     bytes: usize,
 }
 
@@ -462,10 +498,13 @@ impl PushBatch {
         self.notes.len() >= PUSH_NOTES_PER_BATCH || self.bytes >= PUSH_BYTES_PER_BATCH
     }
 
-    /// Add a note and whatever of it the server still needs.
-    fn add(&mut self, run: &Run<'_>, note: Note) -> Result<()> {
+    /// Add a note and whatever of it the server still needs. A blob that would take the
+    /// push past its size is deferred, and so is every blob if `with_blobs` is false.
+    fn add(&mut self, run: &Run<'_>, note: Note, with_blobs: bool) -> Result<()> {
         let note = with_hash(run, note)?;
-        self.request.notes.push(note_for_sync(run, &note)?);
+        let sync_note = note_for_sync(run, &note)?;
+        self.bytes += sync_note.content.len();
+        self.request.notes.push(sync_note);
 
         for version in run.version_repo().get_unpushed_versions(&note.id, run.key)? {
             self.version_keys.push(version.version_key.clone());
@@ -474,21 +513,34 @@ impl PushBatch {
 
         // A missing blob doesn't stop the push: the note syncs without it, the server
         // answers with attachmentWarnings, and any device holding the blob heals the gap
-        for attachment in &note.attachments {
-            if run.attachment_repo().is_pushed(&attachment.id)?
-                || self.request.attachments.iter().any(|blob| blob.id == attachment.id)
+        let attachment_repo = run.attachment_repo();
+        for Attachment { id, .. } in &note.attachments {
+            if attachment_repo.is_pushed(id)?
+                || self.deferred.contains(id)
+                || self.request.attachments.iter().any(|blob| blob.id == *id)
             {
                 continue;
             }
 
-            match run.attachment_repo().get(&attachment.id, run.key) {
+            // What `list_owed` holds back for a note in the bin doesn't go with it either
+            let held_back = run.link.refused_blobs().contains(id) || (note.deleted && attachment_repo.is_owed(id)?);
+            if !with_blobs || held_back {
+                self.deferred.insert(id.clone());
+                continue;
+            }
+
+            match attachment_repo.get(id, run.key) {
                 Ok(Some((_, _, _, data))) => {
-                    let blob = blob_for_sync(run, &attachment.id, &data)?;
-                    self.bytes += blob.data.len();
-                    self.request.attachments.push(blob);
+                    let blob = blob_for_sync(run, id, &data)?;
+                    if self.bytes + blob.data.len() > PUSH_BYTES_PER_BATCH {
+                        self.deferred.insert(id.clone());
+                    } else {
+                        self.bytes += blob.data.len();
+                        self.request.attachments.push(blob);
+                    }
                 }
-                Ok(None) => tracing::warn!("Attachment {} has no local blob, so the note goes without it", attachment.id),
-                Err(e) => tracing::warn!("Attachment {} could not be read ({e}), so the note goes without it", attachment.id),
+                Ok(None) => tracing::warn!("Attachment {id} has no local blob, so the note goes without it"),
+                Err(e) => tracing::warn!("Attachment {id} could not be read ({e}), so the note goes without it"),
             }
         }
 
@@ -561,7 +613,7 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
 }
 
 /// Send one batch and record what the server made of it.
-fn push_batch(run: &Run<'_>, mut batch: PushBatch, deletions: Vec<SyncDeletion>, authoritative: bool, outcome: &mut SyncOutcome) -> Result<()> {
+fn push_batch(run: &Run<'_>, batch: &mut PushBatch, deletions: Vec<SyncDeletion>, authoritative: bool, outcome: &mut SyncOutcome) -> Result<()> {
     batch.request.deletions = deletions;
     batch.request.attachments_authoritative = authoritative;
 
@@ -569,10 +621,8 @@ fn push_batch(run: &Run<'_>, mut batch: PushBatch, deletions: Vec<SyncDeletion>,
     let mut response = SyncPushResponse::parse(&body).context("Failed to parse push response")?;
 
     let attachment_warnings = std::mem::take(&mut response.attachment_warnings);
-    run.link.write(|| record_push(run, &batch, response, outcome))?;
-
-    repair_missing_blobs(run, &attachment_warnings);
-    Ok(())
+    run.link.write(|| record_push(run, batch, response, outcome))?;
+    repair_missing_blobs(run, batch, &attachment_warnings)
 }
 
 /// Record what the server made of a batch, all of it or none.
@@ -600,6 +650,9 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
 
         for attachment in note.attachments.iter().filter(|a| sent_blobs.contains(a.id.as_str())) {
             attachment_repo.mark_pushed(&attachment.id)?;
+        }
+        for attachment in note.attachments.iter().filter(|a| batch.deferred.contains(&a.id)) {
+            attachment_repo.mark_owed(&attachment.id)?;
         }
 
         if let Ok(Some(stored)) = note_repo.get(&accepted.id, run.key) {
@@ -660,41 +713,108 @@ fn beyond_server_clock(date: DateTime<Utc>, server_now: DateTime<Utc>) -> bool {
     date > server_now + chrono::Duration::hours(SERVER_CLOCK_TOLERANCE_HOURS)
 }
 
-/// Re-push blobs the server says it's missing, in one attachments-only push. Failing
-/// here isn't worth failing the sync: the warning comes back on the next push.
-fn repair_missing_blobs(run: &Run<'_>, warnings: &[AttachmentWarning]) {
-    let mut repairs = SyncPushRequest::default();
+/// Owe the server the blobs it says it's missing, so `push_owed_blobs` sends them. Only
+/// what this batch sent counts, as in `record_push`.
+fn repair_missing_blobs(run: &Run<'_>, batch: &PushBatch, warnings: &[AttachmentWarning]) -> Result<()> {
+    let attachment_repo = run.attachment_repo();
+    let mut held = Vec::new();
 
     for warning in warnings {
-        for id in &warning.attachment_ids {
-            match run.attachment_repo().get(id, run.key) {
-                Ok(Some((_, _, _, data))) => match blob_for_sync(run, id, &data) {
-                    Ok(blob) => {
-                        tracing::warn!("Server is missing attachment {id} (note {}), so it's going again", warning.note_id);
-                        repairs.attachments.push(blob);
+        let Some(note) = batch.notes.iter().find(|note| note.id == warning.note_id) else {
+            continue;
+        };
+        for Attachment { id, .. } in note.attachments.iter().filter(|a| warning.attachment_ids.contains(&a.id)) {
+            if attachment_repo.get_size(id)?.is_some() {
+                held.push(id);
+            } else {
+                tracing::warn!("Neither the server nor this device has attachment {id} (note {})", note.id);
+            }
+        }
+    }
+
+    if held.is_empty() {
+        return Ok(());
+    }
+    run.link.write(|| held.into_iter().try_for_each(|id| attachment_repo.mark_owed(id)))
+}
+
+/// An owed blob, ready to go, and its filename.
+fn owed_blob(run: &Run<'_>, id: &str) -> Result<Option<(String, SyncAttachment)>> {
+    let Some((filename, _, _, data)) = run.attachment_repo().get(id, run.key)? else {
+        return Ok(None);
+    };
+    Ok(Some((filename, blob_for_sync(run, id, &data)?)))
+}
+
+/// Send the blobs that didn't fit with their notes, or that the server has lost, in pushes
+/// of their own.
+///
+/// A push refused as too large is tried again at half its size. A blob refused by itself
+/// is named in the outcome and stays owed, in case the limit is raised.
+fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
+    let mut queue = VecDeque::new();
+    for id in run.attachment_repo().list_owed()? {
+        if !run.link.refused_blobs().contains(&id) {
+            queue.push_back(id);
+        } else if let Ok(Some((filename, _, _, _))) = run.attachment_repo().get(&id, run.key) {
+            outcome.refused_attachments.push(filename);
+        }
+    }
+
+    let mut budget = PUSH_BYTES_PER_BATCH;
+    loop {
+        let mut request = SyncPushRequest::default();
+        let mut filenames = Vec::new();
+        let mut bytes = 0;
+
+        while let Some(id) = queue.front() {
+            match owed_blob(run, id) {
+                Ok(Some((_, blob))) if bytes > 0 && bytes + blob.data.len() > budget => break,
+                Ok(Some((filename, blob))) => {
+                    bytes += blob.data.len();
+                    filenames.push(filename);
+                    request.attachments.push(blob);
+                }
+                // Gone since the queue was read, so there's nothing to send
+                Ok(None) => {}
+                Err(e) => tracing::warn!("Attachment {id} could not be read ({e}), so it isn't sent"),
+            }
+            queue.pop_front();
+        }
+
+        if request.attachments.is_empty() {
+            return Ok(());
+        }
+        if run.link.is_cancelled() {
+            return Err(SyncCancelled.into());
+        }
+
+        match run.post("/api/v1/sync/push", &request) {
+            Ok(_) => {
+                (run.log)(&format!("[Sync] Sent {} attachments by themselves", request.attachments.len()));
+                run.link.write(|| {
+                    request.attachments.iter().try_for_each(|blob| run.attachment_repo().mark_pushed(&blob.id))
+                })?;
+            }
+            Err(e) => match e.downcast_ref::<SyncRefused>() {
+                Some(SyncRefused::TooLarge(_)) if request.attachments.len() > 1 => {
+                    budget = bytes / 2;
+                    for blob in request.attachments.into_iter().rev() {
+                        queue.push_front(blob.id);
                     }
-                    Err(e) => tracing::warn!("Could not prepare attachment {id} for repair: {e}"),
-                },
-                _ => tracing::warn!("Neither the server nor this device has attachment {id} (note {})", warning.note_id),
-            }
+                }
+                Some(SyncRefused::TooLarge(_)) => {
+                    run.link.refused_blobs().extend(request.attachments.into_iter().map(|blob| blob.id));
+                    outcome.refused_attachments.append(&mut filenames);
+                }
+                Some(_) => return Err(e),
+                // Not worth failing the sync for: they're still owed at the next one
+                None => {
+                    tracing::warn!("Could not send attachments by themselves: {e}");
+                    return Ok(());
+                }
+            },
         }
-    }
-
-    if repairs.attachments.is_empty() {
-        return;
-    }
-
-    match run.post("/api/v1/sync/push", &repairs) {
-        Ok(_) => {
-            (run.log)("[Sync] Re-uploaded attachments the server was missing");
-            let recorded = run.link.write(|| {
-                repairs.attachments.iter().try_for_each(|blob| run.attachment_repo().mark_pushed(&blob.id))
-            });
-            if let Err(e) = recorded {
-                tracing::warn!("Could not record the re-uploaded attachments: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("Attachment repair push failed: {e}"),
     }
 }
 
@@ -733,12 +853,13 @@ fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOu
     // These go first and on their own, because a push that only deletes still works at
     // the storage quota, and it's how the user makes room.
     if !deletions.is_empty() {
-        push_batch(run, PushBatch::default(), std::mem::take(&mut deletions), false, outcome)?;
+        push_batch(run, &mut PushBatch::default(), std::mem::take(&mut deletions), false, outcome)?;
     }
 
-    match push_notes(run, vouched, unproven, outcome) {
+    // Blobs go last, once the notes that have them are there
+    match push_notes(run, vouched, unproven, outcome).and_then(|()| push_owed_blobs(run, outcome)) {
         Err(e) if matches!(e.downcast_ref::<SyncRefused>(), Some(SyncRefused::QuotaExceeded(_))) => {
-            // The notes stay pending, and there's still everything to pull
+            // The notes stay pending and the blobs owed, and there's still everything to pull
             outcome.quota_exceeded = true;
         }
         result => result?,
@@ -755,16 +876,51 @@ fn push_notes(run: &Run<'_>, vouched: Vec<Note>, unproven: Vec<Note>, outcome: &
     for (notes, authoritative) in [(vouched, true), (unproven, false)] {
         let mut batch = PushBatch::default();
         for note in notes {
-            batch.add(run, note)?;
+            batch.add(run, note, true)?;
             if batch.is_full() {
-                push_batch(run, std::mem::take(&mut batch), Vec::new(), authoritative, outcome)?;
+                push_or_split(run, std::mem::take(&mut batch), authoritative, outcome)?;
             }
         }
         if !batch.notes.is_empty() {
-            push_batch(run, batch, Vec::new(), authoritative, outcome)?;
+            push_or_split(run, batch, authoritative, outcome)?;
         }
     }
 
+    Ok(())
+}
+
+/// Send a batch of notes. One refused as too large goes again without its blobs, which
+/// follow later, and then in halves. A note refused by itself stays pending, and the
+/// others still go.
+fn push_or_split(run: &Run<'_>, mut batch: PushBatch, authoritative: bool, outcome: &mut SyncOutcome) -> Result<()> {
+    match push_batch(run, &mut batch, Vec::new(), authoritative, outcome) {
+        Err(e) if matches!(e.downcast_ref::<SyncRefused>(), Some(SyncRefused::TooLarge(_))) => {}
+        result => return result,
+    }
+    if run.link.is_cancelled() {
+        return Err(SyncCancelled.into());
+    }
+
+    let mut notes = batch.notes;
+    let mut halves = Vec::new();
+    // Without any blobs in it, the same notes would make the same request
+    if batch.request.attachments.is_empty() {
+        if let [note] = notes.as_slice() {
+            (run.log)(&format!("Sync - Note {} is over the account's upload limit, so it stays here", note.id));
+            outcome.refused_notes += 1;
+            return Ok(());
+        }
+        halves.push(notes.split_off(notes.len() / 2));
+    }
+    halves.push(notes);
+
+    for notes in halves.into_iter().rev() {
+        let mut smaller = PushBatch::default();
+        for note in notes {
+            smaller.add(run, note, false)?;
+        }
+        push_or_split(run, smaller, authoritative, outcome)?;
+    }
     Ok(())
 }
 
@@ -1454,6 +1610,8 @@ pub struct SyncReport {
 }
 
 /// Push and pull everything, working only with the database.
+///
+/// An error says what was too large as well, because the outcome that would is lost.
 fn sync_vault(
     conn: &Connection,
     crypto: &CryptoService,
@@ -1462,35 +1620,53 @@ fn sync_vault(
     log: &dyn Fn(&str),
     link: &SyncLink,
 ) -> Result<SyncReport> {
-    let sync_repo = SyncRepository::new(conn);
-    let mut metadata = sync_repo.get_metadata()?.unwrap_or_default();
+    let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     let run = open_run(conn, crypto, key, &metadata, log, link)?;
+    if force {
+        link.refused_blobs().clear();
+    }
 
     let mut outcome = SyncOutcome::default();
+    match push_and_pull(&run, metadata, force, &mut outcome) {
+        Ok((inbox_items, server_key_stale)) => {
+            Ok(SyncReport { outcome, inbox_items, server_key_stale, server_key_notice: None })
+        }
+        Err(e) => Err(match outcome.too_large_message() {
+            // As context, so that callers can still tell which error it is
+            Some(too_large) => {
+                let message = format!("{e} {too_large}");
+                e.context(message)
+            }
+            None => e,
+        }),
+    }
+}
 
-    push_changes(&run, &mut metadata, &mut outcome)?;
-    let pulled = pull_changes(&run, &mut metadata, force, &mut outcome)?;
-    link.write(|| settle_remote_deletions(&run, &mut outcome))?;
+/// The whole of a sync. Returns the inbox, and whether the server's copy of the key is stale.
+fn push_and_pull(
+    run: &Run<'_>,
+    mut metadata: SyncMetadata,
+    force: bool,
+    outcome: &mut SyncOutcome,
+) -> Result<(Vec<InboxItem>, bool)> {
+    push_changes(run, &mut metadata, outcome)?;
+    let pulled = pull_changes(run, &mut metadata, force, outcome)?;
+    run.link.write(|| settle_remote_deletions(run, outcome))?;
 
     // The server's time at the start of the pull
     let server_now = metadata.last_pull_at;
     outcome.clock_ahead = outcome.unanswered_until.zip(server_now)
         .is_some_and(|(date, now)| beyond_server_clock(date, now));
 
-    push_saved_searches(&run, server_now, &mut outcome)?;
-    fetch_missing_blobs(&run, MAX_BLOB_FETCHES_PER_SYNC);
+    push_saved_searches(run, server_now, outcome)?;
+    fetch_missing_blobs(run, MAX_BLOB_FETCHES_PER_SYNC);
 
     // last_sync_at stays on this device's clock. The pull position in last_pull_at
     // is the server's.
     metadata.last_sync_at = Some(Utc::now());
-    link.write(|| sync_repo.record_finished_sync(&metadata))?;
+    run.link.write(|| run.sync_repo().record_finished_sync(&metadata))?;
 
-    Ok(SyncReport {
-        outcome,
-        inbox_items: pulled.inbox_items,
-        server_key_stale: metadata.server_key_stale,
-        server_key_notice: None,
-    })
+    Ok((pulled.inbox_items, metadata.server_key_stale))
 }
 
 /// A sync for a background thread to run.
@@ -1549,7 +1725,11 @@ fn start_background_sync(
     key: [u8; 32],
     password: Zeroizing<String>,
 ) -> Result<()> {
-    let link = SyncLink { gate: app.sync_gate.clone(), cancelled: Arc::default() };
+    let link = SyncLink {
+        gate: app.sync_gate.clone(),
+        cancelled: Arc::default(),
+        refused_blobs: app.refused_blobs.clone(),
+    };
     let cancelled = link.cancelled.clone();
     let (sender, receiver) = mpsc::channel();
 
@@ -1743,7 +1923,7 @@ fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
         Some(SyncRefused::AccountDisabled(_)) => {
             app.sync_paused_until = Some(Instant::now() + ACCOUNT_DISABLED_PAUSE);
         }
-        Some(SyncRefused::QuotaExceeded(_)) | None => {}
+        Some(SyncRefused::QuotaExceeded(_) | SyncRefused::TooLarge(_)) | None => {}
     }
 
     let label = if force { "Force sync failed" } else { "Sync failed" };
@@ -1766,6 +1946,14 @@ fn report_skipped(app: &mut App, outcome: &SyncOutcome) {
     }
     if outcome.clock_ahead {
         app.error = Some(t!("sync.clock_ahead").to_string());
+    }
+    if let Some(too_large) = outcome.too_large_message() {
+        // Added to a full account's message, which can come from the same sync
+        app.error = Some(if outcome.quota_exceeded {
+            format!("{too_large} {}", t!("sync.quota_exceeded"))
+        } else {
+            too_large
+        });
     }
     app.held_deletions = outcome.deletions_held;
 }
@@ -1813,7 +2001,8 @@ pub fn perform_sync(app: &mut App, force: bool) -> Result<SyncOutcome> {
     let debug_log = app.debug_log.clone();
     let log = move |message: &str| crate::ui::app::write_debug_log(&debug_log, message);
 
-    let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &SyncLink::default())?;
+    let link = SyncLink { refused_blobs: app.refused_blobs.clone(), ..Default::default() };
+    let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link)?;
     app.inbox_items = report.inbox_items;
 
     // Reload notes to ensure UI is up to date
@@ -2197,6 +2386,16 @@ mod tests {
         passed_over: Arc<Mutex<std::collections::HashSet<String>>>,
         /// How many attachment files it's been asked for
         blob_requests: Arc<Mutex<usize>>,
+        /// Refuse a push whose blobs come to more than this
+        upload_limit: Arc<Mutex<Option<usize>>>,
+        /// Refuse any push holding one of these notes, as when its text is over the limit
+        refuse_as_too_large: Arc<Mutex<std::collections::HashSet<String>>>,
+        /// The pushes refused as too large, which aren't among `pushes`
+        too_large: Arc<Mutex<Vec<Value>>>,
+        /// Fail every push that has blobs and no notes
+        fail_blob_pushes: Arc<Mutex<bool>>,
+        /// Status lines for the next pushes with blobs and no notes, in order
+        blob_push_script: Arc<Mutex<std::collections::VecDeque<&'static str>>>,
     }
 
     fn reply(stream: &mut std::net::TcpStream, body: &str) {
@@ -2247,6 +2446,16 @@ mod tests {
             let passing_over: Arc<Mutex<std::collections::HashSet<String>>> = passed_over.clone();
             let blob_requests = Arc::new(Mutex::new(0));
             let counting_blobs = blob_requests.clone();
+            let upload_limit: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+            let limiting = upload_limit.clone();
+            let refuse_as_too_large: Arc<Mutex<std::collections::HashSet<String>>> = Arc::default();
+            let notes_too_large = refuse_as_too_large.clone();
+            let too_large: Arc<Mutex<Vec<Value>>> = Arc::default();
+            let recording_too_large = too_large.clone();
+            let fail_blob_pushes = Arc::new(Mutex::new(false));
+            let failing_blobs = fail_blob_pushes.clone();
+            let blob_push_script: Arc<Mutex<std::collections::VecDeque<&'static str>>> = Arc::default();
+            let scripted_blobs = blob_push_script.clone();
 
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
@@ -2305,6 +2514,29 @@ mod tests {
                         if !pushed.is_empty() && *over_quota.lock().unwrap() {
                             reply_with(&mut stream, "507 Insufficient Storage", r#"{"error":"full","code":"storage_quota_exceeded"}"#);
                             continue;
+                        }
+
+                        let blob_bytes: usize = request["attachments"].as_array().unwrap().iter()
+                            .map(|blob| blob["data"].as_str().unwrap().len())
+                            .sum();
+                        if limiting.lock().unwrap().is_some_and(|limit| blob_bytes > limit)
+                            || pushed.iter().any(|note| notes_too_large.lock().unwrap().contains(note["id"].as_str().unwrap()))
+                        {
+                            recording_too_large.lock().unwrap().push(request);
+                            reply_with(&mut stream, "413 Payload Too Large", r#"{"error":"too large"}"#);
+                            continue;
+                        }
+
+                        if pushed.is_empty() && blob_bytes > 0 {
+                            let status = if *failing_blobs.lock().unwrap() {
+                                "500 Internal Server Error"
+                            } else {
+                                scripted_blobs.lock().unwrap().pop_front().unwrap_or("200 OK")
+                            };
+                            if status != "200 OK" {
+                                reply_with(&mut stream, status, r#"{"error":"refused"}"#);
+                                continue;
+                            }
                         }
 
                         let (rejected, accepted): (Vec<Value>, Vec<Value>) = pushed.iter()
@@ -2372,7 +2604,10 @@ mod tests {
                 }
             });
 
-            Self { endpoint, pulls, pushes, refuse, script, push_reply, fail_next, wrapped_key, quota_full, held, passed_over, blob_requests }
+            Self {
+                endpoint, pulls, pushes, refuse, script, push_reply, fail_next, wrapped_key, quota_full, held, passed_over,
+                blob_requests, upload_limit, refuse_as_too_large, too_large, fail_blob_pushes, blob_push_script,
+            }
         }
 
         fn blob_requests(&self) -> usize {
@@ -2414,6 +2649,16 @@ mod tests {
 
         fn all_pushes(&self) -> Vec<Value> {
             self.pushes.lock().unwrap().clone()
+        }
+
+        /// The pushes refused as too large.
+        fn too_large(&self) -> Vec<Value> {
+            self.too_large.lock().unwrap().clone()
+        }
+
+        /// Answer the next pushes that have blobs and no notes with these status lines.
+        fn script_blob_pushes(&self, statuses: &[&'static str]) {
+            self.blob_push_script.lock().unwrap().extend(statuses);
         }
 
         fn all_pulls(&self) -> Vec<Value> {
@@ -2613,6 +2858,48 @@ mod tests {
             .store(ATTACHMENT_ID, filename, "text/plain", 3, b"abc", key())
             .unwrap();
         note
+    }
+
+    /// A note with a file of each of these sizes, and the files' ids.
+    fn add_note_with_blobs(app: &App, sizes: &[usize]) -> (Note, Vec<String>) {
+        let db = app.db.as_ref().unwrap();
+        let mut note = Note::new("Has several attachments".to_string());
+        for (index, size) in sizes.iter().enumerate() {
+            let id = uuid::Uuid::new_v4().to_string();
+            let filename = format!("file-{index}.png");
+            AttachmentRepository::new(db.connection())
+                .store(&id, &filename, "image/png", *size as i64, &vec![7; *size], key())
+                .unwrap();
+            note.attachments.push(Attachment {
+                id: id.clone(),
+                filename,
+                mime_type: "image/png".to_string(),
+                size: *size as i64,
+                data: id,
+                thumbnail_data: None,
+            });
+        }
+        NoteRepository::new(db.connection()).create(&note, key()).unwrap();
+        let ids = note.attachments.iter().map(|attachment| attachment.id.clone()).collect();
+        (note, ids)
+    }
+
+    /// The ids of every blob in these pushes, sorted.
+    fn sent_blobs(pushes: &[Value]) -> Vec<String> {
+        let mut ids: Vec<String> = pushes.iter()
+            .flat_map(|push| push["attachments"].as_array().unwrap())
+            .map(|blob| blob["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// Change a stored note, as the user would.
+    fn edit_note(app: &App, id: &str, change: impl FnOnce(&mut Note)) {
+        let mut note = stored_note(app, id);
+        change(&mut note);
+        note.touch();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).update(&note, key()).unwrap();
     }
 
     #[test]
@@ -4202,6 +4489,271 @@ mod tests {
         let repair = server.last_push();
         assert_eq!(repair["notes"], json!([]));
         assert_eq!(repair["attachments"][0]["id"], json!(ATTACHMENT_ID));
+    }
+
+    #[test]
+    fn a_note_whose_blobs_exceed_the_limit_together_syncs() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(5 * 1024 * 1024);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, mut ids) = add_note_with_blobs(&app, &[1_300_000; 3]);
+        perform_sync(&mut app, false).unwrap();
+        let pushes = server.all_pushes();
+        let notes: Vec<usize> = pushes.iter().map(|p| p["notes"].as_array().unwrap().len()).collect();
+        assert_eq!(notes, vec![1, 0, 0]);
+        assert_eq!(pushes[0]["notes"][0]["attachments"].as_array().unwrap().len(), 3);
+        assert_eq!(pushes[0]["attachmentsAuthoritative"], json!(true));
+        assert_ne!(pushes[1]["attachmentsAuthoritative"], json!(true));
+        ids.sort();
+        assert_eq!(sent_blobs(&pushes), ids);
+        assert!(!stored_note(&app, &note.id).needs_sync);
+    }
+
+    #[test]
+    fn a_failure_part_way_sends_only_the_blobs_still_to_go() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        add_note_with_blobs(&app, &[1_300_000; 3]);
+        *server.fail_blob_pushes.lock().unwrap() = true;
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(server.all_pushes().len(), 1);
+        *server.fail_blob_pushes.lock().unwrap() = false;
+        perform_sync(&mut app, false).unwrap();
+        let later = &server.all_pushes()[1..];
+        assert!(later.iter().all(|p| p["notes"] == json!([])));
+        assert_eq!(sent_blobs(later).len(), 2);
+    }
+
+    #[test]
+    fn a_file_too_large_on_its_own_is_named_and_the_rest_syncs() {
+        let server = StubServer::start(remote_notes(1), vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024 * 1024);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, _) = add_note_with_blobs(&app, &[1_300_000, 16]);
+        let outcome = perform_sync(&mut app, false).unwrap();
+        assert_eq!(outcome.refused_attachments, vec!["file-0.png".to_string()]);
+        assert_eq!(outcome.refused_notes, 0);
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert_eq!(stored_note_count(&app), 2);
+    }
+
+    #[test]
+    fn a_note_too_large_without_its_files_does_not_stop_the_others() {
+        let server = StubServer::start(remote_notes(1), vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let large = pending_note(&app, "Too large");
+        let other = pending_note(&app, "Small");
+        server.refuse_as_too_large.lock().unwrap().insert(large.id.clone());
+
+        let outcome = perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(outcome.refused_notes, 1);
+        assert!(outcome.refused_attachments.is_empty());
+        assert!(stored_note(&app, &large.id).needs_sync);
+        assert!(!stored_note(&app, &other.id).needs_sync);
+        assert_eq!(stored_note_count(&app), 3);
+    }
+
+    /// Going without its files only helps a note that was sent with some.
+    #[test]
+    fn a_refused_note_is_only_tried_again_if_that_makes_it_smaller() {
+        for (sizes, tries) in [(&[][..], 1), (&[16][..], 2)] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_connected_to(&server.endpoint);
+            let (note, _) = add_note_with_blobs(&app, sizes);
+            server.refuse_as_too_large.lock().unwrap().insert(note.id);
+
+            assert_eq!(perform_sync(&mut app, false).unwrap().refused_notes, 1);
+
+            assert_eq!(server.too_large().len(), tries);
+            assert!(server.all_pushes().is_empty());
+        }
+    }
+
+    /// Every blob in a vault older than the column says 0, sent or not.
+    #[test]
+    fn a_blob_from_before_uploads_were_tracked_is_not_owed() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, ids) = add_note_with_blobs(&app, &[16]);
+        perform_sync(&mut app, false).unwrap();
+        let connection = app.db.as_ref().unwrap().connection();
+        connection.execute("UPDATE attachments SET pushed = 0 WHERE id = ?1", [&ids[0]]).unwrap();
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert_eq!(server.all_pushes().len(), 1);
+    }
+
+    /// Two files are still to go when one of them is purged, while the other is on its way.
+    #[test]
+    fn an_owed_blob_that_is_gone_when_its_turn_comes_is_dropped() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_syncing_in_background(&server.endpoint);
+        let (_, ids) = add_note_with_blobs(&app, &[1_300_000; 3]);
+        *server.fail_blob_pushes.lock().unwrap() = true;
+        trigger_sync(&mut app);
+        finish_background_sync_now(&mut app);
+        *server.fail_blob_pushes.lock().unwrap() = false;
+
+        let owed = AttachmentRepository::new(app.db.as_ref().unwrap().connection()).list_owed().unwrap();
+        assert_eq!(owed, ids[1..]);
+
+        let held = server.hold_next("/sync/push");
+        trigger_sync(&mut app);
+        held.wait_until_reached();
+        AttachmentRepository::new(app.db.as_ref().unwrap().connection()).delete(&ids[2]).unwrap();
+        held.release();
+        finish_background_sync_now(&mut app);
+
+        let later = &server.all_pushes()[1..];
+        assert_eq!(later.len(), 1);
+        assert_eq!(sent_blobs(later), vec![ids[1].clone()]);
+        assert_eq!(app.error, None);
+    }
+
+    /// A vault with a synced note that still owes the server its only file.
+    fn app_owing_a_blob(server: &StubServer) -> (App, Note, String) {
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, ids) = add_note_with_blobs(&app, &[3_000_000]);
+        *server.fail_blob_pushes.lock().unwrap() = true;
+        perform_sync(&mut app, false).unwrap();
+        *server.fail_blob_pushes.lock().unwrap() = false;
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+        (app, note, ids[0].clone())
+    }
+
+    #[test]
+    fn a_binned_note_keeps_its_owed_blob_until_it_is_restored() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| {
+            note.deleted = true;
+            note.deleted_at = Some(Utc::now());
+        });
+        perform_sync(&mut app, false).unwrap();
+        perform_sync(&mut app, false).unwrap();
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+
+        edit_note(&app, &note.id, |note| {
+            note.deleted = false;
+            note.deleted_at = None;
+        });
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id]);
+    }
+
+    /// Small enough to go with the note, were the note not in the bin.
+    #[test]
+    fn a_binned_note_does_not_take_a_small_owed_blob_with_it() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, ids) = add_note_with_blobs(&app, &[16]);
+        perform_sync(&mut app, false).unwrap();
+        AttachmentRepository::new(app.db.as_ref().unwrap().connection()).mark_owed(&ids[0]).unwrap();
+
+        edit_note(&app, &note.id, |note| {
+            note.deleted = true;
+            note.deleted_at = Some(Utc::now());
+        });
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(sent_blobs(&server.all_pushes()[1..]).is_empty());
+    }
+
+    #[test]
+    fn a_blob_owed_for_an_attachment_since_removed_is_not_sent() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, _) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+    }
+
+    #[test]
+    fn a_quota_reached_among_owed_blobs_leaves_the_rest_owed() {
+        let server = StubServer::start(remote_notes(1), vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (_, ids) = add_note_with_blobs(&app, &[1_300_000; 4]);
+        server.script_blob_pushes(&["200 OK", "507 Insufficient Storage"]);
+
+        let outcome = perform_sync(&mut app, false).unwrap();
+
+        assert!(outcome.quota_exceeded);
+        assert!(outcome.refused_attachments.is_empty());
+        assert_eq!(stored_note_count(&app), 2);
+        let owed = AttachmentRepository::new(app.db.as_ref().unwrap().connection()).list_owed().unwrap();
+        assert_eq!(owed, ids[2..]);
+    }
+
+    #[test]
+    fn a_refused_blob_is_named_every_time_but_only_uploaded_again_by_a_full_sync() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, _) = add_note_with_blobs(&app, &[2048]);
+        let names = vec!["file-0.png".to_string()];
+        assert_eq!(perform_sync(&mut app, false).unwrap().refused_attachments, names);
+        let uploads = server.too_large().len();
+
+        assert_eq!(perform_sync(&mut app, false).unwrap().refused_attachments, names);
+        edit_note(&app, &note.id, |note| note.content = "Edited".to_string());
+        assert_eq!(perform_sync(&mut app, false).unwrap().refused_attachments, names);
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert_eq!(server.too_large().len(), uploads);
+
+        assert_eq!(perform_sync(&mut app, true).unwrap().refused_attachments, names);
+        assert_eq!(server.too_large().len(), uploads + 1);
+
+        *server.upload_limit.lock().unwrap() = None;
+        assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
+        assert_eq!(sent_blobs(&server.all_pushes()).len(), 1);
+    }
+
+    #[test]
+    fn a_refused_blob_is_named_even_if_a_later_one_fails() {
+        for (status, stops_the_sync) in [("500 Internal Server Error", false), ("503 Service Unavailable", true)] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_connected_to(&server.endpoint);
+            app.settings.sync_enabled = true;
+            app.settings.sync_endpoint = Some(server.endpoint.clone());
+            add_note_with_blobs(&app, &[3_000_000, 3_000_000]);
+            server.script_blob_pushes(&["413 Payload Too Large", status]);
+
+            trigger_sync(&mut app);
+
+            let error = app.error.clone().unwrap();
+            assert!(error.contains(t!("sync.refused_attachments", names = "file-0.png").as_ref()), "{error}");
+            assert!(!error.contains("file-1.png"), "{error}");
+            // Still the error it was, so automatic syncs wait as the server asked
+            assert_eq!(app.sync_paused_until.is_some(), stops_the_sync);
+        }
+    }
+
+    #[test]
+    fn everything_too_large_is_shown() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        app.settings.sync_enabled = true;
+        app.settings.sync_endpoint = Some(server.endpoint.clone());
+        add_note_with_blobs(&app, &[2048, 2048]);
+        let large = pending_note(&app, "Too large");
+        server.refuse_as_too_large.lock().unwrap().insert(large.id);
+
+        trigger_sync(&mut app);
+
+        assert_eq!(app.error, Some(format!(
+            "{} {}",
+            t!("sync.refused_attachments", names = "file-0.png, file-1.png"),
+            t!("sync.refused_notes", count = 1),
+        )));
     }
 
     #[test]

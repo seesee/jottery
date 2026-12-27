@@ -6,6 +6,15 @@ use crate::crypto::{CryptoService, EncryptedData};
 /// Attachment data: (filename, mime_type, size, data)
 pub type AttachmentData = (String, String, i64, Vec<u8>);
 
+/// Where an attachment's file stands with the server, in the `pushed` column.
+///
+/// 0 means it isn't known to be there, and it goes with the next push of a note that has
+/// it. Every file in a vault older than the column says 0, so that alone is no reason to
+/// send one.
+const PUSHED: i32 = 1;
+/// The server has the note but not the file, which goes in a push of its own.
+const OWED: i32 = 2;
+
 /// Repository for attachment operations
 pub struct AttachmentRepository<'a> {
     conn: &'a Connection,
@@ -83,16 +92,67 @@ impl<'a> AttachmentRepository<'a> {
 
     /// Note that the server has this attachment's file, so a push needn't send it.
     pub fn mark_pushed(&self, id: &str) -> Result<()> {
-        self.conn.execute("UPDATE attachments SET pushed = 1 WHERE id = ?1", params![id])?;
-        Ok(())
+        self.set_push_state(id, PUSHED)
+    }
+
+    /// Note that the server has a note with this attachment, but still needs its file.
+    /// Does nothing if this device doesn't hold it either.
+    pub fn mark_owed(&self, id: &str) -> Result<()> {
+        self.set_push_state(id, OWED)
     }
 
     /// Whether the server is known to have this attachment's file
     pub fn is_pushed(&self, id: &str) -> Result<bool> {
-        let pushed = self.conn
-            .query_row("SELECT pushed FROM attachments WHERE id = ?1", params![id], |row| row.get::<_, i32>(0))
-            .optional()?;
-        Ok(pushed.is_some_and(|pushed| pushed != 0))
+        Ok(self.push_state(id)? == Some(PUSHED))
+    }
+
+    /// Whether the server has a note with this attachment, but still needs its file
+    pub fn is_owed(&self, id: &str) -> Result<bool> {
+        Ok(self.push_state(id)? == Some(OWED))
+    }
+
+    fn set_push_state(&self, id: &str, state: i32) -> Result<()> {
+        self.conn.execute("UPDATE attachments SET pushed = ?1 WHERE id = ?2", params![state, id])?;
+        Ok(())
+    }
+
+    fn push_state(&self, id: &str) -> Result<Option<i32>> {
+        Ok(self.conn
+            .query_row("SELECT pushed FROM attachments WHERE id = ?1", params![id], |row| row.get(0))
+            .optional()?)
+    }
+
+    /// The owed files that a note outside the bin still has, oldest first.
+    ///
+    /// Checked here, when they're about to go, because a note can lose an attachment in
+    /// more ways than a push. A note in the bin still owes its files, as it can be restored.
+    pub fn list_owed(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM attachments WHERE pushed = ?1 ORDER BY rowid")?;
+        let mut owed = stmt.query_map(params![OWED], |row| row.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if owed.is_empty() {
+            return Ok(owed);
+        }
+
+        let in_use: std::collections::HashSet<String> = self
+            .references("SELECT attachments FROM notes WHERE deleted = 0 AND attachments != '[]'")?
+            .into_iter()
+            .map(|attachment| attachment.id)
+            .collect();
+        owed.retain(|id| in_use.contains(id));
+        Ok(owed)
+    }
+
+    /// The attachments in the lists this query selects
+    fn references(&self, query: &str) -> Result<Vec<crate::models::Attachment>> {
+        let mut stmt = self.conn.prepare(query)?;
+        let lists = stmt.query_map([], |row| row.get::<_, String>(0))?;
+
+        let mut references = Vec::new();
+        for list in lists {
+            references.extend(serde_json::from_str::<Vec<crate::models::Attachment>>(&list?).unwrap_or_default());
+        }
+        Ok(references)
     }
 
     /// Every attachment's id
@@ -110,20 +170,9 @@ impl<'a> AttachmentRepository<'a> {
     pub fn list_missing_blobs(&self) -> Result<Vec<crate::models::Attachment>> {
         let held: std::collections::HashSet<String> = self.list_ids()?.into_iter().collect();
 
-        let mut stmt = self.conn.prepare("SELECT attachments FROM notes WHERE attachments != '[]'")?;
-        let lists = stmt.query_map([], |row| row.get::<_, String>(0))?;
-
         let mut seen = std::collections::HashSet::new();
-        let mut missing = Vec::new();
-        for list in lists {
-            let attachments: Vec<crate::models::Attachment> = serde_json::from_str(&list?).unwrap_or_default();
-            for attachment in attachments {
-                if !held.contains(&attachment.id) && seen.insert(attachment.id.clone()) {
-                    missing.push(attachment);
-                }
-            }
-        }
-
+        let mut missing = self.references("SELECT attachments FROM notes WHERE attachments != '[]'")?;
+        missing.retain(|attachment| !held.contains(&attachment.id) && seen.insert(attachment.id.clone()));
         Ok(missing)
     }
 
@@ -135,7 +184,6 @@ impl<'a> AttachmentRepository<'a> {
     }
 
     /// Get attachment size
-    #[allow(dead_code)] // Only tests call this
     pub fn get_size(&self, id: &str) -> Result<Option<i64>> {
         let size = self.conn
             .query_row(
@@ -241,6 +289,20 @@ mod tests {
 
         // Verify it's gone
         assert!(repo.get(id, &key).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_owed_file_is_not_a_pushed_one() {
+        let (db, key) = setup_test_db();
+        let repo = AttachmentRepository::new(db.connection());
+        repo.store("id", "file.txt", "text/plain", 5, b"hello", &key).unwrap();
+        assert!(!repo.is_pushed("id").unwrap() && !repo.is_owed("id").unwrap());
+
+        repo.mark_owed("id").unwrap();
+        assert!(!repo.is_pushed("id").unwrap() && repo.is_owed("id").unwrap());
+
+        repo.mark_pushed("id").unwrap();
+        assert!(repo.is_pushed("id").unwrap() && !repo.is_owed("id").unwrap());
     }
 
     #[test]

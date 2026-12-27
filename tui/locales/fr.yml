@@ -180,6 +180,8 @@ sync:
   key_refused: "Le serveur n'a pas accepté la clé API de cet appareil. Enregistrez à nouveau l'appareil."
   server_busy: "Le serveur est occupé. Jottery réessaiera dans %{seconds} secondes."
   quota_exceeded: "Votre compte a atteint sa limite de stockage, les modifications n'ont donc pas pu être envoyées. Elles sont en sécurité sur cet appareil. Videz la corbeille ou retirez des pièces jointes pour faire de la place."
+  refused_attachments: "Non synchronisé, car trop volumineux pour la limite d'envoi de votre compte : %{names}. Rien n'est perdu : tout reste sur cet appareil."
+  refused_notes: "%{count} notes dépassent la limite d'envoi de votre compte et n'ont pas été synchronisées. Elles sont en sécurité sur cet appareil."
   deletions_held_title: "Beaucoup de notes supprimées"
   deletions_held: "Le serveur indique que %{count} notes ont été supprimées définitivement ailleurs. Est-ce vous ?"
   deletions_held_warning: "y : les déplacer dans la corbeille ici. n : les garder et les remettre sur le serveur."

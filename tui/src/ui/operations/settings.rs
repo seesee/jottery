@@ -215,8 +215,9 @@ fn point_sync_at(app: &mut App, endpoint: &str) -> Result<()> {
     let sync_repo = SyncRepository::new(db.connection());
     if let Some(mut metadata) = sync_repo.get_metadata()? {
         if metadata.sync_endpoint != endpoint {
-            // What it's fetching belongs to the old address
+            // What it's fetching belongs to the old address, and so does the upload limit
             super::sync::cancel_background_sync(app);
+            app.refused_blobs = Default::default();
             let Some(db) = &app.db else {
                 return Ok(());
             };
@@ -449,8 +450,10 @@ pub fn register_device(app: &mut App, endpoint: &str, email: &str, password: &st
 
     let client = crate::api::AuthClient::new(endpoint.to_string());
 
-    // A sync still running belongs to whatever this device was connected to before
+    // A sync still running belongs to whatever this device was connected to before, and
+    // so does the upload limit
     super::sync::cancel_background_sync(app);
+    app.refused_blobs = Default::default();
 
     app.debug_log("[Register] Starting device registration");
 
