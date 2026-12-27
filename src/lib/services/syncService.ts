@@ -1203,20 +1203,26 @@ class SyncService {
     return owed.filter(id => listed.has(id) || held.has(id));
   }
 
-  /** What the user calls these attachments, which only the notes and versions holding them say */
+  /** What the user calls these attachments, which only the notes holding them say */
   private async attachmentNames(ids: string[]): Promise<string[]> {
-    const references = [...await noteRepository.getAll(), ...await versionRepository.getAll()]
-      .flatMap(holder => holder.attachments ?? []);
+    const references = (await noteRepository.getAll()).flatMap(note => note.attachments);
     const found = ids.map(id => references.find(attachment => attachment.id === id)).filter(attachment => !!attachment);
     return Promise.all(found.map(attachment => attachmentService.getDecryptedFilename(attachment)));
   }
 
   /**
    * Name the blobs the server won't take, at most once an interval for the same ones.
-   * That includes any held back now, so a new one doesn't seem to be the only one.
+   * That includes any held back now, so a new one doesn't seem to be the only one. One
+   * that only history holds is retried without a word: the user has already taken it off
+   * the note.
    */
   private async tellOfRefusedBlobs(now: number): Promise<void> {
-    const refused = (await this.owedIdsInUse()).filter(id => this.refusedBlobs.has(id)).sort();
+    const listed = attachmentIdsOf((await noteRepository.getAll()).filter(note => !note.deleted));
+    const refused = (await syncRepository.getOwedAttachmentIds())
+      .filter(id => listed.has(id) && this.refusedBlobs.has(id))
+      .sort();
+    if (refused.length === 0) return;
+
     const ids = refused.join();
     if (ids === this.refusedNotice.ids && now - this.refusedNotice.at < REFUSED_BLOB_INTERVAL_MS) {
       return;

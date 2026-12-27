@@ -834,16 +834,41 @@ describe('sync protocol', () => {
         expect(sentIds()).toEqual([owed]);
       });
 
-      it('names a refused blob that only a version lists', async () => {
+      it('does not name a refused blob that only history holds', async () => {
         const error = vi.spyOn(toast, 'error');
         error.mockClear();
         const { owed } = await dropOwedBlob();
         serveWithLimit(MB);
 
         await syncService.syncNow();
-
-        expect(error.mock.calls).toEqual([['sync.attachmentsRefused: plan.png']]);
+        expect(sentIds()).toEqual([owed]);
+        expect(error).not.toHaveBeenCalled();
         expect(await syncRepository.getOwedAttachmentIds()).toEqual([owed]);
+
+        // Held back like any refused blob, until a full sync
+        pushes = [];
+        await syncService.syncNow();
+        expect(pushes).toEqual([]);
+
+        serveWithLimit(5 * MB);
+        await syncService.syncNow(true);
+        expect(sentIds()).toContain(owed);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+        expect(error).not.toHaveBeenCalled();
+      });
+
+      it('names only the refused blob a note still lists when history holds another', async () => {
+        const error = vi.spyOn(toast, 'error');
+        error.mockClear();
+        const { owed } = await dropOwedBlob();
+        const live = { id: ID(102), filename: await encrypted('live.png'), mimeType: 'image/png', size: 2 * MB, data: ID(102) };
+        await noteWithBlob(2, 2 * MB, { attachments: [live] });
+        serveWithLimit(MB);
+
+        await syncService.syncNow();
+
+        expect(error.mock.calls).toEqual([['sync.attachmentsRefused: live.png']]);
+        expect((await syncRepository.getOwedAttachmentIds()).sort()).toEqual([ID(102), owed].sort());
       });
     });
 
