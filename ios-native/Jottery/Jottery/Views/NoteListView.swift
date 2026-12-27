@@ -153,7 +153,7 @@ struct NoteListView: View {
                 }
 
                 Button {
-                    appState.lock()
+                    appState.startLock()
                 } label: {
                     Label(L.noteListLock, systemImage: "lock")
                 }

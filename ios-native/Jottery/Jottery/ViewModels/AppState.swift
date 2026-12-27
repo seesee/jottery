@@ -11,7 +11,11 @@ final class AppState {
     // MARK: - Lock State
 
     var isFirstLaunch: Bool = true
-    var isLocked: Bool = true
+    var isLocked: Bool = true {
+        didSet { reportWhatWaited() }
+    }
+    /// A lock has begun, and waits for work that is being saved (see `startLock()`).
+    private(set) var isLocking = false
 
     // MARK: - Notes
 
@@ -65,6 +69,26 @@ final class AppState {
     /// open editor, whose text can still name an old one
     /// (see `replacedAttachments(ofNote:)`).
     private var replacedAttachmentIds: [String: [String: String]] = [:]
+
+    // MARK: - Drawing
+
+    /// The drawing on the canvas. Held here and presented by `MainView`, not by the
+    /// editor it was opened from: a sync can take that note away, or a wide screen
+    /// turn narrow, and what is drawn mustn't go with the editor.
+    var openDrawing: DrawingSession?
+    /// Attachments named as drawings that turned out to be ordinary pictures.
+    var notDrawings: Set<String> = []
+    /// What a note held just before a drawing was put in its text, by note. If an open
+    /// editor still shows that, it has nothing the note lacks.
+    @ObservationIgnored var textBeforeDrawing: [String: NoteEditorFields] = [:]
+    /// What has to be saved before a lock, or before the app is suspended.
+    @ObservationIgnored var pendingSaves = PendingSaves()
+    /// Replaced by tests.
+    @ObservationIgnored var holdBackgroundTime: @MainActor () -> @MainActor () -> Void = BackgroundTime.hold
+    @ObservationIgnored private(set) var lockInProgress: Task<Void, Never>?
+    @ObservationIgnored private var isInBackground = false
+    /// Messages for when the user can see them (see `reportWhenSeen(_:)`).
+    @ObservationIgnored private var unseenMessages: [String] = []
 
     // MARK: - User-Facing Errors
 
@@ -415,7 +439,7 @@ final class AppState {
     func initialise(database: DatabaseManager, forgetEarlierInstall: () -> Void = {}) throws {
         // Wire auto-lock so the timer triggers a full app lock (UI + key wipe)
         keyManager.onAutoLock = { [weak self] in
-            self?.lock()
+            self?.startLock()
         }
 
         VaultFromBackup.removeLeftovers(besides: database)
@@ -877,7 +901,58 @@ final class AppState {
         }
     }
 
-    /// Lock the application.
+    /// Lock once everything unsaved is saved, or the time for that is up: nothing
+    /// may stop a lock.
+    func requestLock() async {
+        startLock()
+        await lockInProgress?.value
+    }
+
+    /// The same for a caller that can't wait. With nothing to save, the app is locked
+    /// when this returns.
+    func startLock() {
+        guard lockInProgress == nil else { return }
+        guard !isLocked, !pendingSaves.isEmpty else {
+            lock()
+            return
+        }
+        isLocking = true
+        let release = holdBackgroundTime()
+        lockInProgress = Task {
+            if await !pendingSaves.runAll(limit: Self.lastSaveLimit) { reportWhenSeen(L.inkLostOnLock) }
+            if !isLocked { lock() }
+            isLocking = false
+            lockInProgress = nil
+            release()
+        }
+    }
+
+    /// Have unsaved work saved, as the app may soon be suspended, and not come back.
+    private func saveBeforeSuspension() {
+        guard !pendingSaves.isEmpty, !isLocking else { return }
+        let release = holdBackgroundTime()
+        Task {
+            // What fails is still on the canvas, which says so.
+            _ = await pendingSaves.runAll(limit: Self.backgroundSaveLimit)
+            release()
+        }
+    }
+
+    /// Tell the user what became of their work, now or as soon as they can see it: a
+    /// message would be gone by the time they had unlocked or come back.
+    func reportWhenSeen(_ message: String) {
+        if !unseenMessages.contains(message) { unseenMessages.append(message) }
+        reportWhatWaited()
+    }
+
+    private func reportWhatWaited() {
+        guard !isLocked, !isLocking, !isInBackground, !unseenMessages.isEmpty else { return }
+        reportError(unseenMessages.joined(separator: "\n"), duration: .seconds(6))
+        unseenMessages = []
+    }
+
+    /// Lock the application, now. Whatever isn't saved by then is lost, so anything
+    /// the user or a timer does goes through `requestLock()` or `startLock()`.
     func lock() {
         Log.debug("[Sync] lock: clearing syncService, syncEnabled=false")
         // Flush any pending editor save while the key is still available.
@@ -925,6 +1000,10 @@ final class AppState {
         endSelectingNotes()
         recentSearches.clear()
         replacedAttachmentIds = [:]
+        openDrawing?.close(savedAll: false)
+        openDrawing = nil
+        notDrawings = []
+        textBeforeDrawing = [:]
         presentedSheet = nil
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
@@ -1126,7 +1205,7 @@ final class AppState {
     /// Apply a change this device just made to the lists. A refresh already
     /// running read the database before that change, so it mustn't publish over
     /// it: drawing a ticket drops it, and its retry reads the change back.
-    private func changeLists(_ change: () -> Void) {
+    func changeLists(_ change: () -> Void) {
         lastPublishedTicket = nextLoadTicket()
         change()
         // The list as shown follows, whether or not the list view is on screen to
@@ -1780,7 +1859,7 @@ final class AppState {
     }
 
     /// Replace the in-memory copy of a note with the current database state.
-    private func refreshNoteFromStore(id: String) {
+    func refreshNoteFromStore(id: String) {
         guard let noteRepo, let key = keyManager.masterKey else { return }
         guard let fresh = try? noteRepo.get(id: id, key: key) else { return }
         changeNoteInLists(id: id) { $0 = fresh }
@@ -2245,11 +2324,12 @@ final class AppState {
     /// more than one place on the way back: the first call decides.
     @discardableResult
     func lockIfAwayTooLong() -> Bool {
+        if isLocking { return true }
         guard !isLocked, let away = backgroundedAt, keyManager.autoLockTimeout > 0,
               away.duration(to: .now) >= .seconds(keyManager.autoLockTimeout) else {
             return false
         }
-        lock()
+        startLock()
         backgroundedAt = nil
         return true
     }
@@ -2259,13 +2339,20 @@ final class AppState {
         case .background:
             // Genuinely backgrounded — stop SSE and record timestamp for auto-lock.
             noteEnteredBackground()
+            isInBackground = true
+            saveBeforeSuspension()
             Task { await syncService?.stopSSE() }
         case .inactive:
             // Transient inactivity (Face ID prompt, notification centre, share sheet).
             // Don't stop SSE or set backgroundedAt — avoid triggering a redundant
             // SSE restart and full sync when the app returns to .active.
-            break
+            //
+            // A drawing is saved already, unless the app is on its way back: by the
+            // time it's in the background, the web process that has to make the file
+            // can be suspended.
+            if !isInBackground { saveBeforeSuspension() }
         case .active:
+            isInBackground = false
             // The database can't open while the device is locked (see
             // `DatabaseManager`), which a launch in the background can run into.
             if db == nil { Task { await initialise() } }
@@ -2276,6 +2363,7 @@ final class AppState {
             backgroundedAt = nil
             keyManager.recordActivity()
             importSharedInboxItems()
+            reportWhatWaited()
             // Only restart SSE and sync when returning from genuine background
             if wasBackgrounded, syncService != nil {
                 Task {
@@ -2349,6 +2437,7 @@ final class AppState {
         savedSearchRepo = nil
         pendingEditorNote = nil
         waitingEdits = []
+        unseenMessages = []
         resetSessionState()
         showArchive = false
         searchQuery = ""

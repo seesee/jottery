@@ -88,10 +88,11 @@ private struct FileCommandItems: View {
         .disabled(!appState.acceptsCommands || appState.adjacentNoteId(1) == nil)
 
         Button(L.noteListLock) {
-            appState.lock()
+            appState.startLock()
         }
         .keyboardShortcut(CommandShortcut.lock)
-        .disabled(!appState.acceptsCommands)
+        // Also over a drawing, where no other command works.
+        .disabled(appState.isLocked || appState.isFirstLaunch)
     }
 }
 

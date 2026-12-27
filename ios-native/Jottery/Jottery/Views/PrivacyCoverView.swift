@@ -122,7 +122,9 @@ final class PrivacyCoverController: NSObject {
         }
         guard !appState.lockIfAwayTooLong(), !appState.isLocked else {
             pendingLifts[id]?.cancel()
-            pendingLifts[id] = Task { [weak window] in
+            pendingLifts[id] = Task { [weak window, appState] in
+                // It may first have a drawing to save.
+                await appState.lockInProgress?.value
                 try? await Task.sleep(for: Self.lockedLiftDelay)
                 guard !Task.isCancelled else { return }
                 window?.isHidden = true
