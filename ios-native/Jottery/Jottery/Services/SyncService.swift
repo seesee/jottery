@@ -1298,7 +1298,7 @@ actor SyncService {
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are
-    /// its own copies, and the references in its text name those.
+    /// its own copies where there is a blob to copy, and its text names those.
     private static func copyOfLocalSide(_ record: NoteRecord, key: SymmetricKey, in db: Database) throws -> NoteRecord {
         guard let local = decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) else {
             throw ConflictResolutionError.unreadable
@@ -1458,11 +1458,12 @@ actor SyncService {
     /// a note for good, takes its blob only when no note or version refers to it.
     /// But the two notes are separate from here on, so each gets its own.
     ///
-    /// A file this device never had is still listed, as it is on the original.
+    /// A blob that isn't here can't be copied, and may still be on its way: its
+    /// ref stays as it is, since no server would ever send one under a new id.
     private static func copyAttachments(_ refs: [AttachmentRef], in db: Database) throws -> [AttachmentRef] {
         try refs.map { ref in
             let newId = CryptoService.generateUUID()
-            try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db)
+            guard try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db) else { return ref }
             return AttachmentRef(
                 id: newId,
                 filename: ref.filename,

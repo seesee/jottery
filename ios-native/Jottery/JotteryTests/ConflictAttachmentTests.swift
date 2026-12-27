@@ -8,10 +8,9 @@ import Testing
 /// - `.keepServer` applies the server's attachment refs (previously it applied
 ///   content/tags/etc but silently left the note's old attachments in place).
 /// - `.keepBoth` must give the duplicate note usable copies of the local
-///   attachments, not an empty list, and must not let the duplicate share blob
-///   ids with the original (see SyncService.copyAttachments' doc comment for
-///   why sharing is unsafe: single-attachment removal deletes the blob by
-///   explicit id).
+///   attachments, not an empty list, each under an id of its own. A blob that
+///   hasn't arrived can't be copied, so the duplicate keeps its id instead (see
+///   SyncService.copyAttachments' doc comment).
 /// - `.keepLocal` must leave the local attachments untouched, including when
 ///   the row had to be recreated from the conflict snapshot.
 struct ConflictAttachmentTests {
@@ -211,6 +210,32 @@ struct ConflictAttachmentTests {
         let copied = try #require(duplicate.attachments.first)
         #expect(copied.id != localRef.id)
         #expect(duplicate.content == "![a](attachment:\(copied.id))")
+    }
+
+    /// A new id would name a blob no server has, so it would never arrive.
+    @Test func keepBothKeepsTheIdOfABlobThatHasntArrived() async throws {
+        let (service, noteRepo, attachmentRepo, key) = try makeServices()
+        let ref = try makeStoredAttachment(
+            attachmentRepo: attachmentRepo, key: key, filename: "page.png", blobData: Data("x".utf8)
+        )
+        try attachmentRepo.deleteBlob(id: ref.data)
+        let content = "![a](attachment:\(ref.id))"
+        let note = try noteRepo.create(content: content, tags: [], key: key)
+        try noteRepo.addAttachment(noteId: note.id, ref: ref, key: key)
+        await service.addPendingConflictForTesting(try makeConflict(
+            noteId: note.id,
+            localContent: content,
+            localAttachments: [ref],
+            serverContent: "theirs",
+            serverAttachments: [],
+            key: key
+        ))
+
+        try await service.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        let copy = try #require(try noteRepo.listNeedingSync().first { $0.id != note.id })
+        #expect(decodeAttachments(copy.attachments) == [ref])
+        #expect(try noteRepo.get(id: copy.id, key: key)?.content == content)
     }
 
     @Test func keepLocalLeavesLocalAttachmentsUntouched() async throws {

@@ -1372,8 +1372,9 @@ final class AppState {
 
     /// Make a new note from this one: its type, colour and attachments too, or a
     /// calc note would come back as plain markdown. Attachments are copied under
-    /// new ids, so the two notes share no blobs. A pinned, locked or archived
-    /// note's copy is none of those, as on the web.
+    /// new ids, except one whose blob isn't here, which may still be on its way:
+    /// both notes refer to that one. A pinned, locked or archived note's copy is
+    /// none of those, as on the web.
     func duplicateNote(id: String) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
@@ -1384,7 +1385,12 @@ final class AppState {
         var attachments: [AttachmentRef] = []
         var newIds: [String: String] = [:]
         for ref in original.attachments {
-            guard let blob = try attachmentRepo.getBlob(id: ref.data) else { continue }
+            guard let blob = try attachmentRepo.getBlob(id: ref.data) else {
+                var kept = ref
+                kept.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
+                attachments.append(kept)
+                continue
+            }
             let newId = CryptoService.generateUUID()
             newIds[ref.id] = newId
             try attachmentRepo.storeBlob(id: newId, mimeType: ref.mimeType, size: ref.size, data: blob)
