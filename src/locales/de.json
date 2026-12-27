@@ -1430,6 +1430,7 @@
     "editorActions": "Editor",
     "focusSearch": "Suche fokussieren",
     "newNote": "Neue Notiz",
+    "newDrawing": "Neue Zeichnung",
     "openSettings": "Einstellungen",
     "openRecycleBin": "Papierkorb",
     "openArchive": "Archiv",
@@ -1603,5 +1604,31 @@
       "blue": "Blau",
       "purple": "Violett"
     }
+  },
+  "drawingNote": {
+    "new": "Neue Zeichnung",
+    "create": "Neue Zeichnung erstellen",
+    "typeName": "Zeichnung",
+    "pageCount": "{count, plural, =0 {Keine Seiten} one {# Seite} other {# Seiten}}",
+    "cannotConvert": "Nur eine leere Notiz kann zu einer Zeichnung werden",
+    "addPage": "Seite hinzufügen",
+    "deletePage": "Seite löschen",
+    "deletePageTitle": "Diese Seite löschen?",
+    "deletePageMessage": "Die Seite wird aus dieser Zeichnung entfernt. Frühere Versionen der Notiz enthalten sie weiterhin.",
+    "movePageUp": "Seite nach oben",
+    "movePageDown": "Seite nach unten",
+    "renamePage": "Seite umbenennen",
+    "previousPage": "Vorherige Seite",
+    "nextPage": "Nächste Seite",
+    "pageOf": "Seite {current} von {total}",
+    "pageLabel": "Seite {number}",
+    "defaultTitle": "Zeichnung {date}",
+    "name": "Name",
+    "pages": "Seiten",
+    "otherText": "Diese Notiz enthält auch Text, der keine Seite ist. Ändere ihren Typ, um ihn zu sehen.",
+    "empty": "Zeichne auf der Seite, um zu beginnen",
+    "noteDetails": "Notizdetails",
+    "fullWindow": "Ganzes Fenster",
+    "unsavedLost": "Was du zuletzt gezeichnet hast, konnte nicht gespeichert werden und geht verloren."
   }
 }

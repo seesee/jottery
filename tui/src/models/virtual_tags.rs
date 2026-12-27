@@ -51,28 +51,115 @@ pub fn get_virtual_tags(tags: &[String]) -> Vec<&String> {
     tags.iter().filter(|t| is_virtual_tag(t)).collect()
 }
 
-/// A note's title, by the rule every client shares (`docs/note-title-fixture.json`):
-/// the first `t:` or `title:` tag, trimmed, if it isn't empty; otherwise the first line
-/// of the content that isn't blank, with a leading run of `#`, and every `*`, `_` and
-/// backtick, removed. Empty when the note has none. Used for wiki links and sorting,
-/// and never shortened.
+/// Whitespace as the title rule has it, which is JavaScript's: a byte order mark is, U+0085 isn't.
+fn is_title_space(c: char) -> bool {
+    c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
+}
+
+/// Trim a title, or a wiki link's reference to one.
+pub fn trim_title(text: &str) -> &str {
+    text.trim_matches(is_title_space)
+}
+
+/// The label of a line that is exactly one `![label](target)` or `[label](attachment:...)`,
+/// trimmed, or None for any other line. The grammar is in `docs/note-title-fixture.json`.
+fn reference_label(line: &str) -> Option<String> {
+    let is_image = line.starts_with("![");
+    if !(is_image || line.starts_with('[')) || !line.ends_with(')') {
+        return None;
+    }
+
+    // Every character that matters is ASCII, so bytes will do
+    let bytes = line.as_bytes();
+    let start = if is_image { 2 } else { 1 };
+    let mut end = start;
+    loop {
+        match *bytes.get(end)? {
+            b']' => break,
+            // A bracket in a label has to be escaped
+            b'[' => return None,
+            b'\\' => end += 2,
+            _ => end += 1,
+        }
+    }
+    if bytes.get(end + 1) != Some(&b'(') {
+        return None;
+    }
+
+    let target = end + 2;
+    if !is_image && !bytes[target..].starts_with(b"attachment:") {
+        return None;
+    }
+
+    // The last bracket closes the target, unless something closed it earlier
+    let last = bytes.len() - 1;
+    let mut depth = 1;
+    let mut i = target;
+    while i <= last {
+        match bytes[i] {
+            b'\\' => i += 1,
+            b'(' => depth += 1,
+            b')' if i == last => return Some(unescape_label(&line[start..end])),
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// A label with `\[`, `\]` and `\\` unescaped, trimmed
+fn unescape_label(label: &str) -> String {
+    let mut text = String::with_capacity(label.len());
+    let mut chars = label.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.next_if(|next| c == '\\' && matches!(next, '[' | ']' | '\\')) {
+            Some(escaped) => text.push(escaped),
+            None => text.push(c),
+        }
+    }
+    trim_title(&text).to_string()
+}
+
+/// A note's title, by the rule every client shares (`docs/note-title-fixture.json`).
+///
+/// The first `t:` or `title:` tag gives it, trimmed, if that isn't empty. Otherwise it is
+/// the first line of the content that isn't blank, without a leading run of `#` or any
+/// `*`, `_` or backtick. If that line is only a picture or attachment reference, the title
+/// is its label instead, and an empty label moves on to the next line.
+///
+/// Empty when the note has none. Used for wiki links and sorting, and never shortened.
 pub fn note_title(content: &str, tags: &[String]) -> String {
     if let Some(title) = tags.iter().find_map(|tag| get_title_from_tag(tag)) {
-        let title = title.trim();
+        let title = trim_title(title);
         if !title.is_empty() {
             return title.to_string();
         }
     }
 
-    let Some(line) = content.lines().find(|line| !line.trim().is_empty()) else {
-        return String::new();
-    };
-    let line = line.trim().trim_start_matches('#').trim_start();
-    line.chars()
-        .filter(|c| !matches!(c, '*' | '_' | '`'))
-        .collect::<String>()
-        .trim()
-        .to_string()
+    for line in content.lines() {
+        let line = trim_title(line);
+        if line.is_empty() {
+            continue;
+        }
+        match reference_label(line) {
+            // A reference with an empty label counts as an empty line
+            Some(label) if label.is_empty() => continue,
+            Some(label) => return label,
+            None => {}
+        }
+        let unmarked: String = line.trim_start_matches('#')
+            .chars()
+            .filter(|c| !matches!(c, '*' | '_' | '`'))
+            .collect();
+        return trim_title(&unmarked).to_string();
+    }
+    String::new()
 }
 
 /// The title to show for a note: its title, or "Untitled" when it has none

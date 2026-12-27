@@ -45,6 +45,8 @@ pub fn resolve_wiki_links<'a>(
 }
 
 fn resolve_wiki_links_in_line(line: &str, find: &dyn Fn(&str) -> Option<(String, String)>, resolved: &mut String) {
+    use crate::models::trim_title;
+
     let mut rest = line;
     let mut in_code = false;
 
@@ -67,8 +69,8 @@ fn resolve_wiki_links_in_line(line: &str, find: &dyn Fn(&str) -> Option<(String,
 
         let replacement = link.and_then(|inner| {
             let (reference, text) = match inner.split_once('|') {
-                Some((reference, text)) => (reference.trim(), Some(text.trim())),
-                None => (inner.trim(), None),
+                Some((reference, text)) => (trim_title(reference), Some(trim_title(text))),
+                None => (trim_title(inner), None),
             };
             let (id, title) = find(reference)?;
             Some((format!("[{}](link:{id})", text.unwrap_or(&title)), inner.len() + 4))
@@ -894,6 +896,16 @@ mod tests {
     fn a_wiki_link_finds_its_note_by_title_or_id() {
         assert_eq!(resolve_wiki_links("See [[project plan]].", &find_project_plan), "See [Project Plan](link:note-id).");
         assert_eq!(resolve_wiki_links("See [[note-id]]", &find_project_plan), "See [Project Plan](link:note-id)");
+    }
+
+    /// Trimmed as a title is, or the link couldn't name a note that starts with these
+    #[test]
+    fn a_wiki_link_is_trimmed_as_a_title_is() {
+        let find = |reference: &str| (reference == "\u{85}Title").then(|| ("nel".to_string(), "\u{85}Title".to_string()));
+        assert_eq!(resolve_wiki_links("[[ \u{85}Title ]]", &find), "[\u{85}Title](link:nel)");
+        assert_eq!(resolve_wiki_links("[[\u{85}Title|\u{feff}shown]]", &find), "[shown](link:nel)");
+
+        assert_eq!(resolve_wiki_links("[[\u{feff}Project Plan]]", &find_project_plan), "[Project Plan](link:note-id)");
     }
 
     #[test]

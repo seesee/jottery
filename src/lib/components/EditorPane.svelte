@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, afterUpdate, tick } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { arrivedAttachments, selectedNote, selectedNoteId, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
+  import { arrivedAttachments, coveredBy, selectedNote, selectedNoteId, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
@@ -15,19 +15,22 @@
   import { registerPendingSave, tellOnceUnlocked } from '../utils/pendingSave';
   import { createSaveQueue, EditorSession } from '../utils/editorSession';
   import type { EditorState } from '../utils/editorSession';
-  import { OpenDrawing, PLACE } from '../utils/drawingFlow';
+  import { drawingErrorKey, OpenDrawing, PLACE } from '../utils/drawingFlow';
   import { focusDrawing } from '../utils/focusDrawing';
   import { newDrawing } from '../../../ink/src';
   import type { EditorHooks } from '../utils/drawingFlow';
   import { loadDrawing } from '../services/inkService';
   import { translate } from '../utils/translate';
   import type { Drawing } from '../../../ink/src';
+  import type DrawingNoteEditor from './DrawingNoteEditor.svelte';
+  import type { DrawingNoteLost } from './DrawingNoteEditor.svelte';
   import InkCanvasModal from './InkCanvasModal.svelte';
   import AttachmentPreviewModal from './AttachmentPreviewModal.svelte';
   import ConflictResolutionModal from './ConflictResolutionModal.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
   import { getPreviewHtml } from '../utils/markdownPreview';
-  import { ALL_LANGUAGES } from '../utils/syntaxLanguages';
+  import { noteTypes } from '../utils/syntaxLanguages';
+  import { DRAWING_LANGUAGE, isOnlyPages, readDrawingNote } from '../utils/drawingNote';
   import { toast } from '../utils/toast.svelte';
   import { resolveAttachmentPreviews } from '../utils/attachmentPreviewResolver';
   import { copyToClipboard, exportAsFile, printNote } from '../utils/noteExport';
@@ -92,6 +95,11 @@
   let saveTimeout: number | null = null;
   /** The open note and what it was loaded from. Null in draft mode. */
   let session: EditorSession | null = null;
+  /** How the pages of the open note are written, if it is a Drawing note */
+  let pageHooks: EditorHooks | null = null;
+  let onPageLost: DrawingNoteLost | undefined;
+  let drawingNote: DrawingNoteEditor | null = null;
+  let isDestroyed = false;
   /** Every write the editor makes to a note, one after the other */
   const inOrder = createSaveQueue();
   let language: string = 'plain';
@@ -108,6 +116,8 @@
   let showAttachmentsModal: boolean = false; // Mobile: show attachments in modal
   let showColorPicker: boolean = false;
   let showDeleteConfirm: boolean = false;
+  /** Whether the open page couldn't be saved, so that the bin won't have all of the note */
+  let deleteLosesPage: boolean = false;
   let attachmentToDelete: Attachment | null = null;
   let hasContentChanged: boolean = false; // Track if content modified since note loaded
   let isDarkMode: boolean = false; // Track if dark mode is active (updated via MutationObserver)
@@ -151,6 +161,11 @@
 
   // Check if preview is available for current language
   $: canPreview = language === 'markdown' || language === 'html' || language === 'xml';
+
+  $: isDrawingNote = language === DRAWING_LANGUAGE;
+  // The pages have a list of their own
+  $: pageIds = new Set(isDrawingNote ? readDrawingNote(content).pages.map(page => page.attachmentId.toLowerCase()) : []);
+  $: listedAttachments = attachments.filter(({ id }) => !pageIds.has(id.toLowerCase()));
 
   // Read-only mode: note is archived or locked
   $: isReadOnly = !!$selectedNote?.archived || !!$selectedNote?.locked;
@@ -212,17 +227,10 @@
     }
   }
 
-  // Generate available language options (plain + enabled languages)
-  $: availableLanguages = [
-    { id: 'plain', name: $_('editor.plainText') },
-    ...($settings.enabledSyntaxLanguages || [])
-      .map(langId => {
-        const lang = ALL_LANGUAGES.find(l => l.id === langId);
-        return lang ? { id: lang.id, name: lang.name } : null;
-      })
-      .filter((lang): lang is { id: string; name: string } => lang !== null)
-      .sort((a, b) => a.name.localeCompare(b.name))
-  ];
+  $: availableLanguages = noteTypes($settings.enabledSyntaxLanguages, {
+    plain: $_('editor.plainText'),
+    drawing: $_('drawingNote.typeName'),
+  });
 
   // Update available tags when notes change
   $: availableTags = tagService.getAllTags($notes);
@@ -337,6 +345,7 @@
       wordWrap = $selectedNote.wordWrap ?? true;
       showPreview = $selectedNote.showPreview ?? false;
       session = new EditorSession($selectedNote, liveView);
+      openPages(session);
       isEditing = true;
       hasContentChanged = false; // Reset change tracking for new note
 
@@ -391,10 +400,10 @@
   }
 
   /** Show a note as just stored in the list and search. Only from within `inOrder`. */
-  function publish(note: DecryptedNote) {
+  function publish(note: DecryptedNote, by: EditorSession | null) {
     updateNoteInStoreAndSearch(note);
-    if (note.id !== session?.noteId) {
-      // This editor has left it, but it may be open again, here or in another editor
+    if (!by || by !== session) {
+      // Who saved it has left it, but it may be open again, here or in another editor
       remoteNoteUpdate.set({ ids: [note.id] });
     }
   }
@@ -420,7 +429,7 @@
       const saved = refresh ? await saving.refresh() : await saving.save();
       if (saved) {
         if (saved.isNew) publishInPlaceOf(noteId, saved.note, saving === session);
-        else publish(saved.note);
+        else publish(saved.note, saving);
         triggerBackgroundSync();
       }
     } finally {
@@ -447,13 +456,16 @@
       });
     }
 
-    if (!hasContentChanged && !leaving.hasUnsaved && !isDrawing) {
+    // First, so that the version kept has it. If it fails, `onPageLost` hears of it.
+    const page = drawingNote?.hasUnsaved() ? drawingNote.saveNow().catch(() => {}) : null;
+
+    if (!hasContentChanged && !leaving.hasUnsaved && !isDrawing && !page) {
       if (triggerSync) triggerBackgroundSync(true);
       return;
     }
 
     hasContentChanged = false;
-    void inOrder(async () => {
+    const keep = () => inOrder(async () => {
       try {
         await saveSession(leaving);
         await noteService.keepClosingVersion(leaving.noteId);
@@ -466,6 +478,9 @@
         if (leaving.hasUnsaved) tellOnceUnlocked(translate('editor.saveFailed'));
       }
     });
+    // Not from within `inOrder`, which the page waits for too
+    if (page) void page.then(keep);
+    else void keep();
   }
 
   /** Save what is unsaved, and wait for any save already under way */
@@ -488,6 +503,20 @@
       } else {
         tellOnceUnlocked(translate('editor.saveFailed'));
       }
+    }
+  }
+
+  /**
+   * Save the page being drawn before something happens to the whole note. Returns false if
+   * that failed: the canvas still has it, and the user is told why nothing happened.
+   */
+  async function isPageSaved({ isToldElsewhere = false } = {}): Promise<boolean> {
+    try {
+      await drawingNote?.saveNow();
+      return true;
+    } catch (error) {
+      if (!isToldElsewhere) toast.error($_(drawingErrorKey(error)));
+      return false;
     }
   }
 
@@ -533,7 +562,7 @@
   }
 
   async function handleArchive() {
-    if (!$selectedNote) return;
+    if (!$selectedNote || !(await isPageSaved()) || !$selectedNote) return;
     try {
       const noteId = $selectedNote.id;
       const isArchived = $selectedNote.archived;
@@ -558,7 +587,7 @@
   }
 
   async function handleLock() {
-    if (!$selectedNote) return;
+    if (!$selectedNote || !(await isPageSaved()) || !$selectedNote) return;
     try {
       const noteId = $selectedNote.id;
       const isLocked = $selectedNote.locked;
@@ -581,8 +610,12 @@
     }
   }
 
-  function requestDelete() {
+  async function requestDelete() {
     if (!$selectedNote) return;
+    const { id } = $selectedNote;
+    const isSaved = await isPageSaved({ isToldElsewhere: true });
+    if ($selectedNote?.id !== id) return;
+    deleteLosesPage = !isSaved;
     showDeleteConfirm = true;
   }
 
@@ -595,7 +628,21 @@
 
     try {
       const noteId = $selectedNote.id;
-      await noteService.deleteNote(noteId);
+      // Or what was drawn would come back in a note of its own
+      const isSaved = await isPageSaved({ isToldElsewhere: true });
+      if ($selectedNote?.id !== noteId) return;
+      if (!isSaved && !deleteLosesPage) {
+        deleteLosesPage = true;
+        showDeleteConfirm = true;
+        return;
+      }
+      if (!isSaved) drawingNote?.discard();
+      try {
+        await noteService.deleteNote(noteId);
+      } catch (error) {
+        drawingNote?.discard(false);
+        throw error;
+      }
       handleClose(); // Clear selection and return to list on mobile
 
       // Remove note from store and search index
@@ -607,9 +654,26 @@
     }
   }
 
-  function handleLanguageChange(event: Event) {
+  async function handleLanguageChange(event: Event) {
     const target = event.target as HTMLSelectElement;
     const newLanguage = target.value as typeof language;
+
+    // Its text would be out of sight in a drawing
+    if (newLanguage === DRAWING_LANGUAGE && !isOnlyPages(content)) {
+      target.value = language;
+      toast.error($_('drawingNote.cannotConvert'));
+      return;
+    }
+
+    if (isDrawingNote && newLanguage !== DRAWING_LANGUAGE) {
+      const changing = session;
+      const isSaved = await isPageSaved();
+      if (session !== changing) return;
+      if (!isSaved) {
+        target.value = language;
+        return;
+      }
+    }
 
     // If we're in preview mode and switching to a language that doesn't support preview,
     // exit preview mode first
@@ -779,7 +843,7 @@
   }
 
   async function handleDuplicate() {
-    if (!$selectedNote) return;
+    if (!$selectedNote || !(await isPageSaved()) || !$selectedNote) return;
 
     try {
       // Create a duplicate of the current note
@@ -811,8 +875,9 @@
     showInfoModal = true;
   }
 
-  function handleShowVersionHistory() {
-    showVersionHistory = true;
+  async function handleShowVersionHistory() {
+    // It shows what is stored, and may put an older version in its place
+    if (await isPageSaved()) showVersionHistory = true;
   }
 
   function handleShowAttachments() {
@@ -876,29 +941,43 @@
   }
 
   /** The drawing on the canvas, and the note it was opened from, which may no longer be the open one */
-  let openDrawing: { drawing: Drawing; target: OpenDrawing; session: EditorSession; isNew: boolean } | null = null;
+  let openDrawing: { drawing: Drawing; target: OpenDrawing; session: EditorSession; isNew: boolean; failure?: unknown } | null = null;
   let drawingModal: InkCanvasModal | null = null;
   let editorContent: EditorContent | null = null;
 
   /** A note's editor as a drawing sees it, also after it was left. Used from within `inOrder`. */
   function drawingHooks(editing: EditorSession): EditorHooks {
     return {
+      inOrder,
       flush: () => saveSession(editing, { refresh: true }),
       apply: note => {
         editing.follow(note);
-        publish(note);
+        publish(note, editing);
         triggerBackgroundSync();
         // A version is kept as for any edit
         if (session === editing) hasContentChanged = true;
       },
       created: note => {
         if ($notes.some(({ id }) => id === note.id)) {
-          publish(note);
+          publish(note, null);
         } else {
           addNoteToStoreAndSearch(note);
         }
         triggerBackgroundSync();
       },
+    };
+  }
+
+  /** For the pages of the note just opened, whatever type it has now */
+  function openPages(editing: EditorSession) {
+    pageHooks = drawingHooks(editing);
+    onPageLost = (drawing, target, reason) => {
+      if (!target || isDestroyed || $isLocked || openDrawing) {
+        tellOnceUnlocked(translate('ink.lostOnLock'));
+        return;
+      }
+      // It has left the note, but can still be saved from a canvas of its own
+      openDrawing = { drawing, target, session: editing, isNew: !target.attachment, failure: reason };
     };
   }
 
@@ -979,6 +1058,7 @@
 
   // Palette commands that act on the open note. The palette only offers them while a
   // note is open.
+  const textActions = ['togglePreview', 'toggleWordWrap', 'copyContent', 'exportNote', 'printNote'];
   const commandPaletteActions: Record<string, () => void> = {
     togglePreview: handlePreviewToggle,
     toggleWordWrap: handleWordWrapToggle,
@@ -996,7 +1076,8 @@
   };
 
   function handleCommandPaletteAction(event: Event) {
-    const action = commandPaletteActions[(event as CustomEvent<string>).detail];
+    const id = (event as CustomEvent<string>).detail;
+    const action = isDrawingNote && textActions.includes(id) ? undefined : commandPaletteActions[id];
     if (action && $selectedNote) {
       action();
     }
@@ -1040,7 +1121,7 @@
     }
 
     // Toggle Word Wrap
-    if (matchesShortcut(event, shortcuts.toggleWordWrap)) {
+    if (matchesShortcut(event, shortcuts.toggleWordWrap) && !isDrawingNote) {
       event.preventDefault();
       handleWordWrapToggle();
       return;
@@ -1061,7 +1142,7 @@
     }
 
     // Export Note
-    if (matchesShortcut(event, shortcuts.exportNote)) {
+    if (matchesShortcut(event, shortcuts.exportNote) && !isDrawingNote) {
       event.preventDefault();
       handleExport();
       return;
@@ -1071,12 +1152,15 @@
   let themeObserver: MutationObserver | null = null;
 
   /**
-   * Save the open drawing and then the text, before a lock or a reload, or while the page
+   * Save what is on a canvas and then the text, before a lock or a reload, or while the page
    * is hidden. Rejects if the drawing couldn't be saved, which the canvas has said by then.
    */
   async function saveEverything(): Promise<void> {
+    const drawings = [drawingModal?.saveNow(), drawingNote?.saveNow()];
     try {
-      await drawingModal?.saveNow();
+      for (const { status, ...result } of await Promise.allSettled(drawings)) {
+        if (status === 'rejected' && 'reason' in result) throw result.reason;
+      }
     } finally {
       await handleSave();
     }
@@ -1126,9 +1210,10 @@
 
   onDestroy(() => {
     // After a lock everything is saved. When only the layout changes, it may not be.
-    if (session?.hasUnsaved || openDrawing) {
+    if (session?.hasUnsaved || openDrawing || drawingNote?.hasUnsaved()) {
       leaveNote();
     }
+    isDestroyed = true;
     cancelAutosave();
 
     stopFlushing?.();
@@ -1190,6 +1275,7 @@
     aria-label={$_('editor.noteEditor')}
   >
     <!-- Toolbar -->
+    <div class="contents" inert={$coveredBy !== null}>
     <EditorToolbar
       pinned={$selectedNote?.pinned || false}
       archived={$selectedNote?.archived || false}
@@ -1198,7 +1284,7 @@
       {language}
       {showPreview}
       {canPreview}
-      attachmentCount={attachments.length}
+      attachmentCount={listedAttachments.length}
       {forceMobileLayout}
       isDraftMode={$isDraftMode}
       {wordWrap}
@@ -1230,6 +1316,7 @@
       {noteInfoShortcut}
       {versionHistoryShortcut}
     />
+    </div>
 
     <!-- Tags Input + Content Editor/Preview -->
     <EditorContent
@@ -1247,6 +1334,11 @@
       readOnly={isReadOnly}
       {readOnlyBanner}
       {hasConflict}
+      drawingHooks={pageHooks}
+      onDrawingLost={onPageLost}
+      bind:drawingNote
+      onBack={handleClose}
+      {forceMobileLayout}
       onResolveConflict={handleResolveConflict}
       bind:codeEditor
       onContentChange={() => handleInput()}
@@ -1261,11 +1353,12 @@
       {attachments}
     />
 
+    <div class="contents" inert={$coveredBy !== null}>
     <!-- Attachments Section - Only show if attachments exist or dragging files (hidden on mobile) -->
-    {#if !forceMobileLayout && (attachments.length > 0 || isDraggingFile)}
+    {#if !forceMobileLayout && (listedAttachments.length > 0 || isDraggingFile)}
       <AttachmentsPanel
         readOnly={isReadOnly}
-        {attachments}
+        attachments={listedAttachments}
         isExpanded={isAttachmentsExpanded}
         {isDraggingFile}
         {isUploading}
@@ -1288,6 +1381,7 @@
         onShowVersionHistory={handleShowVersionHistory}
       />
     {/if}
+    </div>
   </div>
 {:else}
   <div class="h-full flex items-center justify-center text-gray-500 dark:text-gray-400">
@@ -1345,6 +1439,7 @@
     drawing={open.drawing}
     onSave={drawing => saveDrawing(open, drawing)}
     isNew={open.isNew}
+    failure={open.failure}
     onClose={closeDrawing}
     {forceMobileLayout}
   />
@@ -1363,7 +1458,7 @@
   readOnly={isReadOnly}
   show={showAttachmentsModal}
   {forceMobileLayout}
-  {attachments}
+  attachments={listedAttachments}
   {isUploading}
   onClose={() => showAttachmentsModal = false}
   onDelete={requestDeleteAttachment}
@@ -1393,7 +1488,7 @@
 <ConfirmModal
   show={showDeleteConfirm}
   title={$_('editor.confirmDelete.title')}
-  message={$_('editor.confirmDelete.message')}
+  message={$_('editor.confirmDelete.message') + (deleteLosesPage ? `\n\n${$_('drawingNote.unsavedLost')}` : '')}
   confirmText={$_('common.delete')}
   cancelText={$_('common.cancel')}
   confirmClass="bg-red-600 hover:bg-red-700"

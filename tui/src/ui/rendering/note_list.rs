@@ -556,7 +556,7 @@ pub fn render_note_list(app: &mut App, frame: &mut Frame) {
 
         // Add syntax language
         metadata_spans.push(Span::styled(
-            format!("{} {}", t!("ui.type"), note.syntax_language),
+            format!("{} {}", t!("ui.type"), note.syntax_name()),
             Style::default().fg(app.color_scheme.accent_secondary)
         ));
 
@@ -1233,6 +1233,16 @@ mod tests {
 
         assert!(app.preview_scroll_offset < 100, "{}", app.preview_scroll_offset);
         assert!(shown.contains("Line 99"), "{shown}");
+    }
+
+    #[test]
+    fn a_note_of_an_unknown_type_shows_its_name() {
+        let mut app = app_showing("Short");
+        app.notes[0].set_syntax_name("drawing");
+
+        let shown = screen(&mut app);
+
+        assert!(shown.contains(&format!("{} drawing", t!("ui.type"))), "{shown}");
     }
 
     #[test]

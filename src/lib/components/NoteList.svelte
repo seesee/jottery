@@ -12,6 +12,7 @@
   import { syncRepository } from '../services/syncRepository';
   import { searchService } from '../services/searchService';
   import { isMobileTouchDevice } from '../utils/device';
+  import { saveOpenNote } from '../utils/saveOpenNote';
   import { setTitleTag } from '../utils/noteTitle';
   import ColorPickerModal from './ColorPickerModal.svelte';
   import { reloadNotesAfterConflict } from '../stores/storeHelpers';
@@ -523,6 +524,7 @@
           await reloadNotes();
           break;
         case 'duplicate':
+          if (!(await saveOpenNote())) return;
           await noteService.duplicateNote(note.id);
           await reloadNotes();
           break;
@@ -531,6 +533,7 @@
           showColorPicker = true;
           break;
         case 'archive':
+          if (!(await saveOpenNote())) return;
           if (note.archived) {
             await noteService.unarchiveNote(note.id);
           } else {

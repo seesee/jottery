@@ -1416,6 +1416,7 @@
     "editorActions": "Editor",
     "focusSearch": "Focus Search",
     "newNote": "New Note",
+    "newDrawing": "New Drawing",
     "openSettings": "Settings",
     "openRecycleBin": "Recycle Bin",
     "openArchive": "Archive",
@@ -1589,5 +1590,31 @@
       "blue": "Blue",
       "purple": "Purple"
     }
+  },
+  "drawingNote": {
+    "new": "New drawing",
+    "create": "Create new drawing",
+    "typeName": "Drawing",
+    "pageCount": "{count, plural, =0 {No pages} one {# page} other {# pages}}",
+    "cannotConvert": "Only an empty note can become a drawing",
+    "addPage": "Add page",
+    "deletePage": "Delete page",
+    "deletePageTitle": "Delete this page?",
+    "deletePageMessage": "The page is removed from this drawing. Earlier versions of the note still have it.",
+    "movePageUp": "Move page up",
+    "movePageDown": "Move page down",
+    "renamePage": "Rename page",
+    "previousPage": "Previous page",
+    "nextPage": "Next page",
+    "pageOf": "Page {current} of {total}",
+    "pageLabel": "Page {number}",
+    "defaultTitle": "Drawing {date}",
+    "name": "Name",
+    "pages": "Pages",
+    "otherText": "This note also has text that isn't a page. Change its type to see it.",
+    "empty": "Draw on the page to begin",
+    "noteDetails": "Note details",
+    "fullWindow": "Full window",
+    "unsavedLost": "What you drew last couldn't be saved, and will be lost."
   }
 }

@@ -1430,6 +1430,7 @@
     "editorActions": "Editor",
     "focusSearch": "Attiva Ricerca",
     "newNote": "Nuova Nota",
+    "newDrawing": "Nuovo Disegno",
     "openSettings": "Impostazioni",
     "openRecycleBin": "Cestino",
     "openArchive": "Archivio",
@@ -1603,5 +1604,31 @@
       "blue": "Blu",
       "purple": "Viola"
     }
+  },
+  "drawingNote": {
+    "new": "Nuovo disegno",
+    "create": "Crea nuovo disegno",
+    "typeName": "Disegno",
+    "pageCount": "{count, plural, =0 {Nessuna pagina} one {# pagina} other {# pagine}}",
+    "cannotConvert": "Solo una nota vuota può diventare un disegno",
+    "addPage": "Aggiungi pagina",
+    "deletePage": "Elimina pagina",
+    "deletePageTitle": "Eliminare questa pagina?",
+    "deletePageMessage": "La pagina viene rimossa da questo disegno. Le versioni precedenti della nota la contengono ancora.",
+    "movePageUp": "Sposta pagina su",
+    "movePageDown": "Sposta pagina giù",
+    "renamePage": "Rinomina pagina",
+    "previousPage": "Pagina precedente",
+    "nextPage": "Pagina successiva",
+    "pageOf": "Pagina {current} di {total}",
+    "pageLabel": "Pagina {number}",
+    "defaultTitle": "Disegno {date}",
+    "name": "Nome",
+    "pages": "Pagine",
+    "otherText": "Questa nota contiene anche testo che non è una pagina. Cambiane il tipo per vederlo.",
+    "empty": "Disegna sulla pagina per iniziare",
+    "noteDetails": "Dettagli della nota",
+    "fullWindow": "Finestra intera",
+    "unsavedLost": "Quello che hai disegnato per ultimo non è stato salvato e andrà perso."
   }
 }

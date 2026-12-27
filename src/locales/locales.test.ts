@@ -220,6 +220,9 @@ describe('Translation Quality', () => {
     'Ellipse', // Same in German/French
     'Style', // Same in French
     'Orange', // Same in German/French
+    'Name', // Same in German
+    'Pages', // Same in French
+    'Page {number}', // Same in French
   ]);
 
   const MAX_LENGTH_TO_IGNORE = 3;

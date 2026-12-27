@@ -60,6 +60,8 @@ export interface ToolbarOptions {
   touchOnly: boolean;
   /** Only the zoom and Cancel. Always so for a surface that is `readOnly`, whatever this says. */
   readOnly?: boolean;
+  /** Leaves out the buttons Done and Cancel, for a host that saves by itself. Escape still calls `onCancel`. */
+  hideDoneCancel?: boolean;
   /** Writes a width in units, such as 2.4, or a percentage, with its sign. By default as in English. */
   formatNumber?: (value: number, kind: 'width' | 'percent') => string;
   onDone(): void;
@@ -505,6 +507,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   }
 
   function endControls(): HTMLElement {
+    if (options.hideDoneCancel) return make('div', 'ink-end');
     // The word where there is room for it, or else the icon: see ink.css
     const end = (name: 'done' | 'cancel', className: string, onClick: () => void) =>
       button(labels[name], `ink-word ${className}`, onClick, icon(doc, name), make('span', '', doc.createTextNode(labels[name])));

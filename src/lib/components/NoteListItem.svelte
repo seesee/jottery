@@ -125,7 +125,8 @@
   $: showDeleteBtn = shouldShowDeleteButton(visibilityState);
 
   // Strip markdown from preview only for markdown language
-  $: preview = notePreview(note.content, note.syntaxLanguage, previewLength);
+  $: preview = notePreview(note.content, note.syntaxLanguage, previewLength,
+    count => $_('drawingNote.pageCount', { values: { count } }));
 
   $: formattedDateStore = formatTimestamp(note.modifiedAt, 'date');
 

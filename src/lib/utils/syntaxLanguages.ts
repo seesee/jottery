@@ -3,6 +3,8 @@
  * Provides metadata and dynamic loading for syntax languages
  */
 
+import { DRAWING_LANGUAGE } from './drawingNote';
+
 export interface SyntaxLanguage {
   id: string;
   name: string;
@@ -26,6 +28,7 @@ export const CORE_LANGUAGES: SyntaxLanguage[] = [
   { id: 'bash', name: 'Bash/Shell', aliases: ['sh', 'zsh'], category: 'core', estimatedSize: 5 },
   { id: 'calc', name: 'Calculator (REPL)', aliases: ['repl', 'repl-calc'], category: 'core', estimatedSize: 180 },
   { id: 'outliner', name: 'Outliner', aliases: ['outline', 'tree'], category: 'core', estimatedSize: 0 },
+  { id: DRAWING_LANGUAGE, name: 'Drawing', aliases: [], category: 'core', estimatedSize: 0 },
 ];
 
 /**
@@ -96,6 +99,26 @@ export const ALL_LANGUAGES: SyntaxLanguage[] = [
   ...DATA_LANGUAGES,
   ...OTHER_LANGUAGES,
 ];
+
+/** Those that can be turned on and off, or be the default. Drawing is always offered. */
+export const OPTIONAL_LANGUAGES: SyntaxLanguage[] = ALL_LANGUAGES.filter(({ id }) => id !== DRAWING_LANGUAGE);
+
+/**
+ * The types a note can be given: plain text, then the enabled ones and Drawing by name
+ */
+export function noteTypes(
+  enabledIds: readonly string[] | undefined,
+  names: { plain: string; drawing: string }
+): { id: string; name: string }[] {
+  const enabled = (enabledIds ?? [])
+    .map(id => OPTIONAL_LANGUAGES.find(language => language.id === id))
+    .filter(language => language !== undefined)
+    .map(({ id, name }) => ({ id, name }));
+  return [
+    { id: 'plain', name: names.plain },
+    ...[...enabled, { id: DRAWING_LANGUAGE, name: names.drawing }].sort((a, b) => a.name.localeCompare(b.name)),
+  ];
+}
 
 /**
  * Calculate total estimated size for a set of languages

@@ -30,6 +30,11 @@ export interface SurfaceOptions {
    * the view moves.
    */
   onChange(): void;
+  /**
+   * A pen, a mouse or a finger that draws has written on below the page, and has lifted.
+   * The stroke is there, up to the edge. For a host that has another page to go on with.
+   */
+  onOverflow?: (edge: 'bottom') => void;
 }
 
 export interface Surface {
@@ -135,7 +140,7 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
   // What is only looked at has no other way in than these two
   const session = readOnly ? locked(opened) : opened;
   let ready = false;
-  const unlocked = openInput(session, { scale: 1, dx: 0, dy: 0 }, size, () => changed());
+  const unlocked = openInput(session, { scale: 1, dx: 0, dy: 0 }, size, () => changed(), undefined, edge => options.onOverflow?.(edge));
   const input: Input = readOnly ? { ...unlocked, setFingerDraws() {}, setSelection() {} } : unlocked;
   input.fit();
   let touchSeen = false;

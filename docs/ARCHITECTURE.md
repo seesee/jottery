@@ -104,7 +104,7 @@ Change behaviour in one client and you change the contract: update the fixture, 
 Decided in December 2026 so that the clients agree:
 
 - **Tags** keep the case they were typed in. Two tags that differ only in case are the same tag: adding one when the other is there does nothing, for a single add and a bulk add.
-- **Titles.** A `t:` or `title:` tag gives the title. Otherwise it is the first non-empty line, with leading `#`s and every `**`, `__`, `*`, `_` and backtick removed, trimmed. The same title is used for `[[wiki links]]` (matched ignoring case), alphabetical sort and display. iOS may cut it to 80 characters for display only.
+- **Titles.** A `t:` or `title:` tag gives the title. Otherwise it is the first non-empty line, with leading `#`s and every `**`, `__`, `*`, `_` and backtick removed, trimmed. If that line is nothing but one image, `![label](…)`, or one attachment link, `[label](attachment:…)`, the title is its label, trimmed, with nothing else removed but the escapes of brackets and backslashes. A bracket in the label must be escaped, or the line is an ordinary one; an empty label counts as an empty line, so the next one is tried. This is what names a Drawing note after its first page. The same title is used for `[[wiki links]]` (matched ignoring case), alphabetical sort and display. iOS may cut it to 80 characters for display only.
 - **Search modifiers.** `category:` takes one word, or a quoted name (`category:"Work Stuff"`). Two `color:` terms are ORed. Only the whole tokens `archived`, `archived:true` and `archived:false`, outside quotes, are the archive modifier; `archive`, `#archive`, `-archive` and quoted text are ordinary search terms. Modifiers never join a `|` group.
 - **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`). An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
@@ -146,6 +146,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | HTML/XML preview | ✓ | partial: as Markdown | ✗ source only | By design |
 | Calc notes | ✓ math.js | ✓ shared bundle | partial: `evalexpr` | By design |
 | Outliner | ✓ | ✓ | partial: tree view, edited as text | By design |
+| Drawing notes, drawings in Markdown notes | ✓ | partial: PNG attachments, not editable | partial: PNG attachments, not editable | A Drawing note is text with an image line for each page. Editing on iOS is planned. No print or single-file export of a Drawing note on web yet |
 | **Tags and organisation** | | | | |
 | Add, remove, autocomplete | ✓ | ✓ | ✓ | Case kept; duplicates compared ignoring case |
 | Filter by a tag | ✓ | ✓ | ✓ | |

@@ -1430,6 +1430,7 @@
     "editorActions": "编辑器",
     "focusSearch": "聚焦搜索",
     "newNote": "新建笔记",
+    "newDrawing": "新建绘图",
     "openSettings": "设置",
     "openRecycleBin": "回收站",
     "openArchive": "归档",
@@ -1603,5 +1604,31 @@
       "blue": "蓝色",
       "purple": "紫色"
     }
+  },
+  "drawingNote": {
+    "new": "新建绘图",
+    "create": "创建新绘图",
+    "typeName": "绘图",
+    "pageCount": "{count, plural, =0 {没有页面} other {# 页}}",
+    "cannotConvert": "只有空笔记才能转换为绘图",
+    "addPage": "添加页面",
+    "deletePage": "删除页面",
+    "deletePageTitle": "删除此页面？",
+    "deletePageMessage": "该页面将从此绘图中移除。笔记的早期版本仍保留它。",
+    "movePageUp": "上移页面",
+    "movePageDown": "下移页面",
+    "renamePage": "重命名页面",
+    "previousPage": "上一页",
+    "nextPage": "下一页",
+    "pageOf": "第 {current} 页，共 {total} 页",
+    "pageLabel": "第 {number} 页",
+    "defaultTitle": "绘图 {date}",
+    "name": "名称",
+    "pages": "页面",
+    "otherText": "此笔记还包含不属于页面的文字。更改笔记类型即可查看。",
+    "empty": "在页面上绘制即可开始",
+    "noteDetails": "笔记详情",
+    "fullWindow": "整个窗口",
+    "unsavedLost": "您最后绘制的内容无法保存，将会丢失。"
   }
 }

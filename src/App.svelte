@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { isLocked, isLocking, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
+  import { isLocked, isLocking, coveredBy, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
   import { addNoteToStoreAndSearch, clearDecryptedState } from './lib/stores/storeHelpers';
   import { pendingSyncSetup } from './lib/services/cspService';
   import { initDB, noteService, settingsRepository, isLocked as checkLocked, searchService, initI18n, getInitialLocale, AVAILABLE_LOCALES, syncService, syncRepository, appUpdateService, versionRepository } from './lib/services';
@@ -15,6 +15,9 @@
   import type { DecryptedNote } from './lib/types';
   import { DEFAULT_SETTINGS } from './lib/types';
   import { getCurrentNotebook } from './lib/utils/notebookPath';
+  import { DRAWING_LANGUAGE } from './lib/utils/drawingNote';
+  import { blankToReuse } from './lib/utils/newNote';
+  import { saveOpenNote } from './lib/utils/saveOpenNote';
   import UnlockScreen from './lib/components/UnlockScreen.svelte';
   import Header from './lib/components/Header.svelte';
   import NoteList from './lib/components/NoteList.svelte';
@@ -85,35 +88,26 @@
     }
   }
 
-  /**
-   * Check if a note is "blank" (empty content and no tags)
-   */
-  function isBlankNote(note: DecryptedNote): boolean {
-    return note.content.trim() === '' && note.tags.length === 0;
-  }
+  const handleNewNote = () => openNew('note');
+  const handleNewDrawing = () => openNew('drawing');
 
-  async function handleNewNote() {
+  async function openNew(kind: 'note' | 'drawing') {
     if (creatingNote) return; // Prevent multiple clicks
 
     creatingNote = true;
     try {
-      // Check for existing blank note first
-      const existingBlank = $notes.find(n => !n.deleted && isBlankNote(n));
+      // What the open note holds has to be stored before it is judged blank
+      if (!(await saveOpenNote())) return;
+      const existingBlank = await blankToReuse($notes, kind);
 
       if (existingBlank) {
-        // Reuse existing blank note: update timestamps and reorder
+        // Nothing to write: show it as if it were new
         const now = new Date().toISOString();
         const updatedNote: DecryptedNote = {
           ...existingBlank,
           createdAt: now,
           modifiedAt: now,
         };
-
-        // Update in database (this will update timestamps)
-        await noteService.updateNote(existingBlank.id, {
-          content: '',
-          tags: [],
-        });
 
         // Update in store and reorder
         notes.update(allNotes => {
@@ -130,7 +124,7 @@
         selectNote(existingBlank.id);
       } else {
         // Create new note
-        const newNote = await noteService.createNote('', []);
+        const newNote = await noteService.createNote('', [], kind === 'drawing' ? { syntaxLanguage: DRAWING_LANGUAGE } : undefined);
 
         // Decrypt the note before adding to store
         const decryptedNote = await noteService.getNote(newNote.id);
@@ -195,6 +189,7 @@
     switch (actionId) {
       case 'focusSearch': handleFocusSearch(); break;
       case 'newNote': handleNewNote(); break;
+      case 'newDrawing': handleNewDrawing(); break;
       case 'openSettings': handleOpenSettings(); break;
       case 'openRecycleBin': handleOpenRecycleBin(); break;
       case 'openArchive': toggleArchiveMode(); break;
@@ -678,6 +673,7 @@
   <!-- Skip link for keyboard accessibility -->
   <a
     href="#main-content"
+    inert={$coveredBy !== null}
     class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:bg-blue-600 focus:text-white focus:rounded-md focus:shadow-lg focus:outline-none"
   >
     {$_('a11y.skipToContent')}
@@ -685,9 +681,12 @@
 
   <div class="h-screen w-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 overflow-hidden">
     <div class="flex h-full flex-col">
+      <!-- Out of reach under a drawing that fills the window -->
+      <div class="contents" inert={$coveredBy !== null}>
       <Header
         onOpenSettings={handleOpenSettings}
         onNewNote={handleNewNote}
+        onNewDrawing={handleNewDrawing}
         onOpenRecycleBin={handleOpenRecycleBin}
         onBackToList={useMobileLayout && mobileView === 'editor' ? handleHeaderBackToList : undefined}
         forceMobileLayout={useMobileLayout}
@@ -695,6 +694,7 @@
         {loadingNotes}
         {loadingProgress}
       />
+      </div>
 
       <main id="main-content" class="flex-1 min-h-0 overflow-hidden flex" tabindex="-1" inert={$isLocking}>
         {#if useMobileLayout}
@@ -729,6 +729,7 @@
             <div
               class="h-full min-h-0 border-r border-gray-200 dark:border-gray-700 overflow-hidden flex-shrink-0"
               style="width: {sidebarWidth}px"
+              inert={$coveredBy !== null}
             >
               <NoteList onOpenInbox={handleOpenInbox} onNewNote={handleNewNote} onOpenSettings={handleOpenSettings} onOpenSearchHelp={handleOpenSearchHelp} {loadingNotes} {loadingProgress} />
             </div>

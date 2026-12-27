@@ -141,6 +141,8 @@ const COPY_OFFSET = 100;
 const CORNER_REACH = 22;
 /** Within the box, the same as a part of its shorter side: the rest is for moving it. */
 const CORNER_SHARE = 0.25;
+/** How far below the page a stroke has to go to be more than a slip, in tenths of a unit. */
+const OVERFLOW = 400;
 const BARREL_BUTTON = 2;
 const ERASER_END = 32;
 const UNKNOWN_PRESSURE = 128;
@@ -156,6 +158,8 @@ interface Gesture {
   end(): boolean;
   cancel(): void;
   preview?(): Stroke | null;
+  /** Whether it is writing that went on below the page. */
+  overflows?(): boolean;
 }
 
 const isPlaced = (p: InkPointer) => Number.isFinite(p.x) && Number.isFinite(p.y);
@@ -167,14 +171,16 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
  * `canvas` is read whenever it matters, so its size may change; `resize` also moves
  * the view to suit. `pixelRatio` is how many of its pixels make a CSS pixel.
  * `onRefused` is called when something the user did had no effect because the drawing
- * is full. `state.refusal` tells that too, and has other reasons.
+ * is full. `state.refusal` tells that too, and has other reasons. `onOverflow` is
+ * called as a pointer lifts that wrote on below the page: the stroke ends at its edge.
  */
 export function openInput(
   session: Session,
   view: View,
   canvas: { width: number; height: number; pixelRatio?: number },
   onChange: () => void,
-  onRefused?: (reason: 'limit') => void
+  onRefused?: (reason: 'limit') => void,
+  onOverflow?: (edge: 'bottom') => void
 ): Input {
   if (!isUsable(view)) view = { scale: 1, dx: 0, dy: 0 };
   let tool: ToolChoice = 'pen';
@@ -319,8 +325,8 @@ export function openInput(
     );
   }
 
-  /** Ends the gesture and keeps what it did. */
-  function finish(): void {
+  /** Ends the gesture and keeps what it did. `lifted` unless something else than its pointer ended it. */
+  function finish(lifted = false): void {
     const ending = gesture;
     gesture = null;
     const refused = ending?.end();
@@ -328,6 +334,7 @@ export function openInput(
     if (refused) refuse('limit');
     onChange();
     if (refused) onRefused?.('limit');
+    else if (lifted && ending?.overflows?.()) onOverflow?.('bottom');
   }
 
   /**
@@ -375,6 +382,8 @@ export function openInput(
   function draw(p: InkPointer, inkTool: Tool): Gesture {
     const style = { ...styles[inkTool] };
     const points: number[] = [];
+    /** Before the points are brought back onto the page. */
+    let lowest = -Infinity;
     let clean: number[] | null = null;
     /**
      * Where on the canvas and since when the pointer has paused, how long
@@ -386,6 +395,7 @@ export function openInput(
     const add = (at: InkPointer, lifting: boolean) => {
       const x = pageX(at);
       const y = pageY(at);
+      lowest = Math.max(lowest, y);
       if (lifting && points.length > 0) {
         points.push(x, y, ...points.slice(-2));
       } else if (at.type === 'pen') {
@@ -423,6 +433,7 @@ export function openInput(
       end: () => store(inkTool, style, clean ?? points),
       cancel() {},
       preview: preview.get,
+      overflows: () => lowest > MAX_Y + OVERFLOW,
     };
   }
 
@@ -734,7 +745,7 @@ export function openInput(
         if (p.type !== 'touch' && p.buttons === 0) {
           // It lifted unseen, and now only hovers: here is not where it lifted
           gone(p);
-          finish();
+          finish(true);
           return;
         }
         if (touches.has(p.id)) touches.set(p.id, { x: p.x, y: p.y });
@@ -749,7 +760,7 @@ export function openInput(
       gone(p);
       if (gesture?.pointer !== p.id) return;
       if (isPlaced(p)) gesture.move(p, true);
-      finish();
+      finish(true);
     },
 
     cancel(p) {

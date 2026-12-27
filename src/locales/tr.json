@@ -1430,6 +1430,7 @@
     "editorActions": "Editör",
     "focusSearch": "Aramaya Odaklan",
     "newNote": "Yeni Not",
+    "newDrawing": "Yeni Çizim",
     "openSettings": "Ayarlar",
     "openRecycleBin": "Geri Dönüşüm Kutusu",
     "openArchive": "Arşiv",
@@ -1603,5 +1604,31 @@
       "blue": "Mavi",
       "purple": "Mor"
     }
+  },
+  "drawingNote": {
+    "new": "Yeni çizim",
+    "create": "Yeni çizim oluştur",
+    "typeName": "Çizim",
+    "pageCount": "{count, plural, =0 {Sayfa yok} one {# sayfa} other {# sayfa}}",
+    "cannotConvert": "Yalnızca boş bir not çizime dönüştürülebilir",
+    "addPage": "Sayfa ekle",
+    "deletePage": "Sayfayı sil",
+    "deletePageTitle": "Bu sayfa silinsin mi?",
+    "deletePageMessage": "Sayfa bu çizimden kaldırılır. Notun önceki sürümlerinde kalır.",
+    "movePageUp": "Sayfayı yukarı taşı",
+    "movePageDown": "Sayfayı aşağı taşı",
+    "renamePage": "Sayfayı yeniden adlandır",
+    "previousPage": "Önceki sayfa",
+    "nextPage": "Sonraki sayfa",
+    "pageOf": "Sayfa {current} / {total}",
+    "pageLabel": "Sayfa {number}",
+    "defaultTitle": "Çizim {date}",
+    "name": "Ad",
+    "pages": "Sayfalar",
+    "otherText": "Bu notta sayfa olmayan metin de var. Görmek için notun türünü değiştirin.",
+    "empty": "Başlamak için sayfaya çizin",
+    "noteDetails": "Not ayrıntıları",
+    "fullWindow": "Tam pencere",
+    "unsavedLost": "Son çizdikleriniz kaydedilemedi ve kaybolacak."
   }
 }

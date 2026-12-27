@@ -16,6 +16,7 @@
 
   export let onOpenSettings: () => void = () => {};
   export let onNewNote: () => void = () => {};
+  export let onNewDrawing: () => void = () => {};
   export let onOpenRecycleBin: () => void = () => {};
   export let onBackToList: (() => void) | undefined = undefined; // Mobile: back to list handler
   export let forceMobileLayout: boolean = false;
@@ -379,8 +380,9 @@
           </svg>
         </button>
       {:else}
-        <!-- Greyed-out placeholder to prevent layout shift -->
-        <div class="min-h-11 min-w-11 p-2.5 opacity-30">
+        <!-- Greyed-out placeholder to prevent layout shift. A phone needs its room for
+             New drawing, which is shown there in the list only, and always in the menu. -->
+        <div class="min-h-11 min-w-11 p-2.5 opacity-30 max-[429px]:hidden">
           <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
           </svg>
@@ -402,7 +404,8 @@
     <!-- Brand wordmark: letters colour-cycle while syncing; hover/focus shows
          sync status and app version (replaces the old inline sync indicator,
          which pushed toolbar items sideways) -->
-    <div class="relative">
+    <!-- Beside a Back button there is no room for it on the narrowest screens -->
+    <div class="relative {onBackToList ? 'max-[359px]:hidden' : ''}">
       <button
         type="button"
         class="jottery-wordmark bg-transparent border-0 p-0 cursor-default text-lg {forceMobileLayout ? '' : 'tablet:text-xl'} font-bold text-gray-900 dark:text-white"
@@ -544,7 +547,7 @@
 
     {#if forceMobileLayout}
       <!-- Mobile: Always-visible search bar -->
-      <div class="flex-1 ml-3 mr-1">
+      <div class="min-w-0 flex-1 ml-3 mr-1">
         <div class="relative">
           <input
             id="search-input-mobile"
@@ -682,6 +685,19 @@
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
           </svg>
         </button>
+
+        <button
+          on:click={onNewDrawing}
+          disabled={disableNewNote}
+          class="{onBackToList ? 'max-[429px]:hidden' : 'max-[359px]:hidden'} min-h-11 min-w-11 p-3 bg-blue-600 active:bg-blue-700 text-white rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          title={disableNewNote ? $_('header.creatingNote') : $_('drawingNote.create')}
+          aria-label={$_('drawingNote.new')}
+          data-testid="btn-new-drawing-mobile"
+        >
+          <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.862 4.487zm0 0L19.5 7.125" />
+          </svg>
+        </button>
       </div>
     {/if}
 
@@ -696,6 +712,20 @@
         data-testid="btn-new-note"
       >
         + {$_('note.new')}
+      </button>
+
+      <button
+        on:click={onNewDrawing}
+        disabled={$isDraftMode}
+        class="flex items-center gap-1.5 px-3 xl:px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-medium rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        title={$isDraftMode ? $_('header.addContentFirst') : $_('drawingNote.create')}
+        aria-label={$_('drawingNote.new')}
+        data-testid="btn-new-drawing"
+      >
+        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M16.862 4.487l1.687-1.688a1.875 1.875 0 112.652 2.652L6.832 19.82a4.5 4.5 0 01-1.897 1.13l-2.685.8.8-2.685a4.5 4.5 0 011.13-1.897L16.862 4.487zm0 0L19.5 7.125" />
+        </svg>
+        <span class="hidden xl:inline whitespace-nowrap">{$_('drawingNote.new')}</span>
       </button>
 
       <button
@@ -748,6 +778,8 @@
 
   <!-- Mobile Menu Drawer -->
   <MobileMenuDrawer
+    {onNewDrawing}
+    disableNewDrawing={disableNewNote}
     bind:show={showMobileMenu}
     {forceMobileLayout}
     {rememberPasswordEnabled}
