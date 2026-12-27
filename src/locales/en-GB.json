@@ -231,7 +231,8 @@
     },
     "noteCopied": "Note copied to clipboard",
     "saveFailed": "Your changes to this note couldn't be saved.",
-    "otherVersionKept": "This note was also changed elsewhere. Your text was saved, and the other version was kept in version history."
+    "otherVersionKept": "This note was also changed elsewhere. Your text was saved, and the other version was kept in version history.",
+    "deletedSavedAsNew": "This note was deleted on another device, so what you were typing was saved as a new note."
   },
   "noteList": {
     "deleteNote": "Delete note",

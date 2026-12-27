@@ -205,7 +205,8 @@
     },
     "noteCopied": "Notatka skopiowana do schowka",
     "saveFailed": "Nie udało się zapisać zmian w tej notatce.",
-    "otherVersionKept": "Tę notatkę zmieniono także gdzie indziej. Twój tekst zapisano, a drugą wersję zachowano w historii wersji."
+    "otherVersionKept": "Tę notatkę zmieniono także gdzie indziej. Twój tekst zapisano, a drugą wersję zachowano w historii wersji.",
+    "deletedSavedAsNew": "Tę notatkę usunięto na innym urządzeniu, więc to, co wpisywano, zapisano jako nową notatkę."
   },
   "noteList": {
     "deleteNote": "Usuń notatkę",

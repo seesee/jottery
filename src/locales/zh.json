@@ -205,7 +205,8 @@
     },
     "noteCopied": "笔记已复制到剪贴板",
     "saveFailed": "无法保存您对此笔记的更改。",
-    "otherVersionKept": "此笔记在其他地方也发生了更改。您的文本已保存，另一个版本已保留在版本历史中。"
+    "otherVersionKept": "此笔记在其他地方也发生了更改。您的文本已保存，另一个版本已保留在版本历史中。",
+    "deletedSavedAsNew": "此笔记已在另一台设备上删除，因此您正在输入的内容已另存为新笔记。"
   },
   "noteList": {
     "deleteNote": "删除笔记",
