@@ -7,6 +7,7 @@
  */
 
 export const INK_CHUNK = 'joIK';
+/** The latest version known here: the chunk's first byte, and `v` in its JSON. */
 export const INK_VERSION = 1;
 /** The page, in units. */
 export const PAGE_WIDTH = 1000;

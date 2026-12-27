@@ -74,7 +74,7 @@ describe('inkCodec', () => {
       kind: 'drawing',
       drawing,
     });
-    expect(readInk(testPng(inkCodec, { before: [pngChunk('joIK', BOMB)] }), inkCodec)).toEqual({
+    expect(readInk(testPng(inkCodec, { before: [pngChunk('joIK', Uint8Array.of(1, ...BOMB))] }), inkCodec)).toEqual({
       kind: 'none',
     });
   });

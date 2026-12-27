@@ -32,8 +32,10 @@ const IDAT = chunk('IDAT', deflate(Buffer.from([0, 0xff])));
 const IEND = chunk('IEND');
 
 const png = (before = [], after = []) => Buffer.concat([SIGNATURE, IHDR, ...before, IDAT, ...after, IEND]);
-const ink = payload => chunk('joIK', deflate(Buffer.from(payload)));
-const withInk = drawing => png([ink(JSON.stringify(drawing))]);
+// The version byte, then the compressed payload
+const versioned = (version, stream) => chunk('joIK', Buffer.concat([Buffer.from([version]), stream]));
+const ink = (payload, version = 1) => versioned(version, deflate(Buffer.from(payload)));
+const withInk = (drawing, version) => png([ink(JSON.stringify(drawing), version)]);
 
 const stroke = (n, changes = {}) => ({
   id: id(n),
@@ -73,6 +75,8 @@ const cut = SIGNATURE.length + IHDR.length + Math.floor(validInk.length / 2);
 // A valid drawing padded with spaces, so that only its size is wrong
 const bomb = Buffer.alloc(16 * 1024 * 1024, ' ');
 bomb.write(JSON.stringify(VALID));
+const newerBomb = Buffer.alloc(bomb.length, ' ');
+newerBomb.write(JSON.stringify({ v: 2, layers: [] }));
 
 const cases = [
   ['valid.ink.png', 'drawing', 'three strokes, one with each tool', validPng, { strokes: 3, points: 6 }],
@@ -91,9 +95,16 @@ const cases = [
   [
     'newer-version.ink.png',
     'newer',
-    'v is 2: show the picture, do not offer editing',
-    withInk({ v: 2, layers: [] }),
+    'the version byte is 2: show the picture, do not offer editing',
+    withInk({ v: 2, layers: [] }, 2),
   ],
+  [
+    'newer-larger.ink.png',
+    'newer',
+    'version 2 with a payload past the limit of version 1, which does not apply to it',
+    png([ink(newerBomb, 2)]),
+  ],
+  ['version-mismatch.ink.png', 'none', 'the version byte is 1 but the JSON says 2', withInk({ ...VALID, v: 2 })],
   ['plain.png', 'none', 'a picture with no ink chunk', png()],
   ['bad-crc.ink.png', 'none', 'the CRC of the ink chunk is wrong', png([badCrc])],
   ['chunk-after-idat.ink.png', 'none', 'the ink chunk comes after the pixels', png([], [validInk])],
@@ -102,7 +113,7 @@ const cases = [
     'not-deflate.ink.png',
     'none',
     'the payload is JSON that was not compressed',
-    png([chunk('joIK', Buffer.from(JSON.stringify(VALID)))]),
+    png([versioned(1, Buffer.from(JSON.stringify(VALID)))]),
   ],
   ['not-json.ink.png', 'none', 'the payload is compressed, but is not JSON', png([ink('not JSON')])],
   ['bomb.ink.png', 'none', 'a valid drawing padded to 16 MiB, past the 8 MiB limit', png([ink(bomb)])],

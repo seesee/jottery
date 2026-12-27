@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { INK_CHUNK, LIMITS, newDrawing, readInk, writeInk } from './index';
 import type { Drawing, InkCodec } from './index';
 import { crc32 } from './png';
@@ -27,7 +27,11 @@ function sample(): Drawing {
 }
 
 const text = (value: string) => new TextEncoder().encode(value);
-const inkChunk = (value: unknown) => pngChunk(INK_CHUNK, nodeCodec.deflate(text(JSON.stringify(value))));
+/** An ink chunk: the version byte, then what should be a zlib stream. */
+const versioned = (version: number, stream: Uint8Array) =>
+  pngChunk(INK_CHUNK, concat(Uint8Array.of(version), stream));
+const inkChunk = (value: unknown, version = 1) =>
+  versioned(version, nodeCodec.deflate(text(JSON.stringify(value))));
 const read = (png: Uint8Array) => readInk(png, nodeCodec);
 const types = (png: Uint8Array) => listChunks(png).map(chunk => chunk.type);
 
@@ -42,6 +46,15 @@ describe('writeInk', () => {
     const written = writeInk(testPng(nodeCodec), sample(), nodeCodec);
 
     expect(read(written)).toEqual({ kind: 'drawing', drawing: sample() });
+  });
+
+  it('writes the version byte, then a zlib stream', () => {
+    const chunk = listChunks(writeInk(testPng(nodeCodec), sample(), nodeCodec))[1].bytes;
+    const data = chunk.slice(8, -4);
+
+    expect(data[0]).toBe(1);
+    const json = nodeCodec.inflate(data.slice(1), LIMITS.payloadBytes);
+    expect(JSON.parse(new TextDecoder().decode(json!))).toEqual(sample());
   });
 
   it('puts the chunk directly before the first IDAT and leaves the others as they were', () => {
@@ -139,19 +152,24 @@ describe('readInk', () => {
     ['a bad CRC on another chunk', badHeaderCrc],
     ['a length past the end of the file', testPng(nodeCodec, { before: [hugeLength] })],
     ['an empty chunk', testPng(nodeCodec, { before: [pngChunk(INK_CHUNK)] })],
-    ['a payload that is not compressed', testPng(nodeCodec, { before: [pngChunk(INK_CHUNK, text('{"v":1}'))] })],
+    ['a chunk of only a version', testPng(nodeCodec, { before: [versioned(1, new Uint8Array())] })],
+    ['version byte 0', testPng(nodeCodec, { before: [inkChunk(sample(), 0)] })],
+    ['version byte 1 over JSON v 2', testPng(nodeCodec, { before: [inkChunk({ ...sample(), v: 2 })] })],
+    ['a newer version in two chunks', testPng(nodeCodec, { before: [inkChunk({}, 2), inkChunk({}, 2)] })],
+    ['a newer version after IDAT', testPng(nodeCodec, { after: [inkChunk({}, 2)] })],
+    ['a payload that is not compressed', testPng(nodeCodec, { before: [versioned(1, text('{"v":1}'))] })],
     [
       'a payload that is not JSON',
-      testPng(nodeCodec, { before: [pngChunk(INK_CHUNK, nodeCodec.deflate(text('{"v":')))] }),
+      testPng(nodeCodec, { before: [versioned(1, nodeCodec.deflate(text('{"v":')))] }),
     ],
     [
       'a payload that is not UTF-8',
-      testPng(nodeCodec, { before: [pngChunk(INK_CHUNK, nodeCodec.deflate(Uint8Array.of(0x22, 0xff, 0x22)))] }),
+      testPng(nodeCodec, { before: [versioned(1, nodeCodec.deflate(Uint8Array.of(0x22, 0xff, 0x22)))] }),
     ],
     [
       'JSON nested deeper than the stack',
       testPng(nodeCodec, {
-        before: [pngChunk(INK_CHUNK, nodeCodec.deflate(text('['.repeat(200_000) + ']'.repeat(200_000))))],
+        before: [versioned(1, nodeCodec.deflate(text('['.repeat(200_000) + ']'.repeat(200_000))))],
       }),
     ],
   ];
@@ -170,8 +188,14 @@ describe('readInk', () => {
     expect(read(concat(png.slice(0, -iend), badCrc))).toEqual(NONE);
   });
 
-  it('reports a newer version', () => {
-    expect(read(testPng(nodeCodec, { before: [inkChunk({ v: 7 })] }))).toEqual({ kind: 'newer', v: 7 });
+  it.each([2, 255])('reports version %i as newer without decompressing it', version => {
+    const inflate = vi.fn(nodeCodec.inflate);
+    const png = testPng(nodeCodec, { before: [versioned(version, text('not zlib'))] });
+    const bare = testPng(nodeCodec, { before: [versioned(version, new Uint8Array())] });
+
+    expect(readInk(png, { ...nodeCodec, inflate })).toEqual({ kind: 'newer', v: version });
+    expect(readInk(bare, { ...nodeCodec, inflate })).toEqual({ kind: 'newer', v: version });
+    expect(inflate).not.toHaveBeenCalled();
   });
 
   it('never throws on a file cut short, and finds nothing before the first IDAT is whole', () => {
@@ -207,7 +231,7 @@ describe('readInk', () => {
       const json = JSON.stringify(sample());
       const bytes = new Uint8Array(length).fill(0x20);
       bytes.set(text(json));
-      return testPng(nodeCodec, { before: [pngChunk(INK_CHUNK, nodeCodec.deflate(bytes))] });
+      return testPng(nodeCodec, { before: [versioned(1, nodeCodec.deflate(bytes))] });
     };
 
     expect(readInk(padded(LIMITS.payloadBytes), codec).kind).toBe('drawing');

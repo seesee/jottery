@@ -25,7 +25,16 @@ The case of each letter in the name has a meaning in PNG:
 
 Unsafe to copy is deliberate. If another program changes the picture, no ink is better than ink that no longer matches it.
 
-The chunk's data is one zlib stream (RFC 1950, not gzip and not raw deflate, with no preset dictionary) holding UTF-8 JSON. Any compression level will do. The chunk's CRC, as for every PNG chunk, covers its type and data.
+The chunk's data is:
+
+| Bytes | Value |
+|---|---|
+| The first | The format version, 1 to 255. It is 1 for the format on this page; 0 is invalid |
+| The rest | The payload: one zlib stream (RFC 1950, not gzip and not raw deflate, with no preset dictionary) holding UTF-8 JSON |
+
+The version is outside the compressed data so that a reader can tell a later version without decompressing it. The chunk's name, its place in the file and the meaning of its first byte are the same in every version.
+
+Any compression level will do. The chunk's CRC, as for every PNG chunk, covers its type and data.
 
 ## The payload
 
@@ -51,7 +60,7 @@ Every field shown is required, and every number in them is a whole number. Lengt
 
 | Field | Value |
 |---|---|
-| `v` | Format version: 1 |
+| `v` | Format version: 1, the same as the chunk's first byte |
 | `page.w`, `page.h` | Exactly 1000 and 1414 units |
 | `page.paper` | `plain`, `ruled`, `grid` or `dots` |
 | `strokes` | In drawing order, so a later stroke lies over an earlier one; may be empty |
@@ -123,7 +132,7 @@ A reader must stop decompressing at the limit, not check the size afterwards: a 
 
 ## Compatibility
 
-**What needs a new version.** A new tool, paper, page size or point layout, or a raised limit, needs a higher `v`. Within a version, the only change allowed is to add optional fields. A reader must ignore fields it doesn't know, so a drawing must still make sense without them.
+**What needs a new version.** A new tool, paper, page size or point layout needs a higher version. So does raising a limit, and because the version byte is read first, an older reader shows such a file as a picture it can't edit. Versions run from 1 to 255. Within a version, the only change allowed is to add optional fields. A reader must ignore fields it doesn't know, so a drawing must still make sense without them.
 
 **Unknown fields** are kept when a drawing is saved, in three places:
 
@@ -135,7 +144,7 @@ A client that changes a stroke's `pts` (by splitting, moving, resizing or straig
 
 Fields named `__proto__`, `constructor` or `prototype` are never kept, at any level, because they could alter a JavaScript object's prototype. Don't use those names.
 
-**A higher `v`**, from 2 to 2^53 − 1, means the drawing was made by a later version. Show the picture and don't offer editing. The chunk must still be sound and its JSON within the 8 MiB limit, but nothing in the payload besides `v` is checked. A later version that raises the byte limit will therefore look like a plain picture to a version 1 reader if a drawing passes 8 MiB.
+**A version byte higher than the reader knows** means the drawing was made by a later version. Show the picture and don't offer editing. The PNG rules for the chunk still apply (exactly one, before the first `IDAT`, with the right CRC), but nothing after the byte is decompressed or checked: the limits and layout on this page may not be that version's.
 
 ## Reading a file
 
@@ -143,17 +152,18 @@ Everything in the file is untrusted. A reader gives one of three results and nev
 
 | Result | When | What the client does |
 |---|---|---|
-| `drawing` | `v` is 1 and everything on this page holds | Shows the picture and offers editing |
-| `newer` | The chunk is sound and `v` is a whole number from 2 to 2^53 − 1 | Shows the picture only |
+| `drawing` | The version byte is 1 and everything on this page holds | Shows the picture and offers editing |
+| `newer` | The chunk is sound and its version byte is higher than the reader knows | Shows the picture only |
 | `none` | Anything else | Treats the file as a plain picture |
 
 1. Check the PNG signature, and that the first chunk is `IHDR`.
 2. Read each chunk up to and including the first `IDAT`. Each must fit in the file and have the right CRC. Exactly one must be `joIK`. Reaching `IEND` first means there are no pixels, so the result is `none`.
 3. From there, look for another `joIK`, going from chunk to chunk by their lengths. If there is one, the result is `none`, even if its CRC is wrong. Stop at `IEND`, or at the first chunk that doesn't fit in the file. CRCs aren't checked here, and neither a missing `IEND` nor a chunk that doesn't fit changes the result: whether the rest of the picture is sound is for the image decoder to say. Anything after `IEND` is not looked at.
-4. Decompress the chunk's data, up to the limit. A stream that is corrupt, incomplete or over the limit gives `none`.
-5. Parse it as UTF-8 JSON. Invalid UTF-8 or JSON, or anything but an object at the top, gives `none`.
-6. Look at `v`, before any other field. A `v` that isn't a whole number from 1 to 2^53 − 1 gives `none`, and a higher version gives `newer`.
-7. Check every field and limit on this page. A known field that is missing, of the wrong type or out of range gives `none`, as do two strokes with the same id.
+4. Look at the first byte of the chunk's data. If there is none, or it is 0, the result is `none`. If it is higher than the reader knows, the result is `newer`, and the reader stops here.
+5. Decompress the rest of the data, up to that version's limit. A stream that is corrupt, incomplete or over the limit gives `none`.
+6. Parse it as UTF-8 JSON. Invalid UTF-8 or JSON, or anything but an object at the top, gives `none`.
+7. Compare `v` with the version byte. If they differ, in either direction, the result is `none`.
+8. Check every field and limit on this page. A known field that is missing, of the wrong type or out of range gives `none`, as do two strokes with the same id.
 
 Nothing from the payload may be evaluated or put into HTML.
 
@@ -161,7 +171,7 @@ Nothing from the payload may be evaluated or put into HTML.
 
 1. Check the drawing against everything on this page. If it fails, refuse to write it: the file would open as a plain picture, with its strokes lost.
 2. Start from a whole PNG, with every chunk sound up to `IEND`. Remove every `joIK` it has.
-3. Put the new chunk directly before the first `IDAT`. Keep every other chunk as it is and in order.
+3. Make the new chunk's data: the version byte, with the same value as `v`, then the compressed JSON. Put the chunk directly before the first `IDAT`. Keep every other chunk as it is and in order.
 4. End the file at `IEND`. Drop any bytes after it.
 
 This writer throws a `TypeError` if the drawing is invalid or the picture isn't a whole PNG, and a `RangeError` if the JSON is over the byte limit.

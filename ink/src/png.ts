@@ -1,7 +1,7 @@
 /**
  * Reads and writes the ink chunk of a PNG. The pixels are never decoded.
  */
-import { INK_CHUNK, LIMITS, validateDrawing } from './format';
+import { INK_CHUNK, INK_VERSION, LIMITS, validateDrawing } from './format';
 import type { Drawing, InkCodec, InkRead } from './format';
 
 const SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
@@ -82,9 +82,17 @@ function findInk(png: Uint8Array): Uint8Array | null {
 export function readInk(png: Uint8Array, codec: InkCodec): InkRead {
   try {
     const data = findInk(png);
-    const payload = data && codec.inflate(data, LIMITS.payloadBytes);
+    // The first byte is the version. A later one may have other limits, or
+    // another layout, so nothing after the byte is looked at.
+    const version = data?.[0];
+    if (!data || !version) return { kind: 'none' };
+    if (version > INK_VERSION) return { kind: 'newer', v: version };
+
+    const payload = codec.inflate(data.subarray(1), LIMITS.payloadBytes);
     if (!payload || payload.length > LIMITS.payloadBytes) return { kind: 'none' };
-    return validateDrawing(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payload)));
+    const read = validateDrawing(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(payload)));
+    // The JSON has to agree with the byte
+    return read.kind === 'drawing' && read.drawing.v === version ? read : { kind: 'none' };
   } catch {
     return { kind: 'none' };
   }
@@ -129,7 +137,8 @@ function encodeDrawing(drawing: Drawing): Uint8Array {
  */
 export function writeInk(png: Uint8Array, drawing: Drawing, codec: InkCodec): Uint8Array {
   if (!hasSignature(png)) throw new TypeError('Not a PNG');
-  const ink = makeChunk(INK_CHUNK, codec.deflate(encodeDrawing(drawing)));
+  const payload = codec.deflate(encodeDrawing(drawing));
+  const ink = makeChunk(INK_CHUNK, concat([Uint8Array.of(drawing.v), payload]));
 
   const parts = [png.subarray(0, SIGNATURE.length)];
   let at = SIGNATURE.length;

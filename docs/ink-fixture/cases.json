@@ -18,7 +18,17 @@
     {
       "file": "newer-version.ink.png",
       "expect": "newer",
-      "why": "v is 2: show the picture, do not offer editing"
+      "why": "the version byte is 2: show the picture, do not offer editing"
+    },
+    {
+      "file": "newer-larger.ink.png",
+      "expect": "newer",
+      "why": "version 2 with a payload past the limit of version 1, which does not apply to it"
+    },
+    {
+      "file": "version-mismatch.ink.png",
+      "expect": "none",
+      "why": "the version byte is 1 but the JSON says 2"
     },
     {
       "file": "plain.png",
