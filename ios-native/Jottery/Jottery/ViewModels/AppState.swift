@@ -2002,7 +2002,7 @@ final class AppState {
         syncError = nil
 
         // Wire the post-sync handler, start SSE, and run the initial sync
-        Task { [weak self] in
+        Task { [weak self, service] in
             await service.setPostSyncHandler { [weak self, weak service] changes in
                 guard let service else { return }
                 await self?.handlePostSyncCompletion(changes, from: service)
@@ -2108,7 +2108,11 @@ final class AppState {
         } catch {
             Log.debug("[Sync] triggerSync: ERROR — \(error)")
             let tooLarge = await syncService.tooLarge
-            guard self.syncService === syncService else { return abandonSync() }
+            guard self.syncService === syncService else {
+                // It may have stored some pages first, which nothing else loads.
+                try? await loadNotes()
+                return abandonSync()
+            }
             syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
@@ -2129,7 +2133,6 @@ final class AppState {
 
         do {
             try await syncService.forceFullSync()
-            guard self.syncService === syncService else { return abandonSync() }
             // Single reload (jottery-vn6f): SyncService.forceFullSync() used
             // to *also* fire the wired postSyncHandler with `.fullReload`,
             // which drove its own loadNotes() via handlePostSyncCompletion →
@@ -2140,6 +2143,9 @@ final class AppState {
             // Kept as `try` (not `try?`, unlike the removed handler-driven
             // path, which always swallowed errors) so a decrypt failure here
             // surfaces via `syncError` below instead of silently vanishing.
+            // Also for a sync that's been abandoned: what it stored is behind
+            // the pull cursor, so no later sync would put it in the list. While
+            // locked this does nothing, and a lock drops a load under way.
             try await loadNotes()
             let conflicts = await syncService.pendingConflicts
             guard self.syncService === syncService else { return abandonSync() }
@@ -2159,7 +2165,11 @@ final class AppState {
             }
         } catch {
             let tooLarge = await syncService.tooLarge
-            guard self.syncService === syncService else { return abandonSync() }
+            guard self.syncService === syncService else {
+                // It may have stored some pages first, which nothing else loads.
+                try? await loadNotes()
+                return abandonSync()
+            }
             syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
@@ -2169,10 +2179,12 @@ final class AppState {
 
     /// For a sync whose service was let go while it ran, by a lock or by
     /// disconnecting. What it found belongs to a session that's over, and can
-    /// hold filenames and note text, so none of it is shown.
+    /// hold filenames and note text, so none of it is shown. If there's a new
+    /// session, its first sync was turned away while this one ran, so it goes now.
     private func abandonSync() {
         isSyncing = false
         syncStatusMessage = nil
+        scheduleAutoSync()
     }
 
     /// The sync finished, but left something behind for being too large. Shown

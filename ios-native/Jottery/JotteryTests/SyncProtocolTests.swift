@@ -1080,6 +1080,67 @@ struct SyncProtocolTests {
         #expect(state.lastSyncAt == nil)
     }
 
+    /// The new session loaded its list before the old sync stored this, and its
+    /// own syncs start after it.
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func whatAnAbandonedSyncPulledIsInTheNewSessionsList(full: Bool, stopsPartWay: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        await fixture.service.setPostSyncHandler { [weak state, service = fixture.service] changes in
+            await state?.handlePostSyncCompletion(changes, from: service)
+        }
+        _ = try fixture.repo.create(content: "to push", key: key)
+        let pulled = try remoteNote()
+        ScriptedServerProtocol.pullReplies = [page(notes: [pulled], hasMore: stopsPartWay, nextCursor: "c1")]
+            + (stopsPartWay ? [.init(status: 500)] : [])
+        // Until the teardown cancels it, so that only the old sync is at work.
+        state.autoSyncPause = { _ in try? await Task.sleep(for: .seconds(3600)) }
+        try duringTheFirstPushStartANewSession(state)
+
+        if full { await state.forceFullSync() } else { await state.triggerSync() }
+
+        #expect(state.notes.contains { $0.id == pulled.id })
+        #expect(state.syncError == nil)
+        state.teardownSync()
+    }
+
+    /// The new session's own first sync was turned away while the old one ran.
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func theNewSessionSyncsOnceAnAbandonedSyncEnds(full: Bool, oldSyncFails: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        _ = try fixture.repo.create(content: "to push", key: key)
+        if oldSyncFails { ScriptedServerProtocol.pullReplies = [.init(status: 500)] }
+        state.autoSyncPause = { _ in }
+        try duringTheFirstPushStartANewSession(state)
+
+        if full { await state.forceFullSync() } else { await state.triggerSync() }
+
+        #expect(await waitUntil { state.lastSyncAt != nil && !state.isSyncing })
+        #expect(ScriptedServerProtocol.pullRequests.count == 2)
+        state.teardownSync()
+    }
+
+    /// Locks and unlocks, leaving the first sync running under the old service.
+    @MainActor private func duringTheFirstPushStartANewSession(_ state: AppState) throws {
+        let client = try #require(state.syncClient)
+        let next = SyncService(
+            syncClient: client,
+            noteRepo: try #require(state.noteRepo),
+            syncRepo: try #require(state.syncRepo),
+            versionRepo: try #require(state.versionRepo),
+            attachmentRepo: try #require(state.attachmentRepo),
+            savedSearchRepo: try #require(state.savedSearchRepo),
+            key: key
+        )
+        duringTheFirstPush {
+            state.lock()
+            state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+            state.isLocked = false
+            state.syncClient = client
+            state.syncService = next
+            state.syncEnabled = true
+        }
+    }
+
     @Test @MainActor func whatASyncFoundIsNotReportedAfterALock() async throws {
         let (state, fixture) = try makeSyncingState()
         var changes = SyncChanges()
