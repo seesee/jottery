@@ -261,6 +261,84 @@ describe('only looking', () => {
   });
 });
 
+describe('a drawing that is only looked at', () => {
+  it('cannot be changed by any path', () => {
+    const { surface, drag, strokes } = setUpSurface({ readOnly: true, drawing: drawingOf([line(1, 100)]) });
+    const { session, input } = surface;
+    expect(surface.readOnly).toBe(true);
+    const before = session.drawing();
+    input.setFingerDraws(true);
+    expect(input.state.fingerDraws).toBe(false);
+    for (const tool of ['pen', 'eraser', 'area-eraser', 'lasso', 'line'] as const) {
+      input.setTool(tool);
+      for (const as of [{}, mouse, touch()]) drag([[40, 40], [160, 50], [160, 60]], as);
+    }
+    // Straight to the input, past the surface
+    const p = { id: 1, type: 'pen', x: 100, y: 100, pressure: 1, tiltX: 0, tiltY: 0, buttons: 1, time: 0 } as const;
+    for (const tool of ['pen', 'eraser', 'area-eraser'] as const) {
+      input.setTool(tool);
+      input.down(p);
+      input.move({ ...p, x: 200 });
+      input.up({ ...p, x: 200 });
+    }
+    input.setSelection([uuid(1)]);
+    expect(input.state.selection).toEqual([]);
+    input.moveSelection(10, 10);
+    input.scaleSelection(2);
+    input.resizeSelection(0, 0, 2);
+    input.recolourSelection('#ff0000');
+    input.duplicateSelection();
+    input.deleteSelection();
+    const m = { a: 1, b: 0, c: 0, d: 1, e: 5, f: 5 };
+    session.begin();
+    session.addStroke({ tool: 'pen', colour: '#000000', width: 9, opacity: 100, points: [1, 1, 1, 1] });
+    session.eraseStrokes([uuid(1)]);
+    session.eraseArea([1000, 1000], 100);
+    session.transform([uuid(1)], m);
+    session.recolour([uuid(1)], '#ff0000');
+    session.duplicate([uuid(1)], 5, 5);
+    session.setPaper('grid');
+    session.commit();
+    session.rollback();
+    session.undo();
+    session.redo();
+    expect(session.drawing()).toBe(before);
+    expect(strokes()).toHaveLength(1);
+    expect([session.dirty, session.canUndo, session.canRedo, session.refusedByLimit]).toEqual([false, false, false, false]);
+  });
+
+  it('is not so by default', () => {
+    expect(setUpSurface().surface.readOnly).toBe(false);
+  });
+});
+
+describe('a trackpad pinch in Safari', () => {
+  const gesture = (type: string, scale?: number) =>
+    Object.assign(new Event(type, { cancelable: true }), { scale, clientX: 250, clientY: 200 });
+
+  it('zooms about its place, from where it began', () => {
+    const { surface, topCanvas } = setUpSurface();
+    const events = [gesture('gesturestart', 1), gesture('gesturechange', 1.5), gesture('gesturechange', 2), gesture('gestureend', 2)];
+    for (const event of events) topCanvas.dispatchEvent(event);
+    expect(events.every(event => event.defaultPrevented)).toBe(true);
+    expect(surface.input.state.view.scale).toBeCloseTo(2, 9);
+    expect(surface.input.state.view.dx).toBeCloseTo(-500, 9);
+    topCanvas.dispatchEvent(gesture('gesturestart', 1));
+    topCanvas.dispatchEvent(gesture('gesturechange', 0.5));
+    expect(surface.input.state.view.scale).toBeCloseTo(1, 9);
+  });
+
+  it('does nothing twice when the fingers are on the screen, nor without a scale', () => {
+    const { surface, topCanvas, fire } = setUpSurface();
+    topCanvas.dispatchEvent(gesture('gesturestart'));
+    topCanvas.dispatchEvent(gesture('gesturechange'));
+    fire('pointerdown', 10, 10, touch());
+    topCanvas.dispatchEvent(gesture('gesturestart', 1));
+    topCanvas.dispatchEvent(gesture('gesturechange', 2));
+    expect(surface.input.state.view.scale).toBe(1);
+  });
+});
+
 describe('the wheel and the menu', () => {
   it('scrolls by as many pixels as the page would, and never the page', () => {
     const { surface, topCanvas } = setUpSurface();
@@ -278,6 +356,24 @@ describe('the wheel and the menu', () => {
     const { scale, dx } = surface.input.state.view;
     expect(scale).toBeCloseTo(Math.exp(0.1), 9);
     expect((500 - dx) / scale).toBeCloseTo(500, 6);
+  });
+
+  it('leaves no dot where the menu is asked for with Ctrl', () => {
+    const { fire, strokes } = setUpSurface();
+    const place = { ...mouse, button: 0 };
+    fire('pointerdown', 10, 10, { ...place, ctrlKey: true });
+    fire('pointerup', 10, 10, { ...place, ctrlKey: true, buttons: 0 });
+    expect(strokes()).toHaveLength(0);
+    fire('pointerdown', 10, 10, place);
+    fire('pointerup', 10, 10, { ...place, buttons: 0 });
+    expect(strokes()).toHaveLength(1);
+  });
+
+  it.each(['touchstart', 'touchmove'])('keeps the system from taking the pen for writing: %s', type => {
+    const { topCanvas } = setUpSurface();
+    const event = new Event(type, { cancelable: true });
+    topCanvas.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
   });
 
   it('has no menu', () => {
@@ -307,11 +403,32 @@ describe('pointers that are lost', () => {
     }
   });
 
-  it('throw away what the browser took for a palm', () => {
+  it.each(['pointercancel', 'lostpointercapture'])('keep what a finger drew where there is no pen: %s', type => {
     const { fire, strokes, surface } = begin(touch());
+    fire(type, 20, 10, { ...touch(), buttons: 0 });
+    expect(strokes().map(at)).toEqual([[[200, 200], [400, 200]]]);
+    expect(surface.input.state.active).toBe(false);
+  });
+
+  it('throw away what a finger drew where there is a pen, as it was a palm', () => {
+    const { surface, fire, strokes } = setUpSurface();
+    fire('pointermove', 0, 0, { buttons: 0 });
+    surface.input.setFingerDraws(true);
+    fire('pointerdown', 10, 10, touch());
+    fire('pointermove', 20, 10, touch());
     fire('pointercancel', 20, 10, { ...touch(), buttons: 0 });
     expect(strokes()).toHaveLength(0);
     expect(surface.input.state.active).toBe(false);
+  });
+
+  it('leave a finger that draws alone when another is lost', () => {
+    const { fire, strokes, surface } = begin(touch());
+    fire('pointerdown', 100, 100, touch(11));
+    fire('pointercancel', 100, 100, { ...touch(11), buttons: 0 });
+    expect(strokes()).toHaveLength(0);
+    // Two fingers pan, and the first goes on doing so
+    fire('pointercancel', 20, 10, { ...touch(), buttons: 0 });
+    expect([strokes().length, surface.input.state.active]).toEqual([0, false]);
   });
 
   it('mean nothing after the pointer has lifted, or if they were not drawing', () => {
@@ -346,7 +463,42 @@ describe('pointers that are lost', () => {
   });
 });
 
+describe('moving the view', () => {
+  it('draws once in a frame, however many events there were', () => {
+    const { base, clock, fire, topCanvas } = setUpSurface();
+    const before = base.cleared;
+    fire('pointerdown', 100, 100, touch(10));
+    fire('pointerdown', 200, 100, touch(11));
+    for (let i = 0; i < 9; i++) {
+      fire('pointermove', 210 + i, 100 + i, touch(11));
+      topCanvas.dispatchEvent(wheel({ deltaY: 5 }));
+    }
+    expect([base.cleared, clock.frames]).toEqual([before, 1]);
+    clock.runFrame();
+    expect([base.cleared, clock.frames]).toEqual([before + 1, 0]);
+  });
+});
+
 describe('what the host is told', () => {
+  it('is each refusal, also one for the same reason', () => {
+    const onChange = vi.fn();
+    const { surface: { input } } = setUpSurface({ drawing: drawingOf([line(1, 100)]) }, onChange);
+    input.setSelection([uuid(1)]);
+    input.moveSelection(-9999, 0);
+    onChange.mockClear();
+    input.moveSelection(-9999, 0);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(input.state.refusals).toBe(2);
+  });
+
+  it('is a new size', () => {
+    const onChange = vi.fn();
+    const { host, surface } = setUpSurface({}, onChange);
+    resizeTo(host, 300, 600);
+    surface.layout();
+    expect(onChange).toHaveBeenCalled();
+  });
+
   it('is nothing while a stroke only grows', () => {
     const onChange = vi.fn();
     const { fire, surface } = setUpSurface({}, onChange);
@@ -412,6 +564,26 @@ describe('a new size', () => {
     vi.restoreAllMocks();
   });
 
+  it('waits for the end of a stroke to make up for a finer screen', () => {
+    const ratio = vi.spyOn(window, 'devicePixelRatio', 'get').mockReturnValue(1);
+    const { surface, fire } = setUpSurface({ pixelRatio: undefined });
+    fire('pointerdown', 10, 10);
+    fire('pointermove', 20, 10);
+    ratio.mockReturnValue(2);
+    surface.layout();
+    expect(surface.input.state.view.scale).toBe(0.5);
+    fire('pointerup', 20, 10, { buttons: 0 });
+    expect(surface.input.state.view.scale).toBe(1);
+    vi.restoreAllMocks();
+  });
+
+  it('has fewer pixels to a pixel where there would be too many in all', () => {
+    const { surface, baseCanvas } = setUpSurface({ pixelRatio: 3 }, () => {}, [2560, 1440]);
+    expect(baseCanvas.width * baseCanvas.height).toBeLessThanOrEqual(16_000_000);
+    expect(baseCanvas.width * baseCanvas.height).toBeGreaterThan(15_900_000);
+    expect(surface.size.pixelRatio).toBeCloseTo(baseCanvas.width / 2560, 2);
+  });
+
   it('is fitted when the host had none when it was mounted, and kept while it has none', () => {
     const { host, surface, baseCanvas } = setUpSurface({}, () => {}, [0, 0]);
     resizeTo(host, 200, 200);
@@ -440,7 +612,7 @@ describe('leaving', () => {
 
   it('destroy leaves nothing behind', () => {
     const onChange = vi.fn();
-    const { host, surface, topCanvas, fire, drag, strokes, clock } = setUpSurface({}, onChange);
+    const { host, surface, baseCanvas, topCanvas, fire, drag, strokes, clock } = setUpSurface({}, onChange);
     fire('pointerdown', 10, 10);
     fire('pointermove', 20, 10);
     surface.destroy();
@@ -454,7 +626,9 @@ describe('leaving', () => {
     surface.layout();
     surface.refresh();
     expect(turned.defaultPrevented).toBe(false);
-    expect(strokes()).toHaveLength(0);
+    // The one in progress is ended, and can still be read
+    expect(strokes().map(at)).toEqual([[[200, 200], [400, 200]]]);
+    expect([topCanvas.width, topCanvas.height, baseCanvas.width, baseCanvas.height]).toEqual([0, 0, 0, 0]);
     expect([clock.frames, clock.timeouts, onChange.mock.calls.length]).toEqual([0, 0, 0]);
     expect(() => surface.destroy()).not.toThrow();
   });

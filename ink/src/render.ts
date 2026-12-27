@@ -214,7 +214,11 @@ let kept = 0;
 function edgeOf(stroke: Stroke): Float64Array {
   const known = recent.get(stroke);
   if (known) return known;
-  const edge = earlier.get(stroke) ?? Float64Array.from(outline(centreLine(stroke)), value => value / TENTHS);
+  let edge = earlier.get(stroke);
+  if (!edge) {
+    edge = new Float64Array(outline(centreLine(stroke)));
+    for (let i = 0; i < edge.length; i++) edge[i] /= TENTHS;
+  }
   // One in progress is another object each frame
   if (stroke.id === SAMPLE_ID) return edge;
   if (kept > MOST_KEPT) {

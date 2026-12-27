@@ -61,6 +61,8 @@ export interface InputState {
   active: boolean;
   /** Why the last thing refused was, until the drawing next changes. */
   refusal: Refusal | null;
+  /** How many there have been, to tell a second one for the same reason. */
+  refusals: number;
 }
 
 export interface Input {
@@ -227,7 +229,9 @@ export function openInput(
   // --- What was refused
 
   let refusal: { reason: Refusal; drawing: Drawing } | null = null;
+  let refusals = 0;
   function refuse(reason: Refusal): void {
+    refusals++;
     refusal = { reason, drawing: session.drawing() };
   }
 
@@ -681,6 +685,9 @@ export function openInput(
       },
       get refusal() {
         return refusal?.drawing === session.drawing() ? refusal.reason : null;
+      },
+      get refusals() {
+        return refusals;
       },
     },
 

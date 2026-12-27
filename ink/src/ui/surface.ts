@@ -20,11 +20,11 @@ export interface SurfaceOptions {
   context?: (canvas: HTMLCanvasElement) => Context2D | null;
   /** Device pixels to a CSS pixel. By default the window's. Never more than 3. */
   pixelRatio?: number;
-  /** Any pointer pans and zooms, and none draws. */
+  /** Any pointer pans and zooms, and nothing can change the drawing, through `session` and `input` either. */
   readOnly?: boolean;
   /**
-   * The drawing, what can be undone, the tool, its style, the selection, a refusal,
-   * or whether something is going on has changed. Not called while a stroke grows or
+   * The drawing, what can be undone, the tool, its style, the selection, the size,
+   * or whether something is going on has changed, or something was refused. Not called while a stroke grows or
    * the view moves.
    */
   onChange(): void;
@@ -37,6 +37,9 @@ export interface Surface {
   readonly element: HTMLElement;
   /** Of the canvas, in device pixels, as `input` counts. */
   readonly size: { readonly width: number; readonly height: number; readonly pixelRatio: number };
+  /** The clock it was given. */
+  readonly clock: Clock;
+  readonly readOnly: boolean;
   /** Whether a finger has ever touched it. */
   readonly touchSeen: boolean;
   /** Call it when the host has a new size. */
@@ -45,18 +48,51 @@ export interface Surface {
   refresh(): void;
   /** Ends whatever is going on, keeping a stroke in progress. Call it before reading the drawing to save. */
   finish(): void;
-  /** Removes it, with anything still going on. What `session` holds can still be read. */
+  /** Finishes, then removes it. What `session` holds can still be read. */
   destroy(): void;
 }
 
 const MAX_PIXEL_RATIO = 3;
+/** Pixels in a canvas. iOS shows nothing on one that has many more. */
+const MAX_AREA = 16_000_000;
 /** What browsers scroll for a line, in CSS pixels. */
 const WHEEL_LINE = 16;
+const REFUSED = ['contextmenu', 'touchstart', 'touchmove'];
+const GESTURES = ['gesturestart', 'gesturechange', 'gestureend'];
 const TENTHS = 10;
 /** In CSS pixels: lines over the drawing, and half a side of the selection's corners. */
 const LINE_WIDTH = 1.5;
 const HALF_CORNER = 4;
 const ERASER_ALPHA = 0.25;
+
+/** What Safari sends for a pinch on a trackpad. Other browsers send a wheel event with Ctrl. */
+type GestureLike = Event & { scale?: number; clientX?: number; clientY?: number };
+
+/** The session, but it refuses every change. */
+function locked(session: Session): Session {
+  const refuse = () => false;
+  const ignore = () => {};
+  return {
+    drawing: session.drawing,
+    dirty: false,
+    refusedByLimit: false,
+    canUndo: false,
+    canRedo: false,
+    addStroke: () => null,
+    newGroup: session.newGroup,
+    eraseStrokes: refuse,
+    eraseArea: refuse,
+    transform: refuse,
+    recolour: refuse,
+    duplicate: () => [],
+    setPaper: refuse,
+    undo: refuse,
+    redo: refuse,
+    begin: ignore,
+    commit: ignore,
+    rollback: ignore,
+  };
+}
 
 export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surface {
   const doc = host.ownerDocument;
@@ -80,18 +116,21 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
 
   /** As the host is now. */
   function measure() {
-    const pixelRatio = Math.min(MAX_PIXEL_RATIO, options.pixelRatio ?? doc.defaultView?.devicePixelRatio ?? 1);
-    return {
-      width: Math.round(host.clientWidth * pixelRatio),
-      height: Math.round(host.clientHeight * pixelRatio),
-      pixelRatio,
-    };
+    const { clientWidth, clientHeight } = host;
+    const wanted = Math.min(MAX_PIXEL_RATIO, options.pixelRatio ?? doc.defaultView?.devicePixelRatio ?? 1);
+    const most = Math.sqrt(MAX_AREA / Math.max(1, clientWidth * clientHeight));
+    const pixelRatio = Math.min(wanted, most);
+    const whole = most < wanted ? Math.floor : Math.round;
+    return { width: whole(clientWidth * pixelRatio), height: whole(clientHeight * pixelRatio), pixelRatio };
   }
 
   let size = measure();
-  const session = openSession(options.drawing, options.newId);
+  const opened = openSession(options.drawing, options.newId);
+  // What is only looked at has no other way in than these two
+  const session = readOnly ? locked(opened) : opened;
   let ready = false;
-  const input = openInput(session, { scale: 1, dx: 0, dy: 0 }, size, () => changed());
+  const unlocked = openInput(session, { scale: 1, dx: 0, dy: 0 }, size, () => changed());
+  const input: Input = readOnly ? { ...unlocked, setFingerDraws() {}, setSelection() {} } : unlocked;
   input.fit();
   let touchSeen = false;
 
@@ -198,16 +237,28 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
 
   /** What the host hears about: anything here that differs from the last time. */
   function facts(): unknown[] {
-    const { tool, styles, fingerDraws, selection, active, refusal } = input.state;
+    const { tool, styles, fingerDraws, selection, active, refusal, refusals } = input.state;
     return [
       session.drawing(), session.dirty, session.canUndo, session.canRedo,
-      tool, styles.pen, styles.pencil, styles.shade, fingerDraws, selection, active, refusal, touchSeen,
+      tool, styles.pen, styles.pencil, styles.shade, fingerDraws, selection, active, refusal, refusals, touchSeen,
+      size,
     ];
   }
   let told = facts();
 
+  /** How much finer the screen has become since the view was made for it. */
+  let finer = 1;
+  /** Keeps things as large as they look, once no gesture holds the page still. */
+  function makeUpForScreen(): void {
+    if (finer === 1 || input.state.active) return;
+    const by = finer;
+    finer = 1;
+    input.zoomAt(size.width / 2, size.height / 2, by);
+  }
+
   function changed(): void {
     if (!ready) return;
+    makeUpForScreen();
     frame ??= clock.frame(paint);
     const now = facts();
     if (now.every((fact, i) => fact === told[i])) return;
@@ -219,11 +270,11 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     if (!ready) return;
     const next = measure();
     if (next.width === size.width && next.height === size.height && next.pixelRatio === size.pixelRatio) return;
-    const finer = next.pixelRatio / size.pixelRatio;
+    finer *= next.pixelRatio / size.pixelRatio;
     size = next;
     fitCanvases();
     input.resize(size);
-    if (finer !== 1) input.zoomAt(size.width / 2, size.height / 2, finer);
+    changed();
     // Now, as a canvas is blank once it has a new size
     paint();
   }
@@ -244,6 +295,8 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
   const down = new Set<number>();
   /** The pen or mouse that draws. Its stroke is kept if it is lost. */
   let drawer: number | null = null;
+  /** The finger that draws, if fingers do. */
+  let finger: number | null = null;
   let penSeen = false;
 
   const typeOf = ({ pointerType }: PointerEvent): InkPointer['type'] =>
@@ -313,6 +366,8 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     event.preventDefault();
     element.focus({ preventScroll: true });
     notice(event);
+    // On a Mac this asks for the menu
+    if (typeOf(event) === 'mouse' && event.button === 0 && event.ctrlKey) return;
     try {
       topCanvas.setPointerCapture(event.pointerId);
     } catch {
@@ -324,7 +379,9 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
       stopHold();
       drawer = p.id;
     }
+    const wasActive = input.state.active;
     input.down(p);
+    if (p.type === 'touch') finger = !wasActive && input.state.active ? p.id : null;
   }
 
   function onMove(event: PointerEvent): void {
@@ -349,12 +406,17 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     input.up(pointersOf(event)[0]);
   }
 
-  /** Its lifting will not be seen. What a pen or mouse drew is kept, and a palm's is not. */
+  /**
+   * Its lifting will not be seen. What it drew is kept: a call or an alert ends a
+   * touch like this. But where there is a pen, a finger that is lost was a palm.
+   */
   function onLost(event: PointerEvent): void {
     // After it has lifted this says nothing new
     if (!leave(event)) return;
     if (event.pointerId === drawer) {
       drawer = null;
+      input.reset();
+    } else if (event.pointerId === finger && !penSeen && input.state.active) {
       input.reset();
     } else {
       input.cancel(pointersOf(event)[0]);
@@ -365,6 +427,7 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     stopHold();
     down.clear();
     drawer = null;
+    finger = null;
     input.reset();
   }
 
@@ -378,7 +441,22 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     input.wheel(x, y, event.deltaX * by, event.deltaY * by, isZoom);
   }
 
-  const onMenu = (event: Event) => event.preventDefault();
+  /** How far the pinch had gone at the last event. */
+  let pinched = 1;
+  function onGesture(event: GestureLike): void {
+    event.preventDefault();
+    const { scale, clientX, clientY } = event;
+    // Fingers on the screen itself are pointers, too, and zoom as such
+    if (typeof scale !== 'number' || !(scale > 0) || clientX === undefined || clientY === undefined || down.size > 0) return;
+    if (event.type !== 'gesturestart') {
+      const { x, y } = placer()({ clientX, clientY });
+      input.zoomAt(x, y, scale / pinched);
+    }
+    pinched = scale;
+  }
+
+  /** The menu; and touches, or an iPad may take the pen for handwriting. Pointer events come all the same. */
+  const refuse = (event: Event) => event.preventDefault();
   const view = doc.defaultView;
 
   topCanvas.addEventListener('pointerdown', onDown);
@@ -386,9 +464,11 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
   topCanvas.addEventListener('pointerup', onUp);
   topCanvas.addEventListener('pointercancel', onLost);
   topCanvas.addEventListener('lostpointercapture', onLost);
-  topCanvas.addEventListener('contextmenu', onMenu);
-  // Not passive, or it could not keep the page from scrolling
-  topCanvas.addEventListener('wheel', onWheel, { passive: false });
+  // Not passive, or they could not keep the page from scrolling
+  const active = { passive: false };
+  topCanvas.addEventListener('wheel', onWheel, active);
+  for (const type of REFUSED) topCanvas.addEventListener(type, refuse, active);
+  for (const type of GESTURES) topCanvas.addEventListener(type, onGesture, active);
   view?.addEventListener('blur', finish);
 
   fitCanvases();
@@ -403,6 +483,8 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     get size() {
       return size;
     },
+    clock,
+    readOnly,
     get touchSeen() {
       return touchSeen;
     },
@@ -410,8 +492,9 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
     refresh: changed,
     finish,
     destroy() {
+      // First, so that nobody is told
       ready = false;
-      stopHold();
+      finish();
       if (frame !== null) clock.cancelFrame(frame);
       frame = null;
       topCanvas.removeEventListener('pointerdown', onDown);
@@ -419,10 +502,13 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
       topCanvas.removeEventListener('pointerup', onUp);
       topCanvas.removeEventListener('pointercancel', onLost);
       topCanvas.removeEventListener('lostpointercapture', onLost);
-      topCanvas.removeEventListener('contextmenu', onMenu);
       topCanvas.removeEventListener('wheel', onWheel);
+      for (const type of REFUSED) topCanvas.removeEventListener(type, refuse);
+      for (const type of GESTURES) topCanvas.removeEventListener(type, onGesture);
       view?.removeEventListener('blur', finish);
       element.remove();
+      // Or iOS keeps their memory for a while
+      for (const canvas of [baseCanvas, topCanvas]) canvas.width = canvas.height = 0;
     },
   };
 }
