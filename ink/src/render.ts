@@ -4,7 +4,7 @@
  *
  * Paths are in units, and the view's transform makes them device pixels.
  */
-import { PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
+import { MAX_PRESSURE, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
 import type { Drawing, Paper, Stroke } from './format';
 import { centreLine, outline } from './geometry';
 import { strokeBounds } from './hit';
@@ -115,31 +115,77 @@ export function renderPaper(ctx: Context2D, paper: Paper, box: Box, view: View):
   ctx.restore();
 }
 
-function alphaOf(stroke: Stroke): number {
-  const alpha = stroke.opacity / 100;
-  if (stroke.tool !== 'pencil') return alpha;
+/**
+ * Strokes that are filled as one shape, in the place of the first: the shade
+ * strokes of a group, as long as they look alike. Every other stroke is alone.
+ */
+function fillsOf(strokes: Stroke[]): Stroke[][] {
+  const fills: Stroke[][] = [];
+  const shared = new Map<string, Stroke[]>();
+  for (const stroke of strokes) {
+    const { tool, group, colour, opacity } = stroke;
+    const key = tool === 'shade' && group !== undefined ? `${group} ${colour} ${opacity}` : null;
+    const fill = key === null ? undefined : shared.get(key);
+    if (fill) {
+      fill.push(stroke);
+      continue;
+    }
+    const first = [stroke];
+    fills.push(first);
+    if (key !== null) shared.set(key, first);
+  }
+  return fills;
+}
+
+/** The mean pressure of all the points of the pencil strokes in each group. */
+function groupPressures(strokes: Stroke[]): Map<string, number> {
+  const sums = new Map<string, { pressure: number; points: number }>();
+  for (const { tool, group, pts } of strokes) {
+    if (tool !== 'pencil' || group === undefined) continue;
+    const sum = sums.get(group) ?? { pressure: 0, points: 0 };
+    sum.pressure += totalPressure(pts);
+    sum.points += pts.length / POINT_SIZE;
+    sums.set(group, sum);
+  }
+  return new Map([...sums].map(([group, { pressure, points }]) => [group, pressure / points]));
+}
+
+function totalPressure(pts: number[]): number {
   let pressure = 0;
-  for (let i = 2; i < stroke.pts.length; i += POINT_SIZE) pressure += stroke.pts[i];
-  return alpha * (0.55 + (0.45 * pressure * POINT_SIZE) / stroke.pts.length / 255);
+  for (let i = 2; i < pts.length; i += POINT_SIZE) pressure += pts[i];
+  return pressure;
 }
 
 /**
  * Shade strokes, then pen and pencil, each in the order given. A stroke is one
  * filled shape, so it is even where it crosses itself, and a second one over it
- * darkens it.
+ * darkens it. Shade strokes of one group count as one stroke here.
+ *
+ * Give it every stroke of a group at once: a group's shading is one fill, and its
+ * pencil strokes share a tone.
  */
 export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View): void {
+  const pressures = groupPressures(strokes);
+  const alphaOf = ({ tool, group, opacity, pts }: Stroke): number => {
+    if (tool !== 'pencil') return opacity / 100;
+    const shared = group === undefined ? undefined : pressures.get(group);
+    const mean = shared ?? (totalPressure(pts) * POINT_SIZE) / pts.length;
+    return (opacity / 100) * (0.55 + (0.45 * mean) / MAX_PRESSURE);
+  };
+
   ctx.save();
   useView(ctx, view);
   const isShade = (stroke: Stroke) => stroke.tool === 'shade';
-  for (const stroke of [...strokes.filter(isShade), ...strokes.filter(s => !isShade(s))]) {
-    const edge = outline(centreLine(stroke));
-    ctx.globalAlpha = alphaOf(stroke);
-    ctx.fillStyle = stroke.colour;
+  for (const fill of [...fillsOf(strokes.filter(isShade)), ...fillsOf(strokes.filter(s => !isShade(s)))]) {
+    ctx.globalAlpha = alphaOf(fill[0]);
+    ctx.fillStyle = fill[0].colour;
     ctx.beginPath();
-    ctx.moveTo(edge[0] / TENTHS, edge[1] / TENTHS);
-    for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i] / TENTHS, edge[i + 1] / TENTHS);
-    ctx.closePath();
+    for (const stroke of fill) {
+      const edge = outline(centreLine(stroke));
+      ctx.moveTo(edge[0] / TENTHS, edge[1] / TENTHS);
+      for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i] / TENTHS, edge[i + 1] / TENTHS);
+      ctx.closePath();
+    }
     ctx.fill();
   }
   ctx.restore();

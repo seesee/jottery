@@ -12,7 +12,7 @@ import {
 } from './index';
 import type { Box, Paper, View } from './index';
 import { fakeContext } from './fakeContext';
-import { drawingOf, stroke } from './testSession';
+import { drawingOf, stroke, uuid } from './testSession';
 
 const VIEW: View = { scale: 1.5, dx: 30, dy: -40 };
 const PAGE: Box = { x: 0, y: 0, w: 1000, h: 1414 };
@@ -51,6 +51,51 @@ describe('renderStrokes', () => {
       expect(shapes[0]).toEqual(outline(centreLine(loop)).map(value => value / 10));
       expect(transform).toEqual([1.5, 0, 0, 1.5, 30, -40]);
     }
+  });
+
+  const G = uuid(0x99);
+  const shade = (id: number, more = {}) => dot(id, { tool: 'shade', opacity: 40, group: G, ...more });
+
+  it('fills the shade strokes of a group together, where the first of them lies', () => {
+    const ctx = fakeContext();
+    const members = [shade(1), shade(3)];
+    renderStrokes(ctx, [members[0], shade(2, { group: undefined, colour: '#000002' }), members[1]], VIEW);
+    expect(ctx.painted.map(p => [p.colour, p.shapes.length])).toEqual([['#1a1a1a', 2], ['#000002', 1]]);
+    expect(ctx.painted[0].shapes).toEqual(
+      members.map(member => outline(centreLine(member)).map(value => value / 10))
+    );
+  });
+
+  it('fills a member apart if its colour or opacity differs, or its group', () => {
+    const ctx = fakeContext();
+    renderStrokes(
+      ctx,
+      [shade(1), shade(2, { colour: '#ff0000' }), shade(3, { opacity: 41 }), shade(4, { group: uuid(0x98) }), shade(5)],
+      VIEW
+    );
+    expect(ctx.painted.map(p => p.shapes.length)).toEqual([2, 1, 1, 1]);
+  });
+
+  it('fills every pen and pencil stroke by itself, group or not', () => {
+    const ctx = fakeContext();
+    renderStrokes(ctx, [1, 2].flatMap(n => [dot(n, { group: G }), dot(n + 2, { tool: 'pencil', group: G })]), VIEW);
+    expect(ctx.painted.map(p => p.shapes.length)).toEqual([1, 1, 1, 1]);
+  });
+
+  it('gives the pencil strokes of a group one tone, by the mean pressure of all their points', () => {
+    const ctx = fakeContext();
+    const pencil = (id: number, pressures: number[], more = {}) =>
+      stroke(id, pressures.flatMap((p, i) => [i ? 10 : 0, 0, p, 0]), { tool: 'pencil', group: G, ...more });
+    renderStrokes(
+      ctx,
+      // The pen has the same group, but isn't pencil
+      [pencil(1, [255]), pencil(2, [0, 0, 0]), pencil(3, [255], { group: undefined }), dot(4, { group: G })],
+      VIEW
+    );
+    const alphas = ctx.painted.map(p => p.alpha);
+    expect(alphas[0]).toBeCloseTo(0.55 + 0.45 / 4, 10);
+    expect(alphas[1]).toBe(alphas[0]);
+    expect(alphas[2]).toBeCloseTo(1, 10);
   });
 
   it('makes a pencil fainter by its mean pressure', () => {

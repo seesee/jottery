@@ -5,10 +5,10 @@
  * step is a drawing that shares every stroke it didn't touch with its
  * neighbours, and `drawing()` can hand out the current one without copying it.
  */
-import { LIMITS, MAX_WIDTH, MAX_X, MAX_Y, PAPERS, POINT_SIZE, absolutePoints, isStroke, validateDrawing } from './format';
+import { LIMITS, MAX_WIDTH, MAX_X, MAX_Y, PAPERS, POINT_SIZE, UUID_V4, absolutePoints, isStroke, validateDrawing } from './format';
 import type { Drawing, Paper, Stroke, Tool } from './format';
 import { reachOf } from './hit';
-import { distanceToSegment, storablePoints, storableStyle, toPts, widthAt } from './points';
+import { SAMPLE_ID, distanceToSegment, storablePoints, storableStyle, toPts, widthAt } from './points';
 
 /** x' = a·x + c·y + e, y' = b·x + d·y + f */
 export interface Affine {
@@ -27,6 +27,8 @@ export interface NewStroke {
   opacity: number;
   /** Flat and absolute: x, y, pressure, tilt. */
   points: number[];
+  /** For the parts of one stroke: an id from `newGroup`. */
+  group?: string;
 }
 
 /**
@@ -43,16 +45,19 @@ export interface Session {
   readonly refusedByLimit: boolean;
   /** The new stroke's id, or null if it is refused. */
   addStroke(stroke: NewStroke): string | null;
+  /** An id for `addStroke`, to add several strokes that are drawn as one. */
+  newGroup(): string;
   eraseStrokes(ids: string[]): boolean;
   /**
    * Clears the ink within `radius` of the path (flat x, y) and splits the strokes
-   * there. A stroke is cut right across wherever the path touches its ink.
+   * there. A stroke is cut right across wherever the path touches its ink. Its
+   * pieces share a group, so that shading stays even where they overlap.
    */
   eraseArea(path: number[], radius: number): boolean;
   /** Refused, too, if the matrix isn't finite or would flatten the strokes. */
   transform(ids: string[], m: Affine): boolean;
   recolour(ids: string[], colour: string): boolean;
-  /** Puts copies on top, moved by dx and dy. Returns their ids. */
+  /** Puts copies on top, moved by dx and dy, in groups of their own. Returns their ids. */
   duplicate(ids: string[], dx: number, dy: number): string[];
   setPaper(paper: Paper): boolean;
   undo(): boolean;
@@ -200,22 +205,27 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
 
   const opened = read.drawing;
   let current = opened;
-  let past: Drawing[] = [];
+  const past: Drawing[] = [];
   let future: Drawing[] = [];
-  let group: { current: Drawing; past: Drawing[]; future: Drawing[] } | null = null;
+  /** Where the changes that `begin` started are to be undone to. */
+  let batch: { current: Drawing; future: Drawing[] } | null = null;
   // Measures every stroke now, not when the first one is added
   payloadBytes(opened);
 
   /** Every id seen, also of strokes that only an undo would bring back. */
-  const used = new Set(opened.strokes.map(stroke => stroke.id));
+  const used = new Set(opened.strokes.flatMap(({ id, group }) => (group === undefined ? [id] : [id, group])));
 
-  function freshStroke(style: Omit<NewStroke, 'points'>, points: number[]): Stroke {
-    const { tool, colour, width, opacity } = style;
+  function freshId(): string {
     const id = newId().toLowerCase();
-    const stroke: Stroke = { id, tool, colour, width, opacity, pts: toPts(points) };
-    if (used.has(id) || !isStroke(stroke)) throw new TypeError('newId must give a new UUID v4 each time');
+    if (used.has(id) || !UUID_V4.test(id)) throw new TypeError('newId must give a new UUID v4 each time');
     used.add(id);
-    return stroke;
+    return id;
+  }
+
+  /** A stroke with only the fields it is given: no unknown ones, and no empty `group`. */
+  function build(id: string, style: Omit<NewStroke, 'points'>, pts: number[]): Stroke {
+    const { tool, colour, width, opacity, group } = style;
+    return { id, tool, colour, width, opacity, pts, ...(group === undefined ? {} : { group }) };
   }
 
   /** Every operation clears it first. */
@@ -224,7 +234,8 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
   function change(next: Drawing): boolean {
     refusedByLimit = !fits(next, current);
     if (refusedByLimit) return false;
-    past.push(current);
+    // What a group passes through on the way can't be undone to, so it isn't kept
+    if (!batch) past.push(current);
     future = [];
     current = next;
     return true;
@@ -270,25 +281,29 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
       return current !== opened;
     },
     get canUndo() {
-      return !group && past.length > 0;
+      return !batch && past.length > 0;
     },
     get canRedo() {
-      return !group && future.length > 0;
+      return !batch && future.length > 0;
     },
 
-    addStroke({ tool, colour, width, opacity, points }) {
+    addStroke({ tool, colour, width, opacity, points, group }) {
       refusedByLimit = false;
       if (points.length === 0 || points.length % POINT_SIZE !== 0 || !points.every(Number.isFinite)) return null;
       const style = storableStyle(tool, { colour, width, opacity });
       if (!style) return null;
+      const first = build(SAMPLE_ID, { tool, ...style, group: group?.toLowerCase() }, [0, 0, 0, 0]);
+      if (!isStroke(first)) return null;
       const kept = storablePoints(points);
       if (kept.length / POINT_SIZE > LIMITS.pointsPerStroke || current.strokes.length >= LIMITS.strokes) {
         refusedByLimit = true;
         return null;
       }
-      const stroke = freshStroke({ tool, ...style }, kept);
+      const stroke = build(freshId(), first, toPts(kept));
       return change(withStrokes([...current.strokes, stroke])) ? stroke.id : null;
     },
+
+    newGroup: freshId,
 
     eraseStrokes(ids) {
       refusedByLimit = false;
@@ -326,7 +341,8 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
           refusedByLimit = true;
           return false;
         }
-        for (const piece of pieces) strokes.push(freshStroke(stroke, piece));
+        const style = pieces.length > 0 ? { ...stroke, group: stroke.group ?? freshId() } : stroke;
+        for (const piece of pieces) strokes.push(build(freshId(), style, toPts(piece)));
       }
       return changed && change(withStrokes(strokes));
     },
@@ -342,8 +358,7 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
         const width = Math.min(MAX_WIDTH, Math.max(1, Math.round(stroke.width * scale)));
         const pts = toPts(points);
         if (width === stroke.width && pts.every((value, i) => value === stroke.pts[i])) return stroke;
-        const { id, tool, colour, opacity } = stroke;
-        return { id, tool, colour, width, opacity, pts };
+        return build(stroke.id, { ...stroke, width }, pts);
       });
     },
 
@@ -362,10 +377,14 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
       // Rounded first, so that every point moves by the same amount
       const by: Affine = { a: 1, b: 0, c: 0, d: 1, e: Math.round(dx), f: Math.round(dy) };
       const copies: Stroke[] = [];
+      const groups = new Map<string, string>();
       for (const stroke of originals) {
         const points = moved(stroke, by);
         if (!points) return [];
-        copies.push(freshStroke(stroke, points));
+        const { group } = stroke;
+        if (group !== undefined && !groups.has(group)) groups.set(group, freshId());
+        const style = group === undefined ? stroke : { ...stroke, group: groups.get(group) };
+        copies.push(build(freshId(), style, toPts(points)));
       }
       return change(withStrokes([...current.strokes, ...copies])) ? copies.map(copy => copy.id) : [];
     },
@@ -377,40 +396,34 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
     },
 
     undo() {
-      if (group || past.length === 0) return false;
+      if (batch || past.length === 0) return false;
       future.push(current);
       current = past.pop()!;
       return true;
     },
 
     redo() {
-      if (group || future.length === 0) return false;
+      if (batch || future.length === 0) return false;
       past.push(current);
       current = future.pop()!;
       return true;
     },
 
     begin() {
-      if (group) throw new Error('A group is already open');
-      group = { current, past, future };
-      past = [];
+      if (batch) throw new Error('A group is already open');
+      batch = { current, future };
     },
 
     commit() {
-      if (!group) return;
-      if (current === group.current) {
-        ({ past, future } = group);
-      } else {
-        past = group.past;
-        past.push(group.current);
-      }
-      group = null;
+      if (!batch) return;
+      if (current !== batch.current) past.push(batch.current);
+      batch = null;
     },
 
     rollback() {
-      if (!group) return;
-      ({ current, past, future } = group);
-      group = null;
+      if (!batch) return;
+      ({ current, future } = batch);
+      batch = null;
     },
   };
 }

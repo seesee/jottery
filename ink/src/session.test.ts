@@ -1,5 +1,8 @@
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, it, expect } from 'vitest';
-import { LIMITS, absolutePoints, centreLine, openSession, outline, readInk, writeInk } from './index';
+import { fakeContext } from './fakeContext';
+import { LIMITS, absolutePoints, centreLine, openSession, outline, readInk, renderStrokes, writeInk } from './index';
 import type { Drawing, NewStroke, Stroke } from './index';
 import { distanceToSegment } from './points';
 import { nodeCodec, testPng } from './testPng';
@@ -219,7 +222,7 @@ describe('eraseArea', () => {
     expect([first.id, last.id]).toEqual([uuid(1), uuid(3)]);
     expect(new Set([left.id, right.id, uuid(2)]).size).toBe(3);
     for (const piece of [left, right]) {
-      expect(Object.keys(piece).sort()).toEqual(KNOWN);
+      expect(Object.keys(piece).sort()).toEqual([...KNOWN, 'group'].sort());
       expect(piece).toMatchObject({ tool: 'pencil', width: 33, opacity: 44, colour: '#1a1a1a' });
       clear(piece, 120);
     }
@@ -487,7 +490,108 @@ describe('unknown fields (Review Focus 2)', () => {
   });
 });
 
+describe('strokes that belong together', () => {
+  const G = uuid(0x99);
+  const wide = { tool: 'shade', width: 200, opacity: 40 };
+  /** How many shapes each fill has, bottom first. */
+  const fills = (drawing: Drawing) => {
+    const ctx = fakeContext();
+    renderStrokes(ctx, drawing.strokes, { scale: 1, dx: 0, dy: 0 });
+    return ctx.painted.map(p => p.shapes.length);
+  };
+  /** Shading back and forth between x = 2000 and 6000, in passes that overlap. */
+  const scribble = (id: number, y: number) =>
+    stroke(id, [2000, y, 128, 0, ...[1, -1, 1, -1, 1].flatMap(way => [way * 4000, 80, 128, 0])], wide);
+
+  it('shares a group among the pieces of each stroke an eraser cuts, so shading stays even', () => {
+    const session = checkedSession(drawingOf([scribble(1, 2000), scribble(2, 2100)]));
+    expect(fills(session.drawing())).toEqual([1, 1]);
+    expect(session.eraseArea([4000, 1000, 4000, 4000], 100)).toBe(true);
+    const strokes = session.drawing().strokes;
+    expect(strokes.length).toBeGreaterThan(10);
+    expect(new Set(strokes.map(s => s.group)).size).toBe(2);
+    const sizes = fills(session.drawing());
+    expect(sizes).toHaveLength(2);
+    expect(sizes[0] + sizes[1]).toBe(strokes.length);
+    // Cutting the pieces again starts no new group
+    const groups = new Set(strokes.map(s => s.group));
+    session.eraseArea([3000, 1000, 3000, 4000], 50);
+    expect(new Set(session.drawing().strokes.map(s => s.group))).toEqual(groups);
+  });
+
+  it('stays one fill when an eraser only grazes the edge', () => {
+    const session = checkedSession(drawingOf([stroke(1, [2000, 4000, 128, 0, 6000, 0, 128, 0], wide)]));
+    session.eraseArea([5000, 3850], 100);
+    expect(fills(session.drawing())).toEqual([2]);
+  });
+
+  it('fills a recoloured member apart, and keeps its group', () => {
+    const session = checkedSession(drawingOf([scribble(1, 2000)]));
+    session.eraseArea([4000, 1000, 4000, 4000], 100);
+    const { id, group } = session.drawing().strokes[0];
+    session.recolour([id], '#ff0000');
+    expect(session.drawing().strokes[0].group).toBe(group);
+    expect(fills(session.drawing())).toEqual([1, session.drawing().strokes.length - 1]);
+  });
+
+  it('keeps the group when points move', () => {
+    const session = checkedSession(drawingOf([row(1, 100, 3, { group: G, extra: 1 })]));
+    session.transform([uuid(1)], { ...MOVE, f: 10 });
+    expect(session.drawing().strokes[0].group).toBe(G);
+    expect(Object.keys(session.drawing().strokes[0]).sort()).toEqual([...KNOWN, 'group'].sort());
+  });
+
+  it('gives copies groups of their own, shared as the originals shared them', () => {
+    const H = uuid(0x98);
+    const session = checkedSession(
+      drawingOf([row(1, 100, 3, { group: G }), row(2, 200, 3, { group: H }), row(3, 300, 3, { group: G }), row(4, 400, 3)])
+    );
+    session.duplicate([1, 2, 3, 4].map(uuid), 5, 5);
+    const [a, b, c, d] = session.drawing().strokes.slice(4);
+    expect(a.group).toBe(c.group);
+    expect(new Set([G, H, a.group, b.group]).size).toBe(4);
+    expect('group' in d).toBe(false);
+  });
+
+  it('adds a stroke to a group it is given, and refuses one that is not an id', () => {
+    const session = checkedSession(drawingOf([]));
+    const group = session.newGroup();
+    session.addStroke(pen([1, 2, 3, 4], { group }));
+    session.addStroke(pen([1, 2, 3, 4]));
+    expect(session.drawing().strokes[0].group).toBe(group);
+    expect('group' in session.drawing().strokes[1]).toBe(false);
+    expect(session.addStroke(pen([1, 2, 3, 4], { group: 'mine' }))).toBeNull();
+    expect(session.newGroup()).not.toBe(group);
+  });
+});
+
 describe('a group of changes', () => {
+  it('keeps none of the drawings in between', async () => {
+    setFlagsFromString('--expose_gc');
+    const collect = runInNewContext('gc') as () => void;
+    const session = openSession(drawingOf([row(1, 100)]), idsFrom(0x1000));
+    const before = session.drawing();
+    const between: WeakRef<Drawing>[] = [];
+    session.begin();
+    for (let i = 0; i < 1000; i++) {
+      session.transform([uuid(1)], { ...MOVE, f: 1 });
+      if (i < 999) between.push(new WeakRef(session.drawing()));
+    }
+    // A reference lasts at least until the current job ends
+    await new Promise(resolve => setImmediate(resolve));
+    collect();
+    expect(between.filter(ref => ref.deref()).length).toBeLessThan(10);
+
+    session.commit();
+    const after = session.drawing();
+    session.undo();
+    expect(session.drawing()).toBe(before);
+    expect(session.canUndo).toBe(false);
+    session.redo();
+    expect(session.drawing()).toBe(after);
+    expect(absolutePoints(after.strokes[0])[1]).toBe(1100);
+  });
+
   it('is one step to undo', () => {
     const session = checkedSession(drawingOf([row(1, 100), row(2, 200), row(3, 300)]));
     session.begin();
