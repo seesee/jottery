@@ -5,7 +5,8 @@ import Foundation
 /// Stands in for the drawing page. It answers when the test says, or never.
 @MainActor
 final class FakeDrawingPage: DrawingPage {
-    private let session: DrawingSession
+    private unowned let session: DrawingSession
+    let isOnScreen = true
     private(set) var opened: [(bytes: Data?, parentId: String?)] = []
     private(set) var requests: [DrawingSession.SaveReason] = []
     /// What it was told about its files: the id each was stored under, or nil.
@@ -49,6 +50,8 @@ final class FakeDrawingPage: DrawingPage {
     func storeFailed(token: String) {
         outcomes.append(nil)
     }
+
+    func close() {}
 }
 
 /// The start of a PNG, and something to tell it by.

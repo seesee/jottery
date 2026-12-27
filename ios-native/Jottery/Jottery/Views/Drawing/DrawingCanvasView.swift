@@ -15,11 +15,15 @@ struct DrawingCanvasView: UIViewRepresentable {
         Bundle.main.url(forResource: "draw", withExtension: "html")
     }
 
+    /// The session's own page if it has one: this view is a new one after something
+    /// took the canvas off the screen.
     func makeCoordinator() -> Coordinator {
-        Coordinator(session: session)
+        session.page as? Coordinator ?? Coordinator(session: session)
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        if let webView = context.coordinator.webView { return webView }
+
         let contentController = WKUserContentController()
         contentController.add(context.coordinator, name: "bridge")
 
@@ -57,16 +61,13 @@ struct DrawingCanvasView: UIViewRepresentable {
         context.coordinator.setTheme(isDark: colorScheme == .dark)
     }
 
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        webView.configuration.userContentController.removeScriptMessageHandler(forName: "bridge")
-    }
-
     // MARK: - Coordinator
 
     @MainActor
     final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, DrawingPage {
         private let session: DrawingSession
-        weak var webView: WKWebView?
+        /// It holds this in turn, until `close()`.
+        fileprivate(set) var webView: WKWebView?
         var isDark = false
         private var isReady = false
 
@@ -106,6 +107,13 @@ struct DrawingCanvasView: UIViewRepresentable {
         }
 
         // MARK: To the page
+
+        var isOnScreen: Bool { webView?.window != nil }
+
+        func close() {
+            webView?.configuration.userContentController.removeScriptMessageHandler(forName: "bridge")
+            webView = nil
+        }
 
         func setTheme(isDark: Bool) {
             guard isDark != self.isDark else { return }

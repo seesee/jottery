@@ -3,12 +3,15 @@ import Foundation
 /// What the drawing page can be told (`webview-bundles/src/bridge.ts`).
 @MainActor
 protocol DrawingPage: AnyObject {
+    var isOnScreen: Bool { get }
     /// `bytes` is nil for a new drawing.
     func open(token: String, bytes: Data?, parentId: String?)
     func requestSave(token: String, reason: DrawingSession.SaveReason)
     /// The answers to the file it sent last.
     func stored(token: String, parentId: String)
     func storeFailed(token: String)
+    /// Its session is over: let go of everything.
+    func close()
 }
 
 /// What the drawing page says.
@@ -88,7 +91,13 @@ final class DrawingSession: Identifiable {
     var errorMessage: String?
     var question: CancelQuestion?
 
-    @ObservationIgnored weak var page: (any DrawingPage)?
+    /// Kept here and not only by the screen, which SwiftUI can take away for something
+    /// else to show. What is drawn is in the page, and shows again with it.
+    @ObservationIgnored var page: (any DrawingPage)?
+    /// Whether the canvas is on the screen, or on its way there or off it.
+    var isOnScreen: Bool { page?.isOnScreen ?? false }
+    /// What would be lost if the canvas went now.
+    var hasUnsaved: Bool { isDirty || unstored != nil }
     @ObservationIgnored private let appState: AppState
     @ObservationIgnored private let drawing: OpenDrawing
     /// The file as it was opened. Nil for a new drawing.
@@ -299,6 +308,8 @@ final class DrawingSession: Identifiable {
         guard !isClosed else { return }
         isClosed = true
         registration?.cancel()
+        page?.close()
+        page = nil
         let waiting = requests
         requests = []
         waiting.forEach { $0.answer.resume(returning: savedAll) }
