@@ -16,7 +16,7 @@ import type {
 } from '../types';
 import type { Attachment, AttachmentWarning, InboxItem, SyncPushResponse } from '../types';
 import { syncRepository } from './syncRepository';
-import { noteRepository } from './noteRepository';
+import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { settingsRepository } from './settingsRepository';
@@ -766,9 +766,7 @@ class SyncService {
    * in flight isn't on the server, so it must stay marked for the next sync.
    */
   private isUnchangedSincePush(note: Note, pushed: Note | undefined): boolean {
-    return pushed !== undefined
-      && note.modifiedAt === pushed.modifiedAt
-      && note.contentHash === pushed.contentHash;
+    return pushed !== undefined && isSameSave(note, pushed);
   }
 
   /** Process notes accepted by server during push */
@@ -810,14 +808,12 @@ class SyncService {
         pendingAttachmentIds,
       });
 
-      const note = await noteRepository.getById(item.id);
-      if (note) {
+      await noteRepository.amend(item.id, note => {
         note.syncedAt = syncedAt;
         if (this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
           note.needsSync = false;
         }
-        await noteRepository.update(note, false, true);
-      }
+      });
     }
   }
 
@@ -853,11 +849,11 @@ class SyncService {
       });
 
       // Clear needsSync flag to prevent infinite retry loop
-      const note = await noteRepository.getById(item.id);
-      if (note && this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
-        note.needsSync = false;
-        await noteRepository.update(note, false, true);
-      }
+      await noteRepository.amend(item.id, note => {
+        if (this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
+          note.needsSync = false;
+        }
+      });
     }
   }
 
@@ -1452,7 +1448,13 @@ class SyncService {
 
     if (isFastForward) {
       // Server is newer (fast-forward), safe to update
-      await noteRepository.update(noteForStorage, false, true);
+      if (!(await noteRepository.replaceIfUnchanged(localNote, noteForStorage))) {
+        // Changed here since it was read. Judged again, that change is an unsent edit,
+        // which conflicts with this copy unless one includes the other. If the note has
+        // been permanently deleted, that is still to be sent, and mustn't be undone.
+        const stillHere = await noteRepository.getById(remoteNote.id);
+        return stillHere ? this.processRemoteNote(candidate, masterKey, syncedAt) : false;
+      }
       await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
         noteId: remoteNote.id,
         syncedAt,
@@ -1659,11 +1661,9 @@ class SyncService {
     for (const note of live) {
       if (held.has(note.id)) {
         const now = new Date().toISOString();
-        await noteRepository.update(
-          { ...note, deleted: true, deletedAt: now, deletionHeld: true, needsSync: false, syncedAt: note.syncedAt ?? now },
-          false,
-          true
-        );
+        await noteRepository.amend(note.id, current => {
+          Object.assign(current, { deleted: true, deletedAt: now, deletionHeld: true, needsSync: false, syncedAt: current.syncedAt ?? now });
+        });
       }
     }
 

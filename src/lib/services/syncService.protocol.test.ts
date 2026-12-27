@@ -22,6 +22,8 @@ import { get } from 'svelte/store';
 import { syncService } from './syncService';
 import { syncRepository } from './syncRepository';
 import { noteRepository } from './noteRepository';
+import { noteService } from './noteService';
+import { attachmentService } from './attachmentService';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
@@ -40,6 +42,7 @@ const HASH = (c: string) => c.repeat(43) + '=';
 const server = setupServer();
 
 type PullResponse = Partial<SyncPullResponse> & { nextCursor?: unknown };
+type PushResponse = Partial<SyncPushResponse> & Record<string, unknown>;
 
 describe('sync protocol', () => {
   let masterKey: CryptoKey;
@@ -86,14 +89,14 @@ describe('sync protocol', () => {
   /** The server: `pull` sees each request and says what comes back */
   function serve(
     pull: (request: SyncPullRequest, index: number) => PullResponse,
-    push?: (request: SyncPushRequest) => Partial<SyncPushResponse> & Record<string, unknown>,
+    push?: (request: SyncPushRequest) => PushResponse | Promise<PushResponse>,
   ) {
     server.use(
       http.get(`${ENDPOINT}/api/v1/sync/status`, () => HttpResponse.json({ serverTime: NOW, version: '1', pendingNotes: 0, totalNotes: 0 })),
       http.post(`${ENDPOINT}/api/v1/sync/push`, async ({ request }) => {
         const body = await request.json() as SyncPushRequest;
         pushes.push(body);
-        return HttpResponse.json({ accepted: [], rejected: [], ...push?.(body) });
+        return HttpResponse.json({ accepted: [], rejected: [], ...await push?.(body) });
       }),
       http.post(`${ENDPOINT}/api/v1/sync/pull`, async ({ request }) => {
         const body = await request.json() as SyncPullRequest;
@@ -2033,6 +2036,154 @@ describe('sync protocol', () => {
       await syncService.syncNow();
 
       expect(get(inboxItems)).toEqual([]);
+    });
+  });
+
+  describe('a change made while a sync runs', () => {
+    const TEXT = (attachmentId: string) => `x ![d](attachment:${attachmentId}) y`;
+    const file = (text: string) => new File([text], `${text}.bin`, { type: 'application/octet-stream' });
+    const stored = async (id: string) => await noteRepository.getById(id) as Note;
+    const textOf = async (note: Note) => cryptoService.decryptText(JSON.parse(note.content), masterKey);
+    const accept = (body: SyncPushRequest) => ({ accepted: body.notes.map(n => ({ id: n.id, syncedAt: LATER, serverVersion: 2 })) });
+
+    afterEach(() => vi.restoreAllMocks());
+
+    /** A note showing one attachment, as saving a drawing leaves it */
+    async function noteShowingAttachment(overrides: Partial<Note> = {}): Promise<{ id: string; old: string }> {
+      const attachment = await attachmentService.addAttachment(file('old'));
+      const { id } = await noteService.createNote(TEXT(attachment.id), [], { attachments: [attachment] });
+      await noteRepository.update({ ...await stored(id), createdAt: NOW, modifiedAt: NOW, ...overrides }, false, true);
+      return { id, old: attachment.id };
+    }
+
+    /**
+     * Run a change at the worst moment: after the sync has read the note and settled what
+     * to write, just before it writes. Whatever the sync writes notes with is held up.
+     */
+    function beforeTheSyncWrites(change: () => Promise<unknown>): { ran: () => boolean } {
+      let ran = false;
+      for (const method of ['update', 'amend', 'replaceIfUnchanged'] as const) {
+        const original = (noteRepository[method] as (...args: unknown[]) => Promise<unknown>).bind(noteRepository);
+        vi.spyOn(noteRepository, method).mockImplementation((async (...args: unknown[]) => {
+          if (!ran) {
+            ran = true;
+            await change();
+          }
+          return original(...args);
+        }) as never);
+      }
+      return { ran: () => ran };
+    }
+
+    /** Swap the attachment before the sync writes. The result has the new id once it has run. */
+    function swapBeforeTheSyncWrites(id: string, old: string): { newId?: string } {
+      const swap: { newId?: string } = {};
+      beforeTheSyncWrites(async () => {
+        swap.newId = (await noteService.replaceAttachment(id, old, file('new'))).attachment.id;
+      });
+      return swap;
+    }
+
+    async function expectSwapKept(id: string, swap: { newId?: string }): Promise<Note> {
+      const note = await stored(id);
+      expect(swap.newId).toBeDefined();
+      expect(note.attachments.map(a => a.id)).toEqual([swap.newId]);
+      expect(await textOf(note)).toBe(TEXT(swap.newId!));
+      expect(note.needsSync).toBe(true);
+      return note;
+    }
+
+    it('a swap during an accepted push keeps its new attachment and is pushed next time', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: true });
+      const swap = swapBeforeTheSyncWrites(id, old);
+      serve(() => ({}), accept);
+
+      await syncService.syncNow();
+
+      const note = await expectSwapKept(id, swap);
+      expect(note.syncedAt).toBe(LATER);
+
+      pushes = [];
+      await syncService.syncNow();
+
+      expect(pushes[0].notes[0].attachments.map(a => a.id)).toEqual([swap.newId]);
+      expect(pushes[0].attachments.map(a => a.id)).toEqual([swap.newId]);
+      expect(await stored(id)).toMatchObject({ needsSync: false, contentHash: note.contentHash });
+    });
+
+    it('a swap while the push request is out is kept too', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: true });
+      const swap: { newId?: string } = {};
+      serve(() => ({}), async body => {
+        swap.newId ??= (await noteService.replaceAttachment(id, old, file('new'))).attachment.id;
+        return accept(body);
+      });
+
+      await syncService.syncNow();
+
+      await expectSwapKept(id, swap);
+    });
+
+    it('a swap during a pull is not overwritten by the pulled note', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      const { contentHash } = await stored(id);
+      const swap = swapBeforeTheSyncWrites(id, old);
+      const pulled = await remoteNote(1, { id, parentHash: contentHash, hashChain: [HASH('b'), contentHash] });
+      serve(() => ({ notes: [pulled] }));
+
+      await syncService.syncNow();
+
+      await expectSwapKept(id, swap);
+      // Two sides of a divergence, so the user is asked, as for any other unsent edit
+      const state = await syncRepository.getNoteSyncMetadata(id);
+      expect(state?.lastSyncStatus).toBe('conflict');
+      expect(state?.conflictData?.serverContentHash).toBe(HASH('b'));
+    });
+
+    it('a swap during a refused push stays marked for the next one', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: true });
+      const swap = swapBeforeTheSyncWrites(id, old);
+      const content = await encrypted('theirs');
+      serve(() => ({}), () => ({
+        rejected: [{
+          id, reason: 'conflict', serverContent: content, serverTags: [], serverModifiedAt: LATER, serverVersion: 2,
+          serverAttachments: [], serverPinned: false, serverContentHash: HASH('b'), serverHashChain: [HASH('b')],
+        }] as never,
+      }));
+
+      await syncService.syncNow();
+
+      await expectSwapKept(id, swap);
+      expect((await syncRepository.getNoteSyncMetadata(id))?.lastSyncStatus).toBe('conflict');
+    });
+
+    it('a swap while a large deletion is held is in the note that goes to the bin', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      for (let n = 1; n < 30; n++) {
+        await noteRepository.create(createTestNote({ id: ID(n), tags: [], content: await encrypted('x'), needsSync: false, syncedAt: NOW }));
+      }
+      const swap = swapBeforeTheSyncWrites(id, old);
+      serve(() => ({ deletions: [{ id, deletedAt: NOW }, ...Array.from({ length: 29 }, (_, i) => ({ id: ID(i + 1), deletedAt: NOW }))] }));
+
+      await syncService.syncNow();
+
+      const note = await stored(id);
+      expect(note).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
+      expect(note.attachments.map(a => a.id)).toEqual([swap.newId]);
+      expect(await textOf(note)).toBe(TEXT(swap.newId!));
+    });
+
+    it.each(['push', 'pull'])('a note permanently deleted during a %s does not come back', async kind => {
+      const { id } = await noteShowingAttachment({ needsSync: kind === 'push', syncedAt: NOW });
+      const deletion = beforeTheSyncWrites(() => noteRepository.permanentDelete(id));
+      const pulled = await remoteNote(1, { id });
+      serve(() => ({ notes: kind === 'pull' ? [pulled] : [] }), accept);
+
+      expect((await syncService.syncNow()).success).toBe(true);
+
+      expect(deletion.ran()).toBe(true);
+      expect(await noteRepository.getById(id)).toBeNull();
+      expect((await noteRepository.getPendingDeletions()).map(d => d.id)).toEqual([id]);
     });
   });
 });

@@ -4,7 +4,7 @@
 
 import type { NoteRepository } from '../types';
 import type { Note } from '../types';
-import { getDB, STORES } from './db';
+import { getDB, STORES, writeTogether } from './db';
 import { advanceContentHash } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
@@ -23,6 +23,18 @@ export function stampChange(note: Note, updateModifiedAt: boolean = true, skipSy
   if (!skipSyncFlag) {
     note.needsSync = true;
   }
+}
+
+/**
+ * Whether two copies of a note are the same save of it. The text and attachments are
+ * compared as well as the hash, for a note from before there were hashes.
+ */
+export function isSameSave(a: Note, b: Note): boolean {
+  return a.modifiedAt === b.modifiedAt
+    && a.contentHash === b.contentHash
+    && a.content === b.content
+    && a.attachments.length === b.attachments.length
+    && a.attachments.every((attachment, index) => attachment.id === b.attachments[index].id);
 }
 
 class IndexedDBNoteRepository implements NoteRepository {
@@ -75,6 +87,40 @@ class IndexedDBNoteRepository implements NoteRepository {
     // Note: version is NOT incremented here - only when creating version snapshots
     await db.put(STORES.NOTES, note);
     return note;
+  }
+
+  /**
+   * Change a note as it is now, reading and writing it in one transaction so that no
+   * other save can land in between. It isn't stamped as an edit: this is for what a sync
+   * records about a note.
+   * @returns The note as written, or null if it has gone, which writes nothing
+   */
+  async amend(id: string, change: (note: Note) => void): Promise<Note | null> {
+    return writeTogether([STORES.NOTES], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      if (!note) return null;
+
+      change(note);
+      await tx.objectStore(STORES.NOTES).put(note);
+      return note;
+    });
+  }
+
+  /**
+   * Put a note in place of the copy read earlier, unless it has been saved or deleted
+   * since. As with `amend`, the note isn't stamped as an edit.
+   * @returns Whether it was written
+   */
+  async replaceIfUnchanged(read: Note, replacement: Note): Promise<boolean> {
+    return writeTogether([STORES.NOTES], async tx => {
+      const current = await tx.objectStore(STORES.NOTES).get(read.id);
+      if (!current || !isSameSave(current, read) || !!current.needsSync !== !!read.needsSync) {
+        return false;
+      }
+
+      await tx.objectStore(STORES.NOTES).put(replacement);
+      return true;
+    });
   }
 
   /**
