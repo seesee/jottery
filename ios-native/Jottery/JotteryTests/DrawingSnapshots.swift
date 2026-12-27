@@ -42,8 +42,7 @@ struct DrawingSnapshots {
 
     /// Until what the page was told has been drawn.
     private func settle(_ host: DrawingPageHost) async throws {
-        try await host.run("(() => { window.frames2 = 0; const f = () => { if (++frames2 < 6) requestAnimationFrame(f) }; f() })()")
-        await waitUntil { (try? await host.run("frames2 >= 6")) == "true" }
+        try await host.frames(6)
     }
 
     @Test(arguments: [false, true])

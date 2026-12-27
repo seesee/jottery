@@ -54,6 +54,50 @@ struct DrawingPageHost {
         }
     }
 
+    /// Waits until this many frames have been drawn. Ends early if the page is taken off
+    /// the screen, as none comes after that.
+    func frames(_ count: Int = 3) async throws {
+        try await run("(() => { window.drawn = 0; const f = () => { if (++drawn < \(count)) requestAnimationFrame(f) }; requestAnimationFrame(f) })()")
+        await waitUntil {
+            if webView.window == nil { return true }
+            return (try? await run("drawn >= \(count)")) == "true"
+        }
+    }
+
+    /// Whether the canvas shows paper there, in points from its top left. What is
+    /// beside the page is transparent or grey.
+    func hasPaper(x: String, y: String) async throws -> Bool {
+        try await run("""
+        (() => {
+          const canvas = document.querySelector('canvas'), box = canvas.getBoundingClientRect();
+          const { width: w, height: h } = box;
+          const at = [Math.floor((\(x)) * canvas.width / w), Math.floor((\(y)) * canvas.height / h)];
+          return canvas.getContext('2d').getImageData(...at, 1, 1).data.every(part => part > 250);
+        })()
+        """) == "true"
+    }
+
+    /// Where the paper ends, in points from the top of the canvas.
+    func paperBottom() async throws -> Double {
+        let text = try await run("""
+        (() => {
+          const canvas = document.querySelector('canvas'), context = canvas.getContext('2d');
+          const column = context.getImageData(canvas.width - 6, 0, 1, canvas.height).data;
+          let last = 0;
+          for (let y = 0; y < canvas.height; y++) {
+            if (column.slice(4 * y, 4 * y + 4).every(part => part > 250)) last = y + 1;
+          }
+          return last * canvas.getBoundingClientRect().height / canvas.height;
+        })()
+        """)
+        return try #require(Double(text))
+    }
+
+    /// How high the page is when it's as wide as the canvas.
+    func wholePaperHeight() async throws -> Double {
+        try #require(Double(try await run("document.querySelector('canvas').getBoundingClientRect().width * 1.414")))
+    }
+
     /// Draws with a pen. Without lifting it, the stroke is still in progress.
     func stroke(at y: Double = 0.3, lifting: Bool = true) async throws {
         try await run("""

@@ -13,6 +13,7 @@ import {
   DrawingTooLargeError,
   MAX_DRAWING_BYTES,
   MOST_RENDER_COST,
+  PAGE_WIDTH,
   exportDrawing,
   newDrawing,
   readInk,
@@ -47,6 +48,7 @@ const COLOURS = ['black', 'grey', 'red', 'orange', 'yellow', 'green', 'blue', 'p
 interface Canvas {
   readonly surface: Surface;
   readonly toolbar: Toolbar;
+  layout(): void;
   save(reason: SaveRequest['reason']): void;
   stored(parentId: unknown): void;
   storeFailed(): void;
@@ -206,6 +208,24 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     surface.destroy();
   }
 
+  /** The view that the last layout left. Any other is one the user went to. */
+  let shown: unknown = null;
+
+  /**
+   * Fits the page again unless the user has moved it: `layout` keeps the middle in
+   * place. The insets of the notch come only after the page has opened, and would
+   * leave its top under the toolbar.
+   */
+  function layout(): void {
+    const { view } = surface.input.state;
+    const isFitted = view.dx === 0 && view.dy === 0 && view.scale === surface.size.width / PAGE_WIDTH;
+    const isMoved = view !== shown && !isFitted;
+    surface.layout();
+    if (isMoved) return;
+    surface.input.fit();
+    shown = surface.input.state.view;
+  }
+
   try {
     toolbar = mountToolbar(toolbarHost, surface, {
       labels: toolbarLabels(text),
@@ -214,9 +234,8 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
       onDone: () => postToSwift({ type: 'done', token }),
       onCancel: () => postToSwift({ type: 'cancel', token }),
     });
-    surface.layout();
     // The toolbar has just taken some of the height
-    surface.input.fit();
+    layout();
   } catch (error) {
     destroy();
     throw error;
@@ -225,6 +244,7 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
   return {
     surface,
     toolbar,
+    layout,
     destroy,
     // One at a time, so that the answers come in the order of the requests
     save(reason) {
@@ -297,7 +317,7 @@ window.bridge = {
 
 // ---- Init ----
 
-const layout = () => current?.canvas?.surface.layout();
+const layout = () => current?.canvas?.layout();
 new ResizeObserver(layout).observe(surfaceHost);
 
 /** The window went to a screen with other pixels, such as an iPad's external one */

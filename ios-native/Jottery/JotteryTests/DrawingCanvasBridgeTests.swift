@@ -240,6 +240,59 @@ struct DrawingCanvasBridgeTests {
         #expect(await page.next() == [.unchanged(token: "a")])
     }
 
+    /// Makes the canvas shorter or longer, as insets that come late do.
+    private func setInset(_ height: Int, on page: DrawingPageHost) async throws {
+        try await page.run("document.getElementById('toolbar-frame').style.paddingTop = '\(height)px'")
+        await waitUntil {
+            (try? await page.run("""
+            Math.abs(document.querySelector('canvas').height / devicePixelRatio - \
+            document.getElementById('canvas').clientHeight) < 1
+            """)) == "true"
+        }
+        try await page.frames()
+    }
+
+    /// The middle of the page once stayed in place, which put its top under the toolbar.
+    @Test func thePageStaysFittedUntilTheUserMovesIt() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        let host = page.host
+        host.webView.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        await waitUntil { (try? await host.run("innerWidth")) == "402" }
+        try await page.open("a", bytes: nil)
+        _ = await page.next()
+        let whole = try await host.wholePaperHeight()
+
+        try await setInset(100, on: host)
+        #expect(abs(try await host.paperBottom() - whole) < 3)
+
+        // Turned on its side, the page is as wide as the canvas again
+        host.webView.frame = CGRect(x: 0, y: 0, width: 874, height: 402)
+        await waitUntil { (try? await host.run("document.querySelector('canvas').getBoundingClientRect().width")) == "874" }
+        try await setInset(20, on: host)
+        #expect(try await host.hasPaper(x: "4", y: "4"))
+        #expect(try await host.hasPaper(x: "w - 4", y: "4"))
+        host.webView.frame = CGRect(x: 0, y: 0, width: 402, height: 874)
+        await waitUntil { (try? await host.run("document.querySelector('canvas').getBoundingClientRect().width")) == "402" }
+        try await setInset(60, on: host)
+        #expect(abs(try await host.paperBottom() - whole) < 3)
+
+        // Scrolled a little, it stays so
+        try await host.run("""
+        document.querySelector('.ink-top').dispatchEvent(new WheelEvent('wheel', {
+          deltaY: 120, clientX: 200, clientY: 400, bubbles: true, cancelable: true,
+        }))
+        """)
+        try await setInset(80, on: host)
+        try await setInset(60, on: host)
+        #expect(try await host.paperBottom() < whole - 60)
+
+        // Until it is fitted again
+        try await host.run("document.querySelector('[aria-label=\"fit\"]').click()")
+        try await setInset(100, on: host)
+        #expect(abs(try await host.paperBottom() - whole) < 3)
+    }
+
     @Test("a stale token is ignored")
     func staleToken() async throws {
         let page = try await RawDrawingPage.load()
