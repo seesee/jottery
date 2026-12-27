@@ -766,3 +766,26 @@ describe('ending', () => {
     expect(() => click(L.zoomIn)).not.toThrow();
   });
 });
+
+describe('without Done and Cancel', () => {
+  it.each([1000, 500, 300])('has neither, but all the rest, at a width of %d', width => {
+    const names = (options: Partial<ToolbarOptions>) => {
+      const { controls, nameOf } = setUp(options, {}, width);
+      return controls().map(nameOf);
+    };
+    const all = names({});
+    expect(all).toEqual(expect.arrayContaining([L.done, L.cancel, L.undo]));
+    expect(names({ hideDoneCancel: true })).toEqual(all.filter(name => name !== L.done && name !== L.cancel));
+  });
+
+  it('still has the zoom while read only', () => {
+    const { controls, nameOf } = setUp({ hideDoneCancel: true }, { readOnly: true });
+    expect(controls().map(nameOf)).toEqual([L.fit, L.zoomOut, L.zoomIn]);
+  });
+
+  it('still tells of Escape', () => {
+    const { key, onCancel } = setUp({ hideDoneCancel: true });
+    key('Escape');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+});

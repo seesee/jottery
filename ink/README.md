@@ -91,6 +91,9 @@ Coordinates are in tenths of a unit, as in the file. Only `View`, `Box` and
 - names the canvas for screen readers, with the surface's `label`;
 - may call `handleInkKey(event, surface, toolbar)` from a `keydown` listener on a
   dialog around both, for keys pressed while the focus is on neither;
+- with more than one page, may leave out Done and Cancel with the toolbar's
+  `hideDoneCancel`, and go to the next page when the surface's `onOverflow` says that the
+  writing went on below this one. For another page, mount both again;
 - calls `finish()` before it reads `session.drawing()` to save, and `destroy()` on both
   when it closes;
 - puts the class `ink-theme-by-class` on an element around both if its theme is a

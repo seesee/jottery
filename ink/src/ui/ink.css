@@ -198,6 +198,11 @@
   grid-column: 2;
 }
 
+/* Nor a gap where a host wants neither Done nor Cancel */
+.ink-toolbar .ink-end:empty {
+  display: none;
+}
+
 /* Whatever else sets their display */
 .ink-toolbar [hidden] {
   display: none !important;

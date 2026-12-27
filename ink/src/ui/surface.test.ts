@@ -664,3 +664,82 @@ describe('what a screen reader says of it', () => {
     expect([element.hasAttribute('role'), element.hasAttribute('aria-label')]).toEqual([false, false]);
   });
 });
+
+describe('a stroke off the bottom of the page', () => {
+  /** Two device pixels to a CSS pixel, and at first one of them to a unit. The page is 1414 high. */
+  const setUp = (options: Parameters<typeof setUpSurface>[0] = {}) => {
+    const onOverflow = vi.fn();
+    const all = setUpSurface({ onOverflow, ...options });
+    // Its bottom is now at 300 device pixels, so 150 CSS pixels
+    all.surface.input.wheel(0, 0, 0, 1414 - 300, false);
+    expect(all.surface.input.state.view).toEqual({ scale: 1, dx: 0, dy: 300 - 1414 });
+    return { ...all, onOverflow };
+  };
+
+  it.each(['mouse', 'pen'])('a stroke that ends below the page says so once: %s', pointerType => {
+    const { fire, strokes, onOverflow } = setUp();
+    fire('pointerdown', 50, 100, { pointerType });
+    fire('pointermove', 60, 180, { pointerType, time: 10 });
+    fire('pointermove', 70, 190, { pointerType, time: 20 });
+    expect(onOverflow).not.toHaveBeenCalled();
+    fire('pointerup', 70, 190, { pointerType, time: 30, buttons: 0 });
+    expect(onOverflow).toHaveBeenCalledExactlyOnceWith('bottom');
+    // It stays on this one, as far as that goes
+    expect(at(strokes()[0]).at(-1)).toEqual([1400, 14140]);
+  });
+
+  it('nor does it matter that the stroke came back', () => {
+    const { drag, onOverflow } = setUp();
+    drag([[50, 100], [60, 190], [70, 100]]);
+    expect(onOverflow).toHaveBeenCalledTimes(1);
+  });
+
+  it('a drawing finger says so, a panning one does not', () => {
+    const { surface, fire, onOverflow } = setUp();
+    const swipe = () => {
+      fire('pointerdown', 50, 100, touch());
+      fire('pointermove', 60, 190, { ...touch(), time: 10 });
+      fire('pointerup', 60, 190, { ...touch(), time: 20, buttons: 0 });
+    };
+    swipe();
+    expect(onOverflow).not.toHaveBeenCalled();
+    surface.input.setFingerDraws(true);
+    surface.input.wheel(0, 0, 0, 5000, false);
+    swipe();
+    expect(onOverflow).toHaveBeenCalledTimes(1);
+  });
+
+  it('a stroke that stays on the page does not', () => {
+    const { drag, onOverflow } = setUp();
+    drag([[50, 100], [60, 149]]);
+    // Nor one that just slips off: 40 units is 20 CSS pixels here
+    drag([[50, 100], [60, 170]]);
+    // Nor off another side
+    drag([[50, 100], [490, 100]]);
+    expect(onOverflow).not.toHaveBeenCalled();
+  });
+
+  it('not with a tool that leaves no writing', () => {
+    const { surface, drag, onOverflow } = setUp();
+    for (const tool of ['eraser', 'area-eraser', 'lasso', 'line'] as const) {
+      surface.input.setTool(tool);
+      drag([[50, 100], [60, 190]]);
+    }
+    expect(onOverflow).not.toHaveBeenCalled();
+  });
+
+  it('not for a stroke that was ended from outside, as by a save', () => {
+    const { surface, fire, strokes, onOverflow } = setUp();
+    fire('pointerdown', 50, 100);
+    fire('pointermove', 60, 190, { time: 10 });
+    surface.finish();
+    expect(strokes()).toHaveLength(1);
+    expect(onOverflow).not.toHaveBeenCalled();
+  });
+
+  it('not while read only', () => {
+    const { drag, onOverflow } = setUp({ readOnly: true });
+    drag([[50, 100], [60, 190]]);
+    expect(onOverflow).not.toHaveBeenCalled();
+  });
+});
