@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, absolutePoints, openInput, validateDrawing } from './index';
+import { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, LIMITS, absolutePoints, openInput, validateDrawing } from './index';
 import type { Drawing, InkPointer, Stroke, ToolChoice } from './index';
-import { checkedSession, drawingOf, stroke, uuid } from './testSession';
+import { checkedSession, drawingOf, idsFrom, stroke, uuid } from './testSession';
 
 /** One pixel is one unit, so a pointer at 10 is at 100 in the drawing. */
 const VIEW = { scale: 1, dx: 0, dy: 0 };
@@ -17,9 +17,10 @@ const finger = pointer('touch', 10, 1);
 const thumb = pointer('touch', 11, 1);
 
 function setUp(drawing: Drawing = drawingOf([]), tool: ToolChoice = 'pen', view = VIEW, canvas = CANVAS) {
-  const session = checkedSession(drawing);
+  const session = checkedSession(drawing, idsFrom(0x100000));
   const onChange = vi.fn();
-  const input = openInput(session, view, canvas, onChange);
+  const onRefused = vi.fn();
+  const input = openInput(session, view, canvas, onChange, onRefused);
   input.setTool(tool);
   onChange.mockClear();
   /** Down at the first place, along the rest, up at the last; 10 ms apart. */
@@ -29,7 +30,7 @@ function setUp(drawing: Drawing = drawingOf([]), tool: ToolChoice = 'pen', view 
     for (let i = 1; i < places.length; i++) input.move(at(i));
     input.up(at(places.length - 1));
   };
-  return { session, input, onChange, drag, strokes: () => session.drawing().strokes };
+  return { session, input, onChange, onRefused, drag, strokes: () => session.drawing().strokes };
 }
 
 const at = (s: Stroke) => {
@@ -136,12 +137,47 @@ describe('drawing', () => {
     expect(strokes().map(at)).toEqual([[[100, 100], [200, 100]]]);
   });
 
-  it('starts afresh when a pen comes down again without having lifted', () => {
+  it.each([['the same pen', 1], ['another', 7]])(
+    'keeps a stroke whose lifting was never seen when %s comes down',
+    (_, id) => {
+      const { input, strokes, session } = setUp();
+      input.down(pen({ x: 10, y: 10 }));
+      input.move(pen({ x: 20, y: 10 }));
+      input.down(pen({ id, x: 50, y: 50 }));
+      input.up(pen({ id, x: 60, y: 50 }));
+      expect(strokes().map(at)).toEqual([[[100, 100], [200, 100]], [[500, 500], [600, 500]]]);
+      session.undo();
+      expect(strokes()).toHaveLength(1);
+    }
+  );
+
+  it('throws away what a mouse was drawing when a pen comes down', () => {
     const { input, strokes } = setUp();
-    input.down(pen({ x: 10, y: 10 }));
-    input.down(pen({ id: 7, x: 50, y: 50 }));
-    input.up(pen({ id: 7, x: 60, y: 50 }));
+    input.down(mouse({ x: 10, y: 10 }));
+    input.move(mouse({ x: 20, y: 10 }));
+    input.down(pen({ x: 50, y: 50 }));
+    input.up(pen({ x: 60, y: 50 }));
     expect(strokes().map(at)).toEqual([[[500, 500], [600, 500]]]);
+  });
+
+  it('stands in for a pressure or tilt that is not a number', () => {
+    const { input, strokes } = setUp();
+    input.down(pen({ x: 10, y: 10, pressure: NaN }));
+    input.move(pen({ x: 20, y: 10, pressure: Infinity, tiltX: NaN, tiltY: 40 }));
+    input.up(pen({ x: 20, y: 10 }));
+    expect(absolutePoints(strokes()[0])).toEqual([100, 100, 128, 0, 200, 100, 128, 0]);
+  });
+
+  it('passes over a position that is not a number', () => {
+    const { input, strokes, onChange, onRefused } = setUp();
+    input.down(pen({ x: NaN, y: 10 }));
+    expect(onChange).not.toHaveBeenCalled();
+    input.down(pen({ x: 10, y: 10 }));
+    input.move(pen({ x: 15, y: NaN }));
+    input.move(pen({ x: 20, y: 10 }));
+    input.up(pen({ x: NaN, y: NaN }));
+    expect(strokes().map(at)).toEqual([[[100, 100], [200, 100]]]);
+    expect(onRefused).not.toHaveBeenCalled();
   });
 
   it('keeps the tool a stroke began with', () => {
@@ -162,6 +198,95 @@ describe('drawing', () => {
     input.setStyle('pencil', { colour: '#000000', width: 5, opacity: 50 });
     expect(onChange).toHaveBeenCalledTimes(3);
     expect(input.state.styles.pencil).toEqual({ colour: '#000000', width: 5, opacity: 50 });
+  });
+
+  it('takes only a style that can be stored', () => {
+    const { input, onChange } = setUp();
+    const before = { ...input.state.styles.pen };
+    const good = { colour: '#00ff00', width: 5, opacity: 50 };
+    for (const bad of [{ colour: 'red' }, { width: 0.4 }, { width: 2001 }, { width: NaN }, { opacity: 0 }, { opacity: 101 }]) {
+      expect(input.setStyle('pen', { ...good, ...bad })).toBe(false);
+    }
+    expect(input.state.styles.pen).toEqual(before);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(input.setStyle('pen', { colour: '#ABCDEF', width: 5.4, opacity: 49.6 })).toBe(true);
+    expect(input.state.styles.pen).toEqual({ colour: '#abcdef', width: 5, opacity: 50 });
+  });
+});
+
+describe('a very long stroke', () => {
+  /** Every place differs from the one before. */
+  const place = (i: number) => ({ x: 100 + (i % 700), y: 100 + Math.floor(i / 700) * 2, time: i });
+  const scrawl = (input: ReturnType<typeof setUp>['input'], count: number) => {
+    input.down(pen(place(0)));
+    for (let i = 1; i < count; i++) input.move(pen(place(i)));
+    input.up(pen(place(count - 1)));
+  };
+  const long = (id: number, count: number) =>
+    stroke(id, [0, 0, 1, 0, ...Array.from({ length: count - 1 }, (_, i) => [i % 2 ? -1 : 1, 0, 1, 0]).flat()]);
+
+  it.each([[20_000, 1], [20_002, 2], [45_000, 3]])('of %i points becomes %i joined strokes in one step', (count, pieces) => {
+    const { input, strokes, session, onRefused } = setUp();
+    scrawl(input, count);
+    expect(strokes()).toHaveLength(pieces);
+    const places = strokes().map(at);
+    // Each begins where the one before ended
+    for (let i = 1; i < pieces; i++) expect(places[i].shift()).toEqual(places[i - 1].at(-1));
+    expect(places.flat()).toEqual(Array.from({ length: count }, (_, i) => [place(i).x * 10, place(i).y * 10]));
+    expect(onRefused).not.toHaveBeenCalled();
+    session.undo();
+    expect(strokes()).toHaveLength(0);
+    expect(session.canUndo).toBe(false);
+  });
+
+  it('is refused whole when only part of it would fit', () => {
+    const count = LIMITS.points / LIMITS.pointsPerStroke - 2;
+    const drawing = drawingOf(Array.from({ length: count }, (_, i) => long(i + 1, LIMITS.pointsPerStroke)));
+    const { input, strokes, session, onRefused } = setUp(drawing);
+    scrawl(input, 45_000);
+    expect(strokes()).toHaveLength(count);
+    expect([session.dirty, session.canUndo]).toEqual([false, false]);
+    expect(onRefused.mock.calls).toEqual([['limit']]);
+  });
+});
+
+describe('a change that would pass a limit', () => {
+  const crowded = (tool: ToolChoice, room = 0) => {
+    const dots = Array.from({ length: LIMITS.strokes - 1 - room }, (_, i) => stroke(i + 1, [9000, 14000, 128, 0]));
+    return setUp(drawingOf([...dots, line(0xfffff, 100)]), tool);
+  };
+
+  it.each(['pen', 'rectangle', 'area-eraser'] as const)('is reported: %s', tool => {
+    const { drag, session, onRefused } = crowded(tool);
+    drag(pen, [[200, 50], [210, 150]]);
+    expect(session.dirty).toBe(false);
+    expect(onRefused.mock.calls).toEqual([['limit']]);
+  });
+
+  it('is reported: a copy', () => {
+    const { input, drag, session, onRefused } = crowded('lasso');
+    drag(pen, [[50, 50], [350, 50], [350, 150], [50, 150]]);
+    expect(input.duplicateSelection()).toBe(false);
+    expect(session.dirty).toBe(false);
+    expect(onRefused.mock.calls).toEqual([['limit']]);
+  });
+
+  it('is not what any other refusal is', () => {
+    const { input, drag, onRefused } = crowded('lasso', 5);
+    drag(pen, [[50, 50], [350, 50], [350, 150], [50, 150]]);
+    input.moveSelection(-5000, 0);
+    input.setTool('area-eraser');
+    drag(pen, [[500, 500]]);
+    input.setTool('rectangle');
+    drag(pen, [[500, 500]]);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it('needs nobody to listen', () => {
+    const { session } = crowded('pen');
+    const input = openInput(session, VIEW, CANVAS, () => {});
+    input.down(pen({ x: 10, y: 10 }));
+    expect(() => input.up(pen({ x: 10, y: 10 }))).not.toThrow();
   });
 });
 
@@ -278,6 +403,13 @@ describe('a palm on the screen (Review Focus 3)', () => {
       drag(finger, [[100, 100], [100, 150]], {}, 600);
       expect(input.state.view.dy).toBe(50);
     }
+  });
+
+  it('is not guessed at when the clock of the events goes back', () => {
+    const { input, drag } = setUp();
+    drag(pen, [[10, 10]], {}, 100_000);
+    drag(finger, [[100, 100], [100, 150]], {}, 50);
+    expect(input.state.view.dy).toBe(50);
   });
 
   it('that came down just before the pen leaves no stroke and stops panning', () => {
@@ -425,7 +557,7 @@ describe('hold to straighten', () => {
     for (let i = 1; i <= 20; i++) input.move(as({ x: 100 + i * 10, y: 100 + (i % 2) * 3, time: i * 10 }));
     input.move(as({ x: 300, y: 103, time: 200 }));
   };
-  const clean = [[1000, 1000], [3000, 1030]];
+  const clean = [[1000, 1000], [3000, 1000]];
 
   it.each(['pen', 'pencil', 'shade'] as const)('snaps the preview after a pause with the %s, and stores it', tool => {
     const { input, strokes } = setUp(drawingOf([]), tool);
@@ -435,7 +567,7 @@ describe('hold to straighten', () => {
     input.move(pen({ x: 300.2, y: 103, time: 200 + HOLD_TO_STRAIGHTEN_MS }));
     expect(at(input.state.preview!)).toHaveLength(2);
     input.up(pen({ x: 300.2, y: 103, time: 700 }));
-    expect(at(strokes()[0])).toEqual([[1000, 1000], [3002, 1030]]);
+    expect(at(strokes()[0])).toEqual(clean);
   });
 
   it('snaps on lifting, when a still pointer sent nothing in between', () => {
@@ -451,10 +583,42 @@ describe('hold to straighten', () => {
     input.up(pen({ x: 300, y: 103, time: 649 }));
     expect(at(strokes()[0]).length).toBeGreaterThan(20);
     rough(input);
-    // Slow, but never within 6 tenths for long enough
-    for (let i = 1; i <= 10; i++) input.move(pen({ x: 300 + i * 0.6, y: 103, time: 200 + i * 400 }));
-    input.up(pen({ x: 306, y: 103, time: 4300 }));
+    // Slow, but never in one place for long enough
+    for (let i = 1; i <= 10; i++) input.move(pen({ x: 300 + i * 6, y: 103, time: 200 + i * 400 }));
+    input.up(pen({ x: 360, y: 103, time: 4300 }));
     expect(at(strokes()[1]).length).toBeGreaterThan(20);
+  });
+
+  describe.each([0.5, 1, 4])('at a zoom of %s', scale => {
+    const zoomed = () => setUp(drawingOf([]), 'pen', { scale, dx: 0, dy: 0 });
+    const isSnapped = (input: ReturnType<typeof setUp>['input']) => at(input.state.preview!).length === 2;
+
+    it.each([1, 2])('allows for a hand that trembles by %i px', size => {
+      const { input } = zoomed();
+      rough(input);
+      for (let i = 0; i <= 60; i++) {
+        const [x, y] = [[size, 0], [0, -size], [-size, 0], [0, size]][i % 4];
+        input.move(pen({ x: 300 + x, y: 100 + y, time: 210 + i * 10 }));
+      }
+      expect(isSnapped(input)).toBe(true);
+    });
+
+    it('does not take a slow, steady stroke for a pause', () => {
+      const { input } = zoomed();
+      rough(input);
+      for (let i = 1; i <= 60; i++) input.move(pen({ x: 300 + i * 6, y: 103, time: 200 + i * 100 }));
+      expect(isSnapped(input)).toBe(false);
+    });
+  });
+
+  it('allows for more on a canvas with more pixels', () => {
+    for (const [width, snaps] of [[500, false], [2500, true]] as const) {
+      const { input } = setUp(drawingOf([]), 'pen', VIEW, { width, height: 800 });
+      rough(input);
+      // 5 px from where it stopped, and back
+      for (let i = 0; i <= 60; i++) input.move(pen({ x: 300 + (i % 2) * 5, y: 100, time: 210 + i * 10 }));
+      expect(at(input.state.preview!).length === 2).toBe(snaps);
+    }
   });
 
   it('leaves a stroke that is no shape', () => {
@@ -605,6 +769,21 @@ describe('changing the selection', () => {
     expect(at(strokes()[1])[0]).toEqual([9890, 14030]);
   });
 
+  it('never shrinks the selection to a point', () => {
+    const { input, strokes } = selected();
+    expect(input.scaleSelection(0.0004)).toBe(false);
+    for (let i = 0; i < 50; i++) input.scaleSelection(0.5);
+    const [from, to] = at(strokes()[0]);
+    expect(to[0]).toBeGreaterThan(from[0]);
+  });
+
+  it('resizes a dot, which has no extent of its own', () => {
+    const { input, drag, strokes } = setUp(drawingOf([stroke(1, [1000, 1000, 128, 0])]), 'lasso');
+    drag(pen, [[50, 50], [350, 50], [350, 150], [50, 150]]);
+    expect(input.scaleSelection(0.5)).toBe(true);
+    expect(strokes()[0].width).toBe(10);
+  });
+
   it('refuses what would leave the page or make no sense, and any change mid-gesture', () => {
     const { input, session } = selected();
     expect(input.moveSelection(-5000, 0)).toBe(false);
@@ -630,6 +809,25 @@ describe('the wheel', () => {
     expect(onChange).toHaveBeenCalledTimes(2);
     for (let i = 0; i < 100; i++) input.wheel(0, 0, 0, 500, true);
     expect(input.state.view.scale).toBe(0.25);
+  });
+
+  it('comes to no harm on a canvas with no size yet', () => {
+    const canvas = { width: 0, height: 0 };
+    const { input, drag } = setUp(drawingOf([]), 'pen', VIEW, canvas);
+    input.wheel(0, 0, 0, 10, true);
+    input.wheel(0, 0, 10, 10, false);
+    drag(finger, [[10, 10], [50, 50]]);
+    expect(input.state.view).toEqual(VIEW);
+    Object.assign(canvas, CANVAS);
+    input.wheel(0, 0, NaN, 0, false);
+    expect(input.state.view).toEqual(VIEW);
+    input.wheel(0, 0, 10, 0, false);
+    expect(input.state.view.dx).toBe(-10);
+  });
+
+  it('recovers from being opened with a view that is none', () => {
+    const { input } = setUp(drawingOf([]), 'pen', { scale: 0, dx: 0, dy: 0 });
+    expect(input.state.view).toEqual(VIEW);
   });
 
   it('waits for a stroke to end', () => {

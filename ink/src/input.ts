@@ -6,23 +6,19 @@
  * Pointers are in device pixels. Everything inside is in tenths of a unit, as
  * strokes are.
  */
-import { MAX_PRESSURE, MAX_TILT, MAX_X, MAX_Y, PAGE_HEIGHT, PAGE_WIDTH } from './format';
+import { LIMITS, MAX_PRESSURE, MAX_TILT, MAX_X, MAX_Y, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
 import type { Stroke, Tool } from './format';
 import { shapePoints, sharpen, straighten } from './geometry';
 import type { ShapeKind } from './geometry';
-import { reachOf, strokeBounds, strokesInLasso, strokesNearSegment } from './hit';
-import { storablePoints, toPts } from './points';
+import { reachOf, strokesInLasso, strokesNearSegment } from './hit';
+import { SAMPLE_ID, storablePoints, storableStyle, toPts } from './points';
+import type { ToolStyle } from './points';
 import type { View } from './render';
 import type { Session } from './session';
 
 export type ToolChoice = 'pen' | 'pencil' | 'shade' | 'eraser' | 'area-eraser' | 'lasso' | ShapeKind;
 
-/** As a stroke has them: width in tenths of a unit, opacity in per cent. */
-export interface ToolStyle {
-  colour: string;
-  width: number;
-  opacity: number;
-}
+export type { ToolStyle } from './points';
 
 export interface InkPointer {
   id: number;
@@ -49,7 +45,10 @@ export interface InputState {
   view: View;
   /** The ids of the strokes the lasso took. */
   selection: string[];
-  /** The stroke being drawn, which the drawing doesn't have yet. */
+  /**
+   * The stroke being drawn, which the drawing doesn't have yet. It is stored as
+   * several if it has more points than one may.
+   */
   preview: Stroke | null;
   /** Flat x, y in tenths of a unit, while lassoing. */
   lassoPath: number[];
@@ -59,7 +58,8 @@ export interface Input {
   /** Always the current state: the same object, with new values in it. Read only. */
   readonly state: InputState;
   setTool(tool: ToolChoice): void;
-  setStyle(tool: Tool, style: ToolStyle): void;
+  /** Returns false, and changes nothing, if a stroke can't have this style. */
+  setStyle(tool: Tool, style: ToolStyle): boolean;
   setFingerDraws(on: boolean): void;
   down(p: InkPointer): void;
   move(p: InkPointer): void;
@@ -69,7 +69,7 @@ export interface Input {
   wheel(x: number, y: number, deltaX: number, deltaY: number, zoom: boolean): void;
   /** In tenths of a unit. These five return false if nothing changed. */
   moveSelection(dx: number, dy: number): boolean;
-  /** About the middle of the selection. */
+  /** About the middle of the selection, and never down to a point. */
   scaleSelection(factor: number): boolean;
   recolourSelection(colour: string): boolean;
   /** Puts copies a little to one side, and selects them. */
@@ -82,8 +82,13 @@ export const HOLD_TO_STRAIGHTEN_MS = 450;
 /** How far both erasers reach, in tenths of a unit. */
 export const ERASER_RADIUS = 100;
 
-/** A pointer that moves less than this, in tenths of a unit, is pausing. */
-const HOLD_DISTANCE = 6;
+/**
+ * How far a pausing pointer may stray, as a part of the canvas's width, and the
+ * least that is, in device pixels. No hand is quite still, and how much it
+ * trembles on the screen has nothing to do with the zoom.
+ */
+const HOLD_SHARE = 0.004;
+const HOLD_LEAST = 3;
 /** How long after a pen lifts a touch is still taken for a palm. */
 const PALM_MS = 500;
 /** The zoom, as a multiple of the scale at which the page fills the canvas's width. */
@@ -97,8 +102,6 @@ const BARREL_BUTTON = 2;
 const ERASER_END = 32;
 const UNKNOWN_PRESSURE = 128;
 const TENTHS = 10;
-/** The preview is not in the drawing, so its id only has to be a valid one. */
-const PREVIEW_ID = '00000000-0000-4000-8000-000000000000';
 
 /** What a pointer is doing between coming down and lifting. */
 interface Gesture {
@@ -106,19 +109,29 @@ interface Gesture {
   type: InkPointer['type'];
   /** `lifting` if this is the pointer's last position, when it reports no pressure. */
   move(p: InkPointer, lifting: boolean): void;
-  end(): void;
+  /** Returns true if a limit kept it from having any effect. */
+  end(): boolean;
   cancel(): void;
   preview?(): Stroke | null;
 }
 
+const isPlaced = (p: InkPointer) => Number.isFinite(p.x) && Number.isFinite(p.y);
+const isUsable = (view: View) => view.scale > 0 && [view.scale, view.dx, view.dy].every(Number.isFinite);
+
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
+/**
+ * `canvas` is read whenever it matters, so its size may change. `onRefused` is
+ * called when something the user did had no effect because the drawing is full.
+ */
 export function openInput(
   session: Session,
   view: View,
   canvas: { width: number; height: number },
-  onChange: () => void
+  onChange: () => void,
+  onRefused?: (reason: 'limit') => void
 ): Input {
+  if (!isUsable(view)) view = { scale: 1, dx: 0, dy: 0 };
   let tool: ToolChoice = 'pen';
   let fingerDraws = false;
   let selection: string[] = [];
@@ -139,12 +152,15 @@ export function openInput(
 
   // --- The view
 
+  /** Keeps the same object if nothing changes, as when the canvas has no size yet. */
   function show(scale: number, dx: number, dy: number): void {
+    if (!(canvas.width > 0 && canvas.height > 0)) return;
     const stay = (d: number, page: number, room: number) => {
       const least = Math.min(KEEP_IN_VIEW * room, page * scale);
       return clamp(d, least - page * scale, room - least);
     };
-    view = { scale, dx: stay(dx, PAGE_WIDTH, canvas.width), dy: stay(dy, PAGE_HEIGHT, canvas.height) };
+    const next = { scale, dx: stay(dx, PAGE_WIDTH, canvas.width), dy: stay(dy, PAGE_HEIGHT, canvas.height) };
+    if (isUsable(next) && (next.scale !== view.scale || next.dx !== view.dx || next.dy !== view.dy)) view = next;
   }
 
   /** Zooms by `factor`, taking what was at `from` on the canvas to `to`. */
@@ -182,13 +198,15 @@ export function openInput(
     return ids.size === 0 ? [] : session.drawing().strokes.filter(stroke => ids.has(stroke.id));
   }
 
-  function selectionBox(): { x0: number; y0: number; x1: number; y1: number } {
+  /** The box around the strokes, or only around their points. */
+  function boxAround(strokes: Stroke[], what: 'ink' | 'points') {
     const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
-    for (const { x, y, w, h } of selectedStrokes().map(strokeBounds)) {
-      box.x0 = Math.min(box.x0, x);
-      box.y0 = Math.min(box.y0, y);
-      box.x1 = Math.max(box.x1, x + w);
-      box.y1 = Math.max(box.y1, y + h);
+    for (const { minX, minY, maxX, maxY, half } of strokes.map(reachOf)) {
+      const edge = what === 'ink' ? half : 0;
+      box.x0 = Math.min(box.x0, minX - edge);
+      box.y0 = Math.min(box.y0, minY - edge);
+      box.x1 = Math.max(box.x1, maxX + edge);
+      box.y1 = Math.max(box.y1, maxY + edge);
     }
     return box;
   }
@@ -196,9 +214,45 @@ export function openInput(
   /** A gesture has a group open, which another change must not join. */
   function changeSelection(change: (ids: string[]) => boolean): boolean {
     const ids = selected();
-    if (gesture || ids.length === 0 || !change(ids)) return false;
+    if (gesture || ids.length === 0) return false;
+    if (change(ids)) {
+      onChange();
+      return true;
+    }
+    if (session.refusedByLimit) onRefused?.('limit');
+    return false;
+  }
+
+  /** Ends the gesture and keeps what it did. */
+  function finish(): void {
+    const ending = gesture;
+    gesture = null;
+    const refused = ending?.end();
     onChange();
-    return true;
+    if (refused) onRefused?.('limit');
+  }
+
+  /**
+   * Stores a stroke as one undo step, or not at all. One with more points than a
+   * stroke may have becomes several, each starting where the last one ends: a
+   * long scrawl must not vanish as the pen lifts. Returns whether a limit
+   * prevented it.
+   */
+  function store(inkTool: Tool, style: ToolStyle, points: number[]): boolean {
+    const kept = storablePoints(points);
+    const most = LIMITS.pointsPerStroke * POINT_SIZE;
+    session.begin();
+    for (let from = 0; from < kept.length; from += most - POINT_SIZE) {
+      // What is left is only the point that the last piece ended with
+      if (from > 0 && from === kept.length - POINT_SIZE) break;
+      if (session.addStroke({ tool: inkTool, ...style, points: kept.slice(from, from + most) }) === null) {
+        const refused = session.refusedByLimit;
+        session.rollback();
+        return refused;
+      }
+    }
+    session.commit();
+    return false;
   }
 
   // --- What a pointer can do
@@ -211,7 +265,7 @@ export function openInput(
       get(): Stroke | null {
         if (!shown) {
           const pts = toPts(storablePoints(points()));
-          if (pts.length > 0) shown = { id: PREVIEW_ID, tool: inkTool, ...style, pts };
+          if (pts.length > 0) shown = { id: SAMPLE_ID, tool: inkTool, ...style, pts };
         }
         return shown;
       },
@@ -222,8 +276,11 @@ export function openInput(
     const style = { ...styles[inkTool] };
     const points: number[] = [];
     let clean: number[] | null = null;
-    /** Where and since when the pointer has paused, and whether that was looked at. */
-    let pause = { x: pageX(p), y: pageY(p), since: p.time, tried: false };
+    /**
+     * Where on the canvas and since when the pointer has paused, how long
+     * `points` was then, and whether the pause has been looked at.
+     */
+    let pause = { x: p.x, y: p.y, since: p.time, length: POINT_SIZE, tried: false };
     const preview = lazyPreview(inkTool, style, () => clean ?? points);
 
     const add = (at: InkPointer, lifting: boolean) => {
@@ -232,8 +289,11 @@ export function openInput(
       if (lifting && points.length > 0) {
         points.push(x, y, ...points.slice(-2));
       } else if (at.type === 'pen') {
-        const pressure = clamp(Math.round(at.pressure * MAX_PRESSURE), 1, MAX_PRESSURE);
-        points.push(x, y, pressure, Math.round(Math.min(MAX_TILT, Math.hypot(at.tiltX, at.tiltY))));
+        const pressure = Number.isFinite(at.pressure)
+          ? clamp(Math.round(at.pressure * MAX_PRESSURE), 1, MAX_PRESSURE)
+          : UNKNOWN_PRESSURE;
+        const tilt = Math.hypot(at.tiltX, at.tiltY);
+        points.push(x, y, pressure, Number.isFinite(tilt) ? Math.round(Math.min(MAX_TILT, tilt)) : 0);
       } else {
         points.push(x, y, UNKNOWN_PRESSURE, 0);
       }
@@ -248,18 +308,17 @@ export function openInput(
         if (clean) return;
         add(at, lifting);
         preview.changed();
-        const [x, y] = [pageX(at), pageY(at)];
-        if (Math.hypot(x - pause.x, y - pause.y) >= HOLD_DISTANCE) {
-          pause = { x, y, since: at.time, tried: false };
+        const still = Math.max(HOLD_LEAST, HOLD_SHARE * canvas.width);
+        if (Math.hypot(at.x - pause.x, at.y - pause.y) > still) {
+          pause = { x: at.x, y: at.y, since: at.time, length: points.length, tried: false };
         } else if (!pause.tried && at.time - pause.since >= HOLD_TO_STRAIGHTEN_MS) {
           pause.tried = true;
-          const shape = straighten(points);
+          // Without the trembling since, which would count as distance travelled
+          const shape = straighten(points.slice(0, pause.length));
           if (shape) clean = shape.kind === 'rectangle' ? sharpen(shape.points) : shape.points;
         }
       },
-      end() {
-        session.addStroke({ tool: inkTool, ...style, points: clean ?? points });
-      },
+      end: () => store(inkTool, style, clean ?? points),
       cancel() {},
       preview: preview.get,
     };
@@ -280,9 +339,7 @@ export function openInput(
         if (kind === 'rectangle' || kind === 'arrow') points = sharpen(points);
         preview.changed();
       },
-      end() {
-        session.addStroke({ tool: 'pen', ...style, points });
-      },
+      end: () => store('pen', style, points),
       cancel() {},
       preview: preview.get,
     };
@@ -300,7 +357,10 @@ export function openInput(
       pointer: p.id,
       type: p.type,
       move: at => pass(pageX(at), pageY(at)),
-      end: () => session.commit(),
+      end() {
+        session.commit();
+        return false;
+      },
       cancel: () => session.rollback(),
     };
   }
@@ -318,7 +378,7 @@ export function openInput(
       pointer: p.id,
       type: p.type,
       move: at => void extend(path, at),
-      end: () => void session.eraseArea(path, ERASER_RADIUS),
+      end: () => !session.eraseArea(path, ERASER_RADIUS) && session.refusedByLimit,
       cancel() {},
     };
   }
@@ -333,6 +393,7 @@ export function openInput(
       end() {
         selection = strokesInLasso(session.drawing(), lassoPath);
         lassoPath = [];
+        return false;
       },
       cancel: () => void (lassoPath = []),
     };
@@ -342,28 +403,28 @@ export function openInput(
   function dragSelection(p: InkPointer): Gesture {
     const ids = [...selected()];
     const [startX, startY] = [pageX(p), pageY(p)];
-    const reaches = selectedStrokes().map(reachOf);
-    const least = (of: (reach: (typeof reaches)[number]) => number) =>
-      reaches.reduce((min, reach) => Math.min(min, of(reach)), Infinity);
-    // As far as the page's edges, where the strokes stop
-    const [left, top] = [least(r => r.minX), least(r => r.minY)];
-    const [right, bottom] = [least(r => MAX_X - r.maxX), least(r => MAX_Y - r.maxY)];
+    const box = boxAround(selectedStrokes(), 'points');
     let [movedX, movedY] = [0, 0];
+    /** Moving can make the numbers in the file longer. */
+    let refused = false;
     session.begin();
     return {
       pointer: p.id,
       type: p.type,
       move(at) {
-        const dx = Math.round(clamp(pageX(at) - startX, -left, right));
-        const dy = Math.round(clamp(pageY(at) - startY, -top, bottom));
+        // As far as the page's edges, where the strokes stop
+        const dx = Math.round(clamp(pageX(at) - startX, -box.x0, MAX_X - box.x1));
+        const dy = Math.round(clamp(pageY(at) - startY, -box.y0, MAX_Y - box.y1));
         // By whole tenths from the last place, so nothing is lost to rounding
         if (session.transform(ids, { a: 1, b: 0, c: 0, d: 1, e: dx - movedX, f: dy - movedY })) {
           [movedX, movedY] = [dx, dy];
         }
+        refused = session.refusedByLimit;
       },
       end() {
         if (movedX === 0 && movedY === 0) session.rollback();
         else session.commit();
+        return refused;
       },
       cancel: () => session.rollback(),
     };
@@ -381,7 +442,7 @@ export function openInput(
       case 'area-eraser':
         return eraseArea(p);
       case 'lasso': {
-        const { x0, y0, x1, y1 } = selectionBox();
+        const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'ink');
         const [x, y] = [pageX(p), pageY(p)];
         return x >= x0 && x <= x1 && y >= y0 && y <= y1 ? dragSelection(p) : lasso(p);
       }
@@ -400,7 +461,10 @@ export function openInput(
 
   function touchDown(p: InkPointer): void {
     // A palm, if a pen is down or only just lifted; and a mouse isn't interrupted
-    if ((gesture && gesture.type !== 'touch') || p.time - penLiftedAt < PALM_MS) return;
+    if (gesture && gesture.type !== 'touch') return;
+    // Less than nothing if the clock has gone back: then there's no telling
+    const since = p.time - penLiftedAt;
+    if (since >= 0 && since < PALM_MS) return;
     touches.set(p.id, { x: p.x, y: p.y });
     if (gesture) drop();
     else if (fingerDraws && touches.size === 1) gesture = start(p);
@@ -417,7 +481,7 @@ export function openInput(
     const after = grip();
     const old = view;
     zoom(before.spread > 0 && after.spread > 0 ? after.spread / before.spread : 1, before, after);
-    if (view.scale !== old.scale || view.dx !== old.dx || view.dy !== old.dy) onChange();
+    if (view !== old) onChange();
   }
 
   /** A pointer has gone, by lifting or by being cancelled. */
@@ -456,8 +520,11 @@ export function openInput(
       onChange();
     },
     setStyle(which, style) {
-      styles[which] = { ...style };
+      const kept = storableStyle(which, style);
+      if (!kept) return false;
+      styles[which] = kept;
       onChange();
+      return true;
     },
     setFingerDraws(on) {
       if (on === fingerDraws) return;
@@ -466,13 +533,15 @@ export function openInput(
     },
 
     down(p) {
+      if (!isPlaced(p)) return;
       if (p.type === 'touch') {
         touchDown(p);
         return;
       }
       if (p.type === 'pen') {
-        // Whatever a palm began just before, or a pen whose lifting was never seen
-        drop();
+        // A pen whose lifting was never seen, or whatever a palm began just before
+        if (gesture?.type === 'pen') finish();
+        else drop();
         touches.clear();
       } else if (gesture || (p.buttons !== 0 && !(p.buttons & 1))) {
         return;
@@ -482,6 +551,7 @@ export function openInput(
     },
 
     move(p) {
+      if (!isPlaced(p)) return;
       if (gesture?.pointer === p.id) {
         if (touches.has(p.id)) touches.set(p.id, { x: p.x, y: p.y });
         gesture.move(p, false);
@@ -494,11 +564,8 @@ export function openInput(
     up(p) {
       gone(p);
       if (gesture?.pointer !== p.id) return;
-      const ending = gesture;
-      ending.move(p, true);
-      gesture = null;
-      ending.end();
-      onChange();
+      if (isPlaced(p)) gesture.move(p, true);
+      finish();
     },
 
     cancel(p) {
@@ -511,10 +578,11 @@ export function openInput(
     wheel(x, y, deltaX, deltaY, isZoom) {
       // The page must not move under a stroke
       if (gesture) return;
+      const old = view;
       // A mouse's wheel turns in large steps and a trackpad's pinch in small ones
       if (isZoom) zoom(Math.exp(-clamp(deltaY, -25, 25) / 100), { x, y }, { x, y });
       else show(view.scale, view.dx - deltaX, view.dy - deltaY);
-      onChange();
+      if (view !== old) onChange();
     },
 
     moveSelection: (dx, dy) => changeSelection(ids => session.transform(ids, { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy })),
@@ -522,7 +590,12 @@ export function openInput(
     scaleSelection(factor) {
       if (!(factor > 0)) return false;
       return changeSelection(ids => {
-        const { x0, y0, x1, y1 } = selectionBox();
+        const points = boxAround(selectedStrokes(), 'points');
+        // Under a tenth, every point would round to the same place. Dots have none
+        // to lose: only their width changes.
+        const extent = Math.max(points.x1 - points.x0, points.y1 - points.y0);
+        if (extent > 0 && extent * factor < 1) return false;
+        const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'ink');
         const [e, f] = [((x0 + x1) / 2) * (1 - factor), ((y0 + y1) / 2) * (1 - factor)];
         return session.transform(ids, { a: factor, b: 0, c: 0, d: factor, e, f });
       });
@@ -539,6 +612,7 @@ export function openInput(
             selection = copies;
             return true;
           }
+          if (session.refusedByLimit) return false;
         }
         return false;
       }),

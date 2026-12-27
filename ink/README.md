@@ -40,7 +40,7 @@ See [docs/ink-format.md](../docs/ink-format.md#compatibility).
 ## Using the engine
 
 `openSession(drawing, newId)` holds the drawing, and `openInput(session, view,
-canvas, onChange)` changes it. A user interface has to:
+canvas, onChange, onRefused)` changes it. A user interface has to:
 
 - pass on every pointer event with its `timeStamp`, and draw again in the next
   animation frame after `onChange`. `state.preview` is worked out when it is
@@ -54,8 +54,9 @@ canvas, onChange)` changes it. A user interface has to:
 - keep finished strokes on canvases of their own, one for shade and one above it
   for pen and pencil, and draw only `state.preview` each frame. Drawing thousands
   of strokes takes tens of milliseconds;
-- say so if a stroke disappears when the pointer lifts: `addStroke` refuses one
-  that would pass a limit;
+- tell the user that the drawing is full when `onRefused` is called: what they
+  just did had no effect. After calling the session itself, look at
+  `session.refusedByLimit`;
 - set `parent` on the drawing it passes to `exportDrawing`, and catch
   `DrawingTooLargeError`.
 
