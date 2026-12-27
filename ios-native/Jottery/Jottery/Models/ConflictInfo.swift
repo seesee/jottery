@@ -35,6 +35,9 @@ struct ConflictInfo: Identifiable, Sendable {
     var serverColor: String?
     var serverDeleted: Bool?
     var serverDeletedAt: String?
+    /// Whether the server has said since that the note was deleted for good, by
+    /// another device. `serverDeleted` only means that its copy was in the bin.
+    var serverDeletedForGood = false
     /// The version both sides came from, if the server found one that opens.
     var ancestor: ConflictAncestor?
 

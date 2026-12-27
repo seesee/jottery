@@ -523,7 +523,10 @@ actor SyncService {
                 continue
             }
             // A conflict is an edit the user hasn't decided about yet.
-            guard !pendingConflicts.contains(where: { $0.id == record.id }) else { continue }
+            if let waiting = pendingConflicts.firstIndex(where: { $0.id == record.id }) {
+                pendingConflicts[waiting].serverDeletedForGood = true
+                continue
+            }
             let result = try noteRepo.applySkippedDeletion(id: record.id, sentModifiedAt: pushed[record.id]?.modifiedAt)
             if result == .movedToBin {
                 changes.deletedIds.insert(record.id)
@@ -732,6 +735,10 @@ actor SyncService {
 
         // Process deletions
         for deletion in page.deletions ?? [] {
+            // The deletion may not be listed again, so a waiting conflict notes it.
+            if let waiting = pendingConflicts.firstIndex(where: { $0.id == deletion.id }) {
+                pendingConflicts[waiting].serverDeletedForGood = true
+            }
             switch try noteRepo.applyServerDeletion(id: deletion.id) {
             case .movedToBin:
                 changes.deletedIds.insert(deletion.id)
@@ -909,6 +916,7 @@ actor SyncService {
         // moves on to the newest server copy, though, because the pull won't
         // deliver this one again, and Keep Server has to take what's there now.
         if let waiting = pendingConflicts.firstIndex(where: { $0.id == syncNote.id }) {
+            pendingConflicts[waiting].serverDeletedForGood = false
             if syncNote.contentHash != pendingConflicts[waiting].serverContentHash,
                let localRecord = try noteRepo.getRaw(id: syncNote.id) {
                 pendingConflicts[waiting] = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
@@ -1021,6 +1029,10 @@ actor SyncService {
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
                 var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 if stored == nil { local = try bringingBack(local, at: now, in: db) }
+                // The choice is an edit made now. With its old time the note would
+                // lose to a deletion on another device, or to a server copy that
+                // has no hash to compare.
+                local.modifiedAt = now
                 return [Self.rebasing(local, onto: conflict)]
             }
 
@@ -1034,7 +1046,8 @@ actor SyncService {
                 try keepInHistory(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
                 try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", in: db)
-                return [stored == nil ? try bringingBack(updated, at: now, in: db) : updated]
+                let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
+                return [isGone ? try bringingBack(updated, at: now, in: db) : updated]
             }
 
         case .keepBoth:
@@ -1048,8 +1061,9 @@ actor SyncService {
                 let record = stored ?? fallback
                 let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
+                let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [
-                    stored == nil ? try bringingBack(updated, at: now, in: db) : updated,
+                    isGone ? try bringingBack(updated, at: now, in: db) : updated,
                     try Self.copyOfLocalSide(local, key: key, in: db),
                 ]
             }
@@ -1059,11 +1073,20 @@ actor SyncService {
         return true
     }
 
+    /// Whether the server has nothing to match `updated`, its own side of
+    /// `conflict`, because another device has deleted the note for good since. The
+    /// user was shown a note and chose to keep it, so it has to go up again. Not if
+    /// that side was in the bin, though: it's in the bin here now, and needn't go
+    /// back into every other device's.
+    private static func isGoneFromServer(_ updated: NoteRecord, conflict: ConflictInfo) -> Bool {
+        conflict.serverDeletedForGood && !updated.deleted
+    }
+
     /// `record` set to outlast its own deletion: the note had been deleted for good
-    /// here, and choosing a side of its conflict since then brings it back. The
-    /// deletion is taken off the queue. The server may have carried it out already,
-    /// though, and only an edit later than that brings the note back there, so it
-    /// goes up dated now, whichever side it is.
+    /// here or on another device, and choosing a side of its conflict since then
+    /// brings it back. A deletion still queued here is taken off the queue. The
+    /// server may have carried it out already, though, and only an edit later than
+    /// that brings the note back there, so it goes up dated now, whichever side it is.
     private func bringingBack(_ record: NoteRecord, at now: String, in db: Database) throws -> NoteRecord {
         try SyncRepository.cancelDeletion(id: record.id, in: db)
         var updated = record
