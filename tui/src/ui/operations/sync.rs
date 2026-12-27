@@ -139,17 +139,14 @@ impl SyncOutcome {
 /// whole file.
 const REFUSAL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 
-/// What the server refused, for as long as the program runs. It holds ids rather than
-/// names, because it outlives a lock.
+/// What the server refused as too large, for as long as the program runs. It holds ids
+/// rather than names, because it outlives a lock.
 #[derive(Default)]
 pub struct Refusals {
     /// Files refused by themselves, and when. They stay owed.
     files: HashMap<String, Instant>,
     /// What the user last heard about, and when: the files, and how many notes
     told: Option<(Instant, BTreeSet<String>, usize)>,
-    /// Edits refused because the note was deleted elsewhere after them, by note. The note
-    /// stays here, still to be sent, but the same edit would only be refused again.
-    outranked: HashMap<String, DateTime<Utc>>,
 }
 
 impl Refusals {
@@ -159,10 +156,6 @@ impl Refusals {
 
     pub(crate) fn is_held_back(&self, id: &str, now: Instant) -> bool {
         self.files.get(id).is_some_and(|refused_at| now.saturating_duration_since(*refused_at) < REFUSAL_INTERVAL)
-    }
-
-    fn is_outranked(&self, note: &Note) -> bool {
-        self.outranked.get(&note.id) == Some(&note.modified_at)
     }
 
     /// Whether to tell the user what was refused: when it isn't what they last heard, or
@@ -747,15 +740,16 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
         sync_repo.set_conflict(&note_id, &conflict_from_rejection(rejected))?;
     }
 
-    // Deleted for good after this edit. The ids only count for what this batch sent. An
-    // unsent edit outranks the deletion here, so the note stays, and stays to be sent. In
-    // the bin it's already where the deletion would put it.
-    let (binned, outranked): (Vec<&Note>, Vec<&Note>) = response.skipped_deleted.iter()
-        .filter_map(|id| pushed.get(id.as_str()).copied())
-        .partition(|note| note.deleted);
-    for note in binned {
-        (run.log)(&format!("Sync - Note {} was deleted for good, so it stops being sent", note.id));
-        note_repo.hold_skipped_note(note)?;
+    // Deleted for good after this edit. The ids only count for what this batch sent. When
+    // it was deleted isn't given, but what was sent wasn't later.
+    for note in response.skipped_deleted.iter().filter_map(|id| pushed.get(id.as_str())) {
+        if note_repo.has_unsent_change(&note.id)? {
+            (run.log)(&format!("Sync - Keeping note {}, deleted elsewhere: it has an unsent change", note.id));
+            note_repo.outlast_deletion(&note.id, note.modified_at)?;
+        } else {
+            (run.log)(&format!("Sync - Note {} was deleted for good, so it stops being sent", note.id));
+            note_repo.hold_skipped_note(note)?;
+        }
     }
 
     let answered: HashSet<&str> = accepted_ids.iter().chain(&rejected_ids).chain(&response.skipped_deleted)
@@ -775,11 +769,6 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
     note_repo.mark_deletions_synced(&delivered)?;
 
     transaction.commit()?;
-
-    for note in outranked {
-        (run.log)(&format!("Sync - Note {} was deleted for good elsewhere, but has an unsent edit, so it stays", note.id));
-        run.link.refused_uploads().outranked.insert(note.id.clone(), note.modified_at);
-    }
     Ok(())
 }
 
@@ -934,7 +923,6 @@ fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOu
 
     let (vouched, unproven): (Vec<Note>, Vec<Note>) = note_repo.get_pending(run.key)?.notes
         .into_iter()
-        .filter(|note| !run.link.refused_uploads().is_outranked(note))
         .partition(|note| note.attachments_complete);
 
     // Pending deletions (from emptying the bin) go whether or not any note changed,
@@ -1268,8 +1256,6 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
 /// Apply one pulled note.
 fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Applied> {
     let run = page.run;
-    // The server has the note again, so an edit it refused for a deletion can go
-    run.link.refused_uploads().outranked.remove(&remote_note.id);
     let (attachments, unreadable) = read_note_attachments(page, &remote_note)?;
     let mut applied = Applied { unreadable_attachments: unreadable, ..Default::default() };
 
@@ -1403,7 +1389,7 @@ fn apply_remote_versions(run: &Run<'_>, versions: Vec<SyncNoteVersion>) -> Resul
 }
 
 /// Queue notes the server says were permanently deleted. An unsent edit wins, whichever
-/// came first, so that note stays and still has to be pushed. Nothing is removed until the whole pull is in: see `settle_remote_deletions`.
+/// came first, so that note stays, and the next push brings it back. Nothing is removed until the whole pull is in: see `settle_remote_deletions`.
 fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>) -> Result<()> {
     let note_repo = run.note_repo();
 
@@ -1411,8 +1397,9 @@ fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>) -> Result<
         if !note_repo.exists(&deletion.id)? {
             continue;
         }
-        if note_repo.has_unsent_change(&deletion.id)? || note_repo.has_edit_after(&deletion.id, deletion.deleted_at)? {
-            (run.log)(&format!("Pull - Keeping note {}: it has a change the server hasn't got", deletion.id));
+        if note_repo.has_unsent_change(&deletion.id)? {
+            (run.log)(&format!("Pull - Keeping note {}, deleted elsewhere: it has an unsent change", deletion.id));
+            note_repo.outlast_deletion(&deletion.id, deletion.deleted_at)?;
             continue;
         }
         note_repo.hold_deletion(&deletion.id)?;
@@ -3878,6 +3865,7 @@ mod tests {
     fn synced_note(app: &App, text: &str) -> Note {
         let mut note = Note::new(text.to_string());
         note.needs_sync = false;
+        note.content_hash = Some("as-the-server-has-it".to_string());
         let db = app.db.as_ref().unwrap();
         NoteRepository::new(db.connection()).create(&note, key()).unwrap();
         SyncRepository::new(db.connection()).update_last_sync(Utc::now()).unwrap();
@@ -3902,48 +3890,97 @@ mod tests {
         repo.update_metadata(&metadata).unwrap();
     }
 
-    #[test]
-    fn a_permanent_deletion_from_another_device_keeps_a_note_with_unsent_changes_and_pushes_it() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
-        let note = pending_note(&app, "Edited here before it was deleted elsewhere");
-        let server = server_that_outranks(&note);
-        connect_to(&app, &server);
+    /// An edit from before the note was deleted elsewhere, which is all in the past.
+    fn outranked_note(app: &App) -> Note {
+        let mut note = Note::new("Edited here before it was deleted elsewhere".to_string());
+        note.modified_at = "2026-01-01T00:00:00Z".parse().unwrap();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).create(&note, key()).unwrap();
+        note
+    }
 
-        perform_sync(&mut app, false).unwrap();
-
-        let stored = stored_note(&app, &note.id);
-        assert!(!stored.deleted, "the unsent edit wins");
-        assert!(stored.needs_sync);
-
-        // The same edit would only be refused again
-        let pushes = server.all_pushes().len();
-        perform_sync(&mut app, false).unwrap();
-        assert_eq!(server.all_pushes().len(), pushes);
-        assert!(stored_note(&app, &note.id).needs_sync);
-
-        // A later one is what the server takes
-        edit_note(&app, &note.id, |note| note.content = "Edited again".to_string());
-        server.add_to_push_replies(json!({}));
-        perform_sync(&mut app, false).unwrap();
-        assert_eq!(server.last_push()["notes"][0]["id"], json!(note.id));
-        let stored = stored_note(&app, &note.id);
-        assert!(!stored.deleted);
-        assert!(!stored.needs_sync);
+    fn sent_date(push: &Value) -> DateTime<Utc> {
+        push["notes"][0]["modifiedAt"].as_str().unwrap().parse().unwrap()
     }
 
     #[test]
-    fn a_full_sync_sends_an_edit_the_server_refused_for_a_deletion_again() {
+    fn a_note_with_unsent_changes_refused_as_deleted_is_sent_again_and_comes_back() {
         let mut app = app_connected_to("http://127.0.0.1:1");
-        let note = pending_note(&app, "Edited here before it was deleted elsewhere");
+        let note = outranked_note(&app);
+        let deleted_at = note.modified_at + chrono::Duration::hours(1);
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
+
         perform_sync(&mut app, false).unwrap();
+
+        let kept = stored_note(&app, &note.id);
+        assert!(!kept.deleted, "the unsent edit wins");
+        assert!(kept.needs_sync);
+        assert!(kept.modified_at > deleted_at);
+        assert_eq!(kept.content, note.content);
+        assert_eq!(kept.version, note.version);
+
+        server.add_to_push_replies(json!({}));
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(server.last_push()["notes"][0]["id"], json!(note.id));
+        assert!(sent_date(&server.last_push()) > deleted_at);
+        let stored = stored_note(&app, &note.id);
+        assert!(!stored.deleted);
+        assert!(!stored.needs_sync);
+
+        // An ordinary note from here on
         let pushes = server.all_pushes().len();
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(server.all_pushes().len(), pushes);
+    }
 
-        perform_sync(&mut app, true).unwrap();
+    /// A device past the deletion in the pull's order isn't sent it again.
+    #[test]
+    fn a_note_only_the_push_says_was_deleted_is_dated_to_come_back() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = outranked_note(&app);
+        server.add_to_push_replies(json!({ "accepted": [], "skippedDeleted": [note.id] }));
 
-        assert_eq!(server.all_pushes().len(), pushes + 1);
-        assert!(!stored_note(&app, &note.id).deleted);
+        perform_sync(&mut app, false).unwrap();
+
+        let kept = stored_note(&app, &note.id);
+        assert!(!kept.deleted);
+        assert!(kept.needs_sync);
+        assert!(kept.modified_at > note.modified_at);
+    }
+
+    #[test]
+    fn a_note_with_nothing_unsent_that_the_server_reports_deleted_is_removed() {
+        let mut app = app_connected_to("http://127.0.0.1:1");
+        let note = synced_note(&app, "In agreement");
+        let server = server_that_outranks(&note);
+        connect_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(stored_note(&app, &note.id).deleted, "the bin, as nothing the server says deletes a note outright");
+    }
+
+    #[test]
+    fn a_binned_note_with_an_unsent_edit_stays_in_the_bin_and_goes_again() {
+        let mut app = app_connected_to("http://127.0.0.1:1");
+        let note = synced_note(&app, "In agreement");
+        edit_note(&app, &note.id, |note| {
+            note.content = "Edited, then binned".to_string();
+            note.content_hash = Some("edited-here".to_string());
+        });
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        let sent = stored_note(&app, &note.id);
+        let server = server_that_outranks(&sent);
+        connect_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let kept = stored_note(&app, &note.id);
+        assert!(kept.deleted);
+        assert!(kept.needs_sync);
+        assert!(kept.modified_at > sent.modified_at);
     }
 
     #[test]
