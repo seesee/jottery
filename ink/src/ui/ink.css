@@ -12,6 +12,13 @@
   --ink-backdrop: #e5e7eb;
   --ink-page-shadow: rgb(0 0 0 / 0.25);
   --ink-accent: #2563eb;
+  --ink-on-accent: #ffffff;
+  --ink-bar: #ffffff;
+  --ink-text: #1f2937;
+  --ink-line: #6b7280;
+  --ink-hover: #f3f4f6;
+  --ink-pressed: #dbeafe;
+  --ink-wrong: #b91c1c;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -21,6 +28,13 @@
     --ink-backdrop: #111827;
     --ink-page-shadow: rgb(0 0 0 / 0.7);
     --ink-accent: #60a5fa;
+    --ink-on-accent: #111827;
+    --ink-bar: #1f2937;
+    --ink-text: #f3f4f6;
+    --ink-line: #9ca3af;
+    --ink-hover: #374151;
+    --ink-pressed: #1e3a8a;
+    --ink-wrong: #fca5a5;
   }
 }
 
@@ -30,6 +44,13 @@
   --ink-backdrop: #111827;
   --ink-page-shadow: rgb(0 0 0 / 0.7);
   --ink-accent: #60a5fa;
+  --ink-on-accent: #111827;
+  --ink-bar: #1f2937;
+  --ink-text: #f3f4f6;
+  --ink-line: #9ca3af;
+  --ink-hover: #374151;
+  --ink-pressed: #1e3a8a;
+  --ink-wrong: #fca5a5;
 }
 
 /* --- The canvas ---------------------------------------------------------- */
@@ -87,4 +108,302 @@
 
 .ink-read-only .ink-top:active {
   cursor: grabbing;
+}
+
+/* --- The toolbar --------------------------------------------------------- */
+
+.ink-toolbar {
+  /* 44 pixels where a finger may press it */
+  --ink-size: 36px;
+  position: relative;
+  /* The popovers lie over the canvas */
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ink-line);
+  background: var(--ink-bar);
+  color: var(--ink-text);
+  font: 14px/1.2 system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+@media (any-pointer: coarse), (max-width: 640px) {
+  .ink-toolbar {
+    --ink-size: 44px;
+    column-gap: 8px;
+  }
+}
+
+/* Whatever else sets their display */
+.ink-toolbar [hidden] {
+  display: none !important;
+}
+
+.ink-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Eight buttons to a row on a phone, wherever a group begins: it leaves more of the page */
+@media (max-width: 640px) {
+  .ink-toolbar {
+    gap: 2px 0;
+  }
+
+  .ink-group:not(.ink-end) {
+    display: contents;
+  }
+}
+
+.ink-end {
+  gap: 8px;
+  margin-inline-start: auto;
+}
+
+.ink-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: var(--ink-size);
+  height: var(--ink-size);
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  /* No double tap to zoom */
+  touch-action: manipulation;
+}
+
+.ink-button:hover {
+  background: var(--ink-hover);
+}
+
+.ink-button[aria-pressed='true'],
+.ink-button[aria-expanded='true'] {
+  border-color: var(--ink-accent);
+  background: var(--ink-pressed);
+}
+
+.ink-button:disabled {
+  opacity: 0.35;
+  background: transparent;
+  cursor: default;
+}
+
+.ink-button:focus-visible,
+.ink-slider:focus-visible,
+.ink-field:focus-visible {
+  outline: 2px solid var(--ink-accent);
+  outline-offset: 2px;
+}
+
+.ink-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.ink-text {
+  padding: 0 10px;
+}
+
+.ink-end .ink-text {
+  padding: 0 16px;
+  border-color: var(--ink-line);
+}
+
+.ink-end .ink-done {
+  border-color: var(--ink-accent);
+  background: var(--ink-accent);
+  color: var(--ink-on-accent);
+  font-weight: 600;
+}
+
+.ink-end .ink-done:hover {
+  filter: brightness(1.1);
+}
+
+/* A round of colour in a button of full size: the padding is part of the target */
+.ink-swatch,
+.ink-swatch:hover,
+.ink-swatch[aria-pressed='true'],
+.ink-swatch[aria-expanded='true'] {
+  border: 6px solid var(--ink-bar);
+  border-radius: 50%;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px var(--ink-line);
+}
+
+.ink-swatch[aria-pressed='true'] {
+  /* The ring lies over its neighbours */
+  position: relative;
+  z-index: 1;
+  border-width: 4px;
+  box-shadow: 0 0 0 2px var(--ink-accent);
+}
+
+.ink-custom .ink-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* A colour could hide it. The button is pressed then, and says so */
+.ink-custom[aria-pressed='true'] .ink-icon {
+  visibility: hidden;
+}
+
+.ink-dot {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ink-width-2 .ink-dot {
+  width: 10px;
+  height: 10px;
+}
+
+.ink-width-3 .ink-dot {
+  width: 17px;
+  height: 17px;
+}
+
+.ink-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 96px;
+  height: var(--ink-size);
+  margin: 0 6px;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ink-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ink-line);
+}
+
+.ink-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ink-line);
+}
+
+.ink-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border: 2px solid var(--ink-bar);
+  border-radius: 50%;
+  background: var(--ink-accent);
+}
+
+.ink-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--ink-bar);
+  border-radius: 50%;
+  background: var(--ink-accent);
+}
+
+.ink-holder {
+  position: relative;
+  display: inline-flex;
+}
+
+.ink-popover {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 1;
+  display: flex;
+  gap: 2px;
+  width: max-content;
+  padding: 4px;
+  border: 1px solid var(--ink-line);
+  border-radius: 10px;
+  background: var(--ink-bar);
+  box-shadow: 0 4px 16px var(--ink-page-shadow);
+}
+
+/* Where it would reach beyond the end of the toolbar */
+.ink-popover-end {
+  right: 0;
+  left: auto;
+}
+
+.ink-field {
+  box-sizing: border-box;
+  width: 120px;
+  height: var(--ink-size);
+  padding: 0 10px;
+  border: 1px solid var(--ink-line);
+  border-radius: 8px;
+  background: var(--ink-bar);
+  color: inherit;
+  /* Smaller, and iOS zooms the page when it gets the focus */
+  font: 16px/1 ui-monospace, monospace;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ink-field[aria-invalid='true'] {
+  border-color: var(--ink-wrong);
+  box-shadow: inset 0 0 0 1px var(--ink-wrong);
+}
+
+/* Over the canvas, so that nothing moves when it appears */
+.ink-live {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--ink-text);
+  color: var(--ink-bar);
+  pointer-events: none;
+}
+
+.ink-live:empty {
+  padding: 0;
+}
+
+/* Where colours are the user's own, a border says what a background said */
+@media (forced-colors: active) {
+  .ink-swatch {
+    forced-color-adjust: none;
+  }
+
+  .ink-button[aria-pressed='true'] {
+    outline: 2px solid;
+  }
 }
