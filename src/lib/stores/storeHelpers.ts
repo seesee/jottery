@@ -9,6 +9,7 @@ import { filteredNotes, inboxItems, notes, remoteNoteUpdate } from './appStore';
 import { searchService } from '../services/searchService';
 import { noteService } from '../services/noteService';
 import { removePrintFrames } from '../utils/printFrames';
+import { toast } from '../utils/toast.svelte';
 
 /**
  * Drop everything decrypted that the app holds, for when it locks. Not part of lock():
@@ -20,6 +21,7 @@ export function clearDecryptedState(): void {
   inboxItems.set([]);
   searchService.indexNotes([]);
   removePrintFrames();
+  toast.clear();
 }
 
 /**
