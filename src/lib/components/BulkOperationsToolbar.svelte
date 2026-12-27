@@ -3,7 +3,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { selectedNoteIds, selectedCount, clearMultiSelection, notes, filteredNotes, selectAllFiltered } from '../stores/appStore';
   import { bulkOperationsService, type BulkProgress } from '../services/bulkOperationsService';
-  import { flushPendingSave } from '../utils/pendingSave';
+  import { saveOpenNote } from '../utils/saveOpenNote';
   import { toast } from '../utils/toast.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
   import ColorPickerModal from './ColorPickerModal.svelte';
@@ -186,7 +186,7 @@
     isProcessing = true;
 
     try {
-      await flushPendingSave();
+      if (!(await saveOpenNote())) return;
       await bulkOperationsService.archiveNotes(noteIds, handleProgress);
       toast.success($_('bulk.archive') + `: ${noteIds.length}`);
       // clearMultiSelection is called inside archiveNotes
@@ -204,7 +204,7 @@
     showDeleteConfirm = false;
 
     try {
-      await flushPendingSave();
+      if (!(await saveOpenNote())) return;
       await bulkOperationsService.deleteNotes(noteIds, handleProgress);
       toast.success($_('bulk.delete') + `: ${noteIds.length}`);
       // clearMultiSelection is called inside deleteNotes
@@ -221,7 +221,7 @@
     isProcessing = true;
 
     try {
-      await flushPendingSave();
+      if (!(await saveOpenNote())) return;
       const jsonData = await bulkOperationsService.exportNotes(noteIds, handleProgress);
       const timestamp = new Date().toISOString().slice(0, 10);
       bulkOperationsService.downloadExport(jsonData, `jottery-export-${timestamp}.json`);
@@ -246,7 +246,7 @@
     showCombineConfirm = false;
 
     try {
-      await flushPendingSave();
+      if (!(await saveOpenNote())) return;
       await bulkOperationsService.combineNotes(noteIds, handleProgress, { mergeTags: combineMergeTags });
       toast.success($_('bulk.combinedSuccess', { values: { count: noteIds.length } }));
       // clearMultiSelection and selectNote are called inside combineNotes

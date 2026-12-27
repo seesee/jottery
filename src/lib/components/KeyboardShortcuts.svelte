@@ -4,7 +4,8 @@
   import { noteService, searchService, syncService } from '../services';
   import { lockApplication } from '../services/lockService';
   import { _ } from 'svelte-i18n';
-  import { flushPendingSave } from '../utils/pendingSave';
+  import { DRAWING_LANGUAGE } from '../utils/drawingNote';
+  import { saveOpenNote } from '../utils/saveOpenNote';
   import { toast } from '../utils/toast.svelte';
   import type { KeyboardShortcut } from '../types';
 
@@ -179,7 +180,7 @@
     try {
       const noteId = $selectedNoteId;
       // Or what was drawn a moment ago would come back in a note of its own
-      await flushPendingSave();
+      if (!(await saveOpenNote())) return;
       await noteService.deleteNote(noteId);
       clearSelection();
 
@@ -212,7 +213,8 @@
   }
 
   async function handleCopyNote() {
-    if (!$selectedNote) return;
+    // The text of a drawing is only where its pages are
+    if (!$selectedNote || $selectedNote.syntaxLanguage === DRAWING_LANGUAGE) return;
 
     try {
       await navigator.clipboard.writeText($selectedNote.content);
