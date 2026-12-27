@@ -250,3 +250,20 @@ Rules the tests pin:
 - [ ] **Step 3: Write** the generator, run it, commit its output; write `docs/ink-format.md`; update the three fixture lists.
 - [ ] **Step 4: Run** `npx vitest run`, `npm run check`, `./scripts/check-tracked-files.sh` (or whatever the Tracked Files workflow runs) — Expected: pass.
 - [ ] **Step 5: Commit** `docs(ink): the format document and its fixtures`.
+
+### Task 9: TUI only marks a version pushed when its note was accepted (`jottery-spqi`)
+
+Added at the owner's request. The server stores a version only if its note was accepted in the same push (`server/src/api/sync.rs:709-722`); `record_push` marks every version of the batch pushed (`tui/src/ui/operations/sync.rs:727`), so a rejected note's versions are never sent again.
+
+**Files:**
+- Modify: `tui/src/ui/operations/sync.rs` (`record_push`), `tui/src/repository/note_version.rs` if `mark_pushed` needs a narrower form
+- Test: `tui/src/ui/operations/sync.rs` tests
+
+**Interfaces:**
+- After a push, a version is marked pushed only if its note's id is in the response's `accepted` list **and** was in this batch. Versions of rejected or unanswered notes stay `pushed = 0` and go with the note's next accepted push.
+
+- [ ] **Step 1: Write the failing tests:** `a_rejected_notes_versions_are_sent_again_once_it_is_accepted` (two notes with unpushed versions, the stub server accepts one and rejects the other; after the sync the rejected note's versions are still unpushed; resolve the rejection so the next push is accepted and assert that push carries those versions) and `an_accepted_notes_versions_are_not_sent_twice`. No assertion message may print a sync error.
+- [ ] **Step 2: Run** `cargo test --no-fail-fast versions_are` in `tui/` — Expected: the first test FAILS (versions already marked pushed).
+- [ ] **Step 3: Implement.**
+- [ ] **Step 4: Run** `cargo test --no-fail-fast` and `cargo clippy --all-targets` — Expected: pass, no warnings.
+- [ ] **Step 5: Commit** `fix(tui): keep a rejected note's versions unsent until it is accepted`, then `bd close jottery-spqi`.
