@@ -4,17 +4,18 @@ import {
   RULE_COLOUR,
   centreLine,
   clipToPage,
-  groupsOf,
+  MOST_RENDER_COST,
   inkBox,
   outline,
+  renderCost,
   renderDrawing,
   renderPaper,
   renderStrokes,
   strokeBounds,
 } from './index';
-import type { Box, Paper, View } from './index';
+import type { Box, Paper, Stroke, View } from './index';
 import { fakeContext } from './fakeContext';
-import { drawingOf, stroke, uuid } from './testSession';
+import { drawingOf, handwritten, spanning, stroke, uuid } from './testSession';
 
 const VIEW: View = { scale: 1.5, dx: 30, dy: -40 };
 const PAGE: Box = { x: 0, y: 0, w: 1000, h: 1414 };
@@ -267,29 +268,39 @@ describe('drawing only what can be seen', () => {
   });
 });
 
-describe('groupsOf', () => {
-  const G = uuid(0x99);
-  const H = uuid(0x98);
-  const dot = (id: number, more = {}) => stroke(id, [100 * id, 500, 10 * id, 0], more);
-  const shade = (id: number, more = {}) => dot(id, { tool: 'shade', opacity: 40, ...more });
-  const pencil = (id: number, more = {}) => dot(id, { tool: 'pencil', ...more });
+describe('renderCost', () => {
+  const cost = (...strokes: Stroke[]) => renderCost(drawingOf(strokes));
 
-  it('keeps shade groups together, beneath the rest', () => {
-    const strokes = [dot(1), shade(2, { group: G }), shade(3), pencil(4), shade(5, { group: G })];
-    expect(groupsOf(strokes)).toEqual([[strokes[1], strokes[4]], [strokes[2]], [strokes[0]], [strokes[3]]]);
-    expect(groupsOf([])).toEqual([]);
+  it('is nothing for an empty drawing, and little for a dot', () => {
+    expect(cost()).toBe(0);
+    expect(cost(stroke(1, [10, 10, 128, 0]))).toBeLessThan(20);
   });
 
-  it('draws the same picture one group at a time', () => {
-    const strokes = [
-      pencil(1, { group: G }), dot(2), shade(3, { group: G }), pencil(4, { group: H }), pencil(5, { group: G }),
-      shade(6, { group: G, colour: '#ff0000' }), pencil(7, { group: H }), dot(8, { group: G }), shade(9, { group: G }), pencil(10),
-    ];
-    const [all, parts] = [fakeContext(), fakeContext()];
-    renderStrokes(all, strokes, VIEW);
-    const groups = groupsOf(strokes);
-    for (const group of groups) renderStrokes(parts, group, VIEW);
-    expect(parts.painted).toEqual(all.painted);
-    expect(groups.length).toBeGreaterThan(3);
+  it('is far below what may be edited for a drawing that is heavy to make', () => {
+    expect(cost(...handwritten(3000, 60))).toBeLessThan(MOST_RENDER_COST / 4);
+  });
+
+  it('is over it for small files that open into huge outlines', () => {
+    expect(cost(spanning(20_000))).toBeGreaterThan(MOST_RENDER_COST);
+    expect(cost(...Array.from({ length: 20 }, (_, i) => spanning(20_000, 'shade', i + 1)))).toBeGreaterThan(MOST_RENDER_COST);
+  });
+
+  it('counts the round joins of a wide stroke that shakes in one place', () => {
+    const shaking = Array.from({ length: 20_000 }, (_, i) => [i === 0 ? 5000 : i % 2 ? 3 : -3, i === 0 ? 5000 : 0, 128, 0]).flat();
+    expect(cost(stroke(1, shaking, { tool: 'shade', width: 2000 }))).toBeGreaterThan(MOST_RENDER_COST);
+    expect(cost(stroke(1, shaking, { width: 2 }))).toBeLessThan(MOST_RENDER_COST);
+  });
+
+  it('is more for shading that is filled as one than for the same strokes apart', () => {
+    const together = [1, 2, 3].map(id => spanning(500, 'shade', id));
+    const apart = together.map(({ group: _group, ...rest }) => rest);
+    expect(cost(...together)).toBeGreaterThan(2 * cost(...apart));
+  });
+
+  it('goes by the pieces that the curve is cut into', () => {
+    const one = spanning(50);
+    const pieces = centreLine(one).length;
+    expect(cost(one)).toBeGreaterThan(pieces);
+    expect(cost(one)).toBeLessThan(1.5 * pieces);
   });
 });

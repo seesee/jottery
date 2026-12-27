@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, LIMITS, absolutePoints, openInput, renderStrokes, validateDrawing } from './index';
 import type { Drawing, InkPointer, Stroke, ToolChoice } from './index';
 import { fakeContext } from './fakeContext';
-import { checkedSession, drawingOf, idsFrom, stroke, uuid } from './testSession';
+import { checkedSession, drawingOf, idsFrom, spanning, stroke, uuid } from './testSession';
 
 /** One pixel is one unit, so a pointer at 10 is at 100 in the drawing. */
 const VIEW = { scale: 1, dx: 0, dy: 0 };
@@ -279,6 +279,13 @@ describe('a very long stroke', () => {
 });
 
 describe('a change that would pass a limit', () => {
+  it('is reported: a stroke that would make the drawing too slow to show', () => {
+    const { drag, session, onRefused } = setUp(drawingOf([spanning(20_000)]));
+    drag(pen, [[200, 50], [210, 150]]);
+    expect(session.dirty).toBe(false);
+    expect(onRefused.mock.calls).toEqual([['limit']]);
+  });
+
   const crowded = (tool: ToolChoice, room = 0) => {
     const dots = Array.from({ length: LIMITS.strokes - 1 - room }, (_, i) => stroke(i + 1, [9000, 14000, 128, 0]));
     return setUp(drawingOf([...dots, line(0xfffff, 100)]), tool);

@@ -6,7 +6,7 @@
  */
 import { MAX_PRESSURE, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
 import type { Drawing, Paper, Stroke } from './format';
-import { centreLine, outline } from './geometry';
+import { centreLine, outline, strokePieces } from './geometry';
 import { strokeBounds } from './hit';
 import { SAMPLE_ID } from './points';
 
@@ -153,29 +153,29 @@ function fillsOf(strokes: Stroke[]): Stroke[][] {
 
 const isShade = (stroke: Stroke) => stroke.tool === 'shade';
 
+/** How many pieces filled as one take twice as long as they would apart. */
+const SLOW_FILL = 83_000;
+
 /**
- * The strokes in the least sets that can each be drawn by a `renderStrokes` of
- * its own, in this order, and give the same picture as all of them in one. A set
- * has every shade stroke that is filled with another, or every pencil stroke that
- * shares a tone, and whatever lies between those.
+ * About how long a drawing takes to show, in pieces of curve, without working out any
+ * outline. A shape that crosses itself takes a canvas time by the square of its size, so
+ * each fill counts for more the larger it is.
  */
-export function groupsOf(strokes: Stroke[]): Stroke[][] {
-  const groups = fillsOf(strokes.filter(isShade));
-  const others = strokes.filter(stroke => !isShade(stroke));
-  const lasts = new Map<string, number>();
-  others.forEach(({ tool, group }, i) => {
-    if (tool === 'pencil' && group !== undefined) lasts.set(group, i);
-  });
-  /** Where the set being made ends. */
-  let end = -1;
-  others.forEach((stroke, i) => {
-    if (i > end) groups.push([]);
-    groups[groups.length - 1].push(stroke);
-    const last = stroke.tool === 'pencil' && stroke.group !== undefined ? lasts.get(stroke.group)! : i;
-    end = Math.max(end, last);
-  });
-  return groups;
+export function renderCost(drawing: Drawing): number {
+  let cost = 0;
+  for (const fill of [...fillsOf(drawing.strokes.filter(isShade)), ...drawing.strokes.filter(s => !isShade(s)).map(s => [s])]) {
+    const pieces = fill.reduce((sum, stroke) => sum + strokePieces(stroke), 0);
+    cost += pieces * (1 + pieces / SLOW_FILL);
+  }
+  return cost;
 }
+
+/**
+ * The most a drawing may cost and still be edited. The limits of the format bound a file,
+ * not what it unfolds to: one of a kilobyte can take seconds a frame. One over this is
+ * shown by its pixels. It was measured: such a drawing opens within a second on a laptop.
+ */
+export const MOST_RENDER_COST = 3_000_000;
 
 /** The box around a stroke's curve, in tenths. Kept, as strokes are never changed. */
 const curves = new WeakMap<Stroke, Box>();
@@ -264,7 +264,7 @@ function totalPressure(pts: number[]): number {
  * darkens it. Shade strokes of one group count as one stroke here.
  *
  * Give it every stroke of a group at once: a group's shading is one fill, and its
- * pencil strokes share a tone. See `groupsOf`.
+ * pencil strokes share a tone.
  *
  * With `clip`, in units, it passes over what lies wholly outside it. It doesn't cut
  * anything off there.

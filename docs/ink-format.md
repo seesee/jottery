@@ -131,6 +131,8 @@ For nesting, the drawing object is level 1, `strokes` is level 2, a stroke is le
 
 A reader must stop decompressing at the limit, not check the size afterwards: a small chunk can hold gigabytes.
 
+**These limits don't bound the work of drawing it.** A few kilobytes can hold thousands of segments, each as long as the page, whose outline has millions of corners. A client may refuse to *edit* a valid drawing that would take too long to show, and must then still show the file's pixels. It must not treat the file as malformed, or save over it. Where the line is drawn is the client's own choice and not part of the format, so a drawing refused by one client may open in another. The engine's is `MOST_RENDER_COST` in `ink/src/render.ts`: `renderCost` estimates the pieces of curve, round joins included, without making any outline. The engine also refuses a change that would take a drawing over it.
+
 ## Compatibility
 
 **What needs a new version.** A new tool, paper, page size or point layout needs a higher version. So does raising a limit, and because the version byte is read first, an older reader shows such a file as a picture it can't edit. Versions run from 1 to 255. Within a version, the only change allowed is to add optional fields. A reader must ignore fields it doesn't know, so a drawing must still make sense without them.
@@ -193,7 +195,7 @@ How a drawing looks, so that every client draws it alike. This changes no file: 
 
 **Curve.** The points are as the device reported them, so they are joined by a curve, not by straight lines: a centripetal Catmull-Rom spline through every point. Beyond each end, the spline uses the second point mirrored in the first, and the last but one mirrored in the last. The width changes evenly along the spline's parameter from one point to the next. Points in the same place as the one before count as one point, with the greatest of their widths. Ends and joins are round, and a stroke of one point is a disc.
 
-What is drawn stays within a tenth of a unit of the spline. Choose the number of straight pieces by how far each segment can bend, not by its length: a valid drawing can hold thousands of segments as long as the page, and pieces of a fixed length would exhaust memory. `centreLine` cuts a segment into `⌈√(1.5 × leg)⌉` pieces, equal in the spline's parameter, where `leg` is the longest side of the segment's Bézier control polygon in tenths of a unit.
+What is drawn stays within a tenth of a unit of the spline. Choose the number of straight pieces by how far each segment can bend, not by its length: a valid drawing can hold thousands of segments as long as the page, and pieces of a fixed length would exhaust memory. `centreLine` cuts a segment into `⌈√(1.5 × leg)⌉` pieces, equal in the spline's parameter, where `leg` is the longest side of the segment's Bézier control polygon in tenths of a unit. A stroke that would take over 500,000 pieces gets proportionally fewer; no drawing that the engine edits has one.
 
 The format has no mark for a corner. A client that draws a shape with straight sides stores extra points on them, close to each corner, so that the curve keeps to the sides.
 

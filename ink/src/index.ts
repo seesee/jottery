@@ -17,11 +17,12 @@ export type { Affine, NewStroke, Session } from './session';
 export { centreLine, outline, shapePoints, sharpen, straighten, widthAt } from './geometry';
 export type { Sample, ShapeKind } from './geometry';
 export {
+  MOST_RENDER_COST,
   PAPER_COLOUR,
   RULE_COLOUR,
   clipToPage,
-  groupsOf,
   inkBox,
+  renderCost,
   renderDrawing,
   renderPaper,
   renderStrokes,
