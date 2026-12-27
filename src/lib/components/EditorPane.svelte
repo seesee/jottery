@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, afterUpdate, tick } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { selectedNote, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
+  import { arrivedAttachments, selectedNote, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
@@ -1146,6 +1146,11 @@
       getErrorMessage: () => $_('editor.errors.loadingAttachment'),
     });
     return true;
+  }
+
+  // A drawing's file may come after its note, which it doesn't change
+  $: if (showPreview && attachments.some(({ data }) => $arrivedAttachments.has(data))) {
+    resolvePreviewAttachments();
   }
 
   afterUpdate(async () => {

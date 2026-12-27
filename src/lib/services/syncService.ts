@@ -31,7 +31,7 @@ import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
-import { notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
+import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
 import { toast } from '../utils/toast.svelte';
 import { recordRejectedRemoteRecord, reportServerMissingAttachments } from './vaultHealthService';
 import {
@@ -1557,6 +1557,7 @@ class SyncService {
 
   /** Download attachments from server */
   private async downloadAttachments(attachments: Array<{ id: string; data: string }>): Promise<void> {
+    const stored = new Set<string>();
     for (const attachment of attachments) {
       if (!isUuid(attachment?.id) || typeof attachment.data !== 'string') {
         recordRejectedRemoteRecord('attachment', attachment?.id, 'invalid attachment');
@@ -1566,12 +1567,14 @@ class SyncService {
       try {
         const blob = base64ToArrayBuffer(attachment.data);
         await attachmentRepository.storeBlob(attachment.id, blob);
+        stored.add(attachment.id);
       } catch (error) {
         // A pull that moves on won't send this again, so vault health has to know
         console.error(`[SyncService] Failed to download attachment ${attachment.id}:`, error);
         recordRejectedRemoteRecord('attachment', attachment.id, 'could not be stored');
       }
     }
+    if (stored.size > 0) arrivedAttachments.set(stored);
   }
 
   /** Merge note versions from server */

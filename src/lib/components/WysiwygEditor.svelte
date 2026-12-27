@@ -6,7 +6,7 @@
     installMarkdownEscaping,
     getMarkdownFromEditor, getMarkdownWithImage,
   } from '../utils/wysiwygMarkdown';
-  import { settings } from '../stores/appStore';
+  import { arrivedAttachments, settings } from '../stores/appStore';
   import { getFontSize } from '../utils/fontSize';
   import { imageObjectUrl } from '../utils/safeObjectUrl';
   import { showAttachmentImage } from '../utils/attachmentPreviewResolver';
@@ -182,9 +182,10 @@
   }
 
   // A note that is locked or unlocked keeps its images, and only the buttons change.
-  // Attachments change after a sync too, which may have brought a missing drawing.
+  // A missing drawing may have come with a sync, which leaves the note as it was.
   $: if (editor && attachments) {
     void onEditDrawing;
+    void $arrivedAttachments;
     resolveAttachmentImages();
   }
 

@@ -380,6 +380,37 @@ test.describe('Drawing in a note', () => {
     expect(await strokes()).toEqual([3]);
   });
 
+  for (const mode of ['preview', 'Visual editor']) {
+    test(`a drawing that arrives while its note is open appears in the ${mode}`, async ({ page }) => {
+      const { id } = await withOneDrawing(page);
+      const takeBlob = () => page.evaluate(async noteId => {
+        const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+        const { attachmentRepository } = await import('/src/lib/services/attachmentRepository.ts' as string);
+        const { attachments: [{ data }] } = await noteService.getNote(noteId);
+        const blob = await attachmentRepository.getBlob(data);
+        await attachmentRepository.deleteBlob(data);
+        // As a sync does when it has stored one, which changes no note
+        (window as unknown as { arrive: () => Promise<void> }).arrive = async () => {
+          const { arrivedAttachments } = await import('/src/lib/stores/appStore.ts' as string);
+          await attachmentRepository.storeBlob(data, blob);
+          arrivedAttachments.set(new Set([data]));
+        };
+      }, id);
+      // Shown anew, so without what was loaded before
+      await app.previewButton.click();
+      await takeBlob();
+      if (mode === 'preview') await app.previewButton.click();
+      else await page.locator('button[title="Visual"]').click();
+      const placeholder = page.getByText("hasn't synced to this device yet");
+      await expect(placeholder).toBeVisible();
+
+      await page.evaluate(() => (window as unknown as { arrive: () => Promise<void> }).arrive());
+
+      await expect(editButtons(page)).toBeVisible();
+      await expect(placeholder).toBeHidden();
+    });
+  }
+
   test.describe('strokes that are not saved yet', () => {
     test('are saved by a lock, with the one being drawn', async ({ page }) => {
       const before = await withOneDrawing(page);

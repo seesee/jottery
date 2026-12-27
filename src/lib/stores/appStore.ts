@@ -50,6 +50,12 @@ export interface RemoteNoteUpdate {
 
 export const remoteNoteUpdate = writable<RemoteNoteUpdate | null>(null);
 
+/**
+ * The blobs that the last sync to bring any has stored, by their id. A note doesn't change
+ * when the file of one of its attachments arrives, so what shows the file listens to this.
+ */
+export const arrivedAttachments = writable<ReadonlySet<string>>(new Set());
+
 // Sync in progress indicator - for UI feedback
 export const isSyncing = writable<boolean>(false);
 
