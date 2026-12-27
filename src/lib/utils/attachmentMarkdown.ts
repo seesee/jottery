@@ -1,11 +1,14 @@
 import type { Attachment } from '../types';
 
+/** A label as it has to be written between the brackets of a link or image */
+export const escapeLabel = (label: string): string => label.replace(/[[\]\\]/g, '\\$&');
+
 /**
  * Markdown that shows an attachment. It's referred to by id, as a paste is: a link
  * destination can't hold the spaces a filename can.
  */
 export function attachmentMarkdown(attachment: Attachment, filename: string, attachmentLabel: string): string {
-  const label = filename.replace(/[[\]\\]/g, '\\$&');
+  const label = escapeLabel(filename);
 
   return attachment.mimeType.startsWith('image/')
     ? `![${label}](attachment:${attachment.id})`
