@@ -930,6 +930,8 @@ final class AppState {
         syncClient = nil
         syncService = nil
         syncEnabled = false
+        // Only that service could resolve them. The next one finds its own.
+        pendingConflicts = []
     }
 
     /// End sync on this device: the credentials, the account and the setting
@@ -1499,15 +1501,38 @@ final class AppState {
     // MARK: - Conflict Resolution
 
     func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy) async throws {
-        guard let syncService else { return }
+        // Asked before anything is saved: the list can outlast the service that
+        // found the conflict, and then there's nothing to resolve.
+        guard let service = syncService,
+              await service.pendingConflicts.contains(where: { $0.id == noteId }) else {
+            pendingConflicts.removeAll { $0.id == noteId }
+            return
+        }
+        // It locked, or sync ended, while that was being asked.
+        guard syncService === service else { return }
+
         // The editor has closed by now, and saved. If that failed, its edit is only
-        // staged: it has to be in the copy, not written over the server's version
-        // by the next lock.
-        if strategy == .keepBoth, !saveEditorEdits(toNotes: [noteId]) {
+        // staged: it has to be in the copy or in history, not written over the
+        // server's version by the next lock.
+        let unsavedEdit = strategy == .keepServer ? editNoteCannotTake(id: noteId) : nil
+        if strategy != .keepLocal, unsavedEdit == nil, !saveEditorEdits(toNotes: [noteId]) {
             throw ConflictResolutionError.unsavedEdit
         }
-        try await syncService.resolveConflict(noteId: noteId, strategy: strategy)
-        pendingConflicts = await syncService.pendingConflicts
+        // Not left staged meanwhile, or a lock before this returns would save it
+        // over the server's version. It's staged again if it wasn't kept.
+        let handedOver = unsavedEdit == nil ? nil : pendingEditorNote
+        if handedOver != nil { pendingEditorNote = nil }
+        let vault = db
+        var resolved = false
+        defer {
+            // Unless the vault has been wiped, or there's a newer edit.
+            if !resolved, let handedOver, pendingEditorNote == nil, db === vault { pendingEditorNote = handedOver }
+        }
+        resolved = try await service.resolveConflict(noteId: noteId, strategy: strategy, unsavedEdit: unsavedEdit)
+        let remaining = await service.pendingConflicts
+        // Not after a lock, which has cleared them.
+        if syncService === service { pendingConflicts = remaining }
+        guard resolved else { return }
         try? await loadNotes()
         // Sync immediately so keepLocal pushes the resolved note and keepBoth
         // pushes the duplicate — no manual refresh needed.
