@@ -1043,6 +1043,68 @@ struct SyncProtocolTests {
         state.teardownSync()
     }
 
+    /// The sync that was running carries on, with filenames and conflicting
+    /// text to report, and nobody unlocked to report them to.
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func aSyncThatOutlivesTheSessionReportsNothing(full: Bool, pullFails: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        _ = try leaveSomethingBehind(fixture, isAttachment: true)
+        let disputed = try fixture.repo.create(content: "disputed", key: key)
+        rejectAsConflict(disputed.id)
+        if pullFails { ScriptedServerProtocol.pullReplies = [.init(status: 500)] }
+        duringTheFirstPush { state.lock() }
+
+        if full { await state.forceFullSync() } else { await state.triggerSync() }
+
+        #expect(state.isLocked)
+        #expect(!state.isSyncing)
+        #expect(state.syncError == nil)
+        #expect(state.syncStatusMessage == nil)
+        #expect(state.pendingConflicts.isEmpty)
+        // Or there would have been nothing to report.
+        try #require(await fixture.service.tooLarge?.attachments == ["plan.png"])
+        try #require(await fixture.service.pendingConflicts.map(\.id) == [disputed.id])
+    }
+
+    /// Disconnecting doesn't lock, so nothing else clears what it was showing.
+    @Test(arguments: [true, false])
+    @MainActor func aSyncThatOutlivesTheConnectionStopsShowingItself(full: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        _ = try fixture.repo.create(content: "to push", key: key)
+        duringTheFirstPush { state.teardownSync() }
+
+        if full { await state.forceFullSync() } else { await state.triggerSync() }
+
+        #expect(!state.isSyncing)
+        #expect(state.syncStatusMessage == nil)
+        #expect(state.lastSyncAt == nil)
+    }
+
+    @Test @MainActor func whatASyncFoundIsNotReportedAfterALock() async throws {
+        let (state, fixture) = try makeSyncingState()
+        var changes = SyncChanges()
+        changes.clockLooksWrong = true
+        changes.removedByServerIds = Set((0..<20).map { _ in UUID().uuidString })
+        state.lock()
+
+        await state.handlePostSyncCompletion(changes, from: fixture.service)
+
+        #expect(state.syncError == nil)
+        #expect(state.notesRemovedByServer.isEmpty)
+        #expect(state.lastSyncAt == nil)
+    }
+
+    /// Runs `action` on the main actor while the first push is with the server.
+    private func duringTheFirstPush(_ action: @escaping @MainActor () -> Void) {
+        let answer = ScriptedServerProtocol.pushHandler
+        ScriptedServerProtocol.pushHandler = { request in
+            if ScriptedServerProtocol.pushRequests.count == 1 {
+                DispatchQueue.main.sync { MainActor.assumeIsolated(action) }
+            }
+            return answer(request)
+        }
+    }
+
     /// Everything else gets the answer it would have had. Like the other
     /// handlers, not made on the main actor, as the server isn't on it.
     private func rejectAsConflict(_ id: String) {

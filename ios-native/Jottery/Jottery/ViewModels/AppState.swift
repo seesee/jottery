@@ -899,8 +899,9 @@ final class AppState {
     /// had drifted apart. A new property that holds anything from the vault, or
     /// that only means something while it is open, is cleared here.
     ///
-    /// Kept through a lock on purpose: `searchQuery` (still there on unlock),
-    /// `syncError` and `syncStatusMessage` (what happened is still true), the
+    /// `syncError` is one: it can name attachments.
+    ///
+    /// Kept through a lock on purpose: `searchQuery` (still there on unlock), the
     /// settings and the repositories. So are `pendingEditorNote` and `waitingEdits`,
     /// the only note text left in memory, and only if saving it before the lock
     /// failed: losing what the user typed would be worse, so it's tried again at the
@@ -916,6 +917,8 @@ final class AppState {
         savedSearches = []
         noteColours = NoteColourSettings()
         pendingConflicts = []
+        syncError = nil
+        syncStatusMessage = nil
         inboxItems = []
         notesRemovedByServer = []
         selectedNoteId = nil
@@ -1938,8 +1941,9 @@ final class AppState {
     /// re-entering `MainActor.run` for the `await applySyncChanges()` call,
     /// which its synchronous closure can't contain. Incremental per
     /// `SyncChanges` — see `applySyncChanges(_:)`.
-    private func handlePostSyncCompletion(_ changes: SyncChanges) async {
+    func handlePostSyncCompletion(_ changes: SyncChanges, from service: SyncService) async {
         await applySyncChanges(changes)
+        guard syncService === service else { return }
         lastSyncAt = Date()
         if changes.removedByServerIds.count >= Self.suspiciousRemovalCount {
             notesRemovedByServer = Array(Set(notesRemovedByServer).union(changes.removedByServerIds))
@@ -1999,8 +2003,9 @@ final class AppState {
 
         // Wire the post-sync handler, start SSE, and run the initial sync
         Task { [weak self] in
-            await service.setPostSyncHandler { [weak self] changes in
-                await self?.handlePostSyncCompletion(changes)
+            await service.setPostSyncHandler { [weak self, weak service] changes in
+                guard let service else { return }
+                await self?.handlePostSyncCompletion(changes, from: service)
             }
             await service.startSSE()
             await self?.triggerSync()
@@ -2063,6 +2068,7 @@ final class AppState {
             // applySyncChanges again itself, or every sync would decrypt
             // the same changed rows twice.
             let changes = try await syncService.sync()
+            guard self.syncService === syncService else { return abandonSync() }
             isSyncing = false
             guard !changes.wasSkipped else {
                 // Nothing ran, so nothing can be said about it. One already
@@ -2075,7 +2081,9 @@ final class AppState {
             syncRetryAttempts = 0
 
             // Pull any conflicts detected during push
-            pendingConflicts = await syncService.pendingConflicts
+            let conflicts = await syncService.pendingConflicts
+            guard self.syncService === syncService else { return abandonSync() }
+            pendingConflicts = conflicts
 
             let diff = notes.count - previousCount
             if diff > 0 {
@@ -2084,6 +2092,7 @@ final class AppState {
                 syncStatusMessage = L.syncStatusUpToDate
             }
             await reportTooLarge(from: syncService)
+            guard self.syncService === syncService else { return abandonSync() }
 
             // Refresh inbox items in the background (don't block sync completion)
             Task { [weak self] in try? await self?.loadInboxItems() }
@@ -2098,7 +2107,9 @@ final class AppState {
             }
         } catch {
             Log.debug("[Sync] triggerSync: ERROR — \(error)")
-            syncError = [SyncEndpoint.describeSyncFailure(error), await syncService.tooLarge?.attachmentsMessage]
+            let tooLarge = await syncService.tooLarge
+            guard self.syncService === syncService else { return abandonSync() }
+            syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
@@ -2118,6 +2129,7 @@ final class AppState {
 
         do {
             try await syncService.forceFullSync()
+            guard self.syncService === syncService else { return abandonSync() }
             // Single reload (jottery-vn6f): SyncService.forceFullSync() used
             // to *also* fire the wired postSyncHandler with `.fullReload`,
             // which drove its own loadNotes() via handlePostSyncCompletion →
@@ -2129,11 +2141,14 @@ final class AppState {
             // path, which always swallowed errors) so a decrypt failure here
             // surfaces via `syncError` below instead of silently vanishing.
             try await loadNotes()
+            let conflicts = await syncService.pendingConflicts
+            guard self.syncService === syncService else { return abandonSync() }
             isSyncing = false
             lastSyncAt = Date()
-            pendingConflicts = await syncService.pendingConflicts
+            pendingConflicts = conflicts
             syncStatusMessage = L.syncStatusFullSyncDone
             await reportTooLarge(from: syncService)
+            guard self.syncService === syncService else { return abandonSync() }
 
             Task { [weak self] in try? await self?.loadInboxItems() }
 
@@ -2143,17 +2158,27 @@ final class AppState {
                 if self?.syncStatusMessage == msg { self?.syncStatusMessage = nil }
             }
         } catch {
-            syncError = [SyncEndpoint.describeSyncFailure(error), await syncService.tooLarge?.attachmentsMessage]
+            let tooLarge = await syncService.tooLarge
+            guard self.syncService === syncService else { return abandonSync() }
+            syncError = [SyncEndpoint.describeSyncFailure(error), tooLarge?.attachmentsMessage]
                 .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
         }
     }
 
+    /// For a sync whose service was let go while it ran, by a lock or by
+    /// disconnecting. What it found belongs to a session that's over, and can
+    /// hold filenames and note text, so none of it is shown.
+    private func abandonSync() {
+        isSyncing = false
+        syncStatusMessage = nil
+    }
+
     /// The sync finished, but left something behind for being too large. Shown
     /// where an error is, and at once: a status message would hide it.
     private func reportTooLarge(from syncService: SyncService) async {
-        guard let tooLarge = await syncService.tooLarge else { return }
+        guard let tooLarge = await syncService.tooLarge, self.syncService === syncService else { return }
         syncError = [syncError, tooLarge.message].compactMap { $0 }.joined(separator: "\n")
         syncStatusMessage = nil
     }
@@ -2315,8 +2340,6 @@ final class AppState {
         defaults.removeObject(forKey: Self.faceIDDeclinedKey)
         isSyncing = false
         lastSyncAt = nil
-        syncError = nil
-        syncStatusMessage = nil
         settings = .defaults
         keyManager.lock()
         isLocked = true
