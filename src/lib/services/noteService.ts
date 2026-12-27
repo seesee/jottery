@@ -55,6 +55,9 @@ export interface NoteBasis {
   attachmentIds: string[];
 }
 
+/** How many times a list refresh reads the notes, at most */
+const MAX_LIST_READS = 5;
+
 /** A note's attachment ids. One from an older import can have no list. */
 const attachmentIdsOf = (note: Note): string[] => (note.attachments ?? []).map(a => a.id);
 
@@ -171,8 +174,10 @@ class NoteService {
 
     // Decrypting takes a while, and an editor saving from a copy older than storage would
     // undo what was saved meanwhile. So read again until nothing has changed. The last
-    // wait is for storage: a caller that uses the list at once has it as stored.
-    for (;;) {
+    // wait is then for storage: a caller that uses the list at once has it as stored.
+    // Notes that never stop changing must not hold up the list, so there is a limit, and
+    // past it a note saved during the last pass is listed as it was just before.
+    for (let reads = 1; ; reads++) {
       const stored = await noteRepository.getAllNonDeleted();
       const masterKey = keyManager.getMasterKey();
       if (!masterKey) {
@@ -183,13 +188,13 @@ class NoteService {
         const copy = held.get(note.id);
         return !copy || !isSameSave(copy.stored, note);
       });
-      if (stale.length === 0) {
+      const redone = await this.decryptReadable(stale, masterKey.key);
+      stale.forEach((note, i) => held.set(note.id, { stored: note, decrypted: redone[i] }));
+
+      if (stale.length === 0 || reads === MAX_LIST_READS) {
         const decrypted = stored.map(note => held.get(note.id)?.decrypted);
         return this.sortNotes(decrypted.filter(note => !!note), sortOrder);
       }
-
-      const decrypted = await this.decryptReadable(stale, masterKey.key);
-      stale.forEach((note, i) => held.set(note.id, { stored: note, decrypted: decrypted[i] }));
     }
   }
 

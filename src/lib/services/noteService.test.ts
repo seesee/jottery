@@ -309,6 +309,16 @@ describe('noteService', () => {
         expect(await attachmentRepository.getBlob(drawing.id)).toBeTruthy();
       });
 
+      it('a save based on other attachments is refused even if the hash is the same', async () => {
+        const { id, loaded } = await noteShowingDrawing();
+        const before = await stored(id);
+
+        const saving = noteService.updateNote(id, { content: 'typed' }, { ...basisOf(loaded), attachmentIds: ['another'] });
+
+        await expect(saving).rejects.toBeInstanceOf(NoteChangedError);
+        expect(await stored(id)).toEqual(before);
+      });
+
       it('a refused save leaves history alone too', async () => {
         const { id, loaded } = await noteShowingDrawing();
         const before = await stored(id);
@@ -320,6 +330,46 @@ describe('noteService', () => {
         expect(await stored(id)).toEqual(before);
         expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
       });
+    });
+  });
+
+  describe('getNotesForList', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('stops reading again when notes never stop changing, and still lists every note', async () => {
+      const { id } = await noteService.createNote('busy');
+      await noteService.createNote('quiet');
+      const read = noteRepository.getAllNonDeleted.bind(noteRepository);
+      let reads = 0;
+      vi.spyOn(noteRepository, 'getAllNonDeleted').mockImplementation(async () => {
+        const asRead = await read();
+        // Far more than the limit, but not for ever, so that having none fails and doesn't hang
+        if (++reads < 20) await noteService.updateNote(id, { content: `busy ${reads}` });
+        return asRead;
+      });
+
+      const listed = await noteService.getNotesForList();
+
+      expect(reads).toBe(5);
+      expect(listed.map(note => note.content).sort()).toEqual(['busy 4', 'quiet']);
+    });
+
+    it('decrypts again only what changed', async () => {
+      const { id } = await noteService.createNote('busy');
+      await noteService.createNote('quiet');
+      const read = noteRepository.getAllNonDeleted.bind(noteRepository);
+      vi.spyOn(noteRepository, 'getAllNonDeleted').mockImplementationOnce(async () => {
+        const asRead = await read();
+        await noteService.updateNote(id, { content: 'busy 1' });
+        return asRead;
+      });
+      const decrypt = vi.spyOn(cryptoService, 'decryptText');
+
+      const listed = await noteService.getNotesForList();
+
+      expect(listed.map(note => note.content).sort()).toEqual(['busy 1', 'quiet']);
+      const texts = await Promise.all(decrypt.mock.results.map(result => result.value));
+      expect(texts.filter(text => text === 'quiet')).toHaveLength(1);
     });
   });
 

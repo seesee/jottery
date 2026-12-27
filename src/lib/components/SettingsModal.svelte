@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte';
   import { settings, isLocked, notes } from '../stores/appStore';
-  import { settingsRepository, deleteAllLocalData, noteService, searchService, syncService, syncRepository, keyManager, cryptoService, lock, passwordStorageService, sessionStorageService, onboardFromServer, uploadWrappedKeyToServer, verifyUnlockPassword } from '../services';
+  import { reloadNotes } from '../stores/storeHelpers';
+  import { settingsRepository, deleteAllLocalData, noteService, syncService, syncRepository, keyManager, cryptoService, lock, passwordStorageService, sessionStorageService, onboardFromServer, uploadWrappedKeyToServer, verifyUnlockPassword } from '../services';
   import { exportAllNotes, downloadExport, parseImportFile, importNotes, type ImportStrategy } from '../services/exportService';
   import { createBackupFile, downloadBackupFile } from '../services/backupService';
   import { backupSchedulerService } from '../services/backupSchedulerService';
@@ -1121,10 +1122,7 @@
         importProgress = { current, total };
       });
 
-      // Reload notes
-      const allNotes = await noteService.getNotesForList($settings.sortOrder);
-      notes.set(allNotes);
-      searchService.indexNotes(allNotes);
+      await reloadNotes($settings.sortOrder);
 
       // Store result for display in modal
       importResult = {
