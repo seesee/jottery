@@ -3,7 +3,8 @@
 // can load nothing. The preview alone may show images, and only the data: URLs
 // the native side supplies. The calc and outliner editors take note text too,
 // so they get the same policy: default-src 'none' also means no fetch, no
-// frames and no fonts, and none of the three pages needs eval.
+// frames and no fonts, and none of the pages needs eval. The drawing page reads
+// a picture's bytes and never shows it, so it needs no images either.
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { basename } from 'node:path';

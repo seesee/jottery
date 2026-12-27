@@ -3,8 +3,8 @@ import { viteSingleFile } from 'vite-plugin-singlefile';
 import { resolve } from 'path';
 
 // Determine which entry to build via BUNDLE env var.
-// Usage: BUNDLE=preview npm run build  (or calc, outliner)
-// Default: build all three sequentially via the "build" script.
+// Usage: BUNDLE=preview npm run build  (or calc, outliner, draw)
+// Default: build all four sequentially via the "build" script.
 const bundle = process.env.BUNDLE || 'preview';
 
 /**
@@ -37,6 +37,11 @@ function fixStyleModGlobalReplace(): Plugin {
 
 export default defineConfig({
   plugins: [viteSingleFile(), fixStyleModGlobalReplace()],
+  // The drawing page shares two files with the web client. What they import has to
+  // be found here, as CI installs no packages but this directory's.
+  resolve: { alias: { pako: resolve(__dirname, 'node_modules/pako') } },
+  // Or the web client's PostCSS set-up would be found one directory up
+  css: { postcss: { plugins: [] } },
   build: {
     target: 'esnext',
     // OUT_DIR lets scripts/check-dist.mjs build somewhere else and compare.

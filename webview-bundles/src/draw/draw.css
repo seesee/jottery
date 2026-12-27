@@ -1,0 +1,55 @@
+/*
+ * The page around the canvas and its toolbar, whose own looks are in ink.css. It fills
+ * the whole screen, and the frames keep both clear of the notch and the home indicator.
+ * Their colours are those of ink.css.
+ */
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: #e5e7eb;
+  -webkit-text-size-adjust: 100%;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* No padding on #toolbar and #canvas themselves: both are measured, padding and all */
+#toolbar-frame {
+  flex: none;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  background: #ffffff;
+}
+
+#canvas-frame {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  touch-action: none;
+}
+
+#canvas {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.dark,
+.dark body {
+  background: #111827;
+}
+
+.dark #toolbar-frame {
+  background: #1f2937;
+}

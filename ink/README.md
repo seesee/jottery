@@ -18,8 +18,8 @@ canvas and toolbar that show it.
 - `src/points.ts`: what these share about points; not exported
 - `src/testPng.ts`, `src/testSession.ts`, `src/fakeContext.ts`: for tests only
 
-The web client imports the format from `src/lib/utils/inkCodec.ts`. The drawing page the
-iOS app will show in a web view is to be built from it too, by `webview-bundles/`.
+The web client imports the format from `src/lib/utils/inkCodec.ts`. The drawing page for
+the iOS app, `webview-bundles/draw.html`, is built from it too.
 
 **It has no dependencies.** Nothing here may import from `node_modules` or from
 `src/`: the `webview-bundles` build installs only its own packages, so any other
