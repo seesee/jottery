@@ -1,6 +1,6 @@
 /** Making the file: the picture of a drawing, with the drawing in it. */
 import type { Drawing, InkCodec } from './format';
-import { writeInk } from './png';
+import { inkChunk, insertInk } from './png';
 import { PAPER_COLOUR, inkBox, renderDrawing } from './render';
 import type { Context2D } from './render';
 
@@ -35,6 +35,15 @@ export async function exportDrawing(
   codec: InkCodec,
   maxBytes: number = MAX_DRAWING_BYTES
 ): Promise<Uint8Array> {
+  let ink: Uint8Array;
+  try {
+    ink = inkChunk(drawing, codec);
+  } catch (error) {
+    if (error instanceof RangeError) throw new DrawingTooLargeError('The strokes are too large to store', { cause: error });
+    throw error;
+  }
+  if (ink.length > maxBytes) throw new DrawingTooLargeError(`The strokes alone are over ${maxBytes} bytes`);
+
   const box = inkBox(drawing);
   for (let scale = FIRST_SCALE; ; scale = Math.max(LEAST_SCALE, scale * SHRINK)) {
     const width = Math.max(1, Math.ceil(box.w * scale));
@@ -50,13 +59,7 @@ export async function exportDrawing(
       renderDrawing(ctx, drawing, box, { scale, dx: -box.x * scale, dy: -box.y * scale });
     });
 
-    let file: Uint8Array;
-    try {
-      file = writeInk(picture, drawing, codec);
-    } catch (error) {
-      if (error instanceof RangeError) throw new DrawingTooLargeError('The strokes are too large to store', { cause: error });
-      throw error;
-    }
+    const file = insertInk(picture, ink);
     if (file.length <= maxBytes) return file;
     if (scale === LEAST_SCALE) throw new DrawingTooLargeError(`The file is over ${maxBytes} bytes at the smallest size`);
   }

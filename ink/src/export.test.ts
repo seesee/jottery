@@ -90,7 +90,20 @@ describe('exportDrawing', () => {
     const huge = drawingOf([stroke(1, [5, 5, 5, 5])], { note: 'x'.repeat(LIMITS.payloadBytes) });
     const { rasterise, sizes } = rasteriser(1);
     await expect(exportDrawing(huge, rasterise, nodeCodec)).rejects.toBeInstanceOf(DrawingTooLargeError);
-    expect(sizes).toHaveLength(1);
+    expect(sizes).toEqual([]);
+  });
+
+  it('makes no picture when the ink leaves no room for one', async () => {
+    const { rasterise, sizes } = rasteriser(1);
+    const ink = inkOf(await exportDrawing(drawing, rasteriser(1).rasterise, nodeCodec)).length;
+    await expect(exportDrawing(drawing, rasterise, nodeCodec, ink - 1)).rejects.toBeInstanceOf(DrawingTooLargeError);
+    expect(sizes).toEqual([]);
+  });
+
+  it('compresses the ink once, whatever the number of tries', async () => {
+    const deflate = vi.fn(nodeCodec.deflate);
+    await exportDrawing(drawing, rasteriser(1).rasterise, { ...nodeCodec, deflate }, 50_000);
+    expect(deflate).toHaveBeenCalledTimes(1);
   });
 
   it('passes on any other failure', async () => {
