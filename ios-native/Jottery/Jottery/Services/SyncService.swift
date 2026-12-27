@@ -999,8 +999,8 @@ actor SyncService {
     // MARK: - Conflict Resolution
 
     /// Resolve a conflict with the given strategy. `unsavedEdit` is an edit the
-    /// editor can't save to the note any more. Keep Mine puts it on the note, as
-    /// it's part of the local side, and Keep Server puts it in history.
+    /// editor can't save to the note any more. It's part of the local side: Keep
+    /// Mine puts it on the note, Keep Both in the copy and Keep Server in history.
     /// Returns false, having done nothing, if there's no such conflict here.
     @discardableResult
     func resolveConflict(
@@ -1017,16 +1017,10 @@ actor SyncService {
             // into history here. In one transaction, as for Keep Both.
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
             try noteRepo.rewrite(id: noteId) { stored, db in
-                var record = stored ?? fallback
-                let local = try readableLocalSide(record, conflict: conflict)
+                let record = stored ?? fallback
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
-                if let unsavedEdit {
-                    if local != nil {
-                        try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
-                    }
-                    record = try noteRepo.applying(unsavedEdit, to: record, key: key)
-                }
-                return [Self.rebasing(record, onto: conflict)]
+                let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+                return [Self.rebasing(local, onto: conflict)]
             }
 
         case .keepServer:
@@ -1051,9 +1045,10 @@ actor SyncService {
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
             try noteRepo.rewrite(id: noteId) { stored, db in
                 let record = stored ?? fallback
+                let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 return [
                     try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key),
-                    try Self.copyOfLocalSide(record, key: key, in: db),
+                    try Self.copyOfLocalSide(local, key: key, in: db),
                 ]
             }
         }
@@ -1147,6 +1142,19 @@ actor SyncService {
         let local = Self.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key)
         guard local != nil || conflict.localUnreadable else { throw ConflictResolutionError.unreadable }
         return local
+    }
+
+    /// The local side to keep: `record`, with the unsaved edit made to it. What
+    /// the edit replaces goes into the note's history.
+    private func localSide(
+        _ record: NoteRecord, unsavedEdit: NoteEditorFields?, conflict: ConflictInfo, in db: Database
+    ) throws -> NoteRecord {
+        let local = try readableLocalSide(record, conflict: conflict)
+        guard let unsavedEdit else { return record }
+        if local != nil {
+            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+        }
+        return try noteRepo.applying(unsavedEdit, to: record, key: key)
     }
 
     /// Put the local side into history, before Keep Server replaces it.

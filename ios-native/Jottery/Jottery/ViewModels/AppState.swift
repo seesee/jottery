@@ -1582,7 +1582,7 @@ final class AppState {
         // The editor has closed by now, and saved. If that failed, its edit is only
         // staged: it has to be in the note that's kept, the copy or history, not
         // written over the outcome by the next lock.
-        let unsavedEdit = strategy == .keepBoth ? nil : editNoteCannotTake(id: noteId)
+        let unsavedEdit = editNoteCannotTake(id: noteId)
         if unsavedEdit == nil, !saveEditorEdits(toNotes: [noteId]) {
             throw ConflictResolutionError.unsavedEdit
         }

@@ -1656,6 +1656,38 @@ struct SyncProtocolTests {
         #expect(await service.pendingConflicts.count == 1)
     }
 
+    /// The copy is where the local side goes, so the edit goes there, whatever has
+    /// become of the original since it was typed (jottery-agrr).
+    @Test(arguments: NoLongerEditable.allCases)
+    @MainActor func keepBothCopiesAnUnsavedEditToANoteThatCantTakeIt(now: NoLongerEditable) async throws {
+        let (state, note, server) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        switch now {
+        case .locked: try repo.toggleLock(id: note.id)
+        case .archived: try repo.archive(id: note.id)
+        case .binned: try repo.softDelete(id: note.id)
+        case .deletedForGood: try repo.permanentlyDelete(id: note.id)
+        }
+        try await state.loadNotes()
+        var staged = note
+        staged.content = "not saved yet"
+        staged.tags = ["staged"]
+        state.pendingEditorNote = staged
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepBoth)
+
+        #expect(state.pendingEditorNote == nil)
+        #expect(state.flushPendingEditorNote(), "nothing is held either")
+        state.lock()
+        let copy = try #require(try repo.listActive(key: key).first { $0.id != note.id })
+        #expect(copy.content == "not saved yet")
+        #expect(copy.tags == ["staged"])
+        #expect(!copy.locked)
+        try expectServerVersion(repo.getRaw(id: note.id), content: server)
+        #expect(try onlyVersion(saying: "as pushed", of: note.id, in: versionRepo).isDeviceLocal, "what the edit replaced")
+    }
+
     // MARK: - Keep Server leaves the local side in history
 
     /// The one version holding this text. Encrypted afresh or not, it's the text
@@ -2399,7 +2431,7 @@ struct SyncProtocolTests {
         return (state, note.id, other.id)
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer])
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
     @MainActor func anEditHandedToAFailedResolutionIsSavedIfAnotherIsStaged(
         strategy: ConflictResolutionStrategy
     ) async throws {
@@ -2415,7 +2447,7 @@ struct SyncProtocolTests {
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer])
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
     @MainActor func anEditHandedToAFailedResolutionWaitsUntilItCanBeSaved(
         strategy: ConflictResolutionStrategy
     ) async throws {
