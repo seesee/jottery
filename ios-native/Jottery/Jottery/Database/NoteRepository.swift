@@ -64,11 +64,35 @@ struct NoteRepository: Sendable {
         }
     }
 
-    /// Count of notes in use that the server hasn't got.
+    /// Fetch the records with nothing unsent, which a first sync sends as well.
+    func listSettled() throws -> [NoteRecord] {
+        try db.dbPool.read { db in
+            try NoteRecord.filter(Column("needs_sync") == false).fetchAll(db)
+        }
+    }
+
+    /// Queue notes for the next push.
+    func markNeedingSync(ids: Set<String>) throws {
+        try db.dbPool.write { db in
+            for id in ids {
+                try db.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [id])
+            }
+        }
+    }
+
+    /// Count of notes in use that the server may not have: until a first sync has
+    /// finished, that's all of them.
     func countUnsynced() throws -> Int {
         try db.dbPool.read { db in
-            try NoteRecord.filter(Column("deleted") == false && Column("needs_sync") == true).fetchCount(db)
+            let inUse = NoteRecord.filter(Column("deleted") == false)
+            guard try Self.hasSynced(db) else { return try inUse.fetchCount(db) }
+            return try inUse.filter(Column("needs_sync") == true).fetchCount(db)
         }
+    }
+
+    /// Whether a sync has finished since this device was linked.
+    private static func hasSynced(_ db: Database) throws -> Bool {
+        try String.fetchOne(db, sql: "SELECT last_sync_at FROM sync_metadata WHERE id = 1") != nil
     }
 
     /// Count of active notes.
@@ -373,13 +397,16 @@ struct NoteRepository: Sendable {
     }
 
     /// Soft-delete a note. Moves `modified_at` on, like any other change, so a
-    /// push in flight can't mark it synced (see `markSynced`).
+    /// push in flight can't mark it synced (see `markSynced`). With nothing else
+    /// unsent, `sync_hash` keeps the hash the server has, which says later that
+    /// being in the bin is all that's unsent.
     func softDelete(id: String) throws {
         let now = Date().iso8601
         try db.dbPool.write { db in
             try db.execute(sql: """
                 UPDATE notes SET
-                    deleted = 1, deleted_at = ?, local_deleted_at = ?, modified_at = ?, needs_sync = 1
+                    deleted = 1, deleted_at = ?, local_deleted_at = ?, modified_at = ?, needs_sync = 1,
+                    sync_hash = CASE WHEN needs_sync = 0 THEN content_hash ELSE sync_hash END
                 WHERE id = ?
             """, arguments: [now, now, now, id])
         }
@@ -397,7 +424,8 @@ struct NoteRepository: Sendable {
         for id in ids {
             try db.execute(sql: """
                 UPDATE notes SET
-                    deleted = 1, deleted_at = ?, local_deleted_at = ?, modified_at = ?, needs_sync = 1
+                    deleted = 1, deleted_at = ?, local_deleted_at = ?, modified_at = ?, needs_sync = 1,
+                    sync_hash = CASE WHEN needs_sync = 0 THEN content_hash ELSE sync_hash END
                 WHERE id = ?
             """, arguments: [now, now, now, id])
         }
@@ -479,47 +507,30 @@ struct NoteRepository: Sendable {
     /// server deleted everything outright, every device would lose every note.
     /// The bin gives the user time to notice, and restoring a note pushes it
     /// back. The purge deletes it in the end, going by this device's clock.
+    /// A note already in the bin, with nothing else unsent, stops waiting to go up.
     func applyServerDeletion(id: String) throws -> ServerDeletionResult {
         let now = Date().iso8601
         return try db.dbPool.write { db in
             guard let row = try Row.fetchOne(
-                db, sql: "SELECT deleted, needs_sync FROM notes WHERE id = ?", arguments: [id]
+                db,
+                sql: "SELECT deleted, needs_sync, content_hash, sync_hash FROM notes WHERE id = ?",
+                arguments: [id]
             ) else {
                 return .nothingToDo
             }
             let isDeleted: Bool = row["deleted"]
             let needsSync: Bool = row["needs_sync"]
-            if needsSync { return .keptLocalEdit }
-            if isDeleted { return .nothingToDo }
+            let contentHash: String? = row["content_hash"]
+            let isOnlyBinned = isDeleted && contentHash != nil && contentHash == row["sync_hash"]
+            if needsSync && !isOnlyBinned { return .keptLocalEdit }
+            if isDeleted {
+                try db.execute(sql: "UPDATE notes SET needs_sync = 0 WHERE id = ?", arguments: [id])
+                return .nothingToDo
+            }
             try db.execute(sql: """
                 UPDATE notes SET deleted = 1, deleted_at = ?, local_deleted_at = ? WHERE id = ?
             """, arguments: [now, now, id])
             return .movedToBin
-        }
-    }
-
-    /// The server skipped this note because it was deleted for good after the
-    /// edit `sentModifiedAt` was sent. That edit is what's being set aside, so
-    /// unlike `applyServerDeletion` the waiting flag doesn't save it, but a newer
-    /// edit does: that one is later than the deletion, and the next push brings
-    /// the note back.
-    func applySkippedDeletion(id: String, sentModifiedAt: String?) throws -> ServerDeletionResult {
-        let now = Date().iso8601
-        return try db.dbPool.write { db in
-            guard let row = try Row.fetchOne(
-                db, sql: "SELECT deleted, modified_at FROM notes WHERE id = ?", arguments: [id]
-            ) else {
-                return .nothingToDo
-            }
-            let modifiedAt: String = row["modified_at"]
-            guard modifiedAt == sentModifiedAt else { return .keptLocalEdit }
-            let isDeleted: Bool = row["deleted"]
-            try db.execute(sql: """
-                UPDATE notes SET deleted = 1, deleted_at = COALESCE(deleted_at, ?),
-                    local_deleted_at = COALESCE(local_deleted_at, ?), needs_sync = 0
-                WHERE id = ?
-            """, arguments: [now, now, id])
-            return isDeleted ? .nothingToDo : .movedToBin
         }
     }
 
@@ -739,11 +750,17 @@ struct NoteRepository: Sendable {
     /// Write a batch of restored notes in one transaction. A note here that's
     /// at least as new as the backup's copy stays as it is: it holds edits the
     /// backup doesn't, and they'd otherwise be overwritten and synced everywhere.
+    ///
+    /// On a device that has never synced they aren't queued: the first sync sends
+    /// every note anyway, and a restored note isn't an edit, which would outlast a
+    /// deletion made on another device since the backup.
     func restore(_ records: [NoteRecord]) throws -> (restored: Int, keptNewer: Int) {
         try db.dbPool.write { db in
+            let hasSynced = try Self.hasSynced(db)
             var restored = 0
             var keptNewer = 0
-            for record in records {
+            for var record in records {
+                record.needsSync = hasSynced
                 if let existing = try NoteRecord.fetchOne(db, key: record.id),
                    !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1

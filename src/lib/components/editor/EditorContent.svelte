@@ -6,7 +6,7 @@
   import WysiwygToolbar from './WysiwygToolbar.svelte';
   import TagInput from '../TagInput.svelte';
   import { buildSandboxedPreview } from '../../utils/markdownPreview';
-  import type { CodeEditorRef, WysiwygEditorRef } from '../../types';
+  import type { Attachment, CodeEditorRef, WysiwygEditorRef } from '../../types';
 
   // State props
   export let showPreview: boolean;
@@ -37,6 +37,8 @@
   export let onTagsChange: (newTags: string[]) => void;
   export let onTagClick: ((tag: string) => void) | undefined = undefined;
   export let onImagePaste: ((file: File) => Promise<string | null>) | undefined = undefined;
+  /** Called to edit a drawing. Undefined in a read-only note. */
+  export let onEditDrawing: ((attachment: Attachment) => void) | undefined = undefined;
   export let onNoteLinkClick: ((noteId: string) => void) | undefined = undefined;
 
   // Attachments for resolving attachment: URLs in WYSIWYG mode
@@ -60,6 +62,19 @@
   function handleTagsChange(newTags: string[]) {
     tags = newTags;
     onTagsChange(newTags);
+  }
+
+  /** The text as it would be with an image's Markdown at the cursor, or as it is if there is none */
+  export function textWith(markdown: string): string {
+    // An editor may still be bound for a moment after it has gone
+    const shown = showPreview ? null : wysiwygEditor ?? codeEditor;
+    return shown?.textWith(markdown) ?? content;
+  }
+
+  /** Put the cursor back in the editor, or the focus on the preview */
+  export function focusText() {
+    const shown = showPreview ? previewContainer : wysiwygEditor ?? codeEditor;
+    shown?.focus();
   }
 
   // Reference to the preview scroll container
@@ -173,6 +188,7 @@
           {isDark}
           {attachments}
           {onImagePaste}
+          {onEditDrawing}
           readonly={readOnly}
         />
       </div>
@@ -221,7 +237,7 @@
     {:else}
       <!-- Standard markdown preview -->
       <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-      <div bind:this={previewContainer} class="h-full overflow-auto p-8 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100" on:click={handlePreviewClick}>
+      <div bind:this={previewContainer} tabindex="-1" class="focus:outline-none h-full overflow-auto p-8 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100" on:click={handlePreviewClick}>
         <div class="prose dark:prose-invert max-w-none" data-preview-container>
           {@html previewHtml}
         </div>

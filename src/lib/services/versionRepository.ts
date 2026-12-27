@@ -73,14 +73,20 @@ class VersionRepository {
    * taken, the snapshot goes under the next free one.
    */
   async createVersion(note: Note, metadata: SnapshotMetadata): Promise<NoteVersion | null> {
-    return this.store(note.id, existing => {
-      if (latestOf(existing)?.content === note.content) return null;
+    return this.store(note.id, existing => this.buildVersion(note, metadata, existing));
+  }
 
-      const atSameNumber = existing.find(version => version.version === note.version);
-      if (atSameNumber && holdsSameContents(atSameNumber, note)) return null;
+  /**
+   * What `createVersion` would store, given all the note's stored versions. For a caller
+   * that writes it in a transaction of its own.
+   */
+  buildVersion(note: Note, metadata: SnapshotMetadata, existing: NoteVersion[]): NoteVersion | null {
+    if (latestOf(existing)?.content === note.content) return null;
 
-      return versionOf(note, firstFreeNumber(note, existing), metadata);
-    });
+    const atSameNumber = existing.find(version => version.version === note.version);
+    if (atSameNumber && holdsSameContents(atSameNumber, note)) return null;
+
+    return versionOf(note, firstFreeNumber(note, existing), metadata);
   }
 
   /**

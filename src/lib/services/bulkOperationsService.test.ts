@@ -4,7 +4,7 @@ import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 import { keyManager } from './keyManager';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
-import { addTagsToNotes, removeTagsFromNotes } from './bulkOperationsService';
+import { addTagsToNotes, removeTagsFromNotes, setColorForNotes } from './bulkOperationsService';
 import { notes } from '../stores/appStore';
 import type { DecryptedNote } from '../types';
 
@@ -50,6 +50,20 @@ describe('bulk operations', () => {
     await addTagsToNotes(ids(), ['new']);
 
     expect(get(notes).every(note => note.tags.includes('new'))).toBe(true);
+  });
+
+  it('leaves the store with each note as it is stored', async () => {
+    // An editor opened on a copy with the old hash would have its first save refused
+    const hashes = async () => (await Promise.all(ids().map(id => noteRepository.getById(id)))).map(n => n?.contentHash);
+    for (const change of [
+      () => addTagsToNotes(ids(), ['new']),
+      () => removeTagsFromNotes(ids(), ['old']),
+      () => setColorForNotes(ids(), 'red'),
+    ]) {
+      await change();
+      expect(get(notes).map(note => note.contentHash)).toEqual(await hashes());
+    }
+    expect(get(notes)[0]).toMatchObject({ content: 'note 0', tags: ['new'], color: 'red' });
   });
 
   it('treats a tag that differs only in case as one the note already has', async () => {

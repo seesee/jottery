@@ -53,6 +53,20 @@ extension Date {
         return firstDate > secondDate
     }
 
+    /// The date for a note that is to come back after it was deleted for good at
+    /// `deletedAt`: now, or just after that if this device's clock is behind it.
+    /// The server takes back only a note modified later than its deletion.
+    ///
+    /// It's never over a day ahead of this device's clock. The time comes from the
+    /// server, and one that made it up could otherwise date the note so far ahead
+    /// that no honest server would take it.
+    static func toOutlast(_ deletedAt: String?) -> String {
+        let now = Date()
+        // Two milliseconds, as writing a date out can lose a fraction of one.
+        let earliest = deletedAt.flatMap { Date(iso8601: $0) }?.addingTimeInterval(0.002)
+        return min(max(earliest ?? now, now), now.addingTimeInterval(24 * 60 * 60)).iso8601
+    }
+
     /// Relative time description (e.g. "2 hours ago", "Yesterday").
     var relativeDescription: String {
         RelativeDateTimeFormatter.shared.localizedString(for: self, relativeTo: Date())

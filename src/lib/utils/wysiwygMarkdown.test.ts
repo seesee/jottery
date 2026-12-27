@@ -4,6 +4,7 @@ import {
   createWysiwygExtensions,
   installMarkdownEscaping,
   getMarkdownFromEditor,
+  getMarkdownWithImage,
   escapeMarkdownText,
   EMPTY_LINK_PLACEHOLDER,
 } from './wysiwygMarkdown';
@@ -157,5 +158,20 @@ describe('escapeMarkdownText', () => {
 
   it('always escapes backticks', () => {
     expect(escapeMarkdownText('a ` b', false)).toBe('a \\` b');
+  });
+});
+
+describe('getMarkdownWithImage', () => {
+  const image = { src: '', alt: 'd', 'data-attachment-url': 'attachment:1' };
+
+  it.each([
+    ['in a line, which it divides', 'one two', 4, 'one\n\n![d](attachment:1)\n\n two'],
+    ['at the end', 'one\n\ntwo', 9, 'one\n\ntwo\n\n![d](attachment:1)'],
+    ['in an empty note', '', 1, '![d](attachment:1)'],
+  ])('%s, and leaves the editor as it was', (_name, markdown, at, expected) => {
+    editor.commands.setContent(markdown, { contentType: 'markdown' });
+    editor.commands.setTextSelection(at);
+    expect(getMarkdownWithImage(editor, image)).toBe(expected);
+    expect(getMarkdownFromEditor(editor)).toBe(markdown);
   });
 });

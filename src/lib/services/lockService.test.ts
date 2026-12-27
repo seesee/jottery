@@ -10,7 +10,8 @@ import { lock } from './initService';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { isLocked, isLocking, settings } from '../stores/appStore';
-import { registerPendingSave } from '../utils/pendingSave';
+import { FINAL_SAVE_LIMIT_MS, registerPendingSave } from '../utils/pendingSave';
+import { toast } from '../utils/toast.svelte';
 import { DEFAULT_SETTINGS } from '../types';
 
 describe('locking in another tab', () => {
@@ -142,13 +143,33 @@ describe('lockApplication', () => {
     expect(get(isLocked)).toBe(true);
   });
 
-  it('locks even if saving or syncing fails', async () => {
+  it('locks even if saving or syncing fails, and syncs what else was saved', async () => {
     const stop = registerPendingSave(async () => { throw new Error('no'); });
+    vi.mocked(syncService.syncNow).mockClear().mockRejectedValue(new Error('no'));
 
     await lockApplication();
     stop();
 
+    expect(syncService.syncNow).toHaveBeenCalled();
     expect(lock).toHaveBeenCalled();
+  });
+
+  it('locks when the last save takes too long, and says so after the unlock', async () => {
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => {});
+    const stop = registerPendingSave(() => new Promise(() => undefined));
+    vi.mocked(syncService.syncNow).mockResolvedValue({ success: true });
+
+    const locking = lockApplication();
+    await vi.advanceTimersByTimeAsync(FINAL_SAVE_LIMIT_MS - 1);
+    expect(lock).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await locking;
+    stop();
+
+    expect(lock).toHaveBeenCalled();
+    expect(error).not.toHaveBeenCalled();
+    isLocked.set(false);
+    expect(error).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/couldn't be saved/));
   });
 
   it('does not start twice', async () => {

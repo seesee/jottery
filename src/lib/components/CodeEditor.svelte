@@ -418,6 +418,13 @@
       effects: editableCompartment.reconfigure(EditorView.editable.of(!readonly)),
     });
   }
+
+  export function textWith(text: string): string {
+    if (!editorView) return value;
+    const { doc, selection } = editorView.state;
+    const at = selection.main.head;
+    return doc.sliceString(0, at) + text + doc.sliceString(at);
+  }
 </script>
 
 <div bind:this={editorWrapper} class="h-full w-full overflow-hidden" style="font-size: {fontSize}px;">

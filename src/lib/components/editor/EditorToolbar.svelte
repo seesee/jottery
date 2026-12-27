@@ -43,6 +43,8 @@
   export let onClose: () => void;
   export let onBackToList: (() => void) | undefined = undefined;
   export let onLock: (() => void) | undefined = undefined;
+  /** Undefined where a drawing can't be shown */
+  export let onInsertDrawing: (() => void) | undefined = undefined;
 
   // Keyboard shortcuts (for tooltips)
   export let copyNoteShortcut: string | null = null;
@@ -188,7 +190,7 @@
 
 <!-- Toolbar -->
 <div
-  class="border-b border-gray-200 dark:border-gray-700 p-2 flex items-center gap-2"
+  class="border-b border-gray-200 dark:border-gray-700 p-2 flex flex-wrap tablet:flex-nowrap items-center gap-2"
   style:background-color={toolbarBackgroundColor}
 >
   <!-- Mobile: Back Button with app name for larger hit area -->
@@ -298,10 +300,25 @@
     </button>
   {/if}
 
+  <!-- Insert Drawing Button -->
+  {#if onInsertDrawing && !readOnly}
+    <button
+      on:click={onInsertDrawing}
+      class="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-md transition-colors flex-shrink-0"
+      title={$_('ink.insert')}
+      aria-label={$_('ink.insert')}
+      data-testid="btn-insert-drawing"
+    >
+      <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 20h16M4 14c0-5 7-7 7-4 0 2.500-4 3-4 5.500 0 2 3 1.500 5-.5l7.500-7.500a2.121 2.121 0 00-3-3L9 12m6.500-7.500l4 4" />
+      </svg>
+    </button>
+  {/if}
+
   <div class="flex-1"></div>
 
-  <!-- More Menu -->
-  <div class="more-menu-container relative flex-shrink-0" bind:this={menuContainerRef}>
+  <!-- More Menu. At the end also when the row wraps, as the menu opens to the left. -->
+  <div class="more-menu-container relative ml-auto flex-shrink-0" bind:this={menuContainerRef}>
     <button
       on:click={toggleMoreMenu}
       class="p-2 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-md transition-colors"

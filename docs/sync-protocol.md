@@ -88,7 +88,7 @@ A 413 writes nothing. Its message may mention the limit, but no field gives it i
 | `errors` | string[] | Items skipped without failing the push, such as a blob with invalid base64. For logging: don't parse these |
 | `attachmentWarnings` | `{ noteId, attachmentIds }`[] | Only present when non-empty. Accepted notes referencing attachments the server has no blob for. That includes blobs you left out of this push on purpose. Send any you hold in a later push |
 | `rejectedDeletions` | string[] | Always present. Note ids whose deletion was refused (see [Deletions](#deletions)) |
-| `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. Stop sending them and drop the local copy, unless it has changed since. An older server doesn't send it, so treat it as empty |
+| `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. If the edit is still unsent, [keep the note, give it a later date and push it again](#what-a-client-does-with-a-deletion). Otherwise remove it. An older server doesn't send it, so treat it as empty |
 
 ### How a note is accepted
 
@@ -289,6 +289,38 @@ A client that gets an id in `rejectedDeletions` should **stop sending that delet
 
 A deletion for a note the server doesn't have is ignored. No tombstone is recorded, and it isn't reported.
 
+### What a client does with a deletion
+
+**On a device, an unsent change wins, whichever came first.** A client doesn't remove a note named in `deletions` or `skippedDeleted` while it has something the server hasn't accepted:
+
+- a change since its last accepted push, including one to a flag only, such as the preview toggle,
+- a note that no server has ever accepted, or
+- the local side of a conflict.
+
+A note this device sends although nothing in it is unsent, as in a full sync or the first sync with an account, doesn't count. The first sync of iOS and the TUI sends the whole vault without marking any of it as unsent. The TUI doesn't send the notes in its bin that were deleted elsewhere.
+
+**A restored note isn't an unsent edit.** On iOS and the TUI, restoring a backup on a device that has never synced marks nothing as edited. When the device is then linked, a note deleted for good since the backup goes to the bin, one the server never had is uploaded, and one edited after the restore outlasts its deletion. The table below has the other cases.
+
+On iOS every note still becomes unsent when the vault is encrypted again under another key: when the user agrees to merge it into an account whose key differs, and when the password is changed on an old vault that has no wrapped key. Notes deleted for good on another device, if this one hasn't heard of it yet, then come back on every device.
+
+It keeps the note with its versions and attachments, and pushes it, so that it returns to the other devices. The check and the removal happen together, so a change made while the pull was out counts.
+
+The server takes the note back only if its `modifiedAt` is later than the deletion. If it isn't, the client sets `modifiedAt` to the time it keeps the note, or to just after the deletion if its own clock is behind that, but never to more than 24 hours ahead of its own clock, and **that becomes the note's modified time everywhere**. A `deletedAt` more than 24 hours ahead of the server's clock (`syncedAt` in the pull) is the exception: any edit beats it, and the server refuses a note dated that far ahead, so the client goes by the server's time instead. Nothing else changes: no version is stored, and the hashes stay as they are, because the server has no copy to compare them with. The note goes with the next push and is then an ordinary note. If it's deleted again, later still, the same happens again. `skippedDeleted` doesn't say when the note was deleted, only that it wasn't before the `modifiedAt` that was sent. So if that is all a client hears, and its clock is behind the deletion, the note is refused until the clock passes it. A note in conflict is kept as it is, for the user to resolve. The client remembers the deletion with the conflict, and whichever side the user keeps is dated and pushed in the same way. The exception is keeping the server's side of a note that is in the bin here, which isn't pushed. Keeping this device's side pushes a note in the bin too.
+
+The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause. If the note has gone all the same by the time the editor saves, the text and tags go into a new note, and the user is told. A save that changes nothing doesn't write the note, or mark it as unsent.
+
+A note with nothing unsent is removed. Putting a note in the bin isn't a change that outranks a deletion, so a binned note is removed too if that is all that's unsent. One with another unsent change is kept as above, in the bin.
+
+**Removing** differs by client. Web deletes the note, or holds it in the bin if a sync would delete a large part of the vault. iOS and the TUI only ever move it to the bin, and leave it there if that's where it is, no longer to be pushed. Nothing authenticates the deletions list, so a compromised server could otherwise make every device delete every note. The note goes from the bin after 30 days by the device's own clock.
+
+The clients also differ in these:
+
+| | Web | iOS | TUI |
+|---|---|---|---|
+| Many deletions at once | Past 10 live notes or a quarter of the vault, whichever is more, holds them in the bin and says so | Moves them to the bin. If one sync moved 10 or more, it says so and offers to put them back | Asks first if 10 or more notes would go, counting the last 24 hours. If the user says no, they are dated and pushed like a note with an unsent change |
+| History sent with a note that comes back (the server drops it with the note) | All of it, as with every push | All of it, as with every push, except versions that only exist on that device | All of it, if the device heard of the deletion. If its edit was already later, the push brings the note back without the device hearing, and only versions not sent before go |
+| What counts as unsent after restoring a backup | What was unsent when the backup was made | Nothing if the device has never synced, otherwise every restored note, so one deleted for good since the backup comes back on every device | Nothing if the device has never synced, otherwise the notes modified since its last sync. An older one deleted for good since the backup stays on this device only |
+
 ## Other endpoints
 
 ```
@@ -473,4 +505,4 @@ To adopt these additions, a client needs to:
 5. Treat 403 from a device endpoint as "account disabled", not "device removed".
 6. Honour `Retry-After` on 429.
 7. Say what it wants on every `PUT /auth/wrapped-key`, as described under [Wrapped master key](#wrapped-master-key), and treat 409 as "read it again".
-8. Read `skippedDeleted`, treating its absence as an empty list, and stop sending those notes.
+8. Read `skippedDeleted`, treating its absence as an empty list, and keep or remove those notes as set out under [What a client does with a deletion](#what-a-client-does-with-a-deletion).

@@ -1,0 +1,479 @@
+/*
+ * The looks of the drawing canvas and its toolbar. The host loads this once.
+ *
+ * Dark: a `.dark` class on an ancestor, as the web client has. Without one, the
+ * system's setting decides, unless an ancestor has `.ink-theme-by-class`: a host
+ * with a theme setting of its own puts that there, as only it knows that the user
+ * chose a light theme on a dark system. The paper stays white in both.
+ *
+ * Each colour is written once, for light and for dark. The switch that is `initial`
+ * has no value, so `var()` takes the colour after the comma. The other is empty, and
+ * adds nothing.
+ */
+.ink-surface,
+.ink-toolbar {
+  color-scheme: light;
+  --ink-light: initial;
+  --ink-dark: ;
+
+  --ink-backdrop: var(--ink-light, #e5e7eb) var(--ink-dark, #111827);
+  --ink-page-shadow: var(--ink-light, rgb(0 0 0 / 0.25)) var(--ink-dark, rgb(0 0 0 / 0.7));
+  --ink-accent: var(--ink-light, #2563eb) var(--ink-dark, #60a5fa);
+  --ink-on-accent: var(--ink-light, #ffffff) var(--ink-dark, #111827);
+  --ink-bar: var(--ink-light, #ffffff) var(--ink-dark, #1f2937);
+  --ink-text: var(--ink-light, #1f2937) var(--ink-dark, #f3f4f6);
+  --ink-line: var(--ink-light, #6b7280) var(--ink-dark, #9ca3af);
+  --ink-hover: var(--ink-light, #f3f4f6) var(--ink-dark, #374151);
+  --ink-pressed: var(--ink-light, #dbeafe) var(--ink-dark, #1e3a8a);
+  --ink-wrong: var(--ink-light, #b91c1c) var(--ink-dark, #fca5a5);
+}
+
+@media (prefers-color-scheme: dark) {
+  .ink-surface:not(.ink-theme-by-class *),
+  .ink-toolbar:not(.ink-theme-by-class *) {
+    color-scheme: dark;
+    --ink-light: ;
+    --ink-dark: initial;
+  }
+}
+
+.dark .ink-surface,
+.dark .ink-toolbar {
+  color-scheme: dark;
+  --ink-light: ;
+  --ink-dark: initial;
+}
+
+/* --- The canvas ---------------------------------------------------------- */
+
+.ink-surface {
+  position: relative;
+  /* Blending stops here */
+  isolation: isolate;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ink-backdrop);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* It has the focus only for the shortcuts, and only after it was touched */
+.ink-surface:focus {
+  outline: none;
+}
+
+.ink-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+/* The canvas is clear outside the page, so its shadow is the page's */
+.ink-base {
+  filter: drop-shadow(0 1px 6px var(--ink-page-shadow));
+}
+
+.ink-top {
+  /* Every touch is ours: none scrolls or zooms the page around it */
+  touch-action: none;
+  cursor: crosshair;
+  /* The marks on the paper, such as the lasso. The paper is white in any theme */
+  color: #2563eb;
+}
+
+/* The shading in progress darkens the paper but never covers the ink */
+.ink-beneath {
+  mix-blend-mode: multiply;
+}
+
+.ink-read-only .ink-top {
+  cursor: grab;
+}
+
+.ink-read-only .ink-top:active {
+  cursor: grabbing;
+}
+
+/* --- The toolbar --------------------------------------------------------- */
+
+.ink-toolbar {
+  /* 44 pixels where a finger may press it */
+  --ink-size: 36px;
+  /* Room for the ring around what has the focus */
+  --ink-row: calc(var(--ink-size) + 8px);
+  position: relative;
+  /* The popovers lie over the canvas */
+  z-index: 1;
+  /*
+   * One row and the strip below it, or one row alone on a small screen. Their heights
+   * never depend on what is in them, or the page would jump with every tool.
+   */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  box-sizing: border-box;
+  width: 100%;
+  border-bottom: 1px solid var(--ink-line);
+  background: var(--ink-bar);
+  color: var(--ink-text);
+  font: 14px/1.2 system-ui, sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  /* No double tap to zoom, between the buttons either */
+  touch-action: manipulation;
+}
+
+.ink-toolbar:focus {
+  outline: none;
+}
+
+.ink-narrow {
+  --ink-size: 44px;
+}
+
+@media (any-pointer: coarse) {
+  .ink-toolbar {
+    --ink-size: 44px;
+  }
+}
+
+.ink-scroll,
+.ink-strip,
+.ink-end {
+  display: flex;
+  align-items: center;
+  gap: 0 8px;
+  box-sizing: border-box;
+  height: var(--ink-row);
+  padding: 0 6px;
+}
+
+.ink-scroll,
+.ink-strip {
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.ink-scroll::-webkit-scrollbar,
+.ink-strip::-webkit-scrollbar {
+  display: none;
+}
+
+/* What goes on past the end fades out there */
+.ink-more-before,
+.ink-more-after {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--ink-fade-before, 0px), #000 calc(100% - var(--ink-fade-after, 0px)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--ink-fade-before, 0px), #000 calc(100% - var(--ink-fade-after, 0px)), transparent);
+}
+
+.ink-more-before {
+  --ink-fade-before: 28px;
+}
+
+.ink-more-after {
+  --ink-fade-after: 28px;
+}
+
+.ink-scroll > *,
+.ink-strip > * {
+  flex: none;
+}
+
+.ink-strip {
+  grid-row: 2;
+  grid-column: 1 / -1;
+}
+
+.ink-end {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+/* Whatever else sets their display */
+.ink-toolbar [hidden] {
+  display: none !important;
+}
+
+.ink-group {
+  display: flex;
+  align-items: center;
+}
+
+.ink-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: var(--ink-size);
+  height: var(--ink-size);
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.ink-button:hover {
+  background: var(--ink-hover);
+}
+
+.ink-button[aria-pressed='true'],
+.ink-button[aria-expanded='true'] {
+  border-color: var(--ink-accent);
+  background: var(--ink-pressed);
+}
+
+.ink-button:disabled {
+  opacity: 0.35;
+  background: transparent;
+  cursor: default;
+}
+
+.ink-button:focus-visible,
+.ink-slider:focus-visible,
+.ink-field:focus-visible {
+  outline: 2px solid var(--ink-accent);
+  outline-offset: 2px;
+}
+
+.ink-icon {
+  display: block;
+  width: 22px;
+  height: 22px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.ink-text {
+  padding: 0 10px;
+}
+
+/* Done and Cancel */
+.ink-word {
+  padding: 0 14px;
+  border-color: var(--ink-line);
+}
+
+.ink-word .ink-icon {
+  display: none;
+}
+
+.ink-narrow .ink-end {
+  gap: 0 2px;
+  padding: 0 6px 0 4px;
+  border-inline-start: 1px solid var(--ink-line);
+}
+
+.ink-narrow .ink-word {
+  padding: 0;
+}
+
+.ink-narrow .ink-word .ink-icon {
+  display: block;
+}
+
+.ink-narrow .ink-word span {
+  display: none;
+}
+
+.ink-end .ink-done {
+  border-color: var(--ink-accent);
+  background: var(--ink-accent);
+  color: var(--ink-on-accent);
+  font-weight: 600;
+}
+
+.ink-end .ink-done:hover {
+  filter: brightness(1.1);
+}
+
+/* A round of colour in a button of full size: the padding is part of the target */
+.ink-swatch,
+.ink-swatch:hover,
+.ink-swatch[aria-pressed='true'],
+.ink-swatch[aria-expanded='true'] {
+  border: 6px solid var(--ink-bar);
+  border-radius: 50%;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px var(--ink-line);
+}
+
+.ink-swatch[aria-pressed='true'] {
+  /* The ring lies over its neighbours */
+  position: relative;
+  z-index: 1;
+  border-width: 4px;
+  box-shadow: 0 0 0 2px var(--ink-accent);
+}
+
+.ink-custom .ink-icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* A colour could hide it. The button is pressed then, and says so */
+.ink-custom[aria-pressed='true'] .ink-icon {
+  visibility: hidden;
+}
+
+.ink-dot {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ink-width-2 .ink-dot {
+  width: 10px;
+  height: 10px;
+}
+
+.ink-width-3 .ink-dot {
+  width: 17px;
+  height: 17px;
+}
+
+.ink-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 96px;
+  height: var(--ink-size);
+  margin: 0 6px;
+  border-radius: 8px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.ink-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ink-line);
+}
+
+.ink-slider::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--ink-line);
+}
+
+.ink-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 20px;
+  height: 20px;
+  margin-top: -8px;
+  border: 2px solid var(--ink-bar);
+  border-radius: 50%;
+  background: var(--ink-accent);
+}
+
+.ink-slider::-moz-range-thumb {
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--ink-bar);
+  border-radius: 50%;
+  background: var(--ink-accent);
+}
+
+.ink-popover {
+  position: absolute;
+  top: calc(var(--ink-row) + 2px);
+  /* Where its button is */
+  left: var(--ink-at, 8px);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 6px;
+  border: 1px solid var(--ink-line);
+  border-radius: 10px;
+  background: var(--ink-bar);
+  box-shadow: 0 4px 16px var(--ink-page-shadow);
+}
+
+.ink-popover .ink-group {
+  flex-wrap: wrap;
+}
+
+.ink-below-strip {
+  top: calc(2 * var(--ink-row) + 2px);
+}
+
+/* Where it would reach beyond the end of the toolbar */
+.ink-popover-end {
+  right: 8px;
+  left: auto;
+}
+
+.ink-field {
+  box-sizing: border-box;
+  width: 120px;
+  height: var(--ink-size);
+  padding: 0 10px;
+  border: 1px solid var(--ink-line);
+  border-radius: 8px;
+  background: var(--ink-bar);
+  color: inherit;
+  /* Smaller, and iOS zooms the page when it gets the focus */
+  font: 16px/1 ui-monospace, monospace;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.ink-field[aria-invalid='true'] {
+  border-color: var(--ink-wrong);
+  box-shadow: inset 0 0 0 1px var(--ink-wrong);
+}
+
+/* Over the canvas, so that nothing moves when it appears */
+.ink-live {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--ink-text);
+  color: var(--ink-bar);
+  pointer-events: none;
+}
+
+.ink-live:empty {
+  padding: 0;
+}
+
+/* Where colours are the user's own, a border says what a background said */
+@media (forced-colors: active) {
+  .ink-swatch {
+    forced-color-adjust: none;
+  }
+
+  .ink-button[aria-pressed='true'] {
+    outline: 2px solid;
+  }
+}

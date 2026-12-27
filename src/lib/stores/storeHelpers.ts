@@ -7,6 +7,7 @@ import type { DecryptedNote, SortOrder } from '../types';
 import { get } from 'svelte/store';
 import { filteredNotes, inboxItems, notes, remoteNoteUpdate } from './appStore';
 import { searchService } from '../services/searchService';
+import { isApplicationLockedError } from '../errors';
 import { noteService } from '../services/noteService';
 import { removePrintFrames } from '../utils/printFrames';
 import { toast } from '../utils/toast.svelte';
@@ -40,14 +41,30 @@ export function updateNoteInStore(updatedNote: DecryptedNote): void {
 }
 
 /**
+ * Load every note into the store and search again. If the app locks meanwhile this does
+ * nothing, as unlocking loads them.
+ * @returns Whether they were loaded
+ */
+export async function reloadNotes(sortOrder: SortOrder): Promise<boolean> {
+  try {
+    const allNotes = await noteService.getNotesForList(sortOrder);
+    notes.set(allNotes);
+    searchService.indexNotes(allNotes);
+    return true;
+  } catch (error) {
+    if (isApplicationLockedError(error)) return false;
+    throw error;
+  }
+}
+
+/**
  * Bring the store, search and open editor up to date after a conflict is resolved.
  * Resolving writes straight to storage, and Keep Both adds a note.
  */
 export async function reloadNotesAfterConflict(noteId: string, sortOrder: SortOrder): Promise<void> {
-  const allNotes = await noteService.getNotesForList(sortOrder);
-  notes.set(allNotes);
-  searchService.indexNotes(allNotes);
-  remoteNoteUpdate.set({ ids: [noteId], resolved: true });
+  if (await reloadNotes(sortOrder)) {
+    remoteNoteUpdate.set({ ids: [noteId], resolved: true });
+  }
 }
 
 /**

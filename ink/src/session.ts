@@ -8,6 +8,7 @@
 import { LIMITS, MAX_WIDTH, MAX_X, MAX_Y, PAPERS, POINT_SIZE, UUID_V4, absolutePoints, isStroke, validateDrawing } from './format';
 import type { Drawing, Paper, Stroke, Tool } from './format';
 import { reachOf } from './hit';
+import { MOST_RENDER_COST, renderCost } from './render';
 import { SAMPLE_ID, distanceToSegment, storablePoints, storableStyle, toPts, widthAt } from './points';
 
 /** x' = a·x + c·y + e, y' = b·x + d·y + f */
@@ -103,15 +104,21 @@ function payloadBytes(drawing: Drawing): number {
   return bytes;
 }
 
-/** Whether the drawing keeps to LIMITS, given that each of its strokes is valid. */
+/**
+ * Whether the drawing keeps to LIMITS, given that each of its strokes is valid, and
+ * doesn't take too long to show.
+ */
 function fits(next: Drawing, before: Drawing): boolean {
   if (next.strokes.length > LIMITS.strokes) return false;
   let points = 0;
   for (const stroke of next.strokes) points += stroke.pts.length / POINT_SIZE;
   if (points > LIMITS.points) return false;
-  // A drawing opened close to the limit may still be made smaller
-  const bytes = payloadBytes(next);
-  return bytes <= LIMITS.payloadBytes || bytes <= payloadBytes(before);
+  // A drawing opened close to a limit, or over it, may still be made smaller
+  const isAllowed = (measure: (drawing: Drawing) => number, most: number) => {
+    const size = measure(next);
+    return size <= most || size <= measure(before);
+  };
+  return isAllowed(payloadBytes, LIMITS.payloadBytes) && isAllowed(renderCost, MOST_RENDER_COST);
 }
 
 /**

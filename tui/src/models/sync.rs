@@ -313,6 +313,9 @@ pub struct ConflictData {
     pub server_show_preview: Option<bool>,
     pub server_color: Option<String>,     // Semantic color name
     pub detected_at: DateTime<Utc>,       // When conflict was detected
+    /// Set if the note was then permanently deleted elsewhere: that time
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_deleted_at: Option<DateTime<Utc>>,
     // Hash chain fields for git-like conflict detection
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_content_hash: Option<String>,
@@ -613,6 +616,7 @@ mod tests {
             server_locked: false,
             server_locked_at: None,
             detected_at: Utc::now(),
+            server_deleted_at: None,
             // Hash chain fields for git-like conflict detection
             server_content_hash: None,
             server_parent_hash: None,

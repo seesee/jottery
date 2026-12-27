@@ -25,6 +25,23 @@ export function drawingOf(strokes: Stroke[], more: Record<string, unknown> = {})
   return { v: 1, page: { w: 1000, h: 1414, paper: 'plain' }, strokes, parent: null, ...more };
 }
 
+/** Points that go from corner to corner of the page and back: small in a file, vast as an outline. */
+export function spanning(count: number, tool: 'pen' | 'shade' = 'pen', first = 1): Stroke {
+  const points = Array.from({ length: count }, (_, i) => (i % 2 ? [9990, 14100] : [0, 0]));
+  const pts = points.flatMap(([x, y], i) => [x - (points[i - 1]?.[0] ?? 0), y - (points[i - 1]?.[1] ?? 0), 128, 0]);
+  return stroke(first, pts, { tool, ...(tool === 'shade' ? { width: 200, opacity: 40, group: uuid(0xffff) } : {}) });
+}
+
+/** The strokes of a long day: as many points as a hand makes, a unit or two apart. */
+export function handwritten(strokes: number, points: number): Stroke[] {
+  return Array.from({ length: strokes }, (_, k) => {
+    const pts = Array.from({ length: points }, (_, i) =>
+      i === 0 ? [500 + ((k * 137) % 8000), 500 + ((k * 211) % 12000), 128, 0] : [Math.round(15 * Math.cos(i / 3)) + 4, Math.round(15 * Math.sin(i / 3)), 128, 0]
+    );
+    return stroke(k + 1, pts.flat());
+  });
+}
+
 function deepFreeze(value: unknown): void {
   if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return;
   Object.freeze(value);

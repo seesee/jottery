@@ -9,6 +9,7 @@ import { startAutoLock, stopAutoLock } from './autoLockService';
 import { lock } from './initService';
 import { settingsRepository } from './settingsRepository';
 import { hasStoredPassword } from './passwordStorageService';
+import { registerPendingSave } from '../utils/pendingSave';
 
 describe('auto-lock with a stored password', () => {
   beforeEach(() => {
@@ -88,6 +89,46 @@ describe('the idle timer', () => {
     await idle(4);
 
     expect(lock).not.toHaveBeenCalled();
+  });
+
+  it('counts drawing, which sends no mouse events', async () => {
+    startAutoLock(5);
+    await idle(4);
+
+    document.dispatchEvent(new Event('pointerdown'));
+    await idle(4);
+
+    expect(lock).not.toHaveBeenCalled();
+  });
+
+  it('has the editor save before it locks, once', async () => {
+    const order: string[] = [];
+    vi.mocked(lock).mockImplementation(() => { order.push('lock'); });
+    // Longer than the time between two looks at the clock
+    const stop = registerPendingSave(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20_000));
+      order.push('saved');
+    });
+
+    startAutoLock(5);
+    await idle(6);
+    stop();
+
+    expect(order).toEqual(['saved', 'lock']);
+  });
+
+  it('locks even if that save fails, or never ends', async () => {
+    const stop = registerPendingSave(() => Promise.reject(new Error('no')));
+    startAutoLock(5);
+    await idle(6);
+    stop();
+    expect(lock).toHaveBeenCalledTimes(1);
+
+    const stopAgain = registerPendingSave(() => new Promise(() => {}));
+    startAutoLock(5);
+    await idle(6);
+    stopAgain();
+    expect(lock).toHaveBeenCalledTimes(2);
   });
 
   it('does not count the mouse drifting across the screen', async () => {

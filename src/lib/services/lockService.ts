@@ -9,7 +9,7 @@ import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { isLocked, isLocking, settings } from '../stores/appStore';
 import { getCurrentNotebook } from '../utils/notebookPath';
-import { flushPendingSave } from '../utils/pendingSave';
+import { flushBeforeLock } from '../utils/pendingSave';
 
 export const FINAL_SYNC_LIMIT_MS = 10_000;
 
@@ -67,12 +67,12 @@ export async function lockApplication({ announce = true } = {}): Promise<void> {
     channel?.close?.();
   }
 
+  // The lock matters more than either of these
+  await flushBeforeLock();
   try {
-    await flushPendingSave();
     await finalSync();
   } catch (error) {
-    // The lock matters more than either of these
-    console.error('[Lock] Error during pre-lock save or sync:', error);
+    console.error('[Lock] Error during pre-lock sync:', error);
   }
 
   lock();

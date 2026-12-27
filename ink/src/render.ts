@@ -6,8 +6,9 @@
  */
 import { MAX_PRESSURE, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
 import type { Drawing, Paper, Stroke } from './format';
-import { centreLine, outline } from './geometry';
+import { centreLine, outline, strokePieces } from './geometry';
 import { strokeBounds } from './hit';
+import { SAMPLE_ID } from './points';
 
 /** The part of CanvasRenderingContext2D the engine uses. */
 export interface Context2D {
@@ -19,12 +20,17 @@ export interface Context2D {
   lineTo(x: number, y: number): void;
   closePath(): void;
   arc(x: number, y: number, r: number, a0: number, a1: number): void;
+  rect(x: number, y: number, w: number, h: number): void;
+  clip(): void;
   fill(): void;
   stroke(): void;
   fillRect(x: number, y: number, w: number, h: number): void;
+  clearRect(x: number, y: number, w: number, h: number): void;
   fillStyle: string;
   strokeStyle: string;
   lineWidth: number;
+  lineCap: 'butt' | 'round' | 'square';
+  lineJoin: 'bevel' | 'miter' | 'round';
   globalAlpha: number;
 }
 
@@ -60,6 +66,14 @@ const TENTHS = 10;
 
 function useView(ctx: Context2D, view: View): void {
   ctx.setTransform(view.scale, 0, 0, view.scale, view.dx, view.dy);
+}
+
+/** Lets nothing be drawn outside the page until the caller's `restore()`. Call it after `save()`. */
+export function clipToPage(ctx: Context2D, view: View): void {
+  useView(ctx, view);
+  ctx.beginPath();
+  ctx.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT);
+  ctx.clip();
 }
 
 /** The multiples of the gap from `first` that are on the page. */
@@ -137,6 +151,94 @@ function fillsOf(strokes: Stroke[]): Stroke[][] {
   return fills;
 }
 
+const isShade = (stroke: Stroke) => stroke.tool === 'shade';
+
+/** How many pieces filled as one take twice as long as they would apart. */
+const SLOW_FILL = 83_000;
+
+/**
+ * About how long a drawing takes to show, in pieces of curve, without working out any
+ * outline. A shape that crosses itself takes a canvas time by the square of its size, so
+ * each fill counts for more the larger it is.
+ */
+export function renderCost(drawing: Drawing): number {
+  let cost = 0;
+  for (const fill of [...fillsOf(drawing.strokes.filter(isShade)), ...drawing.strokes.filter(s => !isShade(s)).map(s => [s])]) {
+    const pieces = fill.reduce((sum, stroke) => sum + strokePieces(stroke), 0);
+    cost += pieces * (1 + pieces / SLOW_FILL);
+  }
+  return cost;
+}
+
+/**
+ * The most a drawing may cost and still be edited. The limits of the format bound a file,
+ * not what it unfolds to: one of a kilobyte can take seconds a frame. One over this is
+ * shown by its pixels. It was measured: such a drawing opens within a second on a laptop.
+ */
+export const MOST_RENDER_COST = 3_000_000;
+
+/** The box around a stroke's curve, in tenths. Kept, as strokes are never changed. */
+const curves = new WeakMap<Stroke, Box>();
+
+function curveBounds(stroke: Stroke): Box {
+  let box = curves.get(stroke);
+  if (!box) {
+    let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const { x, y, w } of centreLine(stroke)) {
+      x0 = Math.min(x0, x - w / 2);
+      y0 = Math.min(y0, y - w / 2);
+      x1 = Math.max(x1, x + w / 2);
+      y1 = Math.max(y1, y + w / 2);
+    }
+    box = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    curves.set(stroke, box);
+  }
+  return box;
+}
+
+/**
+ * How many numbers a generation of outlines may hold: at eight bytes each, 32 MB.
+ * Two are kept, so what is drawn often stays, and an endless undo history can't
+ * fill the memory of a phone.
+ */
+const MOST_KEPT = 4_000_000;
+let recent = new WeakMap<Stroke, Float64Array>();
+let earlier = new WeakMap<Stroke, Float64Array>();
+let kept = 0;
+
+/**
+ * A stroke's outline as flat x, y in units. Kept by stroke, which is never changed:
+ * working them all out again takes longer than a frame, and panning needs them in
+ * every one.
+ */
+function edgeOf(stroke: Stroke): Float64Array {
+  const known = recent.get(stroke);
+  if (known) return known;
+  let edge = earlier.get(stroke);
+  if (!edge) {
+    edge = new Float64Array(outline(centreLine(stroke)));
+    for (let i = 0; i < edge.length; i++) edge[i] /= TENTHS;
+  }
+  // One in progress is another object each frame
+  if (stroke.id === SAMPLE_ID) return edge;
+  if (kept > MOST_KEPT) {
+    earlier = recent;
+    recent = new WeakMap();
+    kept = 0;
+  }
+  recent.set(stroke, edge);
+  kept += edge.length;
+  return edge;
+}
+
+/** Whether any of the stroke's ink could be in the box, which is in units. */
+function reaches(stroke: Stroke, clip: Box): boolean {
+  const meets = ({ x, y, w, h }: Box) =>
+    x <= (clip.x + clip.w) * TENTHS && x + w >= clip.x * TENTHS && y <= (clip.y + clip.h) * TENTHS && y + h >= clip.y * TENTHS;
+  // The curve can swing outside its points, but takes longer to measure
+  return meets(strokeBounds(stroke)) || meets(curveBounds(stroke));
+}
+
 /** The mean pressure of all the points of the pencil strokes in each group. */
 function groupPressures(strokes: Stroke[]): Map<string, number> {
   const sums = new Map<string, { pressure: number; points: number }>();
@@ -163,8 +265,11 @@ function totalPressure(pts: number[]): number {
  *
  * Give it every stroke of a group at once: a group's shading is one fill, and its
  * pencil strokes share a tone.
+ *
+ * With `clip`, in units, it passes over what lies wholly outside it. It doesn't cut
+ * anything off there.
  */
-export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View): void {
+export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View, clip?: Box): void {
   const pressures = groupPressures(strokes);
   const alphaOf = ({ tool, group, opacity, pts }: Stroke): number => {
     if (tool !== 'pencil') return opacity / 100;
@@ -175,15 +280,15 @@ export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View): vo
 
   ctx.save();
   useView(ctx, view);
-  const isShade = (stroke: Stroke) => stroke.tool === 'shade';
   for (const fill of [...fillsOf(strokes.filter(isShade)), ...fillsOf(strokes.filter(s => !isShade(s)))]) {
+    if (clip && !fill.some(stroke => reaches(stroke, clip))) continue;
     ctx.globalAlpha = alphaOf(fill[0]);
     ctx.fillStyle = fill[0].colour;
     ctx.beginPath();
     for (const stroke of fill) {
-      const edge = outline(centreLine(stroke));
-      ctx.moveTo(edge[0] / TENTHS, edge[1] / TENTHS);
-      for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i] / TENTHS, edge[i + 1] / TENTHS);
+      const edge = edgeOf(stroke);
+      ctx.moveTo(edge[0], edge[1]);
+      for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i], edge[i + 1]);
       ctx.closePath();
     }
     ctx.fill();

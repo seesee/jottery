@@ -13,11 +13,12 @@
 
 import { get } from 'svelte/store';
 import { DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES } from '../constants';
-import { isLocked, settings as settingsStore } from '../stores/appStore';
+import { isLocked, isLocking, settings as settingsStore } from '../stores/appStore';
 import { lock } from './initService';
 import { settingsRepository } from './settingsRepository';
 import { hasStoredSession, hasValidSession } from './sessionStorageService';
 import { hasStoredPassword } from './passwordStorageService';
+import { flushBeforeLock } from '../utils/pendingSave';
 
 let lastActivityTime: number = Date.now();
 let autoLockTimeout: number = DEFAULT_AUTO_LOCK_TIMEOUT_MINUTES * 60 * 1000;
@@ -25,7 +26,8 @@ let checkInterval: number | null = null;
 
 // Deliberate activity only: a mouse left on a desk can drift, and that's no reason to
 // keep a vault open. Listened for on the way down, as editors stop some from bubbling.
-const ACTIVITY_EVENTS = ['mousedown', 'keydown', 'scroll', 'touchstart'] as const;
+// The drawing canvas stops the mouse events that follow a pointer's.
+const ACTIVITY_EVENTS = ['pointerdown', 'mousedown', 'keydown', 'scroll', 'touchstart'] as const;
 const ACTIVITY_LISTENER = { passive: true, capture: true };
 
 const CHECK_INTERVAL_MS = 15 * 1000;
@@ -98,9 +100,15 @@ async function performLock() {
     console.warn('[AutoLock] Failed to check session state, proceeding with lock:', error);
   }
 
+  // Another check, or a lock someone asked for, may be at the same save
+  if (get(isLocking)) return;
+  isLocking.set(true);
+  stopAutoLock();
+  await flushBeforeLock();
+
   lock();
   isLocked.set(true);
-  stopAutoLock();
+  isLocking.set(false);
 }
 
 /**

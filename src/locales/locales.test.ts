@@ -215,6 +215,11 @@ describe('Translation Quality', () => {
     'Error', // Same in Spanish
     'Tags:', // Same in Portuguese/Dutch
     '1 item', // Same in Portuguese/Dutch (borrowed from English)
+    'Lasso', // Same in German/French/Dutch/Polish
+    'Rectangle', // Same in French
+    'Ellipse', // Same in German/French
+    'Style', // Same in French
+    'Orange', // Same in German/French
   ]);
 
   const MAX_LENGTH_TO_IGNORE = 3;

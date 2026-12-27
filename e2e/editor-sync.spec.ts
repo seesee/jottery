@@ -15,8 +15,14 @@ type PageModules = {
   contentHash: string;
 };
 
+/**
+ * What the next pull returns, and what happens before it is answered. A server that has
+ * `deleted` a note skips a push of it.
+ */
+type Pull = { notes: unknown[]; deleted?: { id: string; deletedAt: string }; meanwhile?: () => Promise<void> };
+
 /** Answer as a sync server would, with whatever the test wants the next pull to return. */
-async function fakeServer(page: Page, pull: { notes: unknown[] }) {
+async function fakeServer(page: Page, pull: Pull) {
   await page.route(`${ENDPOINT}/**`, async route => {
     const request = route.request();
     const headers = {
@@ -30,13 +36,17 @@ async function fakeServer(page: Page, pull: { notes: unknown[] }) {
     }
     if (request.url().endsWith('/sync/push')) {
       const body = request.postDataJSON() as { notes: Array<{ id: string }> };
+      if (pull.deleted) {
+        return route.fulfill({ status: 200, headers, json: { accepted: [], rejected: [], skippedDeleted: body.notes.map(note => note.id) } });
+      }
       const accepted = body.notes.map(note => ({ id: note.id, serverVersion: 2, syncedAt: new Date().toISOString() }));
       return route.fulfill({ status: 200, headers, json: { accepted, rejected: [] } });
     }
     if (request.url().endsWith('/sync/pull')) {
+      await pull.meanwhile?.();
       const notes = pull.notes;
       pull.notes = [];
-      return route.fulfill({ status: 200, headers, json: { notes, attachments: [], versions: [], syncedAt: new Date().toISOString() } });
+      return route.fulfill({ status: 200, headers, json: { notes, deletions: pull.deleted ? [pull.deleted] : [], attachments: [], versions: [], syncedAt: new Date().toISOString() } });
     }
     return route.fulfill({ status: 200, headers, json: { serverTime: new Date().toISOString(), version: '1', pendingNotes: 0, totalNotes: 0 } });
   });
@@ -110,7 +120,7 @@ test.describe('The open editor and a pull', () => {
   let app: JotteryPage;
 
   let local: PageModules;
-  let pull: { notes: unknown[] };
+  let pull: Pull;
 
   test.beforeEach(async ({ page }) => {
     app = new JotteryPage(page);
@@ -159,13 +169,53 @@ test.describe('The open editor and a pull', () => {
     await expect.poll(async () => (await storedNote(page, local.noteId)).text, { timeout: 5000 }).toBe(PULLED + TYPED);
   });
 
+  test.describe('of a deletion', () => {
+    const type = async (page: Page, text: string) => {
+      await app.editorContent.click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.type(text);
+    };
+
+    test('keeps the note being typed in', async ({ page }) => {
+      pull.deleted = { id: local.noteId, deletedAt: new Date().toISOString() };
+      await type(page, TYPED);
+      await syncNow(page);
+
+      expect(await storedNote(page, local.noteId)).toEqual({ text: `Original text of the note${TYPED}`, needsSync: true });
+      await expect(app.editorContent).toContainText(TYPED);
+    });
+
+    test('typing goes on in a new note if it has gone', async ({ page }) => {
+      await type(page, TYPED);
+      await page.evaluate(async id => {
+        const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+        await noteRepository.permanentDelete(id);
+      }, local.noteId);
+
+      await expect(page.getByText('saved as a new note')).toBeVisible({ timeout: 5000 });
+      await page.keyboard.type(' and more');
+
+      const whole = `Original text of the note${TYPED} and more`;
+      await expect(app.editorContent).toContainText(whole);
+      await expect.poll(async () => {
+        const { noteId } = await noteDetails(page);
+        return noteId !== local.noteId && (await storedNote(page, noteId)).text;
+      }, { timeout: 5000 }).toBe(whole);
+      await expect(app.noteListItems).toHaveCount(1);
+    });
+  });
+
   test.describe('with unsaved text', () => {
     async function pullWhileTyping(page: Page) {
       pull.notes = [await remoteVersion(page, local, PULLED)];
 
-      await app.editorContent.click();
-      await page.keyboard.press('ControlOrMeta+End');
-      await page.keyboard.type(TYPED);
+      // After the push, which would have sent what was typed before it
+      pull.meanwhile = async () => {
+        pull.meanwhile = undefined;
+        await app.editorContent.click();
+        await page.keyboard.press('ControlOrMeta+End');
+        await page.keyboard.type(TYPED);
+      };
       await syncNow(page);
       return local;
     }

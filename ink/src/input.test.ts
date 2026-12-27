@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, LIMITS, absolutePoints, openInput, renderStrokes, validateDrawing } from './index';
 import type { Drawing, InkPointer, Stroke, ToolChoice } from './index';
 import { fakeContext } from './fakeContext';
-import { checkedSession, drawingOf, idsFrom, stroke, uuid } from './testSession';
+import { checkedSession, drawingOf, idsFrom, spanning, stroke, uuid } from './testSession';
 
 /** One pixel is one unit, so a pointer at 10 is at 100 in the drawing. */
 const VIEW = { scale: 1, dx: 0, dy: 0 };
@@ -279,6 +279,13 @@ describe('a very long stroke', () => {
 });
 
 describe('a change that would pass a limit', () => {
+  it('is reported: a stroke that would make the drawing too slow to show', () => {
+    const { drag, session, onRefused } = setUp(drawingOf([spanning(20_000)]));
+    drag(pen, [[200, 50], [210, 150]]);
+    expect(session.dirty).toBe(false);
+    expect(onRefused.mock.calls).toEqual([['limit']]);
+  });
+
   const crowded = (tool: ToolChoice, room = 0) => {
     const dots = Array.from({ length: LIMITS.strokes - 1 - room }, (_, i) => stroke(i + 1, [9000, 14000, 128, 0]));
     return setUp(drawingOf([...dots, line(0xfffff, 100)]), tool);
@@ -958,5 +965,281 @@ describe('the wheel', () => {
     input.down(mouse({ x: 10, y: 10 }));
     input.wheel(0, 0, 0, 50, false);
     expect(input.state.view).toEqual(VIEW);
+  });
+});
+
+describe('the view, set from outside', () => {
+  /** The place on the page at a place on the canvas, in units. */
+  const under = ({ scale, dx, dy }: { scale: number; dx: number; dy: number }, x: number, y: number) =>
+    [(x - dx) / scale, (y - dy) / scale];
+
+  it('keeps what is in the middle there when the canvas changes size', () => {
+    const { input, onChange } = setUp(drawingOf([]), 'pen', { scale: 2, dx: -300, dy: -500 });
+    const middle = under(input.state.view, 500, 400);
+    input.resize({ width: 600, height: 1000 });
+    expect(input.state.view.scale).toBe(2);
+    expect(under(input.state.view, 300, 500)).toEqual(middle);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    // The new size is the one that counts from now on
+    input.fit();
+    expect(input.state.view.scale).toBe(0.6);
+  });
+
+  it('keeps to the limits of the zoom and of the page when it is resized', () => {
+    const { input } = setUp(drawingOf([]), 'pen', { scale: 8, dx: 0, dy: 0 });
+    input.resize({ width: 500, height: 400 });
+    expect(input.state.view.scale).toBe(4);
+    input.wheel(0, 0, -5000, 0, false);
+    expect(input.state.view.dx).toBe(450);
+    input.resize({ width: 100, height: 400 });
+    expect(input.state.view.dx).toBeLessThanOrEqual(90);
+  });
+
+  it('fits the page once a canvas that had no size gets one', () => {
+    const { input } = setUp(drawingOf([]), 'pen', VIEW, { width: 0, height: 0 });
+    input.resize({ width: 500, height: 400 });
+    expect(input.state.view).toEqual({ scale: 0.5, dx: 0, dy: 0 });
+    input.resize({ width: 0, height: 0 });
+    expect(input.state.view).toEqual({ scale: 0.5, dx: 0, dy: 0 });
+  });
+
+  it('fits the width of the page, from its top', () => {
+    const { input, onChange } = setUp(drawingOf([]), 'pen', { scale: 3, dx: -200, dy: -900 }, { width: 700, height: 300 });
+    input.fit();
+    expect(input.state.view).toEqual({ scale: 0.7, dx: 0, dy: 0 });
+    input.fit();
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it('zooms about a place, as far as a pinch can', () => {
+    const { input } = setUp();
+    input.zoomAt(500, 400, 2);
+    expect(input.state.view).toEqual({ scale: 2, dx: -500, dy: -400 });
+    input.zoomAt(500, 400, 1000);
+    expect(input.state.view.scale).toBe(8);
+    input.zoomAt(500, 400, 0.0001);
+    expect(input.state.view.scale).toBe(0.25);
+    const { view } = input.state;
+    for (const factor of [0, -1, NaN, Infinity]) input.zoomAt(500, 400, factor);
+    expect(input.state.view).toBe(view);
+  });
+
+  it('does not move under a stroke, unless the canvas itself changes', () => {
+    const { input, strokes } = setUp();
+    input.down(pen({ x: 100, y: 100 }));
+    input.zoomAt(0, 0, 2);
+    input.fit();
+    expect(input.state.view).toEqual(VIEW);
+    input.resize({ width: 1200, height: 800 });
+    expect(input.state.view.dx).toBe(100);
+    input.up(pen({ x: 300, y: 100 }));
+    expect(at(strokes()[0])).toEqual([[1000, 1000], [2000, 1000]]);
+  });
+});
+
+describe('a selection set from outside', () => {
+  it('takes the strokes there are, and says so once', () => {
+    const { input, onChange } = setUp(drawingOf([line(1, 100), line(2, 300)]), 'lasso');
+    input.setSelection([uuid(2), uuid(9)]);
+    expect(input.state.selection).toEqual([uuid(2)]);
+    input.setSelection([uuid(2)]);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    input.clearSelection();
+    input.clearSelection();
+    expect(input.state.selection).toEqual([]);
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('has a box in units, with the width of the ink', () => {
+    const { input, session } = setUp(drawingOf([line(1, 100), line(2, 300)]), 'lasso');
+    expect(input.selectionBox()).toBeNull();
+    input.setSelection([uuid(1), uuid(2)]);
+    expect(input.selectionBox()).toEqual({ x: 99, y: 99, w: 202, h: 202 });
+    session.eraseStrokes([uuid(1), uuid(2)]);
+    expect(input.selectionBox()).toBeNull();
+  });
+});
+
+describe('resizing the selection from a corner', () => {
+  const selected = (...strokes: Stroke[]) => {
+    const all = setUp(drawingOf(strokes.length > 0 ? strokes : [line(1, 100)]), 'lasso');
+    all.input.setSelection(all.strokes().map(s => s.id));
+    all.onChange.mockClear();
+    return all;
+  };
+
+  it('keeps the corner where it is, and is one step for a whole drag', () => {
+    const { input, session, strokes } = selected();
+    session.begin();
+    expect(input.resizeSelection(1000, 1000, 1.5)).toBe(true);
+    expect(input.resizeSelection(1000, 1000, 2)).toBe(true);
+    session.commit();
+    expect(at(strokes()[0])).toEqual([[1000, 1000], [7000, 1000]]);
+    expect(strokes()[0].width).toBe(60);
+    session.undo();
+    expect(strokes()).toEqual([line(1, 100)]);
+    expect(session.canUndo).toBe(false);
+  });
+
+  it('refuses to leave the page, and says why', () => {
+    const { input, session, onChange, onRefused } = selected();
+    expect(input.resizeSelection(1000, 1000, 5)).toBe(false);
+    expect([input.state.refusal, session.dirty]).toEqual(['page-edge', false]);
+    // Whoever shows the refusal has to hear of it
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it('refuses a factor that makes no sense, which is nothing to tell the user', () => {
+    const { input } = selected();
+    for (const factor of [0, -1, NaN, 0.0001]) expect(input.resizeSelection(1000, 1000, factor)).toBe(false);
+    expect(input.resizeSelection(NaN, 0, 2)).toBe(false);
+    expect(input.state.refusal).toBeNull();
+  });
+
+  // The box is 99 to 301 across and 99 to 101 down
+  it('is done by dragging a corner of the box, as one step, with no loss on the way', () => {
+    const { input, session, strokes } = selected();
+    input.down(pen({ x: 303, y: 103 }));
+    for (let x = 304; x <= 505; x += 1) input.move(pen({ x, y: 103 + (x - 303) / 101 }));
+    input.up(pen({ x: 505, y: 105 }));
+    const [from, to] = at(strokes()[0]);
+    // Twice as large, but for where in the corner it was taken
+    expect(from[0]).toBeCloseTo(1010, -1);
+    expect((to[0] - from[0]) / 2000).toBeCloseTo(2, 1);
+    expect(strokes()[0].width).toBe(40);
+    expect(input.state.selection).toEqual([uuid(1)]);
+    session.undo();
+    expect(strokes()).toEqual([line(1, 100)]);
+    expect(session.canUndo).toBe(false);
+  });
+
+  it('puts it back when that drag is cancelled, or ends where it began', () => {
+    const { input, session, strokes } = selected();
+    input.down(pen({ x: 303, y: 103 }));
+    input.move(pen({ x: 400, y: 110 }));
+    expect(strokes()).not.toEqual([line(1, 100)]);
+    input.cancel(pen({ x: 400, y: 110 }));
+    expect(strokes()).toEqual([line(1, 100)]);
+    input.down(pen({ x: 303, y: 103 }));
+    input.move(pen({ x: 400, y: 110 }));
+    input.up(pen({ x: 303, y: 103 }));
+    expect([session.dirty, session.canUndo]).toEqual([false, false]);
+  });
+
+  it('stops at the edge of the page, and never turns inside out', () => {
+    const { input, strokes } = selected();
+    input.down(pen({ x: 303, y: 103 }));
+    input.move(pen({ x: 5000, y: 200 }));
+    expect(at(strokes()[0])[1][0]).toBe(10000);
+    input.move(pen({ x: -5000, y: 50 }));
+    input.up(pen({ x: -5000, y: 50 }));
+    const [from, to] = at(strokes()[0]);
+    expect(to[0]).toBeGreaterThan(from[0]);
+  });
+
+  it('resizes from each corner about the one opposite', () => {
+    const square = stroke(1, [3000, 3000, 128, 0, 1000, 0, 128, 0, 0, 1000, 128, 0]);
+    for (const [x, y, still] of [[299, 299, 2], [401, 401, 0]]) {
+      const { input, strokes } = selected(square);
+      input.down(pen({ x, y }));
+      input.move(pen({ x: x + (x - 350) / 2, y: y + (y - 350) / 2 }));
+      input.up(pen({ x: x + (x - 350) / 2, y: y + (y - 350) / 2 }));
+      const [[fx, fy]] = [at(strokes()[0])[still]];
+      expect(Math.hypot(fx - at(square)[still][0], fy - at(square)[still][1])).toBeLessThan(10);
+      expect(strokes()[0].width).toBeGreaterThan(20);
+    }
+  });
+
+  it('leaves room to move something small', () => {
+    const { input, strokes } = selected(stroke(1, [1000, 1000, 128, 0], { width: 200 }));
+    input.down(pen({ x: 100, y: 100 }));
+    input.up(pen({ x: 150, y: 100 }));
+    expect(at(strokes()[0])).toEqual([[1500, 1000]]);
+    expect(strokes()[0].width).toBe(200);
+  });
+
+  it('reaches further on a finer screen', () => {
+    const fine = { ...CANVAS, pixelRatio: 3 };
+    const { input, strokes } = setUp(drawingOf([line(1, 100)]), 'lasso', VIEW, fine);
+    input.setSelection([uuid(1)]);
+    input.down(pen({ x: 350, y: 101 }));
+    input.up(pen({ x: 450, y: 101 }));
+    expect(strokes()[0].width).toBeGreaterThan(20);
+  });
+});
+
+describe('the path of the area eraser', () => {
+  it.each(['up', 'cancel'] as const)('can be seen while it erases, and is gone on %s', end => {
+    const { input } = setUp(drawingOf([line(1, 100)]), 'area-eraser', { scale: 2, dx: 10, dy: 20 });
+    expect(input.state.eraserPath).toEqual([]);
+    input.down(pen({ x: 100, y: 200 }));
+    input.move(pen({ x: 140, y: 260 }));
+    input.state.eraserPath.forEach((value, i) => expect(value).toBeCloseTo([100, 200, 140, 260][i], 9));
+    expect(input.state.eraserPath).toHaveLength(4);
+    input[end](pen({ x: 140, y: 260 }));
+    expect(input.state.eraserPath).toEqual([]);
+  });
+});
+
+describe('whether a gesture is going on', () => {
+  it('is known for every tool, and is not so while a finger pans', () => {
+    for (const tool of ['pen', 'eraser', 'area-eraser', 'lasso', 'line'] as const) {
+      const { input } = setUp(drawingOf([]), tool);
+      expect(input.state.active).toBe(false);
+      input.down(pen({ x: 10, y: 10 }));
+      expect(input.state.active).toBe(true);
+      input.up(pen({ x: 10, y: 10 }));
+      expect(input.state.active).toBe(false);
+    }
+    const { input } = setUp();
+    input.down(finger({ x: 10, y: 10 }));
+    expect(input.state.active).toBe(false);
+  });
+});
+
+describe('the last refusal', () => {
+  it('is known before anyone is told, and lasts until the drawing changes', () => {
+    const { points } = LIMITS;
+    LIMITS.points = 4;
+    try {
+      const { input, session, onChange } = setUp(drawingOf([line(1, 100)]));
+      const seen: unknown[] = [];
+      onChange.mockImplementation(() => seen.push(input.state.refusal));
+      input.down(pen({ x: 10, y: 10 }));
+      input.move(pen({ x: 20, y: 10 }));
+      input.move(pen({ x: 30, y: 10 }));
+      input.up(pen({ x: 40, y: 10 }));
+      expect(seen.at(-1)).toBe('limit');
+      input.fit();
+      input.setTool('eraser');
+      expect(input.state.refusal).toBe('limit');
+      session.setPaper('grid');
+      expect(input.state.refusal).toBeNull();
+    } finally {
+      LIMITS.points = points;
+    }
+  });
+
+  it('is the edge of the page for what would leave it, and nothing else', () => {
+    const { input } = setUp(drawingOf([line(1, 100)]), 'lasso');
+    input.setSelection([uuid(1)]);
+    input.moveSelection(-5000, 0);
+    expect(input.state.refusal).toBe('page-edge');
+    input.moveSelection(10, 0);
+    expect(input.state.refusal).toBeNull();
+    input.recolourSelection(line(1, 100).colour);
+    input.moveSelection(0, 0);
+    expect(input.state.refusal).toBeNull();
+    input.scaleSelection(50);
+    expect(input.state.refusal).toBe('page-edge');
+  });
+
+  it('is the edge of the page for a copy with no room on any side', () => {
+    const whole = stroke(1, [0, 0, 128, 0, 10000, 14140, 128, 0]);
+    const { input } = setUp(drawingOf([whole]), 'lasso');
+    input.setSelection([uuid(1)]);
+    expect(input.duplicateSelection()).toBe(false);
+    expect(input.state.refusal).toBe('page-edge');
   });
 });

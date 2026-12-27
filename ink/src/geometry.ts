@@ -34,10 +34,83 @@ function storedSamples(stroke: Stroke): Sample[] {
   return samples;
 }
 
+interface XY {
+  x: number;
+  y: number;
+}
+
+/** The spline needs a point beyond each end: the next one mirrored in the end. */
+const mirror = <T extends XY>(end: T, next: XY): T => ({ ...end, x: 2 * end.x - next.x, y: 2 * end.y - next.y });
+const gap = (a: XY, b: XY) => Math.sqrt(Math.hypot(b.x - a.x, b.y - a.y));
+
+/** The spline from p1 to p2 as a Bézier curve, and how many straight pieces it takes. */
+function segment(p0: XY, p1: XY, p2: XY, p3: XY) {
+  const [before, during, after] = [gap(p0, p1), gap(p1, p2), gap(p2, p3)];
+  // Its two control points, from the spline's tangents at either end
+  const control = (axis: 'x' | 'y'): [number, number] => {
+    const slope = (p2[axis] - p1[axis]) / during;
+    const start = (p1[axis] - p0[axis]) / before - (p2[axis] - p0[axis]) / (before + during) + slope;
+    const end = slope - (p3[axis] - p1[axis]) / (during + after) + (p3[axis] - p2[axis]) / after;
+    return [p1[axis] + (start * during) / 3, p2[axis] - (end * during) / 3];
+  };
+  const [x1, x2] = control('x');
+  const [y1, y2] = control('y');
+
+  // A Bézier strays from `steps` chords, equal in time, by at most 1.5 times
+  // its longest leg over steps squared
+  const leg = Math.max(
+    Math.hypot(x1 - p1.x, y1 - p1.y),
+    Math.hypot(x2 - x1, y2 - y1),
+    Math.hypot(p2.x - x2, p2.y - y2)
+  );
+  return { x1, y1, x2, y2, steps: Math.ceil(Math.sqrt(1.5 * leg)) };
+}
+
+/** Calls `visit` for each part of the spline between two points. */
+function eachSegment(points: Sample[], visit: (from: Sample, to: Sample, curve: ReturnType<typeof segment>) => void): void {
+  for (let i = 1; i < points.length; i++) {
+    const p1 = points[i - 1];
+    const p2 = points[i];
+    visit(p1, p2, segment(points[i - 2] ?? mirror(p1, p2), p1, p2, points[i + 1] ?? mirror(p2, p1)));
+  }
+}
+
+/** Kept by stroke, which is never changed. */
+const pieces = new WeakMap<Stroke, number>();
+
+/**
+ * About how many pieces of curve a stroke's outline has to go round, without making it.
+ * Its round ends and joins count by their corners, two of which take as long as a piece:
+ * a wide stroke that shakes in one place is nearly all joins.
+ */
+export function strokePieces(stroke: Stroke): number {
+  let count = pieces.get(stroke);
+  if (count === undefined) {
+    const points = storedSamples(stroke);
+    const arc = ({ w }: Sample, angle: number) => angle / arcStep(w / 2) / 2;
+    let heading: number | null = null;
+    count = 1 + arc(points[0], Math.PI) + arc(points[points.length - 1], Math.PI);
+    eachSegment(points, (from, to, { steps }) => {
+      count! += steps;
+      const next = Math.atan2(to.y - from.y, to.x - from.x);
+      const turn = heading === null ? 0 : Math.abs(next - heading);
+      count! += arc(from, Math.min(turn, 2 * Math.PI - turn));
+      heading = next;
+    });
+    pieces.set(stroke, count);
+  }
+  return count;
+}
+
+/** Over this, a stroke is cut into fewer pieces, and loses some smoothness. */
+const MOST_PIECES = 500_000;
+/** No segment takes more: the longest leg is little over the page's diagonal. */
+const MOST_STEPS = 200;
+
 /**
  * The curve a stroke is drawn along: a centripetal Catmull-Rom spline through
  * its points, as samples whose straight joins stay within a tenth of a unit of
- * the curve. How many depends on the bend a segment could have, not its length: a
+ * the curve, or nearly so in a stroke that would take over MOST_PIECES. How many depends on the bend a segment could have, not its length: a
  * valid drawing can hold thousands of segments as long as the page. The width
  * changes evenly between points.
  *
@@ -48,36 +121,12 @@ export function centreLine(stroke: Stroke): Sample[] {
   const points = storedSamples(stroke);
   if (points.length === 1) return points;
 
-  const mirror = (end: Sample, next: Sample): Sample => ({ x: 2 * end.x - next.x, y: 2 * end.y - next.y, w: end.w });
-  const gap = (a: Sample, b: Sample) => Math.sqrt(Math.hypot(b.x - a.x, b.y - a.y));
+  let scale = 1;
+  if (points.length * MOST_STEPS > MOST_PIECES) scale = Math.min(1, MOST_PIECES / strokePieces(stroke));
   const samples = [points[0]];
 
-  for (let i = 1; i < points.length; i++) {
-    const p1 = points[i - 1];
-    const p2 = points[i];
-    const p0 = points[i - 2] ?? mirror(p1, p2);
-    const p3 = points[i + 1] ?? mirror(p2, p1);
-    const [before, during, after] = [gap(p0, p1), gap(p1, p2), gap(p2, p3)];
-
-    // The segment as a Bézier curve: its two control points, from the spline's
-    // tangents at either end
-    const control = (axis: 'x' | 'y'): [number, number] => {
-      const slope = (p2[axis] - p1[axis]) / during;
-      const start = (p1[axis] - p0[axis]) / before - (p2[axis] - p0[axis]) / (before + during) + slope;
-      const end = slope - (p3[axis] - p1[axis]) / (during + after) + (p3[axis] - p2[axis]) / after;
-      return [p1[axis] + (start * during) / 3, p2[axis] - (end * during) / 3];
-    };
-    const [x1, x2] = control('x');
-    const [y1, y2] = control('y');
-
-    // A Bézier strays from `steps` chords, equal in time, by at most 1.5 times
-    // its longest leg over steps squared
-    const leg = Math.max(
-      Math.hypot(x1 - p1.x, y1 - p1.y),
-      Math.hypot(x2 - x1, y2 - y1),
-      Math.hypot(p2.x - x2, p2.y - y2)
-    );
-    const steps = Math.ceil(Math.sqrt(1.5 * leg));
+  eachSegment(points, (p1, p2, { x1, y1, x2, y2, steps: wanted }) => {
+    const steps = Math.ceil(wanted * scale);
     for (let n = 1; n < steps; n++) {
       const t = n / steps;
       const s = 1 - t;
@@ -89,7 +138,7 @@ export function centreLine(stroke: Stroke): Sample[] {
       });
     }
     samples.push(p2);
-  }
+  });
   return samples;
 }
 

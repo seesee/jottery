@@ -378,4 +378,51 @@ export class JotteryPage {
       await this.page.waitForTimeout(200);
     }
   }
+
+  // ── Drawings ───────────────────────────────────────────────────────
+
+  /** The canvas a drawing is edited on */
+  get drawingModal(): Locator {
+    return this.page.getByTestId('ink-modal');
+  }
+
+  /** A button or tool of the canvas, by its name */
+  drawingButton(name: string): Locator {
+    return this.drawingModal.getByRole('button', { name, exact: true })
+      .or(this.drawingModal.getByRole('radio', { name, exact: true }))
+      .first();
+  }
+
+  /** Open an empty canvas for the open Markdown note, which gets the drawing when it is saved */
+  async insertDrawing() {
+    await this.page.getByTestId('btn-insert-drawing').click();
+    await expect(this.drawingModal).toBeVisible();
+    await expect(this.drawingButton('Undo')).toBeDisabled();
+  }
+
+  /**
+   * Press the mouse and move it through some points, each a fraction of the canvas's
+   * width and height. `release: false` leaves the stroke unfinished.
+   */
+  async drawStroke(points: [number, number][], { release = true } = {}) {
+    const box = await this.page.getByTestId('ink-canvas').boundingBox();
+    if (!box) throw new Error('No canvas on screen');
+    const at = ([x, y]: [number, number]) => [box.x + x * box.width, box.y + y * box.height] as const;
+
+    await this.page.mouse.move(...at(points[0]));
+    await this.page.mouse.down();
+    for (const point of points.slice(1)) {
+      await this.page.mouse.move(...at(point), { steps: 5 });
+    }
+    if (release) {
+      await this.page.mouse.up();
+      await expect(this.drawingButton('Undo')).toBeEnabled();
+    }
+  }
+
+  /** Save the drawing and close the canvas */
+  async finishDrawing() {
+    await this.drawingButton('Done').click();
+    await expect(this.drawingModal).toBeHidden();
+  }
 }

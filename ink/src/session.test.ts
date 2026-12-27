@@ -2,11 +2,11 @@ import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { describe, it, expect } from 'vitest';
 import { fakeContext } from './fakeContext';
-import { LIMITS, absolutePoints, centreLine, openSession, outline, readInk, renderStrokes, writeInk } from './index';
+import { LIMITS, MOST_RENDER_COST, absolutePoints, centreLine, openSession, outline, readInk, renderCost, renderStrokes, writeInk } from './index';
 import type { Drawing, NewStroke, Stroke } from './index';
 import { distanceToSegment } from './points';
 import { nodeCodec, testPng } from './testPng';
-import { checkedSession, drawingOf, idsFrom, stroke, uuid } from './testSession';
+import { checkedSession, drawingOf, idsFrom, spanning, stroke, uuid } from './testSession';
 
 const pen = (points: number[], more: Partial<NewStroke> = {}): NewStroke => ({
   tool: 'pen',
@@ -165,6 +165,30 @@ describe('limits (Review Focus 1)', () => {
 });
 
 describe('refusedByLimit', () => {
+  it('is set when the drawing would be too slow to show', () => {
+    const wide = pen(absolutePoints(spanning(1500)));
+    const session = openSession(drawingOf([]), idsFrom(0x1000));
+    let added = 0;
+    while (added < 50 && session.addStroke(wide)) added++;
+    expect(added).toBeGreaterThan(1);
+    expect(added).toBeLessThan(50);
+    expect(session.refusedByLimit).toBe(true);
+    expect(renderCost(session.drawing())).toBeLessThanOrEqual(MOST_RENDER_COST);
+    const ids = session.drawing().strokes.map(({ id }) => id);
+    expect(session.duplicate(ids, 1, 1)).toEqual([]);
+    expect(session.refusedByLimit).toBe(true);
+    // What is there can still be made less
+    expect(session.eraseStrokes(ids.slice(1))).toBe(true);
+    expect(session.addStroke(wide)).not.toBeNull();
+  });
+
+  it('lets a drawing over that be made smaller, but not larger', () => {
+    const session = openSession(drawingOf([spanning(20_000), row(2, 100)]), idsFrom(0x1000));
+    expect(session.addStroke(pen([1, 2, 3, 4]))).toBeNull();
+    expect(session.refusedByLimit).toBe(true);
+    expect(session.eraseStrokes([uuid(2)])).toBe(true);
+  });
+
   it('tells a limit from any other refusal, for the last operation only', () => {
     const many = Array.from({ length: LIMITS.strokes - 1 }, (_, i) => stroke(i + 1, [5, 9000, 128, 0]));
     const session = checkedSession(drawingOf([...many, row(0xfffff, 100)]), idsFrom(0x100000));

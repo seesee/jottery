@@ -24,12 +24,15 @@ import { syncRepository } from './syncRepository';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { versionRepository } from './versionRepository';
+import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
+import { resolveKeepBoth, resolveKeepMine, resolveKeepServer, resolveMerge, storeConflict } from './conflictService';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
-import { inboxItems, notes as appNotes, settings } from '../stores/appStore';
+import { inboxItems, isLocked, isLocking, notes as appNotes, settings } from '../stores/appStore';
+import { registerPendingSave } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { DEFAULT_SETTINGS } from '../types';
 import type { Note, SyncNote, SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse } from '../types';
@@ -1397,7 +1400,7 @@ describe('sync protocol', () => {
       const { attachmentRepository } = await import('./attachmentRepository');
       const attachment = { id: ID(91), filename: 'f', mimeType: 'image/png', size: 1, data: ID(91) };
       await attachmentRepository.storeBlob(ID(91), new Uint8Array([1]).buffer);
-      const note = createTestNote({ id: ID(90), tags: [], content: await encrypted('x'), needsSync: false, attachments: [attachment] });
+      const note = createTestNote({ id: ID(90), tags: [], content: await encrypted('x'), needsSync: false, syncedAt: NOW, attachments: [attachment] });
       await noteRepository.create(note);
       await versionRepository.createVersion({ ...note, version: 1 }, { syncedAt: NOW, reason: 'manual-sync' });
       await syncRepository.updateNoteSyncMetadata(ID(90), { noteId: ID(90), lastSyncStatus: 'synced' });
@@ -1412,11 +1415,411 @@ describe('sync protocol', () => {
     });
   });
 
+  describe('a permanent deletion from another device', () => {
+    const MUCH_LATER = '2026-11-05T03:00:00.000Z';
+    const blob = { id: ID(91), filename: 'f', mimeType: 'image/png', size: 1, data: ID(91) };
+    const stored = async () => await noteRepository.getById(ID(1)) as Note;
+
+    /** A note the server has, with a version and an attachment, in agreement unless overridden */
+    async function noteHere(overrides: Partial<Note> = {}): Promise<void> {
+      await attachmentRepository.storeBlob(blob.id, new Uint8Array([1]).buffer);
+      const note = createTestNote({
+        id: ID(1), tags: [], content: await encrypted('x'), attachments: [blob], createdAt: NOW, modifiedAt: NOW, syncedAt: NOW,
+        needsSync: false, contentHash: HASH('a'), parentHash: null, hashChain: [HASH('a')], ...overrides,
+      });
+      await noteRepository.create(note);
+      await versionRepository.createVersion({ ...note, version: 1 }, { syncedAt: NOW, reason: 'manual-sync' });
+    }
+
+    /**
+     * A server that has recorded the note as deleted, and treats a push of it as the real
+     * one does: an edit later than the deletion brings the note back, and any other is
+     * skipped. While it is `busy`, pushes fail and pulls don't.
+     */
+    function serverThatDeleted(deletedAt: string, duringPull?: () => Promise<unknown>) {
+      const state = { tombstone: deletedAt as string | undefined, busy: false };
+      serve(() => ({ deletions: state.tombstone ? [{ id: ID(1), deletedAt: state.tombstone }] : [] }), body => {
+        if (state.busy) throw new Error('busy');
+        const [note] = body.notes;
+        if (!note) return {};
+        if (state.tombstone && Date.parse(note.modifiedAt) <= Date.parse(state.tombstone)) return { skippedDeleted: [note.id] };
+        state.tombstone = undefined;
+        return { accepted: [{ id: note.id, serverVersion: 2, syncedAt: LATER }] };
+      });
+      if (duringPull) {
+        server.use(http.post(`${ENDPOINT}/api/v1/sync/pull`, async () => {
+          await duringPull();
+          return HttpResponse.json({ notes: [], attachments: [], versions: [], syncedAt: NOW, deletions: [{ id: ID(1), deletedAt }] });
+        }, { once: true }));
+      }
+      return state;
+    }
+
+    async function expectKeptWhole(): Promise<void> {
+      expect(await stored()).toMatchObject({ deleted: false, needsSync: true });
+      expect(await versionRepository.getVersionsForNote(ID(1))).toHaveLength(1);
+      expect(await attachmentRepository.getBlob(blob.id)).not.toBeNull();
+    }
+
+    it('keeps a note with unsent changes, and pushes it', async () => {
+      await noteHere({ needsSync: true, modifiedAt: MUCH_LATER });
+      const remote = serverThatDeleted(LATER);
+      remote.busy = true;
+
+      await syncService.syncNow();
+
+      await expectKeptWhole();
+
+      remote.busy = false;
+      pushes = [];
+      await syncService.syncNow();
+
+      expect(pushes.flatMap(push => push.notes).map(note => note.id)).toEqual([ID(1)]);
+      expect(remote.tombstone).toBeUndefined();
+      expect(await stored()).toMatchObject({ deleted: false, needsSync: false });
+    });
+
+    it('keeps a note never pushed, even if it is not marked', async () => {
+      await noteHere({ syncedAt: undefined });
+      serverThatDeleted(LATER).busy = true;
+
+      await syncService.syncNow();
+
+      expect((await stored()).deleted).toBe(false);
+    });
+
+    it('deletes a note with nothing unsent', async () => {
+      await noteHere();
+      serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect(await stored()).toBeNull();
+      expect(await versionRepository.getVersionsForNote(ID(1))).toEqual([]);
+      expect(await attachmentRepository.getBlob(blob.id)).toBeNull();
+    });
+
+    it('a change made while the pull was in flight is kept', async () => {
+      await noteHere();
+      const remote = serverThatDeleted(LATER, async () => {
+        await noteRepository.update({ ...await stored(), modifiedAt: MUCH_LATER, contentHash: HASH('z') }, false);
+      });
+
+      await syncService.syncNow();
+
+      await expectKeptWhole();
+      expect((await stored()).contentHash).toBe(HASH('z'));
+
+      await syncService.syncNow();
+      expect(remote.tombstone).toBeUndefined();
+    });
+
+    it('a binned note with nothing unsent is deleted, though the binning itself was not sent', async () => {
+      // The last edit sent leaves the hash before it behind as serverHash
+      await noteHere({ serverHash: HASH('9') });
+      await noteRepository.softDelete(ID(1));
+      expect((await stored()).needsSync).toBe(true);
+      serverThatDeleted(LATER).busy = true;
+
+      await syncService.syncNow();
+
+      expect(await stored()).toBeNull();
+    });
+
+    it('a binned note with an unsent edit stays in the bin', async () => {
+      await noteHere({ needsSync: true, contentHash: HASH('z'), serverHash: HASH('a') });
+      await noteRepository.softDelete(ID(1));
+      await noteRepository.update({ ...await stored(), modifiedAt: NOW }, false);
+      const remote = serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+      expect(await stored()).toMatchObject({ deleted: true, contentHash: HASH('z'), needsSync: true });
+
+      await syncService.syncNow();
+      expect(remote.tombstone).toBeUndefined();
+      expect(await stored()).toMatchObject({ deleted: true, needsSync: false });
+    });
+
+    it('keeps the local side of a conflict, which is unsent though it is not marked', async () => {
+      await noteHere();
+      await syncRepository.updateNoteSyncMetadata(ID(1), { noteId: ID(1), lastSyncStatus: 'conflict' });
+      serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect((await stored()).deleted).toBe(false);
+      expect((await syncRepository.getNoteSyncMetadata(ID(1)))?.lastSyncStatus).toBe('conflict');
+    });
+
+    const sentNotes = () => pushes.flatMap(push => push.notes);
+
+    it('a note with unsent changes refused as deleted is sent again and comes back', async () => {
+      await noteHere({ needsSync: true });
+      const remote = serverThatDeleted(LATER);
+      const before = await stored();
+
+      await syncService.syncNow();
+
+      await expectKeptWhole();
+      expect(sentNotes().map(note => note.modifiedAt)).toEqual([NOW]);
+
+      await syncService.syncNow();
+
+      expect(sentNotes()).toHaveLength(2);
+      expect(Date.parse(sentNotes()[1].modifiedAt)).toBeGreaterThan(Date.parse(LATER));
+      expect(remote.tombstone).toBeUndefined();
+      const note = await stored();
+      expect(note).toMatchObject({ deleted: false, needsSync: false, content: before.content, contentHash: before.contentHash });
+      expect(await versionRepository.getVersionsForNote(ID(1))).toHaveLength(1);
+
+      // An ordinary note from here on
+      await syncService.syncNow();
+      expect(sentNotes()).toHaveLength(2);
+    });
+
+    it('is dated again if it is only the push that says so, as when the pull is past the deletion', async () => {
+      await noteHere({ needsSync: true });
+      const remote = serverThatDeleted(LATER);
+      server.use(http.post(`${ENDPOINT}/api/v1/sync/pull`, () =>
+        HttpResponse.json({ notes: [], attachments: [], versions: [], syncedAt: NOW, deletions: [] })));
+
+      await syncService.syncNow();
+      expect(Date.parse((await stored()).modifiedAt)).toBeGreaterThan(Date.parse(LATER));
+
+      await syncService.syncNow();
+      expect(remote.tombstone).toBeUndefined();
+    });
+
+    it('comes back again if it is deleted again, later still', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(MUCH_LATER) });
+      await noteHere({ needsSync: true });
+      const remote = serverThatDeleted(LATER);
+
+      try {
+        await syncService.syncNow();
+        remote.tombstone = (await stored()).modifiedAt; // As late as the note is now, so the server refuses it again
+        vi.setSystemTime(Date.parse(MUCH_LATER) + 60_000);
+
+        await syncService.syncNow();
+        await syncService.syncNow();
+      } finally {
+        vi.useRealTimers();
+      }
+
+      expect(remote.tombstone).toBeUndefined();
+      expect(await stored()).toMatchObject({ deleted: false, needsSync: false });
+    });
+
+    it('a note with nothing unsent that the server reports deleted is removed', async () => {
+      await noteHere();
+      serverThatDeleted(LATER);
+      server.use(http.post(`${ENDPOINT}/api/v1/sync/pull`, () =>
+        HttpResponse.json({ notes: [], attachments: [], versions: [], syncedAt: NOW, deletions: [] })));
+
+      await syncService.syncNow(true); // Only a full sync sends it
+
+      expect(sentNotes()).toHaveLength(1);
+      expect(await stored()).toBeNull();
+    });
+
+    it('leaves the date of an edit that is already later than the deletion', async () => {
+      await noteHere({ needsSync: true, modifiedAt: MUCH_LATER });
+      serverThatDeleted(LATER).busy = true;
+
+      await syncService.syncNow();
+
+      expect((await stored()).modifiedAt).toBe(MUCH_LATER);
+    });
+
+    /** The device's clock is at NOW, behind the server's */
+    async function withSlowClock(run: () => Promise<void>): Promise<void> {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(NOW) });
+      try {
+        await run();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it('is dated after the deletion if this device\'s clock is behind it', () => withSlowClock(async () => {
+      await noteHere({ needsSync: true });
+      const remote = serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect((await stored()).modifiedAt).toBe(new Date(Date.parse(LATER) + 1).toISOString());
+
+      await syncService.syncNow();
+      expect(remote.tombstone).toBeUndefined();
+      expect(await stored()).toMatchObject({ deleted: false, needsSync: false });
+    }));
+
+    it('is not dated after a deletion too far ahead to be believed, which the server would refuse', () => withSlowClock(async () => {
+      await noteHere({ needsSync: true });
+      serverThatDeleted('2027-06-01T00:00:00.000Z').busy = true;
+
+      await syncService.syncNow();
+
+      const { modifiedAt } = await stored();
+      expect(Date.parse(modifiedAt) - Date.parse(NOW)).toBeLessThan(60_000);
+    }));
+
+    it('is never dated more than a day ahead, whatever time the server gives', () => withSlowClock(async () => {
+      await noteHere({ needsSync: true });
+      const farAhead = '2098-01-01T00:00:00.000Z';
+      serve(() => ({ syncedAt: farAhead, deletions: [{ id: ID(1), deletedAt: farAhead }] }), () => { throw new Error('busy'); });
+
+      await syncService.syncNow();
+
+      expect(await stored()).toMatchObject({
+        needsSync: true, modifiedAt: new Date(Date.parse(NOW) + 24 * 60 * 60 * 1000).toISOString(),
+      });
+    }));
+
+    describe('of the note being typed in', () => {
+      /** What the editor holds, until it is saved */
+      let typed: string | null;
+      let saves: number;
+      let unregister: () => void;
+
+      beforeEach(async () => {
+        isLocked.set(false);
+        await noteHere();
+        typed = null;
+        saves = 0;
+        unregister = registerPendingSave(async () => {
+          saves++;
+          if (typed === null) return;
+          await noteService.updateNote(ID(1), { content: typed });
+          typed = null;
+        });
+      });
+
+      afterEach(() => {
+        unregister();
+        isLocking.set(false);
+        isLocked.set(true);
+      });
+
+      const text = async () => cryptoService.decryptText(JSON.parse((await stored()).content), masterKey);
+
+      it('sends the text with the push', async () => {
+        typed = 'typed';
+        const remote = serverThatDeleted(LATER);
+
+        await syncService.syncNow();
+
+        expect(sentNotes().map(note => note.id)).toEqual([ID(1)]);
+        expect(remote.tombstone).toBeUndefined();
+        expect(await text()).toBe('typed');
+      });
+
+      it('keeps what was typed after the push', async () => {
+        serverThatDeleted(LATER, async () => { typed = 'typed'; });
+
+        await syncService.syncNow();
+
+        await expectKeptWhole();
+        expect(await text()).toBe('typed');
+      });
+
+      it('syncs all the same if the text can\'t be saved', async () => {
+        unregister();
+        unregister = registerPendingSave(async () => { throw new Error('no'); });
+        serverThatDeleted(LATER);
+
+        expect(await syncService.syncNow()).toEqual({ success: true });
+
+        expect(await stored()).toBeNull();
+      });
+
+      it('leaves the text to the lock, if one has begun', async () => {
+        isLocking.set(true);
+        serverThatDeleted(LATER);
+
+        await syncService.syncNow();
+
+        expect(saves).toBe(0);
+      });
+    });
+
+    describe('of a note in conflict', () => {
+      const serverCopy = () => remoteNote(1, {
+        modifiedAt: NOW, contentHash: HASH('c'), parentHash: HASH('a'), hashChain: [HASH('c'), HASH('a')],
+      });
+
+      /** The note has an edit here, and the server's own version of it waiting to be chosen */
+      async function conflicted(): Promise<void> {
+        await noteHere({ contentHash: HASH('b') });
+        const remote = await serverCopy();
+        await storeConflict(ID(1), {
+          serverContent: remote.content, serverTags: [], serverModifiedAt: NOW, serverVersion: 3, serverAttachments: [],
+          serverPinned: false, serverContentHash: HASH('c'), serverParentHash: HASH('a'), serverHashChain: [HASH('c'), HASH('a')],
+        });
+      }
+
+      it('keeping the server\'s version brings the note back', async () => {
+        await conflicted();
+        const remote = serverThatDeleted(LATER);
+        await syncService.syncNow();
+
+        await resolveKeepServer(ID(1));
+
+        const kept = await stored();
+        expect(kept).toMatchObject({ needsSync: true, contentHash: HASH('c') });
+        expect(Date.parse(kept.modifiedAt)).toBeGreaterThan(Date.parse(LATER));
+
+        pushes = [];
+        await syncService.syncNow();
+        expect(pushes.flatMap(push => push.notes).map(note => note.contentHash)).toEqual([HASH('c')]);
+        expect(remote.tombstone).toBeUndefined();
+        expect(await stored()).toMatchObject({ deleted: false, needsSync: false });
+      });
+
+      it.each([
+        ['the server\'s version', resolveKeepServer],
+        ['this device\'s version', resolveKeepMine],
+        ['both', resolveKeepBoth],
+        ['a merge', (id: string) => resolveMerge(id, 'merged', [])],
+      ])('keeping %s dates it after the deletion, if this device\'s clock is behind it', (_, resolve) => withSlowClock(async () => {
+        await conflicted();
+        serverThatDeleted(LATER);
+        await syncService.syncNow();
+
+        await resolve(ID(1));
+
+        expect(await stored()).toMatchObject({ needsSync: true, modifiedAt: new Date(Date.parse(LATER) + 1).toISOString() });
+      }));
+
+      it('keeping the server\'s version has nothing to send once the server has the note again', async () => {
+        await conflicted();
+        serverThatDeleted(LATER);
+        await syncService.syncNow();
+        const back = await serverCopy();
+        serve(() => ({ notes: [back] }));
+        await syncService.syncNow();
+
+        await resolveKeepServer(ID(1));
+
+        expect(await stored()).toMatchObject({ needsSync: false, modifiedAt: NOW });
+      });
+    });
+
+    it('shows the note with its new date in the list', async () => {
+      await noteHere({ needsSync: true });
+      serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect(get(appNotes).map(note => note.modifiedAt)).toEqual([(await stored()).modifiedAt]);
+    });
+  });
+
   describe('a pull that deletes a large part of the vault', () => {
     /** Nothing authenticates the deletions list, so this is all that bounds the damage */
     async function vaultOf(count: number, overrides: Partial<Note> = {}): Promise<void> {
       for (let n = 1; n <= count; n++) {
-        await noteRepository.create(createTestNote({ id: ID(n), tags: [], content: await encrypted('x'), needsSync: false, ...overrides }));
+        await noteRepository.create(createTestNote({ id: ID(n), tags: [], content: await encrypted('x'), needsSync: false, syncedAt: NOW, ...overrides }));
       }
     }
 
@@ -1460,7 +1863,7 @@ describe('sync protocol', () => {
       serve(() => ({ deletions: deletionsOf(30) }));
       await syncService.syncNow();
       await noteRepository.restore(ID(1));
-      serve(() => ({ deletions: deletionsOf(1) }), () => ({ skippedDeleted: [] }));
+      serve(() => ({ deletions: deletionsOf(1) }), body => ({ accepted: body.notes.map(n => ({ id: n.id, serverVersion: 2, syncedAt: LATER })) }));
 
       await syncService.syncNow();
 
@@ -1506,28 +1909,19 @@ describe('sync protocol', () => {
       }));
     }
 
+    /** One the server has as it is here, which only a full sync sends */
+    const syncedNote = (n: number) => dirtyNote(n, { needsSync: false, syncedAt: NOW });
+
     const live = async () => (await noteRepository.getAllNonDeleted()).map(note => note.id);
 
-    it('drops a note deleted after this edit, even if no pull will say so', async () => {
-      await dirtyNote(1);
+    it('drops a note with nothing unsent that a full sync sent, even if no pull will say so', async () => {
+      await syncedNote(1);
       await onCursor('c1');
       serve(() => ({ nextCursor: 'c1' }), () => ({ skippedDeleted: [ID(1)] }));
 
-      await syncService.syncNow();
+      await syncService.syncNow(true);
 
       expect(await noteRepository.getById(ID(1))).toBeFalsy();
-    });
-
-    it('stops sending it', async () => {
-      await dirtyNote(1);
-      await onCursor('c1');
-      serve(() => ({ nextCursor: 'c1' }), () => ({ skippedDeleted: [ID(1)] }));
-
-      await syncService.syncNow();
-      pushes = [];
-      await syncService.syncNow();
-
-      expect(pushes).toEqual([]);
     });
 
     it('keeps a note edited since it was sent, which is later than the deletion', async () => {
@@ -1580,12 +1974,12 @@ describe('sync protocol', () => {
 
     it('holds them in the bin past the limit, as a pull would, so a server cannot wipe a device this way', async () => {
       const ids = Array.from({ length: 12 }, (_, i) => i + 1);
-      for (const n of ids) await dirtyNote(n);
+      for (const n of ids) await syncedNote(n);
       await onCursor('c1');
       const error = vi.spyOn(toast, 'error');
       serve(() => ({ nextCursor: 'c1' }), body => ({ skippedDeleted: body.notes.map(n => n.id) }));
 
-      await syncService.syncNow();
+      await syncService.syncNow(true);
 
       const notes = await noteRepository.getAll();
       expect(notes).toHaveLength(12);
@@ -1593,27 +1987,27 @@ describe('sync protocol', () => {
       expect(error).toHaveBeenCalledWith('sync.massDeletionHeld');
     });
 
-    it('does not send a held note again, even one that never synced', async () => {
+    it('does not send a held note again', async () => {
       const ids = Array.from({ length: 12 }, (_, i) => i + 1);
-      for (const n of ids) await dirtyNote(n);
+      for (const n of ids) await syncedNote(n);
       await onCursor('c1');
       serve(() => ({ nextCursor: 'c1' }), body => ({ skippedDeleted: body.notes.map(n => n.id) }));
 
-      await syncService.syncNow();
+      await syncService.syncNow(true);
       pushes = [];
       await syncService.syncNow();
 
       expect(pushes).toEqual([]);
-      expect(await noteRepository.getAll()).toHaveLength(12);
+      expect((await noteRepository.getAll()).filter(note => note.deletionHeld)).toHaveLength(12);
     });
 
     it('takes the note out of the list', async () => {
-      await dirtyNote(1);
+      await syncedNote(1);
       await onCursor('c1');
       appNotes.set([{ id: ID(1) } as never]);
       serve(() => ({ nextCursor: 'c1' }), () => ({ skippedDeleted: [ID(1)] }));
 
-      await syncService.syncNow();
+      await syncService.syncNow(true);
 
       expect(get(appNotes)).toEqual([]);
     });
@@ -1621,7 +2015,7 @@ describe('sync protocol', () => {
 
   describe('a pull that only deletes', () => {
     it('takes the note out of the list', async () => {
-      await noteRepository.create(createTestNote({ tags: [], id: ID(1), content: await encrypted('x'), needsSync: false }));
+      await noteRepository.create(createTestNote({ tags: [], id: ID(1), content: await encrypted('x'), needsSync: false, syncedAt: NOW }));
       await onCursor('c1');
       appNotes.set([{ id: ID(1) } as never]);
       serve(() => ({ nextCursor: 'c2', deletions: [{ id: ID(1), deletedAt: LATER }] }));
@@ -2063,7 +2457,7 @@ describe('sync protocol', () => {
      */
     function beforeTheSyncWrites(change: () => Promise<unknown>): { ran: () => boolean } {
       let ran = false;
-      for (const method of ['update', 'amend', 'replaceIfUnchanged'] as const) {
+      for (const method of ['update', 'amend', 'replaceIfUnchanged', 'deleteUnlessUnsent', 'holdUnlessUnsent'] as const) {
         const original = (noteRepository[method] as (...args: unknown[]) => Promise<unknown>).bind(noteRepository);
         vi.spyOn(noteRepository, method).mockImplementation((async (...args: unknown[]) => {
           if (!ran) {
@@ -2158,7 +2552,51 @@ describe('sync protocol', () => {
       expect((await syncRepository.getNoteSyncMetadata(id))?.lastSyncStatus).toBe('conflict');
     });
 
-    it('a swap while a large deletion is held is in the note that goes to the bin', async () => {
+    describe('the list refreshed after a sync never holds a note older than storage', () => {
+      /** Swap once the refresh has read the notes, before they are decrypted and in the list */
+      async function swapDuringTheRefresh(): Promise<{ id: string; swap: { newId?: string } }> {
+        const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+        const swap: { newId?: string } = {};
+        const read = noteRepository.getAllNonDeleted.bind(noteRepository);
+        vi.spyOn(noteRepository, 'getAllNonDeleted').mockImplementation(async () => {
+          const asRead = await read();
+          swap.newId ??= (await noteService.replaceAttachment(id, old, file('new'))).attachment.id;
+          return asRead;
+        });
+        return { id, swap };
+      }
+
+      async function expectListAsStored(id: string, swap: { newId?: string }) {
+        const note = await expectSwapKept(id, swap);
+        const listed = get(appNotes).find(n => n.id === id);
+        expect(listed?.attachments.map(a => a.id)).toEqual([swap.newId]);
+        expect(listed?.content).toBe(TEXT(swap.newId!));
+        expect(listed?.contentHash).toBe(note.contentHash);
+        expect(get(appNotes)).toHaveLength(2);
+      }
+
+      it('after a pull', async () => {
+        const { id, swap } = await swapDuringTheRefresh();
+        const pulled = await remoteNote(1);
+        serve(() => ({ notes: [pulled] }));
+
+        await syncService.syncNow();
+
+        await expectListAsStored(id, swap);
+      });
+
+      it('after a push', async () => {
+        const { id, swap } = await swapDuringTheRefresh();
+        await noteService.createNote('to push');
+        serve(() => ({}), accept);
+
+        await syncService.syncNow();
+
+        await expectListAsStored(id, swap);
+      });
+    });
+
+    it('a swap while a large deletion is held keeps its note out of the bin', async () => {
       const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
       for (let n = 1; n < 30; n++) {
         await noteRepository.create(createTestNote({ id: ID(n), tags: [], content: await encrypted('x'), needsSync: false, syncedAt: NOW }));
@@ -2168,10 +2606,18 @@ describe('sync protocol', () => {
 
       await syncService.syncNow();
 
-      const note = await stored(id);
-      expect(note).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
-      expect(note.attachments.map(a => a.id)).toEqual([swap.newId]);
-      expect(await textOf(note)).toBe(TEXT(swap.newId!));
+      expect((await expectSwapKept(id, swap)).deleted).toBe(false);
+      expect((await noteRepository.getDeleted()).filter(note => note.deletionHeld)).toHaveLength(29);
+    });
+
+    it('a swap just before a deletion from another device is applied keeps the note', async () => {
+      const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      const swap = swapBeforeTheSyncWrites(id, old);
+      serve(() => ({ deletions: [{ id, deletedAt: NOW }] }));
+
+      await syncService.syncNow();
+
+      expect((await expectSwapKept(id, swap)).deleted).toBe(false);
     });
 
     it('a note permanently deleted during a push stays gone when the pull returns it, and its deletion is sent', async () => {

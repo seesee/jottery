@@ -668,7 +668,7 @@ enum BackupService {
             contentHash: note.contentHash,
             parentHash: note.parentHash,
             hashChain: hashChain,
-            needsSync: true
+            needsSync: true  // `NoteRepository.restore` has the last word
         )
         // Its time in the bin starts here. Without one the purge never sees it,
         // and the date in the file isn't this device's to go by.

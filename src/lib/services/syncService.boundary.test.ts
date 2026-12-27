@@ -18,7 +18,7 @@ import { rejectedRemoteRecords, resetVaultHealth } from './vaultHealthService';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
-import { inboxItems, settings } from '../stores/appStore';
+import { arrivedAttachments, inboxItems, notes, settings } from '../stores/appStore';
 import { DEFAULT_SETTINGS } from '../types';
 import type { SyncNote, SyncPullResponse, SyncPushResponse } from '../types';
 
@@ -244,6 +244,23 @@ describe('sync boundary', () => {
 
       expect(result.success).toBe(true);
       expect((await savedSearchRepository.getById(GOOD_ID))?.name).toBe('Name');
+    });
+
+    it('says which blobs arrived, also when no note changed and nothing is refreshed', async () => {
+      const heard: string[][] = [];
+      const stop = arrivedAttachments.subscribe(ids => heard.push([...ids]));
+      const list = get(notes);
+      serve({ attachments: [{ id: HOSTILE, data: 'AAAA' }, { id: ATTACHMENT_ID, data: 'AAAA' }] });
+
+      await syncService.syncNow();
+      expect(heard.at(-1)).toEqual([ATTACHMENT_ID]);
+      expect(get(notes)).toBe(list);
+
+      const count = heard.length;
+      serve({});
+      await syncService.syncNow();
+      stop();
+      expect(heard).toHaveLength(count);
     });
 
     it('does not store a blob under a hostile id', async () => {

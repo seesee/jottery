@@ -27,10 +27,12 @@ import { cryptoService, findCommonAncestor } from './crypto';
 import { compareTimestamps } from '../utils/timestamps';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
+import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
-import { notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
+import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
+import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { recordRejectedRemoteRecord, reportServerMissingAttachments } from './vaultHealthService';
 import {
@@ -100,6 +102,15 @@ const REFUSED_BLOB_INTERVAL_MS = QUOTA_NOTICE_INTERVAL_MS;
 
 // The server skips anything dated further ahead of its clock than this
 const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The time a note must be later than to outlast its deletion. One the server wouldn't
+ * believe, unreadable or over a day ahead, loses to any edit, and an edit dated after it
+ * would be refused, so the server's own time stands in for it.
+ */
+function believableDeletionTime(deletedAt: string, serverTime: string): string {
+  return Date.parse(deletedAt) < Date.parse(serverTime) + CLOCK_TOLERANCE_MS ? deletedAt : serverTime;
+}
 
 /** Live notes deleted so far in one pull, and how many that may reach */
 interface DeletionBudget {
@@ -432,6 +443,7 @@ class SyncService {
       this.unansweredTimes = [];
       let pushedCount = 0;
       let pushError: unknown;
+      await flushBeforeSync();
       try {
         pushedCount = await this.push(metadata.syncEndpoint, apiKey, forceFullSync);
       } catch (error) {
@@ -1401,6 +1413,13 @@ class SyncService {
     const syncState = await syncRepository.getNoteSyncMetadata(remoteNote.id);
     const hasUnsentEdit = !!localNote.needsSync || syncState?.lastSyncStatus === 'conflict';
 
+    if (syncState?.conflictData?.serverDeletedAt) {
+      // The server has the note again, so keeping its version needn't bring it back
+      await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
+        conflictData: { ...syncState.conflictData, serverDeletedAt: undefined },
+      });
+    }
+
     let isConflict = false;
     let isFastForward = false;
 
@@ -1540,6 +1559,7 @@ class SyncService {
 
   /** Download attachments from server */
   private async downloadAttachments(attachments: Array<{ id: string; data: string }>): Promise<void> {
+    const stored = new Set<string>();
     for (const attachment of attachments) {
       if (!isUuid(attachment?.id) || typeof attachment.data !== 'string') {
         recordRejectedRemoteRecord('attachment', attachment?.id, 'invalid attachment');
@@ -1549,12 +1569,14 @@ class SyncService {
       try {
         const blob = base64ToArrayBuffer(attachment.data);
         await attachmentRepository.storeBlob(attachment.id, blob);
+        stored.add(attachment.id);
       } catch (error) {
         // A pull that moves on won't send this again, so vault health has to know
         console.error(`[SyncService] Failed to download attachment ${attachment.id}:`, error);
         recordRejectedRemoteRecord('attachment', attachment.id, 'could not be stored');
       }
     }
+    if (stored.size > 0) arrivedAttachments.set(stored);
   }
 
   /** Merge note versions from server */
@@ -1671,19 +1693,24 @@ class SyncService {
 
   /**
    * Process hard deletions from server. Past the limit, a note goes to the recycle bin
-   * instead, so that a pull like that can be undone.
+   * instead, so that a pull like that can be undone. A note with an unsent change is
+   * kept, dated so that the next push brings it back to the other devices.
    *
-   * @returns How many notes went from here, and how many of those are held in the bin
+   * @param serverTime - The server's clock, to judge the deletions' times by
+   * @returns How many notes the list has to show differently, and how many are held in the bin
    */
   private async processRemoteDeletions(
-    deletions: Array<{ id: string }>,
-    budget: DeletionBudget
-  ): Promise<{ removed: number; held: number }> {
+    deletions: SyncDeletion[],
+    budget: DeletionBudget,
+    serverTime: string
+  ): Promise<{ changed: number; held: number }> {
     const valid = deletions.filter(deletion => {
       if (isUuid(deletion?.id)) return true;
       recordRejectedRemoteRecord('deletion', deletion?.id, 'invalid id');
       return false;
     });
+    // Again, for what was typed since the push
+    if (valid.length > 0) await flushBeforeSync();
 
     const live: Note[] = [];
     const alreadyHeld = new Set<string>();
@@ -1691,7 +1718,7 @@ class SyncService {
       const note = await noteRepository.getById(deletion.id);
       if (note?.deletionHeld) {
         alreadyHeld.add(deletion.id);
-      } else if (note && !note.deleted) {
+      } else if (note && !note.deleted && !(await noteRepository.hasUnsentChange(note.id))) {
         live.push(note);
       }
     }
@@ -1703,29 +1730,32 @@ class SyncService {
 
     // Judged by the page, so one that is suspicious as a whole is held as a whole
     budget.used += live.length;
-    const held = budget.limit !== null && budget.used > budget.limit ? new Set(live.map(note => note.id)) : new Set<string>();
+    const toHold = budget.limit !== null && budget.used > budget.limit ? new Set(live.map(note => note.id)) : new Set<string>();
 
-    for (const note of live) {
-      if (held.has(note.id)) {
-        const now = new Date().toISOString();
-        await noteRepository.amend(note.id, current => {
-          Object.assign(current, { deleted: true, deletedAt: now, deletionHeld: true, needsSync: false, syncedAt: current.syncedAt ?? now });
-        });
-      }
+    let held = 0;
+    for (const id of toHold) {
+      if (await noteRepository.holdUnlessUnsent(id)) held++;
     }
 
-    let removed = held.size;
+    let changed = held;
     // A held note waits for the person to decide. Asking again doesn't change that, or
     // a second pull would delete from the bin what the first couldn't delete outright.
     for (const deletion of valid) {
-      if (held.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
-      if (await noteService.applyRemoteDeletion(deletion.id)) {
+      if (toHold.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
+      const deletedAt = believableDeletionTime(deletion.deletedAt, serverTime);
+      const { deleted, redated } = await noteRepository.deleteUnlessUnsent(deletion.id, deletedAt);
+      if (redated) {
+        console.log(`[SyncService] Kept note ${deletion.id}, deleted elsewhere, for its unsent change`);
+        changed++;
+      }
+      if (deleted) {
+        await deleteUnreferencedAttachments(deleted.attachments.map(attachment => attachment.id));
         console.log(`[SyncService] Hard deleted note ${deletion.id} (from server)`);
-        removed++;
+        changed++;
       }
     }
 
-    return { removed, held: held.size };
+    return { changed, held };
   }
 
   /**
@@ -1733,20 +1763,21 @@ class SyncService {
    * deletions so that it can't be used to get round their limit. This matters for a
    * device past the deletion in the pull's order, which won't be sent it again.
    *
-   * A note edited since it was sent stays. That edit is later than the deletion, so
-   * the server will take it.
+   * What was sent is still unsent, so the note stays, and the next push brings it back.
+   * A full sync also sends notes with nothing unsent, and those go.
    */
-  private async dropNotesDeletedElsewhere(budget: DeletionBudget): Promise<{ removed: number; held: number }> {
-    const deletions: Array<{ id: string }> = [];
+  private async settleSkippedNotes(budget: DeletionBudget, serverTime: string): Promise<{ changed: number; held: number }> {
+    const deletions: SyncDeletion[] = [];
     for (const [id, pushed] of this.skippedDeletedNotes) {
       const note = await noteRepository.getById(id);
       if (note && this.isUnchangedSincePush(note, pushed)) {
-        deletions.push({ id });
+        // When it was deleted isn't given, but the edit sent wasn't later
+        deletions.push({ id, deletedAt: pushed.modifiedAt });
       }
     }
     this.skippedDeletedNotes.clear();
 
-    return this.processRemoteDeletions(deletions, budget);
+    return this.processRemoteDeletions(deletions, budget, serverTime);
   }
 
   /**
@@ -1836,9 +1867,9 @@ class SyncService {
         await this.processSavedSearchesFromServer(result.savedSearches, syncedAt);
       }
       if (result.deletions) {
-        const { removed, held } = await this.processRemoteDeletions(result.deletions, deletionBudget);
+        const { changed, held } = await this.processRemoteDeletions(result.deletions, deletionBudget, syncedAt);
         heldDeletions += held;
-        totalNotes += removed; // So the list refreshes
+        totalNotes += changed; // So the list refreshes
       }
 
       // The server sends the whole inbox on every page, or nothing if it's empty
@@ -1880,9 +1911,9 @@ class SyncService {
       }
     }
 
-    const dropped = await this.dropNotesDeletedElsewhere(deletionBudget);
-    heldDeletions += dropped.held;
-    totalNotes += dropped.removed;
+    const skipped = await this.settleSkippedNotes(deletionBudget, serverTime ?? new Date().toISOString());
+    heldDeletions += skipped.held;
+    totalNotes += skipped.changed;
 
     if (heldDeletions > 0) {
       toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(heldDeletions) } }));

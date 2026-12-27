@@ -7,13 +7,13 @@
  * strokes are.
  */
 import { LIMITS, MAX_PRESSURE, MAX_TILT, MAX_X, MAX_Y, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
-import type { Stroke, Tool } from './format';
+import type { Drawing, Stroke, Tool } from './format';
 import { shapePoints, sharpen, straighten } from './geometry';
 import type { ShapeKind } from './geometry';
 import { reachOf, strokesInLasso, strokesNearSegment } from './hit';
 import { SAMPLE_ID, storablePoints, storableStyle, toPts } from './points';
 import type { ToolStyle } from './points';
-import type { View } from './render';
+import type { Box, View } from './render';
 import type { Session } from './session';
 
 export type ToolChoice = 'pen' | 'pencil' | 'shade' | 'eraser' | 'area-eraser' | 'lasso' | ShapeKind;
@@ -37,6 +37,9 @@ export interface InkPointer {
   time: number;
 }
 
+/** Why something had no effect: the drawing is full, or it would have left the page. */
+export type Refusal = 'limit' | 'page-edge';
+
 export interface InputState {
   tool: ToolChoice;
   styles: Record<Tool, ToolStyle>;
@@ -52,6 +55,14 @@ export interface InputState {
   preview: Stroke | null;
   /** Flat x, y in tenths of a unit, while lassoing. */
   lassoPath: number[];
+  /** Flat x, y in device pixels, while erasing by area. It erases only on lifting. */
+  eraserPath: number[];
+  /** Whether a pointer is drawing, erasing, selecting or dragging, not only panning. */
+  active: boolean;
+  /** Why the last thing refused was, until the drawing next changes. */
+  refusal: Refusal | null;
+  /** How many there have been, to tell a second one for the same reason. */
+  refusals: number;
 }
 
 export interface Input {
@@ -73,6 +84,26 @@ export interface Input {
   reset(): void;
   /** At x, y in device pixels. Zooms about there, or pans by the deltas. */
   wheel(x: number, y: number, deltaX: number, deltaY: number, zoom: boolean): void;
+  /**
+   * Call it when the canvas has a new size, in device pixels, whether or not the
+   * object given to `openInput` has it: this one is read from now on. What was in
+   * the middle stays there. A canvas that had no size until now is fitted to the page.
+   */
+  resize(canvas: { width: number; height: number; pixelRatio?: number }): void;
+  /** The whole width of the page, from its top. Like `zoomAt`, not during a gesture. */
+  fit(): void;
+  /** About x, y in device pixels. */
+  zoomAt(x: number, y: number, factor: number): void;
+  /** Ids that aren't in the drawing are left out. */
+  setSelection(ids: string[]): void;
+  clearSelection(): void;
+  /** The box around the selection's ink, in units. A lasso drag from a corner resizes. */
+  selectionBox(): Box | null;
+  /**
+   * About a place in tenths of a unit, such as the corner opposite the one being
+   * dragged. For one undo step, put `session.begin()` and `commit()` around it.
+   */
+  resizeSelection(anchorX: number, anchorY: number, factor: number): boolean;
   /** In tenths of a unit. These five return false if nothing changed. */
   moveSelection(dx: number, dy: number): boolean;
   /** About the middle of the selection, and never down to a point. */
@@ -106,6 +137,10 @@ const MAX_ZOOM = 8;
 const KEEP_IN_VIEW = 0.1;
 /** How far to put a copy from its original, in tenths of a unit. */
 const COPY_OFFSET = 100;
+/** How far from a corner of the selection a pointer takes hold of it, in CSS pixels. */
+const CORNER_REACH = 22;
+/** Within the box, the same as a part of its shorter side: the rest is for moving it. */
+const CORNER_SHARE = 0.25;
 const BARREL_BUTTON = 2;
 const ERASER_END = 32;
 const UNKNOWN_PRESSURE = 128;
@@ -129,13 +164,15 @@ const isUsable = (view: View) => view.scale > 0 && [view.scale, view.dx, view.dy
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
 
 /**
- * `canvas` is read whenever it matters, so its size may change. `onRefused` is
- * called when something the user did had no effect because the drawing is full.
+ * `canvas` is read whenever it matters, so its size may change; `resize` also moves
+ * the view to suit. `pixelRatio` is how many of its pixels make a CSS pixel.
+ * `onRefused` is called when something the user did had no effect because the drawing
+ * is full. `state.refusal` tells that too, and has other reasons.
  */
 export function openInput(
   session: Session,
   view: View,
-  canvas: { width: number; height: number },
+  canvas: { width: number; height: number; pixelRatio?: number },
   onChange: () => void,
   onRefused?: (reason: 'limit') => void
 ): Input {
@@ -144,6 +181,10 @@ export function openInput(
   let fingerDraws = false;
   let selection: string[] = [];
   let lassoPath: number[] = [];
+  /** In tenths of a unit. */
+  let eraserPath: number[] = [];
+  /** The size the view was last made for. */
+  let sized = { width: canvas.width, height: canvas.height };
   const styles: Record<Tool, ToolStyle> = {
     pen: { colour: '#1a1a1a', width: 30, opacity: 100 },
     pencil: { colour: '#1a1a1a', width: 30, opacity: 90 },
@@ -185,6 +226,15 @@ export function openInput(
     return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, spread: Math.hypot(b.x - a.x, b.y - a.y) };
   }
 
+  // --- What was refused
+
+  let refusal: { reason: Refusal; drawing: Drawing } | null = null;
+  let refusals = 0;
+  function refuse(reason: Refusal): void {
+    refusals++;
+    refusal = { reason, drawing: session.drawing() };
+  }
+
   // --- The selection
 
   /** The drawing the selection was last checked against. */
@@ -223,12 +273,50 @@ export function openInput(
   function changeSelection(change: (ids: string[]) => boolean): boolean {
     const ids = selected();
     if (gesture || ids.length === 0) return false;
+    leavesPage = false;
     if (change(ids)) {
       onChange();
       return true;
     }
-    if (session.refusedByLimit) onRefused?.('limit');
+    if (session.refusedByLimit) {
+      refuse('limit');
+      onChange();
+      onRefused?.('limit');
+    } else if (leavesPage) {
+      refuse('page-edge');
+      onChange();
+    }
     return false;
+  }
+
+  /** Set by a change to the selection that the edge of the page prevented. */
+  let leavesPage = false;
+
+  /** Scales the points by `factor`, then moves them, and says whether they changed. */
+  function transformSelection(ids: string[], factor: number, dx: number, dy: number): boolean {
+    if (session.transform(ids, { a: factor, b: 0, c: 0, d: factor, e: dx, f: dy })) return true;
+    const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'points');
+    leavesPage =
+      Math.round(x0 * factor + dx) < 0 || Math.round(x1 * factor + dx) > MAX_X ||
+      Math.round(y0 * factor + dy) < 0 || Math.round(y1 * factor + dy) > MAX_Y;
+    return false;
+  }
+
+  /**
+   * Under a tenth, every point would round to the same place. Dots have none to
+   * lose: only their width changes.
+   */
+  function leastFactor(): number {
+    const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'points');
+    const extent = Math.max(x1 - x0, y1 - y0);
+    return extent > 0 ? 1 / extent : 0;
+  }
+
+  function resizeAbout(x: number, y: number, factor: number): boolean {
+    if (!(factor > 0)) return false;
+    return changeSelection(ids =>
+      factor >= leastFactor() && transformSelection(ids, factor, x * (1 - factor), y * (1 - factor))
+    );
   }
 
   /** Ends the gesture and keeps what it did. */
@@ -236,6 +324,8 @@ export function openInput(
     const ending = gesture;
     gesture = null;
     const refused = ending?.end();
+    // First, so that whoever is told of a change finds it
+    if (refused) refuse('limit');
     onChange();
     if (refused) onRefused?.('limit');
   }
@@ -385,13 +475,17 @@ export function openInput(
   }
 
   function eraseArea(p: InkPointer): Gesture {
-    const path = extend([], p);
+    eraserPath = extend([], p);
     return {
       pointer: p.id,
       type: p.type,
-      move: at => void extend(path, at),
-      end: () => !session.eraseArea(path, ERASER_RADIUS) && session.refusedByLimit,
-      cancel() {},
+      move: at => void extend(eraserPath, at),
+      end() {
+        const path = eraserPath;
+        eraserPath = [];
+        return !session.eraseArea(path, ERASER_RADIUS) && session.refusedByLimit;
+      },
+      cancel: () => void (eraserPath = []),
     };
   }
 
@@ -442,6 +536,64 @@ export function openInput(
     };
   }
 
+  /** The corner of the selection's box that the pointer takes hold of, if any, and the one opposite. */
+  function cornerAt(p: InkPointer): { x: number; y: number; farX: number; farY: number } | null {
+    const box = boxAround(selectedStrokes(), 'ink');
+    const [x, y] = [pageX(p), pageY(p)];
+    const inside = x >= box.x0 && x <= box.x1 && y >= box.y0 && y <= box.y1;
+    const reach = Math.min(
+      (CORNER_REACH * (canvas.pixelRatio ?? 1) * TENTHS) / view.scale,
+      inside ? CORNER_SHARE * Math.min(box.x1 - box.x0, box.y1 - box.y0) : Infinity
+    );
+    const corner = { x: x < (box.x0 + box.x1) / 2 ? box.x0 : box.x1, y: y < (box.y0 + box.y1) / 2 ? box.y0 : box.y1 };
+    if (!(Math.hypot(x - corner.x, y - corner.y) <= reach)) return null;
+    return { ...corner, farX: box.x0 + box.x1 - corner.x, farY: box.y0 + box.y1 - corner.y };
+  }
+
+  /** Resizes the strokes as the pointer moves, about the opposite corner, in one undo step. */
+  function dragCorner(p: InkPointer, { x, y, farX, farY }: { x: number; y: number; farX: number; farY: number }): Gesture {
+    const ids = [...selected()];
+    const [startX, startY] = [pageX(p), pageY(p)];
+    const [armX, armY] = [x - farX, y - farY];
+    const arm = armX * armX + armY * armY;
+    // How far it can go before a point leaves the page, where it stops
+    const points = boxAround(selectedStrokes(), 'points');
+    let [least, most] = [leastFactor(), Infinity];
+    for (const [far, page, ...ends] of [[farX, MAX_X, points.x0, points.x1], [farY, MAX_Y, points.y0, points.y1]]) {
+      for (const end of ends) {
+        if (end === far) continue;
+        const [a, b] = [-far / (end - far), (page - far) / (end - far)];
+        least = Math.max(least, Math.min(a, b));
+        most = Math.min(most, Math.max(a, b));
+      }
+    }
+    let factor = 1;
+    let refused = false;
+    const resize = (by: number) =>
+      session.transform(ids, { a: by, b: 0, c: 0, d: by, e: farX * (1 - by), f: farY * (1 - by) });
+    session.begin();
+    return {
+      pointer: p.id,
+      type: p.type,
+      move(at) {
+        const along = ((pageX(at) - startX) * armX + (pageY(at) - startY) * armY) / arm;
+        const next = clamp(1 + along, least, most);
+        // From the strokes as they were, or each move would round what the last had rounded
+        session.rollback();
+        session.begin();
+        resize(next);
+        refused = session.refusedByLimit;
+        if (refused) resize(factor);
+        else factor = next;
+      },
+      end() {
+        session.commit();
+        return refused;
+      },
+      cancel: () => session.rollback(),
+    };
+  }
+
   function start(p: InkPointer): Gesture {
     if (p.type === 'pen' && p.buttons & (ERASER_END | BARREL_BUTTON)) return erase(p);
     switch (tool) {
@@ -454,6 +606,8 @@ export function openInput(
       case 'area-eraser':
         return eraseArea(p);
       case 'lasso': {
+        const corner = cornerAt(p);
+        if (corner) return dragCorner(p, corner);
         const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'ink');
         const [x, y] = [pageX(p), pageY(p)];
         return x >= x0 && x <= x1 && y >= y0 && y <= y1 ? dragSelection(p) : lasso(p);
@@ -522,6 +676,18 @@ export function openInput(
       },
       get lassoPath() {
         return lassoPath;
+      },
+      get eraserPath() {
+        return eraserPath.map((value, i) => (value / TENTHS) * view.scale + (i % 2 === 0 ? view.dx : view.dy));
+      },
+      get active() {
+        return gesture !== null;
+      },
+      get refusal() {
+        return refusal?.drawing === session.drawing() ? refusal.reason : null;
+      },
+      get refusals() {
+        return refusals;
       },
     },
 
@@ -608,20 +774,58 @@ export function openInput(
       if (view !== old) onChange();
     },
 
-    moveSelection: (dx, dy) => changeSelection(ids => session.transform(ids, { a: 1, b: 0, c: 0, d: 1, e: dx, f: dy })),
+    resize(next) {
+      const old = view;
+      const before = sized;
+      canvas = next;
+      if (!(next.width > 0 && next.height > 0)) return;
+      sized = { width: next.width, height: next.height };
+      if (before.width > 0 && before.height > 0) {
+        zoom(1, { x: before.width / 2, y: before.height / 2 }, { x: next.width / 2, y: next.height / 2 });
+      } else {
+        show(next.width / PAGE_WIDTH, 0, 0);
+      }
+      if (view !== old) onChange();
+    },
+    fit() {
+      if (gesture) return;
+      const old = view;
+      show(canvas.width / PAGE_WIDTH, 0, 0);
+      if (view !== old) onChange();
+    },
+    zoomAt(x, y, factor) {
+      if (gesture || !(factor > 0 && factor < Infinity)) return;
+      const old = view;
+      zoom(factor, { x, y }, { x, y });
+      if (view !== old) onChange();
+    },
+
+    setSelection(ids) {
+      const there = new Set(session.drawing().strokes.map(stroke => stroke.id));
+      const next = ids.filter(id => there.has(id));
+      const now = selected();
+      if (next.length === now.length && next.every((id, i) => id === now[i])) return;
+      selection = next;
+      onChange();
+    },
+    clearSelection() {
+      if (selected().length === 0) return;
+      selection = [];
+      onChange();
+    },
+    selectionBox() {
+      const strokes = selectedStrokes();
+      if (strokes.length === 0) return null;
+      const { x0, y0, x1, y1 } = boxAround(strokes, 'ink');
+      return { x: x0 / TENTHS, y: y0 / TENTHS, w: (x1 - x0) / TENTHS, h: (y1 - y0) / TENTHS };
+    },
+    resizeSelection: resizeAbout,
+
+    moveSelection: (dx, dy) => changeSelection(ids => transformSelection(ids, 1, dx, dy)),
 
     scaleSelection(factor) {
-      if (!(factor > 0)) return false;
-      return changeSelection(ids => {
-        const points = boxAround(selectedStrokes(), 'points');
-        // Under a tenth, every point would round to the same place. Dots have none
-        // to lose: only their width changes.
-        const extent = Math.max(points.x1 - points.x0, points.y1 - points.y0);
-        if (extent > 0 && extent * factor < 1) return false;
-        const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'ink');
-        const [e, f] = [((x0 + x1) / 2) * (1 - factor), ((y0 + y1) / 2) * (1 - factor)];
-        return session.transform(ids, { a: factor, b: 0, c: 0, d: factor, e, f });
-      });
+      const { x0, y0, x1, y1 } = boxAround(selectedStrokes(), 'ink');
+      return resizeAbout((x0 + x1) / 2, (y0 + y1) / 2, factor);
     },
 
     recolourSelection: colour => changeSelection(ids => session.recolour(ids, colour)),
@@ -637,6 +841,8 @@ export function openInput(
           }
           if (session.refusedByLimit) return false;
         }
+        // The strokes are there, and there is room for them in the file
+        leavesPage = true;
         return false;
       }),
 

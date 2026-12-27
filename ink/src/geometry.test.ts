@@ -4,7 +4,7 @@ import type { Sample, ShapeKind, Stroke } from './index';
 import { fakeContext } from './fakeContext';
 import { sharpen } from './geometry';
 import { distanceToSegment, toPts } from './points';
-import { drawingOf, stroke } from './testSession';
+import { drawingOf, spanning, stroke } from './testSession';
 
 type XY = [number, number];
 
@@ -90,6 +90,13 @@ describe('widthAt', () => {
 });
 
 describe('centreLine', () => {
+  it('cuts a stroke that would have millions of pieces into fewer', () => {
+    const samples = centreLine(spanning(20_000));
+    expect(samples.length).toBeLessThan(600_000);
+    expect(samples.length).toBeGreaterThan(20_000);
+    expect(samples.at(-1)).toMatchObject({ x: 9990, y: 14100 });
+  });
+
   it('gives a dot one sample', () => {
     expect(centreLine(stroke(1, [50, 60, 255, 0]))).toEqual([{ x: 50, y: 60, w: 20 }]);
   });

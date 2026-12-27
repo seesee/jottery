@@ -3,16 +3,19 @@ import {
   PAPER_COLOUR,
   RULE_COLOUR,
   centreLine,
+  clipToPage,
+  MOST_RENDER_COST,
   inkBox,
   outline,
+  renderCost,
   renderDrawing,
   renderPaper,
   renderStrokes,
   strokeBounds,
 } from './index';
-import type { Box, Paper, View } from './index';
+import type { Box, Paper, Stroke, View } from './index';
 import { fakeContext } from './fakeContext';
-import { drawingOf, stroke, uuid } from './testSession';
+import { drawingOf, handwritten, spanning, stroke, uuid } from './testSession';
 
 const VIEW: View = { scale: 1.5, dx: 30, dy: -40 };
 const PAGE: Box = { x: 0, y: 0, w: 1000, h: 1414 };
@@ -218,5 +221,86 @@ describe('inkBox', () => {
     expect(furthest).toBeGreaterThan(x + w + 240);
     const box = inkBox(drawingOf([bend]));
     expect(box.x + box.w).toBeCloseTo(Math.min(1000, furthest / 10 + 24), 9);
+  });
+});
+
+describe('drawing only what can be seen', () => {
+  const G = uuid(0x99);
+  const line = (id: number, y: number, more = {}) => stroke(id, [1000, y * 10, 255, 0, 1000, 0, 255, 0], more);
+  const top: Box = { x: 0, y: 0, w: 1000, h: 200 };
+
+  it('skips the strokes outside the box, and keeps one whose width reaches in', () => {
+    const ctx = fakeContext();
+    renderStrokes(ctx, [line(1, 100), line(2, 500), line(3, 210, { width: 300, colour: '#00ff00' })], VIEW, top);
+    expect(ctx.painted.map(p => p.colour)).toEqual(['#1a1a1a', '#00ff00']);
+  });
+
+  it('keeps one whose curve swings into the box between its points', () => {
+    const swing = stroke(1, [1000, 2100, 255, 0, 4000, 0, 255, 0, 300, 3000, 255, 0]);
+    expect(Math.min(...centreLine(swing).map(s => s.y))).toBeLessThan(1900);
+    const ctx = fakeContext();
+    renderStrokes(ctx, [swing], VIEW, top);
+    expect(ctx.painted).toHaveLength(1);
+  });
+
+  it('fills the whole of a shade group if any of it is inside', () => {
+    const shade = { tool: 'shade', opacity: 40, group: G };
+    const ctx = fakeContext();
+    renderStrokes(ctx, [line(1, 100, shade), line(2, 900, shade)], VIEW, top);
+    expect(ctx.painted.map(p => p.shapes.length)).toEqual([2]);
+  });
+
+  it('gives a pencil the tone of its whole group', () => {
+    const pencil = { tool: 'pencil', group: G };
+    const strokes = [line(1, 100, pencil), stroke(2, [1000, 9000, 1, 0], pencil)];
+    const [all, some] = [fakeContext(), fakeContext()];
+    renderStrokes(all, strokes, VIEW);
+    renderStrokes(some, strokes, VIEW, top);
+    expect(some.painted[0]).toEqual(all.painted[0]);
+  });
+
+  it('clips to the page, wherever the view has it', () => {
+    const ctx = fakeContext();
+    ctx.save();
+    clipToPage(ctx, VIEW);
+    expect(ctx.clips).toEqual([{ transform: [1.5, 0, 0, 1.5, 30, -40], shapes: [[0, 0, 1000, 1414]] }]);
+    ctx.restore();
+  });
+});
+
+describe('renderCost', () => {
+  const cost = (...strokes: Stroke[]) => renderCost(drawingOf(strokes));
+
+  it('is nothing for an empty drawing, and little for a dot', () => {
+    expect(cost()).toBe(0);
+    expect(cost(stroke(1, [10, 10, 128, 0]))).toBeLessThan(20);
+  });
+
+  it('is far below what may be edited for a drawing that is heavy to make', () => {
+    expect(cost(...handwritten(3000, 60))).toBeLessThan(MOST_RENDER_COST / 4);
+  });
+
+  it('is over it for small files that open into huge outlines', () => {
+    expect(cost(spanning(20_000))).toBeGreaterThan(MOST_RENDER_COST);
+    expect(cost(...Array.from({ length: 20 }, (_, i) => spanning(20_000, 'shade', i + 1)))).toBeGreaterThan(MOST_RENDER_COST);
+  });
+
+  it('counts the round joins of a wide stroke that shakes in one place', () => {
+    const shaking = Array.from({ length: 20_000 }, (_, i) => [i === 0 ? 5000 : i % 2 ? 3 : -3, i === 0 ? 5000 : 0, 128, 0]).flat();
+    expect(cost(stroke(1, shaking, { tool: 'shade', width: 2000 }))).toBeGreaterThan(MOST_RENDER_COST);
+    expect(cost(stroke(1, shaking, { width: 2 }))).toBeLessThan(MOST_RENDER_COST);
+  });
+
+  it('is more for shading that is filled as one than for the same strokes apart', () => {
+    const together = [1, 2, 3].map(id => spanning(500, 'shade', id));
+    const apart = together.map(({ group: _group, ...rest }) => rest);
+    expect(cost(...together)).toBeGreaterThan(2 * cost(...apart));
+  });
+
+  it('goes by the pieces that the curve is cut into', () => {
+    const one = spanning(50);
+    const pieces = centreLine(one).length;
+    expect(cost(one)).toBeGreaterThan(pieces);
+    expect(cost(one)).toBeLessThan(1.5 * pieces);
   });
 });

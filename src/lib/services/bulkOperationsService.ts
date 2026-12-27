@@ -30,6 +30,17 @@ function applyToStore(updates: Map<string, DecryptedNote>): void {
   }
 }
 
+/**
+ * Read a changed note again for the store. The editor saves from the store's copy, and is
+ * refused if its hash isn't the stored one.
+ */
+async function addStored(updates: Map<string, DecryptedNote>, noteId: string): Promise<void> {
+  const stored = await noteService.getNote(noteId);
+  if (stored) {
+    updates.set(noteId, stored);
+  }
+}
+
 export interface BulkProgress {
   current: number;
   total: number;
@@ -64,8 +75,7 @@ export async function addTagsToNotes(
       if (newTags !== note.tags) {
         // Update note with new tags (properly encrypts via noteService)
         await noteService.updateNote(noteId, { tags: newTags });
-
-        updates.set(noteId, { ...note, tags: newTags, modifiedAt: new Date().toISOString() });
+        await addStored(updates, noteId);
       }
     }
 
@@ -113,8 +123,7 @@ export async function removeTagsFromNotes(
       if (newTags.length !== note.tags.length) {
         // Update note with new tags (properly encrypts via noteService)
         await noteService.updateNote(noteId, { tags: newTags });
-
-        updates.set(noteId, { ...note, tags: newTags, modifiedAt: new Date().toISOString() });
+        await addStored(updates, noteId);
       }
     }
 
@@ -196,11 +205,7 @@ export async function archiveNotes(
     const noteId = noteIds[i];
 
     await noteService.archiveNote(noteId);
-
-    const updatedNote = await noteService.getNote(noteId);
-    if (updatedNote) {
-      updates.set(noteId, updatedNote);
-    }
+    await addStored(updates, noteId);
 
     onProgress?.({
       current: i + 1,
@@ -279,8 +284,7 @@ export async function setColorForNotes(
     if (note && !note.locked) {
       // Update note with new color (properly persists via noteService)
       await noteService.updateNote(noteId, { color });
-
-      updates.set(noteId, { ...note, color, modifiedAt: new Date().toISOString() });
+      await addStored(updates, noteId);
     }
 
     onProgress?.({
