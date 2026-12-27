@@ -3,7 +3,7 @@
  */
 
 import type { NoteRepository } from '../types';
-import type { Note } from '../types';
+import type { Note, NoteSyncMetadata } from '../types';
 import { getDB, STORES, writeTogether } from './db';
 import { advanceContentHash } from './crypto';
 import { NotFoundError } from '../errors';
@@ -41,6 +41,33 @@ export function isSameSave(a: Note, b: Note): boolean {
     && isSameValue(a.contentHash, b.contentHash)
     && isSameValue(a.content, b.content)
     && isSameValue(ids(a), ids(b));
+}
+
+/** Whether the server may not have this note as it is here, so that it needs a push */
+function needsPush(note: Note): boolean {
+  // syncedAt counts as well, so a note is never lost if needsSync was cleared without a push
+  return note.needsSync === true || note.syncedAt == null;
+}
+
+/**
+ * Whether a note holds something the server never took, which a deletion made on another
+ * device would lose. A refused push clears needsSync, so a conflict waiting to be
+ * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
+ */
+function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
+  if (syncState?.lastSyncStatus === 'conflict') return true;
+  if (!needsPush(note)) return false;
+
+  const onlyBinned = note.deleted && note.syncedAt != null
+    && note.contentHash !== undefined && note.contentHash === note.serverHash;
+  return !onlyBinned;
+}
+
+/** Keep the hash the server holds, before a change that doesn't alter the hash marks the note */
+function rememberServerHash(note: Note): void {
+  if (!note.needsSync && note.contentHash) {
+    note.serverHash = note.contentHash;
+  }
 }
 
 class IndexedDBNoteRepository implements NoteRepository {
@@ -145,6 +172,55 @@ class IndexedDBNoteRepository implements NoteRepository {
     });
   }
 
+  /** Whether a note has a change that a deletion made on another device mustn't remove */
+  async hasUnsentChange(id: string): Promise<boolean> {
+    return writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
+      return !!note && hasUnsentChange(note, syncState);
+    });
+  }
+
+  /**
+   * Apply a permanent deletion from another device: delete the note with its versions and
+   * sync state, unless it has an unsent change. One transaction, so a change made while
+   * the sync ran counts. The deletion isn't recorded, as the server has it.
+   * @returns The note as it was deleted, or null if it was kept or isn't here
+   */
+  async deleteUnlessUnsent(id: string): Promise<Note | null> {
+    return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
+      if (note && hasUnsentChange(note, syncState)) return null;
+
+      // What belonged to the note goes even if the note has already gone
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      for (const key of await versions.index('noteId').getAllKeys(id)) {
+        await versions.delete(key);
+      }
+      await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
+      await tx.objectStore(STORES.NOTES).delete(id);
+      return note ?? null;
+    });
+  }
+
+  /**
+   * Put a note in the bin for the person to decide about, as `deleteUnlessUnsent` would
+   * have deleted it.
+   * @returns Whether it went there
+   */
+  async holdUnlessUnsent(id: string): Promise<boolean> {
+    return writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
+      if (!note || hasUnsentChange(note, syncState)) return false;
+
+      const now = new Date().toISOString();
+      await tx.objectStore(STORES.NOTES).put({ ...note, deleted: true, deletedAt: now, deletionHeld: true });
+      return true;
+    });
+  }
+
   /**
    * Delete a note permanently
    */
@@ -206,6 +282,7 @@ class IndexedDBNoteRepository implements NoteRepository {
     if (!note) {
       throw new NotFoundError('Note', id);
     }
+    rememberServerHash(note);
     note.deleted = true;
     note.deletedAt = new Date().toISOString();
     await this.update(note);
@@ -219,6 +296,7 @@ class IndexedDBNoteRepository implements NoteRepository {
     if (!note) {
       throw new NotFoundError('Note', id);
     }
+    rememberServerHash(note);
     note.deleted = false;
     note.deletedAt = undefined;
     note.deletionHeld = undefined;
@@ -434,12 +512,12 @@ class IndexedDBNoteRepository implements NoteRepository {
       const allNotes = await tx.store.getAll();
       await tx.done;
       // Include notes with needsSync=true OR notes that have never been synced
-      return allNotes.filter(note => note.needsSync === true || note.syncedAt == null);
+      return allNotes.filter(needsPush);
     } catch (error) {
       // Fallback to full scan if index doesn't exist yet (during migration)
       console.warn('[noteRepository] needsSync index not available, using full scan');
       const allNotes = await db.getAll(STORES.NOTES);
-      return allNotes.filter(note => note.needsSync === true || note.syncedAt == null);
+      return allNotes.filter(needsPush);
     }
   }
 

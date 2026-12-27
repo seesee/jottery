@@ -27,6 +27,7 @@ import { cryptoService, findCommonAncestor } from './crypto';
 import { compareTimestamps } from '../utils/timestamps';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
+import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
@@ -174,6 +175,12 @@ class SyncService {
   private clockNoticeAt = 0;
   /** Notes the last push found were deleted elsewhere, as they were sent */
   private skippedDeletedNotes = new Map<string, Note>();
+  /**
+   * Notes kept here although the server refuses them, as they were deleted elsewhere after
+   * the edit, by the modifiedAt it refused. The same edit would only be refused again, so
+   * it waits for a later one, a full sync, or the next start.
+   */
+  private outrankedEdits = new Map<string, string>();
   /** Times on whatever the last push sent and heard nothing back about */
   private unansweredTimes: string[] = [];
 
@@ -1106,7 +1113,7 @@ class SyncService {
 
     const modifiedNotes = forceAll
       ? await noteRepository.getAll()
-      : await noteRepository.getNotesNeedingSync();
+      : (await noteRepository.getNotesNeedingSync()).filter(note => this.outrankedEdits.get(note.id) !== note.modifiedAt);
     const savedSearches = await this.collectSavedSearchesForPush();
     const deletions = await noteRepository.getPendingDeletions();
     const owedBlobs = (await this.owedIdsInUse()).filter(id => forceAll || !this.isHeldBack(id));
@@ -1347,6 +1354,7 @@ class SyncService {
     }
 
     const remoteNote = validated.value;
+    this.outrankedEdits.delete(remoteNote.id); // The server has the note again
     const localNote = await noteRepository.getById(remoteNote.id);
     const tagsForStorage = await syncToStorage(remoteNote.tags, masterKey);
     const noteForStorage: Note = {
@@ -1671,7 +1679,8 @@ class SyncService {
 
   /**
    * Process hard deletions from server. Past the limit, a note goes to the recycle bin
-   * instead, so that a pull like that can be undone.
+   * instead, so that a pull like that can be undone. A note with an unsent change is
+   * kept, and stays marked for the next push.
    *
    * @returns How many notes went from here, and how many of those are held in the bin
    */
@@ -1691,7 +1700,7 @@ class SyncService {
       const note = await noteRepository.getById(deletion.id);
       if (note?.deletionHeld) {
         alreadyHeld.add(deletion.id);
-      } else if (note && !note.deleted) {
+      } else if (note && !note.deleted && !(await noteRepository.hasUnsentChange(note.id))) {
         live.push(note);
       }
     }
@@ -1703,29 +1712,27 @@ class SyncService {
 
     // Judged by the page, so one that is suspicious as a whole is held as a whole
     budget.used += live.length;
-    const held = budget.limit !== null && budget.used > budget.limit ? new Set(live.map(note => note.id)) : new Set<string>();
+    const toHold = budget.limit !== null && budget.used > budget.limit ? new Set(live.map(note => note.id)) : new Set<string>();
 
-    for (const note of live) {
-      if (held.has(note.id)) {
-        const now = new Date().toISOString();
-        await noteRepository.amend(note.id, current => {
-          Object.assign(current, { deleted: true, deletedAt: now, deletionHeld: true, needsSync: false, syncedAt: current.syncedAt ?? now });
-        });
-      }
+    let held = 0;
+    for (const id of toHold) {
+      if (await noteRepository.holdUnlessUnsent(id)) held++;
     }
 
-    let removed = held.size;
+    let removed = held;
     // A held note waits for the person to decide. Asking again doesn't change that, or
     // a second pull would delete from the bin what the first couldn't delete outright.
     for (const deletion of valid) {
-      if (held.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
-      if (await noteService.applyRemoteDeletion(deletion.id)) {
+      if (toHold.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
+      const deleted = await noteRepository.deleteUnlessUnsent(deletion.id);
+      if (deleted) {
+        await deleteUnreferencedAttachments(deleted.attachments.map(attachment => attachment.id));
         console.log(`[SyncService] Hard deleted note ${deletion.id} (from server)`);
         removed++;
       }
     }
 
-    return { removed, held: held.size };
+    return { removed, held };
   }
 
   /**
@@ -1733,8 +1740,9 @@ class SyncService {
    * deletions so that it can't be used to get round their limit. This matters for a
    * device past the deletion in the pull's order, which won't be sent it again.
    *
-   * A note edited since it was sent stays. That edit is later than the deletion, so
-   * the server will take it.
+   * What was sent is still unsent, so the note stays, and isn't sent again until it
+   * changes: the server takes only an edit later than the deletion. A full sync also
+   * sends notes with nothing unsent, and those go.
    */
   private async dropNotesDeletedElsewhere(budget: DeletionBudget): Promise<{ removed: number; held: number }> {
     const deletions: Array<{ id: string }> = [];
@@ -1742,6 +1750,7 @@ class SyncService {
       const note = await noteRepository.getById(id);
       if (note && this.isUnchangedSincePush(note, pushed)) {
         deletions.push({ id });
+        this.outrankedEdits.set(id, pushed.modifiedAt);
       }
     }
     this.skippedDeletedNotes.clear();
@@ -2185,6 +2194,7 @@ class SyncService {
     // Clear all sync metadata (credentials, client ID, etc.)
     await syncRepository.clearAll();
     this.refusedBlobs.clear();
+    this.outrankedEdits.clear();
     this.refusedNotice = { at: 0, ids: '' };
     inboxItems.set([]);
 
