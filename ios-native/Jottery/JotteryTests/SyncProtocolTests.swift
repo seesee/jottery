@@ -2326,6 +2326,29 @@ struct SyncProtocolTests {
         #expect(chain.first == record.contentHash)
         #expect(chain.dropFirst().first == "server-hash")
         _ = try onlyVersion(saying: "the server's copy", of: note.id, in: versionRepo)
+        #expect(try onlyVersion(saying: "as pushed", of: note.id, in: versionRepo).isDeviceLocal, "what the edit replaced")
+    }
+
+    /// As for Keep Server and Keep Both: the snapshot can be read, but the note
+    /// can't, and it would go up over a copy that can.
+    @Test func keepMineStopsWhenTheNoteCanNoLongerBeRead() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        var record = try #require(try fixture.repo.getRaw(id: note.id))
+        record.content = try undecryptable()
+        try fixture.repo.updateRaw(record)
+
+        await #expect(throws: ConflictResolutionError.unreadable) {
+            try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepLocal)
+        }
+
+        let after = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(after.content == record.content)
+        #expect(after.parentHash == record.parentHash)
+        #expect(try fixture.versionRepo.getVersions(noteId: note.id).isEmpty)
+        #expect(await fixture.service.pendingConflicts.count == 1)
     }
 
     // MARK: - An edit handed to a resolution that fails
@@ -2418,6 +2441,76 @@ struct SyncProtocolTests {
         _ = try onlyVersion(saying: "not saved yet", of: noteId, in: #require(state.versionRepo))
         #expect(try repo.get(id: noteId, key: key)?.content == "the server's copy")
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
+    }
+
+    /// A conflict on a locked note whose resolution failed, as did saving the edit
+    /// handed to it, "not saved yet". The database works again.
+    @MainActor private func stateWithAWaitingEdit() async throws -> (AppState, DecryptedNote) {
+        let (state, note, _) = try await stateWithAConflict()
+        try #require(state.noteRepo).toggleLock(id: note.id)
+        try await state.loadNotes()
+        var staged = note
+        staged.content = "not saved yet"
+        state.pendingEditorNote = staged
+        try await failNoteUpdates(in: state)
+        await #expect(throws: (any Error).self) {
+            try await state.resolveConflict(noteId: note.id, strategy: .keepLocal)
+        }
+        try allowNoteUpdates(in: state)
+        return (state, note)
+    }
+
+    /// Text typed since is newer, saved or not, so it stays on the note.
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func aWaitingEditGoesIntoHistoryIfTheNoteHasNewerText(saved: Bool, locking: Bool) async throws {
+        let (state, note) = try await stateWithAWaitingEdit()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        try repo.toggleLock(id: note.id)
+        try await state.loadNotes()
+        var newer = try #require(state.displayedNote(id: note.id))
+        newer.content = "typed after that"
+        if saved {
+            try state.saveNote(newer)
+        } else {
+            state.pendingEditorNote = newer
+        }
+
+        if locking {
+            state.lock()
+        } else {
+            try await state.resolveConflict(noteId: note.id, strategy: .keepLocal)
+        }
+
+        #expect(try repo.get(id: note.id, key: key)?.content == "typed after that")
+        #expect(try onlyVersion(saying: "not saved yet", of: note.id, in: versionRepo).isDeviceLocal)
+        #expect(state.pendingEditorNote == nil)
+    }
+
+    /// Keep Server is how a note that can't be read is repaired, so an edit that
+    /// can't be put on it mustn't be in the way.
+    @Test @MainActor func aWaitingEditDoesntStopANoteNobodyCanReadBeingRepaired() async throws {
+        let (state, note) = try await stateWithAWaitingEdit()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        let service = try #require(state.syncService)
+        var record = try #require(try repo.getRaw(id: note.id))
+        record.content = try undecryptable()
+        try repo.updateRaw(record)
+        ScriptedServerProtocol.pullReplies = [page(notes: [
+            try remoteNote(id: note.id, content: "newest on the server", contentHash: "newest-hash"),
+        ])]
+        try await service.pull()
+        #expect(await service.pendingConflicts.first?.localUnreadable == true)
+        await #expect(throws: ConflictResolutionError.unreadable) {
+            try await state.resolveConflict(noteId: note.id, strategy: .keepBoth)
+        }
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepServer)
+        state.lock()
+
+        #expect(try repo.get(id: note.id, key: key)?.content == "newest on the server")
+        #expect(try onlyVersion(saying: "not saved yet", of: note.id, in: versionRepo).isDeviceLocal)
     }
 
     /// There's no note to put it on, and it's still the user's text.

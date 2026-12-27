@@ -1018,8 +1018,14 @@ actor SyncService {
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
             try noteRepo.rewrite(id: noteId) { stored, db in
                 var record = stored ?? fallback
+                let local = try readableLocalSide(record, conflict: conflict)
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
-                if let unsavedEdit { record = try applying(unsavedEdit, to: record) }
+                if let unsavedEdit {
+                    if local != nil {
+                        try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+                    }
+                    record = try noteRepo.applying(unsavedEdit, to: record, key: key)
+                }
                 return [Self.rebasing(record, onto: conflict)]
             }
 
@@ -1133,39 +1139,32 @@ actor SyncService {
         return updated
     }
 
+    /// What the note says now, or nil if it can't be read and the conflict screen
+    /// said so. If it has become unreadable since, the user doesn't know: throws.
+    private func readableLocalSide(
+        _ record: NoteRecord, conflict: ConflictInfo
+    ) throws -> (content: String, tags: [String])? {
+        let local = Self.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key)
+        guard local != nil || conflict.localUnreadable else { throw ConflictResolutionError.unreadable }
+        return local
+    }
+
     /// Put the local side into history, before Keep Server replaces it.
     private func keepInHistory(
         _ record: NoteRecord, unsavedEdit: NoteEditorFields?, conflict: ConflictInfo, in db: Database
     ) throws {
-        let local = Self.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key)
+        // If it can't be read, Keep Server is the way to repair the note. A version
+        // nobody can open would only stop `VaultReKeyService`, which needs to read
+        // them all.
+        let local = try readableLocalSide(record, conflict: conflict)
         if local != nil {
             try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
-        } else if !conflict.localUnreadable {
-            // It has become unreadable since, so the user doesn't know.
-            throw ConflictResolutionError.unreadable
         }
-        // Otherwise the screen said it couldn't be read, and Keep Server is the way
-        // to repair the note. A version nobody can open would only stop
-        // `VaultReKeyService`, which needs to read them all.
 
         guard let unsavedEdit, unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
         try VersionRepository.createVersion(
-            from: applying(unsavedEdit, to: record), reason: "pre-overwrite", in: db
+            from: noteRepo.applying(unsavedEdit, to: record, key: key), reason: "pre-overwrite", in: db
         )
-    }
-
-    /// `record` with an edit made to it, as saving it from the editor would.
-    private func applying(_ edit: NoteEditorFields, to record: NoteRecord) throws -> NoteRecord {
-        var edited = record
-        edited.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(edit.content, key: key))
-        edited.tags = try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(edit.tags, key: key))
-        edited.syntaxLanguage = edit.syntaxLanguage
-        edited.wordWrap = edit.wordWrap
-        edited.showPreview = edit.showPreview
-        edited.color = edit.color
-        if edited.showPreview { edited.fromInbox = false }
-        try noteRepo.stampEdit(&edited, key: key)
-        return edited
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are

@@ -274,6 +274,47 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// Save an edit that has had to wait, made to the note when its hash was
+    /// `baseHash`. What it replaces goes into history. If the note has changed
+    /// since, or `hasNewerEdit` says a later one is still to be saved, the newer
+    /// text stands and this one goes into history, dated `heldAt`. Returns false
+    /// if the note isn't here, and throws `unreadable` if it can't be decrypted.
+    func saveWaitingEdit(
+        _ edit: NoteEditorFields, baseHash: String?, heldAt: String, hasNewerEdit: Bool, key: SymmetricKey
+    ) throws -> Bool {
+        var found = false
+        try rewrite(id: edit.noteId) { stored, db in
+            guard let stored else { return [] }
+            found = true
+            guard (try? decrypt(stored, key: key)) != nil else { throw ConflictResolutionError.unreadable }
+            var edited = try applying(edit, to: stored, key: key)
+            guard stored.contentHash == baseHash, !hasNewerEdit else {
+                edited.modifiedAt = heldAt
+                try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", in: db)
+                return []
+            }
+            try VersionRepository.createVersion(from: stored, reason: "pre-overwrite", in: db)
+            // As `update` does.
+            edited.version = max(edited.version, 1)
+            return [edited]
+        }
+        return found
+    }
+
+    /// `record` with an edit made to it, as saving it from the editor would.
+    func applying(_ edit: NoteEditorFields, to record: NoteRecord, key: SymmetricKey) throws -> NoteRecord {
+        var edited = record
+        edited.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(edit.content, key: key))
+        edited.tags = try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(edit.tags, key: key))
+        edited.syntaxLanguage = edit.syntaxLanguage
+        edited.wordWrap = edit.wordWrap
+        edited.showPreview = edit.showPreview
+        edited.color = edit.color
+        if edited.showPreview { edited.fromInbox = false }
+        try stampEdit(&edited, key: key)
+        return edited
+    }
+
     /// Mark `record` as edited now: a new content hash, the old one as its
     /// parent and in its chain, and a push pending. Call it after changing the
     /// fields, while the hash, chain and `needsSync` are still the stored ones.
