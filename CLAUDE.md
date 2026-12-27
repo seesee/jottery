@@ -116,7 +116,7 @@ User Account (email/password)
 Web, iOS and the TUI must agree on these (details in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#cross-client-rules)). The JSON fixtures in `docs/` are the contract, and every client's test suite runs them: change the fixture and all clients together.
 
 - **Tags** keep the case they were typed in; two tags differing only in case are the same tag, so adding the second does nothing (single and bulk add).
-- **Titles** follow `docs/note-title-fixture.json`: a `t:`/`title:` tag, else the first non-empty line with leading `#`s and `**`, `__`, `*`, `_` and backticks removed. Used for wiki links (case-insensitive), alphabetical sort and display.
+- **Titles** follow `docs/note-title-fixture.json`: a `t:`/`title:` tag, else the first non-empty line with leading `#`s and `**`, `__`, `*`, `_` and backticks removed. A line that is only `![label](…)` or `[label](attachment:…)` gives its label as typed (brackets unescaped); an empty label moves on to the next line. Used for wiki links (case-insensitive), alphabetical sort and display.
 - **Search** follows `docs/search-query-fixture.json` (see Search Syntax below).
 - **Import** skips entries with `deleted: true`, offers skip, replace and merge, and defaults to skip (the TUI also has `newer`, its default). An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
