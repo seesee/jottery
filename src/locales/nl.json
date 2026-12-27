@@ -1610,6 +1610,22 @@
     "create": "Nieuwe tekening maken",
     "typeName": "Tekening",
     "pageCount": "{count, plural, =0 {Geen pagina’s} one {# pagina} other {# pagina’s}}",
-    "cannotConvert": "Alleen een lege notitie kan een tekening worden"
+    "cannotConvert": "Alleen een lege notitie kan een tekening worden",
+    "addPage": "Pagina toevoegen",
+    "deletePage": "Pagina verwijderen",
+    "deletePageTitle": "Deze pagina verwijderen?",
+    "deletePageMessage": "De pagina wordt uit deze tekening verwijderd. Eerdere versies van de notitie hebben haar nog.",
+    "movePageUp": "Pagina omhoog",
+    "movePageDown": "Pagina omlaag",
+    "renamePage": "Naam van pagina wijzigen",
+    "previousPage": "Vorige pagina",
+    "nextPage": "Volgende pagina",
+    "pageOf": "Pagina {current} van {total}",
+    "pageLabel": "Pagina {number}",
+    "defaultTitle": "Tekening {date}",
+    "name": "Naam",
+    "pages": "Pagina's",
+    "otherText": "Deze notitie heeft ook tekst die geen pagina is. Wijzig het type om die te zien.",
+    "empty": "Teken op de pagina om te beginnen"
   }
 }

@@ -1610,6 +1610,22 @@
     "create": "Utwórz nowy rysunek",
     "typeName": "Rysunek",
     "pageCount": "{count, plural, =0 {Brak stron} one {# strona} few {# strony} many {# stron} other {# strony}}",
-    "cannotConvert": "Tylko pusta notatka może stać się rysunkiem"
+    "cannotConvert": "Tylko pusta notatka może stać się rysunkiem",
+    "addPage": "Dodaj stronę",
+    "deletePage": "Usuń stronę",
+    "deletePageTitle": "Usunąć tę stronę?",
+    "deletePageMessage": "Strona zostanie usunięta z tego rysunku. Wcześniejsze wersje notatki nadal ją zawierają.",
+    "movePageUp": "Przenieś stronę w górę",
+    "movePageDown": "Przenieś stronę w dół",
+    "renamePage": "Zmień nazwę strony",
+    "previousPage": "Poprzednia strona",
+    "nextPage": "Następna strona",
+    "pageOf": "Strona {current} z {total}",
+    "pageLabel": "Strona {number}",
+    "defaultTitle": "Rysunek {date}",
+    "name": "Nazwa",
+    "pages": "Strony",
+    "otherText": "Ta notatka zawiera też tekst, który nie jest stroną. Zmień jej typ, aby go zobaczyć.",
+    "empty": "Rysuj na stronie, aby zacząć"
   }
 }

@@ -2,6 +2,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { getColorHex, hexWithOpacity } from '../../services/colorService';
+  import { DRAWING_LANGUAGE } from '../../utils/drawingNote';
 
   // State props
   export let pinned: boolean;
@@ -50,6 +51,9 @@
   export let copyNoteShortcut: string | null = null;
   export let noteInfoShortcut: string | null = null;
   export let versionHistoryShortcut: string | null = null;
+
+  /** Whether the note is one of text. The canvas has an undo of its own. */
+  $: isText = language !== DRAWING_LANGUAGE;
 
   // Internal state
   let showMoreMenu = false;
@@ -334,38 +338,40 @@
     {#if showMoreMenu}
       <div class="absolute right-0 mt-1 w-48 bg-white dark:bg-gray-800 rounded-md shadow-lg border border-gray-200 dark:border-gray-700 z-50 max-h-[calc(100vh-6.75rem)] overflow-y-auto">
         <div class="py-1">
-          <button
-            on:click={handleUndoClick}
-            disabled={readOnly}
-            class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span>↶</span>
-            <span>{$_('editor.undo')}</span>
-          </button>
+          {#if isText}
+            <button
+              on:click={handleUndoClick}
+              disabled={readOnly}
+              class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span>↶</span>
+              <span>{$_('editor.undo')}</span>
+            </button>
 
-          <button
-            on:click={handleRedoClick}
-            disabled={readOnly}
-            class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <span>↷</span>
-            <span>{$_('editor.redo')}</span>
-          </button>
+            <button
+              on:click={handleRedoClick}
+              disabled={readOnly}
+              class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <span>↷</span>
+              <span>{$_('editor.redo')}</span>
+            </button>
 
-          <div class="border-t border-gray-200 dark:border-gray-700 my-1"></div>
+            <div class="border-t border-gray-200 dark:border-gray-700 my-1"></div>
 
-          <button
-            on:click={handleWordWrapClick}
-            class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
-          >
-            {#if wordWrap}
-              <span>↩️</span>
-              <span>{$_('editor.wordWrapOn')}</span>
-            {:else}
-              <span>➡️</span>
-              <span>{$_('editor.wordWrapOff')}</span>
-            {/if}
-          </button>
+            <button
+              on:click={handleWordWrapClick}
+              class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+            >
+              {#if wordWrap}
+                <span>↩️</span>
+                <span>{$_('editor.wordWrapOn')}</span>
+              {:else}
+                <span>➡️</span>
+                <span>{$_('editor.wordWrapOff')}</span>
+              {/if}
+            </button>
+          {/if}
 
           <button
             on:click={handleSetColorClick}
@@ -410,16 +416,18 @@
 
           <div class="border-t border-gray-200 dark:border-gray-700 my-1"></div>
 
-          <button
-            on:click={handleCopyClick}
-            class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
-          >
-            <span>📋</span>
-            <span class="flex-1">{$_('editor.copyContent')}</span>
-            {#if copyNoteShortcut}
-              <span class="text-xs text-gray-500 dark:text-gray-400">{copyNoteShortcut}</span>
-            {/if}
-          </button>
+          {#if isText}
+            <button
+              on:click={handleCopyClick}
+              class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+            >
+              <span>📋</span>
+              <span class="flex-1">{$_('editor.copyContent')}</span>
+              {#if copyNoteShortcut}
+                <span class="text-xs text-gray-500 dark:text-gray-400">{copyNoteShortcut}</span>
+              {/if}
+            </button>
+          {/if}
 
           {#if onCopyLink}
             <button
@@ -431,21 +439,23 @@
             </button>
           {/if}
 
-          <button
-            on:click={handleExportClick}
-            class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
-          >
-            <span>💾</span>
-            <span class="flex-1">{$_('editor.exportToFile')}</span>
-          </button>
+          {#if isText}
+            <button
+              on:click={handleExportClick}
+              class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+            >
+              <span>💾</span>
+              <span class="flex-1">{$_('editor.exportToFile')}</span>
+            </button>
 
-          <button
-            on:click={handlePrintPdfClick}
-            class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
-          >
-            <span>🖨️</span>
-            <span class="flex-1">{$_('editor.printPdf')}</span>
-          </button>
+            <button
+              on:click={handlePrintPdfClick}
+              class="w-full px-4 py-2 text-left text-sm hover:bg-gray-100 dark:hover:bg-gray-700 flex items-center gap-2"
+            >
+              <span>🖨️</span>
+              <span class="flex-1">{$_('editor.printPdf')}</span>
+            </button>
+          {/if}
 
           <button
             on:click={handleDuplicateClick}

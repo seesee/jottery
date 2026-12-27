@@ -1610,6 +1610,22 @@
     "create": "Criar novo desenho",
     "typeName": "Desenho",
     "pageCount": "{count, plural, =0 {Nenhuma página} one {# página} other {# páginas}}",
-    "cannotConvert": "Só uma nota vazia pode virar um desenho"
+    "cannotConvert": "Só uma nota vazia pode virar um desenho",
+    "addPage": "Adicionar página",
+    "deletePage": "Eliminar página",
+    "deletePageTitle": "Eliminar esta página?",
+    "deletePageMessage": "A página é removida deste desenho. As versões anteriores da nota ainda a têm.",
+    "movePageUp": "Mover página para cima",
+    "movePageDown": "Mover página para baixo",
+    "renamePage": "Mudar o nome da página",
+    "previousPage": "Página anterior",
+    "nextPage": "Página seguinte",
+    "pageOf": "Página {current} de {total}",
+    "pageLabel": "Página {number}",
+    "defaultTitle": "Desenho {date}",
+    "name": "Nome",
+    "pages": "Páginas",
+    "otherText": "Esta nota também tem texto que não é uma página. Altere o tipo para o ver.",
+    "empty": "Desenhe na página para começar"
   }
 }

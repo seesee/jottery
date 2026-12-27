@@ -1610,6 +1610,22 @@
     "create": "新しい描画を作成",
     "typeName": "描画",
     "pageCount": "{count, plural, =0 {ページなし} other {#ページ}}",
-    "cannotConvert": "描画に変更できるのは空のノートだけです"
+    "cannotConvert": "描画に変更できるのは空のノートだけです",
+    "addPage": "ページを追加",
+    "deletePage": "ページを削除",
+    "deletePageTitle": "このページを削除しますか？",
+    "deletePageMessage": "ページはこの図から削除されます。ノートの以前のバージョンには残ります。",
+    "movePageUp": "ページを上へ移動",
+    "movePageDown": "ページを下へ移動",
+    "renamePage": "ページ名を変更",
+    "previousPage": "前のページ",
+    "nextPage": "次のページ",
+    "pageOf": "{current} / {total} ページ",
+    "pageLabel": "ページ {number}",
+    "defaultTitle": "図 {date}",
+    "name": "名前",
+    "pages": "ページ",
+    "otherText": "このノートにはページ以外のテキストもあります。表示するにはノートの種類を変更してください。",
+    "empty": "ページに描いて始めましょう"
   }
 }

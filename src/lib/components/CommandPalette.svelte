@@ -1,6 +1,7 @@
 <script lang="ts">
   import { _ } from 'svelte-i18n';
-  import { selectedNoteId, settings } from '../stores/appStore';
+  import { selectedNote, selectedNoteId, settings } from '../stores/appStore';
+  import { DRAWING_LANGUAGE } from '../utils/drawingNote';
   import { tick } from 'svelte';
   import type { KeyboardShortcut } from '../types';
 
@@ -18,6 +19,8 @@
     labelKey: string;
     shortcut?: KeyboardShortcut;
     editorOnly?: boolean;
+    /** Of no use in a Drawing note */
+    textOnly?: boolean;
   }
 
   interface CommandGroup {
@@ -45,13 +48,13 @@
       {
         labelKey: 'commandPalette.editorActions',
         actions: [
-          { id: 'togglePreview', labelKey: 'commandPalette.togglePreview', shortcut: shortcuts?.togglePreview, editorOnly: true },
-          { id: 'toggleWordWrap', labelKey: 'commandPalette.toggleWordWrap', shortcut: shortcuts?.toggleWordWrap, editorOnly: true },
-          { id: 'copyContent', labelKey: 'commandPalette.copyContent', shortcut: shortcuts?.copyNote, editorOnly: true },
+          { id: 'togglePreview', labelKey: 'commandPalette.togglePreview', shortcut: shortcuts?.togglePreview, textOnly: true, editorOnly: true },
+          { id: 'toggleWordWrap', labelKey: 'commandPalette.toggleWordWrap', shortcut: shortcuts?.toggleWordWrap, textOnly: true, editorOnly: true },
+          { id: 'copyContent', labelKey: 'commandPalette.copyContent', shortcut: shortcuts?.copyNote, textOnly: true, editorOnly: true },
           { id: 'copyLink', labelKey: 'commandPalette.copyLink', editorOnly: true },
           { id: 'duplicateNote', labelKey: 'commandPalette.duplicateNote', shortcut: shortcuts?.duplicateNote, editorOnly: true },
-          { id: 'exportNote', labelKey: 'commandPalette.exportNote', shortcut: shortcuts?.exportNote, editorOnly: true },
-          { id: 'printNote', labelKey: 'commandPalette.printNote', editorOnly: true },
+          { id: 'exportNote', labelKey: 'commandPalette.exportNote', shortcut: shortcuts?.exportNote, textOnly: true, editorOnly: true },
+          { id: 'printNote', labelKey: 'commandPalette.printNote', textOnly: true, editorOnly: true },
           { id: 'noteInfo', labelKey: 'commandPalette.noteInfo', shortcut: shortcuts?.noteInfo, editorOnly: true },
           { id: 'versionHistory', labelKey: 'commandPalette.versionHistory', shortcut: shortcuts?.versionHistory, editorOnly: true },
           { id: 'deleteNote', labelKey: 'commandPalette.deleteNote', shortcut: shortcuts?.deleteNote, editorOnly: true },
@@ -96,6 +99,7 @@
 
   $: filteredGroups = (() => {
     const hasNote = !!$selectedNoteId;
+    const isDrawingNote = $selectedNote?.syntaxLanguage === DRAWING_LANGUAGE;
     const query = searchText.trim();
 
     const result: { groupLabel: string; actions: FlatAction[] }[] = [];
@@ -107,6 +111,7 @@
       for (const action of group.actions) {
         // Skip editor-only actions when no note is selected
         if (action.editorOnly && !hasNote) continue;
+        if (action.textOnly && isDrawingNote) continue;
 
         const label = $_(action.labelKey);
 

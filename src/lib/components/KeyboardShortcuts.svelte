@@ -4,6 +4,7 @@
   import { noteService, searchService, syncService } from '../services';
   import { lockApplication } from '../services/lockService';
   import { _ } from 'svelte-i18n';
+  import { flushPendingSave } from '../utils/pendingSave';
   import { toast } from '../utils/toast.svelte';
   import type { KeyboardShortcut } from '../types';
 
@@ -176,7 +177,10 @@
   async function handleDelete() {
     if (!$selectedNoteId) return;
     try {
-      await noteService.deleteNote($selectedNoteId);
+      const noteId = $selectedNoteId;
+      // Or what was drawn a moment ago would come back in a note of its own
+      await flushPendingSave();
+      await noteService.deleteNote(noteId);
       clearSelection();
 
       // Reload all notes to refresh the UI
