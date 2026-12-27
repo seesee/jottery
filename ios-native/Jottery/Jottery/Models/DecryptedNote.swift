@@ -30,8 +30,9 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
 
     /// The note's title by the rule every client follows
     /// (docs/note-title-fixture.json): a `t:` or `title:` tag, or else the first
-    /// non-empty line without its markdown. Wiki links and the alphabetical sort
-    /// go by this, whole. Empty when the note has no title.
+    /// non-empty line without its markdown, or the label of a picture or
+    /// attachment reference that is all there is on that line. Wiki links and
+    /// the alphabetical sort go by this, whole. Empty when the note has no title.
     var linkTitle: String { Self.linkTitle(content: content, tags: tags) }
 
     /// What the list and the editor show: the title cut to 80 characters, or a
@@ -48,18 +49,93 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
         if let tag = tags.first(where: isTitleTag), let value = titleTagValue(tag), !value.isEmpty {
             return value
         }
-        // Lines end at a line feed. Foundation's split works in UTF-16, so a
-        // carriage return before it stays on the line, as whitespace.
-        let firstLine = content.components(separatedBy: "\n")
-            .first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
-        return firstLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "**", with: "")
-            .replacingOccurrences(of: "__", with: "")
-            .replacingOccurrences(of: "*", with: "")
-            .replacingOccurrences(of: "_", with: "")
-            .replacingOccurrences(of: "`", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Read by Unicode scalar, as the other clients do: a combining mark
+        // doesn't hide a bracket or a marker. Lines end at a line feed; a
+        // carriage return before it is whitespace.
+        var rest = content.unicodeScalars[...]
+        while !rest.isEmpty {
+            let lineEnd = rest.firstIndex(of: "\n") ?? rest.endIndex
+            let line = trimmedForTitle(rest[..<lineEnd])
+            rest = lineEnd == rest.endIndex ? rest[lineEnd...] : rest[rest.index(after: lineEnd)...]
+            if line.isEmpty { continue }
+            if let label = referenceLabel(line) {
+                // A reference with an empty label counts as an empty line.
+                if label.isEmpty { continue }
+                return label
+            }
+            let markers: Set<Unicode.Scalar> = ["*", "_", "`"]
+            let kept = String.UnicodeScalarView(line.drop { $0 == "#" }.filter { !markers.contains($0) })
+            return String(trimmedForTitle(kept[...]))
+        }
+        return ""
+    }
+
+    /// Trims whitespace as the title rule has it, which is JavaScript's: a byte
+    /// order mark is whitespace, U+0085 and a zero width space aren't.
+    private static func trimmedForTitle(_ text: Substring.UnicodeScalarView) -> Substring.UnicodeScalarView {
+        func isSpace(_ scalar: Unicode.Scalar) -> Bool {
+            scalar == "\u{FEFF}" || (scalar.properties.isWhitespace && scalar != "\u{85}")
+        }
+        let start = text.drop(while: isSpace)
+        guard let last = start.lastIndex(where: { !isSpace($0) }) else { return start }
+        return start[...last]
+    }
+
+    /// The label of a line that is exactly one `![label](target)` or
+    /// `[label](attachment:…)`, trimmed, or nil for any other line. The grammar
+    /// is in docs/note-title-fixture.json.
+    private static func referenceLabel(_ line: Substring.UnicodeScalarView) -> String? {
+        let isImage = line.starts(with: "![".unicodeScalars)
+        guard isImage || line.first == "[", line.last == ")" else { return nil }
+
+        let scalars = Array(line)
+        let last = scalars.count - 1
+        let start = isImage ? 2 : 1
+        var end = start
+        while true {
+            // A label needs a "](" after it
+            guard end < last else { return nil }
+            if scalars[end] == "]", scalars[end + 1] == "(" { break }
+            end += scalars[end] == "\\" ? 2 : 1
+        }
+
+        let target = end + 2
+        guard isImage || scalars[target...].starts(with: "attachment:".unicodeScalars) else { return nil }
+
+        // The last bracket closes the target, unless something closed it earlier.
+        var depth = 1
+        var index = target
+        while index <= last {
+            switch scalars[index] {
+            case "\\":
+                index += 1
+            case "(":
+                depth += 1
+            case ")":
+                if index == last { return unescapedLabel(scalars[start..<end]) }
+                depth -= 1
+                if depth == 0 { return nil }
+            default:
+                break
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    /// A label with `\[`, `\]` and `\\` unescaped, trimmed.
+    private static func unescapedLabel(_ label: ArraySlice<Unicode.Scalar>) -> String {
+        let escapable: Set<Unicode.Scalar> = ["[", "]", "\\"]
+        var text = String.UnicodeScalarView()
+        var index = label.startIndex
+        while index < label.endIndex {
+            if label[index] == "\\", index + 1 < label.endIndex, escapable.contains(label[index + 1]) {
+                index += 1
+            }
+            text.append(label[index])
+            index += 1
+        }
+        return String(trimmedForTitle(text[...]))
     }
 
     /// Preview snippet: second non-empty line (or continuation of first), truncated.
@@ -84,7 +160,7 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
     static func titleTagValue(_ tag: String) -> String? {
         for prefix in ["t:", "title:"] {
             if tag.hasPrefix(prefix) {
-                return String(tag.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                return String(trimmedForTitle(tag.unicodeScalars.dropFirst(prefix.unicodeScalars.count)))
             }
         }
         return nil
