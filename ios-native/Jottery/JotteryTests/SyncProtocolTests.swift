@@ -19,6 +19,8 @@ private final class ScriptedServerProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var pushRequests: [SyncPushRequest] = []
     /// Each pull takes the next one. When they run out, pulls get an empty page.
     nonisolated(unsafe) static var pullReplies: [Reply] = []
+    /// Runs while each pull is out, before it's answered.
+    nonisolated(unsafe) static var duringPull: () -> Void = {}
     nonisolated(unsafe) static var pushHandler: (SyncPushRequest) -> Reply = { acceptEverything($0) }
     /// The files the server has, by attachment id, and those it's been asked for.
     nonisolated(unsafe) static var attachments: [String: SyncAttachment] = [:]
@@ -32,6 +34,7 @@ private final class ScriptedServerProtocol: URLProtocol, @unchecked Sendable {
         pullRequests = []
         pushRequests = []
         pullReplies = []
+        duringPull = {}
         pushHandler = { acceptEverything($0) }
     }
 
@@ -52,6 +55,7 @@ private final class ScriptedServerProtocol: URLProtocol, @unchecked Sendable {
         let body = request.httpBody ?? Self.read(request.httpBodyStream)
         if path.hasSuffix("sync/pull"), let pull = try? JSONDecoder().decode(SyncPullRequest.self, from: body) {
             Self.pullRequests.append(pull)
+            Self.duringPull()
             reply = Self.pullReplies.isEmpty ? Self.emptyPage : Self.pullReplies.removeFirst()
         } else if path.hasSuffix("sync/push"), let push = try? JSONDecoder().decode(SyncPushRequest.self, from: body) {
             Self.pushRequests.append(push)
@@ -1564,23 +1568,90 @@ struct SyncProtocolTests {
         return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
     }
 
-    @Test func aNoteDeletedElsewhereGoesToTheBinAndIsNotSentAgain() async throws {
+    /// The server takes only an edit later than the deletion, and this one isn't.
+    /// The unsent edit wins here all the same.
+    @Test func aPermanentDeletionFromAnotherDeviceKeepsANoteWithUnsentChanges() async throws {
         let fixture = try makeFixture()
         let note = try fixture.repo.create(content: "edited before it was deleted elsewhere", key: key)
+        let edited = try #require(try fixture.repo.getRaw(id: note.id))
+        let deletedAt = "2999-01-01T00:00:00Z"
         ScriptedServerProtocol.pushHandler = { self.answer(skippedDeleted: $0.notes.map(\.id)) }
+        ScriptedServerProtocol.pullReplies = [page(deletions: [SyncDeletion(id: note.id, deletedAt: deletedAt)])]
 
         let changes = try await fixture.service.sync()
 
         let record = try #require(try fixture.repo.getRaw(id: note.id))
-        #expect(record.deleted, "the bin, not gone: nothing the server says can delete a note outright")
-        #expect(!record.needsSync)
-        #expect(record.localDeletedAt != nil, "or the purge wouldn't know when it arrived")
-        #expect(changes.deletedIds.contains(note.id))
-        #expect(changes.removedByServerIds.contains(note.id), "it counts towards the warning about mass removal")
+        #expect(!record.deleted)
+        #expect(record.needsSync)
+        #expect(record.content == edited.content)
+        #expect(!changes.deletedIds.contains(note.id))
+        #expect(!changes.removedByServerIds.contains(note.id))
 
+        // The same edit would only be refused again.
         let requests = ScriptedServerProtocol.pushRequests.count
         try await fixture.service.sync()
         #expect(ScriptedServerProtocol.pushRequests.count == requests)
+        #expect(try #require(try fixture.repo.getRaw(id: note.id)).needsSync)
+    }
+
+    @Test func theNextEditOfANoteKeptFromADeletionIsPushed() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "edited before it was deleted elsewhere", key: key)
+        ScriptedServerProtocol.pushHandler = { self.answer(skippedDeleted: $0.notes.map(\.id)) }
+        try await fixture.service.sync()
+
+        ScriptedServerProtocol.pushHandler = { ScriptedServerProtocol.acceptEverything($0) }
+        note.content = "edited again"
+        try fixture.repo.update(note, key: key)
+        var later = try #require(try fixture.repo.getRaw(id: note.id))
+        later.modifiedAt = Date(timeIntervalSinceNow: 5).iso8601
+        try fixture.repo.updateRaw(later)
+        try await fixture.service.sync()
+
+        #expect(ScriptedServerProtocol.pushRequests.last?.notes.map(\.id) == [note.id])
+        let record = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(!record.deleted)
+        #expect(!record.needsSync)
+    }
+
+    /// As for a refused attachment, a full sync tries everything again.
+    @Test func aFullSyncSendsANoteKeptFromADeletionAgain() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "edited before it was deleted elsewhere", key: key)
+        ScriptedServerProtocol.pushHandler = { self.answer(skippedDeleted: $0.notes.map(\.id)) }
+        try await fixture.service.sync()
+
+        try await fixture.service.forceFullSync()
+
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.notes).map(\.id) == [note.id, note.id])
+        #expect(try #require(try fixture.repo.getRaw(id: note.id)).deleted == false)
+    }
+
+    @Test func aPermanentDeletionBinsANoteWithNothingUnsent() async throws {
+        let fixture = try makeFixture()
+        let record = try synced(fixture.repo)
+        ScriptedServerProtocol.pullReplies = [page(deletions: [SyncDeletion(id: record.id, deletedAt: "2999-01-01T00:00:00Z")])]
+
+        let changes = try await fixture.service.sync()
+
+        #expect(try #require(try fixture.repo.getRaw(id: record.id)).deleted)
+        #expect(changes.removedByServerIds.contains(record.id))
+    }
+
+    @Test func aChangeMadeWhileAPullThatDeletesTheNoteWasInFlightIsKept() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "in agreement", key: key)
+        try fixture.repo.markSynced(id: note.id, syncedAt: Date().iso8601)
+        note.content = "edited while the pull was out"
+        let (repo, key, edit) = (fixture.repo, key, note)
+        ScriptedServerProtocol.duringPull = { try? repo.update(edit, key: key) }
+        ScriptedServerProtocol.pullReplies = [page(deletions: [SyncDeletion(id: note.id, deletedAt: "2999-01-01T00:00:00Z")])]
+
+        try await fixture.service.sync()
+
+        let record = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(!record.deleted)
+        #expect(record.needsSync)
     }
 
     @Test func aNoteEditedSinceItWasSentIsKeptAndSentAgain() async throws {
@@ -1741,7 +1812,8 @@ struct SyncProtocolTests {
         let fixture = try makeFixture()
         let tombstoned = try synced(fixture.repo)
         let pulled = try synced(fixture.repo)
-        let skipped = try fixture.repo.create(content: "edited, then deleted elsewhere", key: key)
+        let skipped = try fixture.repo.create(content: "binned here, then deleted elsewhere", key: key)
+        try fixture.repo.softDelete(id: skipped.id)
         let longAgo = "2000-01-01T00:00:00Z"
         ScriptedServerProtocol.pushHandler = { self.answer(skippedDeleted: $0.notes.map(\.id)) }
         ScriptedServerProtocol.pullReplies = [page(

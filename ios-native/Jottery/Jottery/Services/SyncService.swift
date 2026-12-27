@@ -29,6 +29,11 @@ actor SyncService {
     /// They stay owed, but sending one again would only waste the upload, so
     /// that waits for a full sync, or the next service: the next unlock or launch.
     private var refusedBlobs = Set<String>()
+    /// Edits the server refused because the note was deleted for good after them,
+    /// as the note's id and the `modifiedAt` sent. The note stays, still waiting to
+    /// go up, but the same edit would only be refused again. So it waits for a later
+    /// one, for a full sync, or for the next service.
+    private var outrankedEdits: [String: String] = [:]
     /// What the last push left behind for being too large, if anything. Not an
     /// error: that push, and the sync it was part of, can still have finished.
     private(set) var tooLarge: TooLargeToSync?
@@ -401,7 +406,7 @@ actor SyncService {
     func push() async throws -> SyncChanges {
         var changes = SyncChanges()
         unansweredTimes = []
-        let records = try noteRepo.listNeedingSync()
+        let records = try noteRepo.listNeedingSync().filter { outrankedEdits[$0.id] != $0.modifiedAt }
         let deletions = try syncRepo.getPendingDeletions()
         let savedSearchRecords = try savedSearchRepo.listNeedingSync()
         Log.debug("[Sync] push: \(records.count) notes, \(deletions.count) deletions, \(savedSearchRecords.count) saved searches")
@@ -585,7 +590,7 @@ actor SyncService {
             ))
         }
 
-        try applySkippedNotes(in: response, batch: batch, pushed: pushed, changes: &changes)
+        try applySkippedNotes(in: response, batch: batch, pushed: pushed)
     }
 
     /// Act on the notes the server left out of `accepted` and `rejected`. Only
@@ -593,8 +598,7 @@ actor SyncService {
     private func applySkippedNotes(
         in response: SyncPushResponse,
         batch: [NoteRecord],
-        pushed: [String: NoteRecord],
-        changes: inout SyncChanges
+        pushed: [String: NoteRecord]
     ) throws {
         let answered = Set(response.accepted.map(\.id)).union(response.rejected.map(\.id))
         let deletedElsewhere = Set(response.skippedDeleted ?? []).subtracting(answered)
@@ -611,10 +615,11 @@ actor SyncService {
                 pendingConflicts[waiting].serverDeletedForGood = true
                 continue
             }
-            let result = try noteRepo.applySkippedDeletion(id: record.id, sentModifiedAt: pushed[record.id]?.modifiedAt)
-            if result == .movedToBin {
-                changes.deletedIds.insert(record.id)
-                changes.removedByServerIds.insert(record.id)
+            // Unsent changes outrank the deletion, so a note in use stays as it is.
+            guard let sentModifiedAt = pushed[record.id]?.modifiedAt else { continue }
+            if try !noteRepo.stopSendingBinnedNote(id: record.id, sentModifiedAt: sentModifiedAt) {
+                Log.debug("[Sync] push: kept note \(record.id): its unsent edit outranks a deletion elsewhere")
+                outrankedEdits[record.id] = sentModifiedAt
             }
         }
     }
@@ -788,6 +793,8 @@ actor SyncService {
             // Deleted here and not pushed yet: the server decides that one, and
             // if it refuses, the note comes back on a later pull.
             guard !pendingDeletions.contains(syncNote.id) else { continue }
+            // The server has the note again, so what it refused can go.
+            outrankedEdits[syncNote.id] = nil
             do {
                 try processNote(syncNote, syncedAt: now, changes: &changes)
                 // Index attachment refs by their blob ID (ref.data)
@@ -1491,6 +1498,7 @@ actor SyncService {
         isSyncing = true
         lastError = nil
         refusedBlobs = []
+        outrankedEdits = [:]
         defer { isSyncing = false }
 
         do {
