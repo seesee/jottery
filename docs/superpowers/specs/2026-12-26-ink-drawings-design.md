@@ -79,7 +79,7 @@ A drawing is one PNG file: the picture every client can show, plus a private chu
 
 - **Mime type** `image/png`. **Filename** ends `.ink.png` (for example `Drawing 2026-12-26.ink.png`). The filename is a hint for showing an "edit" control without decrypting the blob; the chunk is what makes a file a drawing. A `.ink.png` without a valid chunk is a plain image.
 - **Ink chunk.** One private, ancillary, unsafe-to-copy PNG chunk named `joIK`, placed before `IDAT`. Unsafe-to-copy is deliberate: an image editor that changes the pixels should drop the ink, not keep stale ink.
-- **Payload.** Deflate-compressed UTF-8 JSON:
+- **Payload.** One byte holding the format version, then deflate-compressed UTF-8 JSON (the byte was added while building, so a reader can recognise a newer drawing without inflating it; `docs/ink-format.md` is the reference):
   - `v`: format version, an integer, starting at 1.
   - `page`: `{ w, h, paper }`. Units are abstract; `w` is 1000. `paper` is `plain`, `ruled`, `grid` or `dots`.
   - `strokes`: in drawing order. Each has `id` (UUID v4), `tool` (`pen`, `pencil`, `shade`), `colour` (`#rrggbb`), `width`, `opacity`, and its points as x, y, pressure and tilt, quantised to integers.
