@@ -157,6 +157,10 @@ final class AppState {
     /// Current unsaved editor state — NoteEditorView keeps this updated so
     /// `lock()` can flush pending changes before wiping the encryption key.
     @ObservationIgnored var pendingEditorNote: DecryptedNote?
+    /// Edits from a conflict resolution that failed, oldest first, if they couldn't
+    /// be saved then either. Not in `pendingEditorNote`, which the editor takes for
+    /// whatever is typed next. Saved with it at the next lock or unlock.
+    @ObservationIgnored private var waitingEdits: [WaitingEdit] = []
     /// Swept at launch, lock and wipe, so nothing decrypted outlives the session.
     @ObservationIgnored var temporaryFiles = TemporaryFiles.shared
     @ObservationIgnored var attachmentThumbnails = AttachmentThumbnails.shared
@@ -855,6 +859,12 @@ final class AppState {
     /// retry happens on the next successful unlock.
     @discardableResult
     internal func flushPendingEditorNote() -> Bool {
+        // First, while it's known which notes have a newer edit staged.
+        try? saveWaitingEdits()
+        return flushStagedEdit() && waitingEdits.isEmpty
+    }
+
+    private func flushStagedEdit() -> Bool {
         guard let pending = pendingEditorNote else { return true }
         guard !isReKeying, let noteRepo, let key = keyManager.masterKey else { return false }
         do {
@@ -1295,6 +1305,54 @@ final class AppState {
         }
     }
 
+    /// An edit from a conflict resolution that failed.
+    private struct WaitingEdit {
+        let id = UUID()
+        let note: DecryptedNote
+        /// The note's content hash when the edit was handed over. Another by the
+        /// time it's saved means the note has newer text.
+        let baseHash: String?
+        let heldAt: String
+    }
+
+    /// Save the edits that are waiting, or only those to one note. Any that can't
+    /// be saved go on waiting, and the first error is thrown at the end.
+    private func saveWaitingEdits(toNote noteId: String? = nil) throws {
+        var failure: Error?
+        // Newest first: it goes on the note, and an older one then into history.
+        for waiting in waitingEdits.reversed() where noteId == nil || waiting.note.id == noteId {
+            do {
+                try save(waiting)
+                waitingEdits.removeAll { $0.id == waiting.id }
+            } catch {
+                Log.debug("[Editor] an edit from a failed resolution is still waiting: \(error)")
+                failure = failure ?? error
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    /// If the note has been deleted for good, the text becomes a new one.
+    private func save(_ waiting: WaitingEdit) throws {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        let edit = waiting.note
+        let found = try noteRepo.saveWaitingEdit(
+            NoteEditorFields(note: edit), baseHash: waiting.baseHash, heldAt: waiting.heldAt,
+            hasNewerEdit: pendingEditorNote?.id == edit.id, key: key
+        )
+        if found {
+            refreshNoteFromStore(id: edit.id)
+            return
+        }
+        let note = try noteRepo.create(
+            content: edit.content, tags: edit.tags, syntaxLanguage: edit.syntaxLanguage, key: key
+        )
+        changeLists { notes.insert(note, at: 0) }
+        scheduleSearch()
+        scheduleAutoSync()
+    }
+
     /// Put the note as stored into version history, before an edit overwrites it.
     func keepCurrentVersion(ofNote id: String) throws {
         guard let noteRepo, let versionRepo, let record = try noteRepo.getRaw(id: id) else { return }
@@ -1511,28 +1569,44 @@ final class AppState {
         // It locked, or sync ended, while that was being asked.
         guard syncService === service else { return }
 
+        // One left over from an earlier attempt is part of the local side too.
+        // If the note can't be read, it can't go on it, and goes on waiting: Keep
+        // Server may be what repairs the note.
+        do {
+            try saveWaitingEdits(toNote: noteId)
+        } catch ConflictResolutionError.unreadable where strategy != .keepLocal {
+        } catch {
+            throw ConflictResolutionError.unsavedEdit
+        }
+
         // The editor has closed by now, and saved. If that failed, its edit is only
-        // staged: it has to be in the copy or in history, not written over the
-        // server's version by the next lock.
-        let unsavedEdit = strategy == .keepServer ? editNoteCannotTake(id: noteId) : nil
-        if strategy != .keepLocal, unsavedEdit == nil, !saveEditorEdits(toNotes: [noteId]) {
+        // staged: it has to be in the note that's kept, the copy or history, not
+        // written over the outcome by the next lock.
+        let unsavedEdit = strategy == .keepBoth ? nil : editNoteCannotTake(id: noteId)
+        if unsavedEdit == nil, !saveEditorEdits(toNotes: [noteId]) {
             throw ConflictResolutionError.unsavedEdit
         }
         // Not left staged meanwhile, or a lock before this returns would save it
-        // over the server's version. It's staged again if it wasn't kept.
+        // over the outcome. It's saved after all if it wasn't kept.
         let handedOver = unsavedEdit == nil ? nil : pendingEditorNote
+        let baseHash = handedOver == nil ? nil : (try? noteRepo?.getRaw(id: noteId))?.contentHash
         if handedOver != nil { pendingEditorNote = nil }
         let vault = db
         var resolved = false
         defer {
-            // Unless the vault has been wiped, or there's a newer edit.
-            if !resolved, let handedOver, pendingEditorNote == nil, db === vault { pendingEditorNote = handedOver }
+            // Unless the vault has been wiped.
+            if !resolved, let handedOver, db === vault {
+                waitingEdits.append(WaitingEdit(note: handedOver, baseHash: baseHash, heldAt: Date().iso8601))
+                try? saveWaitingEdits(toNote: noteId)
+            }
         }
         resolved = try await service.resolveConflict(noteId: noteId, strategy: strategy, unsavedEdit: unsavedEdit)
         let remaining = await service.pendingConflicts
         // Not after a lock, which has cleared them.
         if syncService === service { pendingConflicts = remaining }
         guard resolved else { return }
+        // One that couldn't go on an unreadable note can go into history now.
+        try? saveWaitingEdits(toNote: noteId)
         try? await loadNotes()
         // Sync immediately so keepLocal pushes the resolved note and keepBoth
         // pushes the duplicate — no manual refresh needed.
@@ -2202,6 +2276,7 @@ final class AppState {
         attachmentRepo = nil
         savedSearchRepo = nil
         pendingEditorNote = nil
+        waitingEdits = []
         resetSessionState()
         showArchive = false
         searchQuery = ""
