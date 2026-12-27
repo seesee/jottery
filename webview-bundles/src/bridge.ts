@@ -67,8 +67,9 @@ export interface DrawBridge {
   open(request: OpenDrawingRequest): void;
   requestSave(request: SaveRequest): void;
   /**
-   * The answers to `saved`: the file of the last one was stored, or wasn't. Until one comes
-   * the drawing counts as unsaved, and `requestSave` always gets the file.
+   * The answers to `saved`: the file of the oldest unanswered one was stored, or wasn't. Each
+   * gets one, in order. Until then the drawing counts as unsaved, and `requestSave` always
+   * gets the file.
    */
   stored(answer: StoredAnswer): void;
   storeFailed(answer: { token: string }): void;

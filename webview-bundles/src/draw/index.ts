@@ -160,20 +160,18 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
   });
 
   // The session replaces a drawing and never changes it, so another object is another drawing
-  /** What Swift has stored, as far as is known. Null if that isn't known. */
-  let stored: Drawing | null = surface.session.drawing();
+  /** What Swift has stored, as far as is known */
+  let stored: Drawing = surface.session.drawing();
   let hasStored = false;
-  /** What the last `saved` carried */
-  let sent: Drawing | null = null;
-  /** Whether Swift has yet to say what became of that */
-  let isWaiting = false;
+  /** What each `saved` carried that Swift has yet to say anything about, oldest first */
+  const unanswered: Drawing[] = [];
   let last: Promise<void> = Promise.resolve();
 
   function hasChanges(): boolean {
     const now = surface.session.drawing();
     const isNothing = isNew && !hasStored && now.strokes.length === 0;
     // Even if it is as it was before: Swift may be storing what it was in between
-    return isWaiting || (now !== stored && !isNothing);
+    return unanswered.length > 0 || (now !== stored && !isNothing);
   }
 
   function tellDirty(): void {
@@ -194,8 +192,7 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     try {
       const png = await exportDrawing({ ...now, parent }, rasteriseInBrowser, inkCodec);
       postToSwift({ type: 'saved', token, reason, bytes: toBase64(png), strokes: now.strokes.length });
-      sent = now;
-      isWaiting = true;
+      unanswered.push(now);
       tellDirty();
     } catch (error) {
       console.error('Failed to save the drawing:', error);
@@ -235,20 +232,16 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
       last = last.then(() => saveNow(reason));
     },
     stored(parentId) {
+      const sent = unanswered.shift();
       if (!sent) return;
       // What was drawn since it was sent is still unsaved
       stored = sent;
       hasStored = true;
-      isWaiting = false;
       parent = idOf(parentId) ?? parent;
       tellDirty();
     },
     storeFailed() {
-      if (!sent) return;
-      // An answer to the save before may have been taken for one to this
-      if (stored === sent) stored = null;
-      isWaiting = false;
-      tellDirty();
+      if (unanswered.shift()) tellDirty();
     },
   };
 }

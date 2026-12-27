@@ -53,3 +53,9 @@ body {
 .dark #toolbar-frame {
   background: #1f2937;
 }
+
+/* The field for a custom colour. Without this, iOS lets nothing be typed in it. */
+input {
+  -webkit-user-select: text;
+  user-select: text;
+}
