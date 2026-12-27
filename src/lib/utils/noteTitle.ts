@@ -16,9 +16,44 @@ export interface NoteTitleData {
 }
 
 /**
+ * The label of a line that is exactly one `![label](target)` or
+ * `[label](attachment:…)`, trimmed, or null for any other line. The grammar is in
+ * docs/note-title-fixture.json.
+ */
+function referenceLabel(line: string): string | null {
+  const isImage = line.startsWith('![');
+  if (!(isImage || line.startsWith('[')) || !line.endsWith(')')) return null;
+
+  const start = isImage ? 2 : 1;
+  let end = start;
+  while (!line.startsWith('](', end)) {
+    if (end >= line.length) return null;
+    end += line[end] === '\\' ? 2 : 1;
+  }
+
+  const target = end + 2;
+  if (!isImage && !line.startsWith('attachment:', target)) return null;
+
+  // The last bracket closes the target, unless something closed it earlier
+  const last = line.length - 1;
+  let depth = 1;
+  for (let i = target; i <= last; i++) {
+    if (line[i] === '\\') i++;
+    else if (line[i] === '(') depth++;
+    else if (line[i] === ')') {
+      depth--;
+      if (i === last) return line.slice(start, end).replace(/\\([[\]\\])/g, '$1').trim();
+      if (depth === 0) return null;
+    }
+  }
+  return null;
+}
+
+/**
  * The title of a note, by the one rule every client follows: the cases are in
  * docs/note-title-fixture.json. A t: or title: tag gives it; otherwise it is the
- * first non-empty line without its markdown. Wiki links, the alphabetical sort and
+ * first non-empty line without its markdown, or the label of a picture or attachment
+ * reference that is all there is on that line. Wiki links, the alphabetical sort and
  * the note list all use this, so a note has one name everywhere.
  *
  * @returns The title, or '' for a note that has none
@@ -32,10 +67,20 @@ export function noteTitle(note: NoteTitleData): string {
   }
 
   // Fall back to first non-empty line, without splitting a body that can be megabytes
-  const text = note.content.trimStart();
-  const lineEnd = text.indexOf('\n');
-  return (lineEnd === -1 ? text : text.slice(0, lineEnd))
-    .trim()
+  let text = note.content.trimStart();
+  let line = '';
+  while (text) {
+    const lineEnd = text.indexOf('\n');
+    line = (lineEnd === -1 ? text : text.slice(0, lineEnd)).trim();
+    const label = referenceLabel(line);
+    if (label === null) break;
+    if (label) return label;
+    // A reference with an empty label counts as an empty line
+    line = '';
+    text = lineEnd === -1 ? '' : text.slice(lineEnd).trimStart();
+  }
+
+  return line
     .replace(/^#+\s*/, '')      // Heading markers
     .replace(/\*\*|__/g, '')    // Bold
     .replace(/\*|_/g, '')       // Italic

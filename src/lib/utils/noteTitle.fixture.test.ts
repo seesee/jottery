@@ -40,7 +40,7 @@ function note(id: string, content: string, tags: string[] = []): DecryptedNote {
 
 describe('note title fixture', () => {
   it('is loaded', () => {
-    expect(fixture.cases.length).toBeGreaterThanOrEqual(39);
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(88);
   });
 
   for (const { name, content, tags, expected } of fixture.cases) {
