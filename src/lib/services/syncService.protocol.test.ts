@@ -786,6 +786,67 @@ describe('sync protocol', () => {
       expect(pushes).toEqual([]);
     });
 
+    describe('an owed blob only a version still lists', () => {
+      /** The note drops its owed blob, as replacing a drawing does, with the state before in its history */
+      async function dropOwedBlob(overrides: Partial<Note> = {}): Promise<{ sent: string; owed: string; note: Note }> {
+        const { versionRepository } = await import('./versionRepository');
+        const { sent, owed: [owed] } = await noteWithOwedBlobs([BLOB, BLOB]);
+        const before = await noteRepository.getById(ID(1)) as Note;
+        const { noteVersion } = await versionRepository.snapshot(before, { syncedAt: NOW, reason: 'manual-sync' });
+        const attachments = before.attachments.filter(a => a.id !== owed);
+        const note = { ...before, version: noteVersion, attachments, needsSync: true, ...overrides };
+        await noteRepository.update(note, false, true);
+        return { sent, owed, note };
+      }
+
+      it('sends an owed blob that only a version of the note still lists', async () => {
+        const { sent, owed } = await dropOwedBlob();
+
+        await syncService.syncNow();
+
+        expect(pushes.map(p => p.notes.length)).toEqual([1, 0]);
+        expect(pushes[0].notes[0].attachments.map(a => a.id)).toEqual([sent]);
+        expect(pushes.map(p => p.attachments.map(a => a.id))).toEqual([[], [owed]]);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+      });
+
+      it('keeps a blob owed when the push that drops it is accepted, if a version lists it', async () => {
+        const { sent, owed } = await dropOwedBlob();
+        serveWithLimit(5 * MB, 2);
+
+        await syncService.syncNow();
+
+        expect((await noteRepository.getById(ID(1)))?.needsSync).toBe(false);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual([owed]);
+        expect((await syncRepository.getNoteSyncMetadata(ID(1)))?.uploadedAttachmentIds).toEqual([sent]);
+      });
+
+      it('a binned note\'s version-held blob waits until the note is restored', async () => {
+        const { owed, note } = await dropOwedBlob({ deleted: true, deletedAt: NOW });
+
+        await syncService.syncNow();
+        expect(pushes.map(p => p.notes.length)).toEqual([1]);
+        expect(sentIds()).toEqual([]);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual([owed]);
+
+        await noteRepository.update({ ...note, deleted: false, deletedAt: undefined, needsSync: false }, false, true);
+        await syncService.syncNow();
+        expect(sentIds()).toEqual([owed]);
+      });
+
+      it('names a refused blob that only a version lists', async () => {
+        const error = vi.spyOn(toast, 'error');
+        error.mockClear();
+        const { owed } = await dropOwedBlob();
+        serveWithLimit(MB);
+
+        await syncService.syncNow();
+
+        expect(error.mock.calls).toEqual([['sync.attachmentsRefused: plan.png']]);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual([owed]);
+      });
+    });
+
     it('does not send an owed blob while its note is in the bin, and does once it is restored', async () => {
       const { owed } = await noteWithOwedBlobs([BLOB, BLOB]);
       const note = await noteRepository.getById(ID(1)) as Note;
