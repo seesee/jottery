@@ -56,7 +56,7 @@ Any compression level will do. The chunk's CRC, as for every PNG chunk, covers i
 }
 ```
 
-Every field shown is required, and every number in them is a whole number. Lengths are in abstract page units: the page is 1000 units wide. The origin is the top left corner of the page, with x to the right and y down.
+Every field shown is required, one more is optional, and every number in them is a whole number. Lengths are in abstract page units: the page is 1000 units wide. The origin is the top left corner of the page, with x to the right and y down.
 
 | Field | Value |
 |---|---|
@@ -76,8 +76,9 @@ Each stroke:
 | `width` | The stroke's nominal width in tenths of a unit, 1 to 2000. What pressure and tilt do to it is for the renderer, and is defined with the engine |
 | `opacity` | A percentage, 1 to 100 |
 | `pts` | The points: one flat list, four numbers a point, at least one point |
+| `group` | Optional. A UUID of any version, shared by strokes that were drawn as one. Leave it out for a stroke that stands alone; `null` is invalid |
 
-Shapes and straightened lines are strokes like any other. The eraser removes or splits strokes and leaves no record of its own. A client that splits a stroke gives each piece a new id.
+Shapes and straightened lines are strokes like any other. The eraser removes or splits strokes and leaves no record of its own. A client that splits a stroke gives each piece a new id, and all of them the original's `group`, or one new `group` if it had none. That holds for the pieces an eraser leaves and for the parts of a stroke with too many points to store as one. What `group` does is under [Rendering](#rendering). It is a known field, so it stays when `pts` changes. Copies of strokes get new groups, shared as the originals shared theirs.
 
 ### Ids
 
@@ -196,7 +197,9 @@ What is drawn stays within a tenth of a unit of the spline. Choose the number of
 
 The format has no mark for a corner. A client that draws a shape with straight sides stores extra points on them, close to each corner, so that the curve keeps to the sides.
 
-**Opacity.** Each stroke is one filled shape at `opacity / 100`, so it is even where it crosses itself, and a second stroke over it darkens it. A pencil stroke is filled at `opacity / 100 × (0.55 + 0.45 × mean / 255)`, where `mean` is the mean pressure of its points. There is no random texture.
+**Opacity.** Each stroke is one filled shape at `opacity / 100`, so it is even where it crosses itself, and a second stroke over it darkens it. A pencil stroke is filled at `opacity / 100 × (0.55 + 0.45 × mean / 255)`, where `mean` is the mean pressure of its points or, if it has a `group`, of the points of every `pencil` stroke in that group. There is no random texture.
+
+**Groups.** `shade` strokes with the same `group`, `colour` and `opacity` are filled together as one shape: one path with every member's outline in it, filled once by the non-zero rule, in the place of the first member in drawing order. So shading that was cut by an eraser is as even as before, however its pieces overlap. The outlines must all wind the same way, or they would cancel out where they overlap. `pen` and `pencil` strokes are always filled one by one.
 
 **Order.** Paper, then every `shade` stroke, then every `pen` and `pencil` stroke. Within each group, strokes are in drawing order.
 

@@ -21,7 +21,7 @@ const load = (file: string) => new Uint8Array(fs.readFileSync(path.join(DIRECTOR
 describe('ink fixture', () => {
   it('is loaded', () => {
     expect(fixture.version).toBe(1);
-    expect(fixture.cases.length).toBeGreaterThanOrEqual(18);
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(20);
   });
 
   it('names every picture in the directory, once', () => {
@@ -46,6 +46,16 @@ describe('ink fixture', () => {
       expect(readInk(writeInk(png, drawing, nodeCodec), nodeCodec)).toEqual(read);
     });
   }
+
+  it('reads one group for two strokes, whatever the case of its id', () => {
+    const read = readInk(load('grouped-shade.ink.png'), nodeCodec);
+    if (read.kind !== 'drawing') throw new Error('expected a drawing');
+
+    const [first, second, alone] = read.drawing.strokes.map(stroke => stroke.group);
+    expect(first).toMatch(/^[0-9a-f-]{36}$/);
+    expect(second).toBe(first);
+    expect(alone).toBeUndefined();
+  });
 
   it('keeps the unknown fields through a save', () => {
     const png = load('unknown-fields.ink.png');

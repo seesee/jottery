@@ -61,6 +61,12 @@ export interface Stroke {
    */
   pts: number[];
   /**
+   * A UUID, in lower case, shared by strokes that were drawn as one: the pieces
+   * the eraser left, or the parts of one too long to store whole. See
+   * "Rendering" in docs/ink-format.md. A stroke without it stands alone.
+   */
+  group?: string;
+  /**
    * Fields this version doesn't know are kept on save, unless `pts` changes:
    * then drop them, as one may describe the old points.
    */
@@ -96,7 +102,7 @@ export type InkRead =
   | { kind: 'none' };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const COLOUR = /^#[0-9a-f]{6}$/;
 
 /** Names that could reach a prototype if the drawing were merged or assigned. */
@@ -149,7 +155,8 @@ export function isStroke(value: unknown): value is Stroke {
     matches(value.colour, COLOUR) &&
     isIntegerIn(value.width, 1, MAX_WIDTH) &&
     isIntegerIn(value.opacity, 1, 100) &&
-    arePoints(value.pts)
+    arePoints(value.pts) &&
+    (value.group === undefined || matches(value.group, UUID))
   );
 }
 
@@ -196,7 +203,10 @@ export function validateDrawing(value: unknown): InkRead {
     return { kind: 'none' };
   }
   drawing.parent = drawing.parent?.toLowerCase() ?? null;
-  for (const stroke of drawing.strokes) stroke.id = stroke.id.toLowerCase();
+  for (const stroke of drawing.strokes) {
+    stroke.id = stroke.id.toLowerCase();
+    if (stroke.group !== undefined) stroke.group = stroke.group.toLowerCase();
+  }
   return { kind: 'drawing', drawing };
 }
 

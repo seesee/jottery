@@ -93,6 +93,18 @@
       "why": "two strokes whose ids are the same but for case"
     },
     {
+      "file": "grouped-shade.ink.png",
+      "expect": "drawing",
+      "strokes": 3,
+      "points": 9,
+      "why": "two pieces of one shade stroke, whose group is the same but for case, and one with none"
+    },
+    {
+      "file": "bad-group.ink.png",
+      "expect": "none",
+      "why": "a group that is not a UUID"
+    },
+    {
       "file": "truncated.ink.png",
       "expect": "none",
       "why": "the file ends half-way through the ink chunk"
