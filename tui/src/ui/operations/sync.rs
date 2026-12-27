@@ -551,7 +551,6 @@ fn with_hash(run: &Run<'_>, mut note: Note) -> Result<Note> {
 struct PushBatch {
     notes: Vec<Note>,
     request: SyncPushRequest,
-    version_keys: Vec<String>,
     /// Blobs the notes need that go later, in pushes of their own
     deferred: HashSet<String>,
     bytes: usize,
@@ -571,7 +570,6 @@ impl PushBatch {
         self.request.notes.push(sync_note);
 
         for version in run.version_repo().get_unpushed_versions(&note.id, run.key)? {
-            self.version_keys.push(version.version_key.clone());
             self.request.versions.push(version_for_sync(run, &version)?);
         }
 
@@ -720,11 +718,17 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
             attachment_repo.mark_owed(&attachment.id)?;
         }
 
+        // The server drops the versions of a note it didn't accept, so those go again
+        let sent_versions: Vec<String> = batch.request.versions.iter()
+            .filter(|version| version.note_id == note.id)
+            .map(|version| version.version_key.clone())
+            .collect();
+        version_repo.mark_pushed(&sent_versions)?;
+
         if let Ok(Some(stored)) = note_repo.get(&accepted.id, run.key) {
             let _ = version_repo.create_version(&stored, accepted.synced_at, VersionReason::Sync, run.key);
         }
     }
-    version_repo.mark_pushed(&batch.version_keys)?;
 
     for rejected in response.rejected {
         if !pushed.contains_key(rejected.id.as_str()) {
@@ -5264,6 +5268,101 @@ mod tests {
         let wrapped: EncryptedData = serde_json::from_str(&blob).unwrap();
         let wrapping_key = crypto.derive_wrapping_key(&new_password, user_id).unwrap();
         assert_eq!(&crypto.unwrap_master_key(&wrapping_key, &wrapped).unwrap(), key());
+    }
+
+    /// The keys of the versions of a note the server is still to be sent.
+    fn unpushed_versions(app: &App, note_id: &str) -> Vec<String> {
+        NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+            .get_unpushed_versions(note_id, key())
+            .unwrap()
+            .into_iter()
+            .map(|version| version.version_key)
+            .collect()
+    }
+
+    /// The keys of a note's versions in a push.
+    fn sent_versions(push: &Value, note_id: &str) -> Vec<String> {
+        push["versions"].as_array().unwrap().iter()
+            .filter(|version| version["noteId"] == json!(note_id))
+            .map(|version| version["versionKey"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A synced note, edited since, with a version the server hasn't got.
+    fn edited_note_with_a_version(app: &mut App, text: &str) -> (Note, Vec<String>) {
+        let note = pending_note(app, text);
+        perform_sync(app, false).unwrap();
+        edit_note(app, &note.id, |note| note.content.push_str(", edited"));
+        let versions = unpushed_versions(app, &note.id);
+        assert_eq!(versions.len(), 1);
+        (note, versions)
+    }
+
+    /// The server only stores the versions of a note it accepts.
+    #[test]
+    fn a_rejected_notes_versions_are_sent_again_once_it_is_accepted() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (rejected, rejected_versions) = edited_note_with_a_version(&mut app, "Rejected");
+        server.refuse(&rejected.id);
+        let accepted = pending_note(&app, "Accepted");
+        let db = app.db.as_ref().unwrap();
+        NoteVersionRepository::new(db.connection())
+            .create_version(&accepted, Utc::now(), VersionReason::Sync, key())
+            .unwrap();
+        let accepted_versions = unpushed_versions(&app, &accepted.id);
+        assert_eq!(accepted_versions.len(), 1);
+
+        assert_eq!(perform_sync(&mut app, false).unwrap().rejected, 1);
+
+        let push = server.last_push();
+        assert_eq!(sent_versions(&push, &rejected.id), rejected_versions);
+        assert_eq!(sent_versions(&push, &accepted.id), accepted_versions);
+        assert_eq!(unpushed_versions(&app, &rejected.id), rejected_versions);
+        assert!(unpushed_versions(&app, &accepted.id).is_empty());
+
+        server.refuse.lock().unwrap().clear();
+        open_conflict_resolution(&mut app, &rejected.id).unwrap();
+        resolve_keep_local(&mut app).unwrap();
+        perform_sync(&mut app, false).unwrap();
+
+        let push = server.last_push();
+        assert_eq!(push["notes"].as_array().unwrap().len(), 1);
+        let sent = sent_versions(&push, &rejected.id);
+        assert!(rejected_versions.iter().all(|version| sent.contains(version)));
+        let unpushed = unpushed_versions(&app, &rejected.id);
+        assert!(rejected_versions.iter().all(|version| !unpushed.contains(version)));
+    }
+
+    #[test]
+    fn an_unanswered_notes_versions_are_sent_again() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, versions) = edited_note_with_a_version(&mut app, "Passed over");
+        server.pass_over(&note.id);
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(unpushed_versions(&app, &note.id), versions);
+
+        server.passed_over.lock().unwrap().clear();
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(sent_versions(&server.last_push(), &note.id), versions);
+    }
+
+    #[test]
+    fn an_accepted_notes_versions_are_not_sent_twice() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, versions) = edited_note_with_a_version(&mut app, "Accepted");
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_versions(&server.last_push(), &note.id), versions);
+
+        edit_note(&app, &note.id, |note| note.content.push_str(" again"));
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        let sent = sent_versions(&server.last_push(), &note.id);
+        assert!(versions.iter().all(|version| !sent.contains(version)));
     }
 
     /// A conflict set up the way a refused push leaves one, and opened for resolving.
