@@ -8,7 +8,7 @@
 import { LIMITS, MAX_WIDTH, MAX_X, MAX_Y, PAPERS, POINT_SIZE, absolutePoints, isStroke, validateDrawing } from './format';
 import type { Drawing, Paper, Stroke, Tool } from './format';
 import { reachOf } from './hit';
-import { distanceToSegment, storablePoints, toPts } from './points';
+import { distanceToSegment, storablePoints, storableStyle, toPts, widthAt } from './points';
 
 /** x' = a·x + c·y + e, y' = b·x + d·y + f */
 export interface Affine {
@@ -39,14 +39,17 @@ export interface Session {
   drawing(): Drawing;
   /** Whether it differs from the drawing it was opened with. */
   readonly dirty: boolean;
+  /** Whether the last operation was refused because it would break a limit. */
+  readonly refusedByLimit: boolean;
   /** The new stroke's id, or null if it is refused. */
   addStroke(stroke: NewStroke): string | null;
   eraseStrokes(ids: string[]): boolean;
   /**
-   * Removes the points of every stroke within `radius` of the path (flat x, y)
-   * and splits the strokes there.
+   * Clears the ink within `radius` of the path (flat x, y) and splits the strokes
+   * there. A stroke is cut right across wherever the path touches its ink.
    */
   eraseArea(path: number[], radius: number): boolean;
+  /** Refused, too, if the matrix isn't finite or would flatten the strokes. */
   transform(ids: string[], m: Affine): boolean;
   recolour(ids: string[], colour: string): boolean;
   /** Puts copies on top, moved by dx and dy. Returns their ids. */
@@ -71,9 +74,6 @@ const WALK = 10;
 const COLOUR_ONLY = /^#[0-9a-f]{6}$/;
 /** The JSON of a parent id, less that of null: room for one to be set on saving. */
 const PARENT_BYTES = 34;
-
-/** Any valid id, for checking a style before asking for a real one. */
-const SAMPLE_ID = '00000000-0000-4000-8000-000000000000';
 
 const encoder = new TextEncoder();
 const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
@@ -110,35 +110,40 @@ function fits(next: Drawing, before: Drawing): boolean {
 }
 
 /**
- * What is left of a stroke once the points within `radius` of the path are gone,
- * as flat points for each piece, or null if none are. Where the path crosses
- * between two points, the line between them is cut at the edge of the path: the
- * ends of a straightened line may be a page apart.
+ * What is left of a stroke once its points near the path are gone, as flat points
+ * for each piece, or null if none are. A point goes if the path comes within
+ * `radius` of the ink there, not of the point: the new ends are round, and would
+ * otherwise grow back over what was erased. Where the path crosses between two
+ * points, the line between them is cut at the edge: the ends of a straightened
+ * line may be a page apart.
  */
 function cut(stroke: Stroke, path: number[], radius: number): number[][] | null {
   const points = absolutePoints(stroke);
   const last = path.length - 2;
+  const furthest = radius + reachOf(stroke).half;
   /** The parts of the path that could reach a box. A path of one point is one part. */
   const partsNear = (x0: number, y0: number, x1: number, y1: number): number[] => {
     const parts: number[] = [];
     for (let i = 0; i < Math.max(last, 1); i += 2) {
       const j = Math.min(i + 2, last);
       if (
-        Math.max(path[i], path[j]) + radius >= Math.min(x0, x1) &&
-        Math.min(path[i], path[j]) - radius <= Math.max(x0, x1) &&
-        Math.max(path[i + 1], path[j + 1]) + radius >= Math.min(y0, y1) &&
-        Math.min(path[i + 1], path[j + 1]) - radius <= Math.max(y0, y1)
+        Math.max(path[i], path[j]) + furthest >= Math.min(x0, x1) &&
+        Math.min(path[i], path[j]) - furthest <= Math.max(x0, x1) &&
+        Math.max(path[i + 1], path[j + 1]) + furthest >= Math.min(y0, y1) &&
+        Math.min(path[i + 1], path[j + 1]) - furthest <= Math.max(y0, y1)
       ) {
         parts.push(i);
       }
     }
     return parts;
   };
-  const isErased = (x: number, y: number, parts: number[]) =>
-    parts.some(i => {
+  const isErased = ([x, y, pressure, tilt]: number[], parts: number[]) => {
+    const within = radius + widthAt(stroke, pressure, tilt) / 2;
+    return parts.some(i => {
       const j = Math.min(i + 2, last);
-      return distanceToSegment(x, y, path[i], path[i + 1], path[j], path[j + 1]) <= radius;
+      return distanceToSegment(x, y, path[i], path[i + 1], path[j], path[j + 1]) <= within;
     });
+  };
 
   const pieces: number[][] = [];
   let piece: number[] = [];
@@ -151,7 +156,8 @@ function cut(stroke: Stroke, path: number[], radius: number): number[][] | null 
   const step = Math.min(WALK, Math.max(1, radius / 2));
   let wasErased = false;
   for (let i = 0; i < points.length; i += POINT_SIZE) {
-    const [x, y] = [points[i], points[i + 1]];
+    const point = points.slice(i, i + POINT_SIZE);
+    const [x, y] = point;
     if (i > 0) {
       const from = points.slice(i - POINT_SIZE, i);
       const parts = partsNear(from[0], from[1], x, y);
@@ -160,8 +166,8 @@ function cut(stroke: Stroke, path: number[], radius: number): number[][] | null 
       let clear: number[] | null = null;
       for (let n = 1; n < steps; n++) {
         // Rounded before it is tested, so that no stored point is in the path
-        const at = from.map((value, k) => Math.round(value + ((points[i + k] - value) * n) / steps));
-        const erased = isErased(at[0], at[1], parts);
+        const at = from.map((value, k) => Math.round(value + ((point[k] - value) * n) / steps));
+        const erased = isErased(at, parts);
         if (erased && !wasErased) {
           if (clear) piece.push(...clear);
           endPiece();
@@ -172,17 +178,17 @@ function cut(stroke: Stroke, path: number[], radius: number): number[][] | null 
         changed ||= erased;
         wasErased = erased;
       }
-      const erased = isErased(x, y, parts);
+      const erased = isErased(point, parts);
       if (erased && !wasErased) {
         if (clear) piece.push(...clear);
         endPiece();
       }
       wasErased = erased;
     } else {
-      wasErased = isErased(x, y, partsNear(x, y, x, y));
+      wasErased = isErased(point, partsNear(x, y, x, y));
     }
     changed ||= wasErased;
-    if (!wasErased) piece.push(...points.slice(i, i + POINT_SIZE));
+    if (!wasErased) piece.push(...point);
   }
   endPiece();
   return changed ? pieces.map(storablePoints) : null;
@@ -212,8 +218,12 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
     return stroke;
   }
 
+  /** Every operation clears it first. */
+  let refusedByLimit = false;
+
   function change(next: Drawing): boolean {
-    if (!fits(next, current)) return false;
+    refusedByLimit = !fits(next, current);
+    if (refusedByLimit) return false;
     past.push(current);
     future = [];
     current = next;
@@ -224,6 +234,7 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
 
   /** Replaces the strokes named with what `edit` makes of them. Null refuses it all. */
   function replace(ids: string[], edit: (stroke: Stroke) => Stroke | null): boolean {
+    refusedByLimit = false;
     const wanted = new Set(ids);
     let changed = false;
     const strokes: Stroke[] = [];
@@ -252,6 +263,9 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
 
   return {
     drawing: () => current,
+    get refusedByLimit() {
+      return refusedByLimit;
+    },
     get dirty() {
       return current !== opened;
     },
@@ -263,51 +277,65 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
     },
 
     addStroke({ tool, colour, width, opacity, points }) {
+      refusedByLimit = false;
       if (points.length === 0 || points.length % POINT_SIZE !== 0 || !points.every(Number.isFinite)) return null;
+      const style = storableStyle(tool, { colour, width, opacity });
+      if (!style) return null;
       const kept = storablePoints(points);
-      if (kept.length / POINT_SIZE > LIMITS.pointsPerStroke || current.strokes.length >= LIMITS.strokes) return null;
-
-      const style = { tool, colour: colour.toLowerCase(), width: Math.round(width), opacity: Math.round(opacity) };
-          if (!isStroke({ ...style, id: SAMPLE_ID, pts: [0, 0, 0, 0] })) return null;
-      const stroke = freshStroke(style, kept);
+      if (kept.length / POINT_SIZE > LIMITS.pointsPerStroke || current.strokes.length >= LIMITS.strokes) {
+        refusedByLimit = true;
+        return null;
+      }
+      const stroke = freshStroke({ tool, ...style }, kept);
       return change(withStrokes([...current.strokes, stroke])) ? stroke.id : null;
     },
 
     eraseStrokes(ids) {
+      refusedByLimit = false;
       const wanted = new Set(ids);
       const strokes = current.strokes.filter(stroke => !wanted.has(stroke.id));
       return strokes.length < current.strokes.length && change(withStrokes(strokes));
     },
 
     eraseArea(path, radius) {
+      refusedByLimit = false;
       if (path.length < 2 || path.length % 2 !== 0 || !path.every(Number.isFinite) || !(radius >= 0)) return false;
       let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
       for (let i = 0; i < path.length; i += 2) {
-        minX = Math.min(minX, path[i] - radius);
-        maxX = Math.max(maxX, path[i] + radius);
-        minY = Math.min(minY, path[i + 1] - radius);
-        maxY = Math.max(maxY, path[i + 1] + radius);
+        minX = Math.min(minX, path[i]);
+        maxX = Math.max(maxX, path[i]);
+        minY = Math.min(minY, path[i + 1]);
+        maxY = Math.max(maxY, path[i + 1]);
       }
 
       let changed = false;
       const strokes: Stroke[] = [];
       for (const stroke of current.strokes) {
         const reach = reachOf(stroke);
-        const missed = reach.maxX < minX || reach.minX > maxX || reach.maxY < minY || reach.minY > maxY;
+        const within = radius + reach.half;
+        const missed =
+          reach.maxX < minX - within || reach.minX > maxX + within ||
+          reach.maxY < minY - within || reach.minY > maxY + within;
         const pieces = missed ? null : cut(stroke, path, radius);
         if (!pieces) {
           strokes.push(stroke);
           continue;
         }
         changed = true;
-        if (pieces.some(piece => piece.length / POINT_SIZE > LIMITS.pointsPerStroke)) return false;
+        if (pieces.some(piece => piece.length / POINT_SIZE > LIMITS.pointsPerStroke)) {
+          refusedByLimit = true;
+          return false;
+        }
         for (const piece of pieces) strokes.push(freshStroke(stroke, piece));
       }
       return changed && change(withStrokes(strokes));
     },
 
     transform(ids, m) {
+      refusedByLimit = false;
       const scale = Math.sqrt(Math.abs(m.a * m.d - m.b * m.c));
+      // Zero would flatten the strokes, which no later transform could undo
+      if (!Object.values(m).every(Number.isFinite) || !(scale > 0 && scale < Infinity)) return false;
       return replace(ids, stroke => {
         const points = moved(stroke, m);
         if (!points) return null;
@@ -320,6 +348,7 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
     },
 
     recolour(ids, colour) {
+      refusedByLimit = false;
       const lower = colour.toLowerCase();
       if (!COLOUR_ONLY.test(lower)) return false;
       return replace(ids, stroke => (stroke.colour === lower ? stroke : { ...stroke, colour: lower }));
@@ -328,7 +357,8 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
     duplicate(ids, dx, dy) {
       const wanted = new Set(ids);
       const originals = current.strokes.filter(stroke => wanted.has(stroke.id));
-      if (originals.length === 0 || current.strokes.length + originals.length > LIMITS.strokes) return [];
+      refusedByLimit = current.strokes.length + originals.length > LIMITS.strokes;
+      if (originals.length === 0 || refusedByLimit) return [];
       // Rounded first, so that every point moves by the same amount
       const by: Affine = { a: 1, b: 0, c: 0, d: 1, e: Math.round(dx), f: Math.round(dy) };
       const copies: Stroke[] = [];
@@ -341,6 +371,7 @@ export function openSession(drawing: Drawing, newId: () => string): Session {
     },
 
     setPaper(paper) {
+      refusedByLimit = false;
       if (!PAPERS.includes(paper) || paper === current.page.paper) return false;
       return change({ ...current, page: { ...current.page, paper } });
     },

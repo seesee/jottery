@@ -3,8 +3,8 @@
  * a point (x, y, pressure, tilt) with every position absolute, as
  * `absolutePoints` gives them.
  */
-import { MAX_PRESSURE, MAX_TILT, MAX_X, MAX_Y, POINT_SIZE } from './format';
-import type { Stroke } from './format';
+import { MAX_PRESSURE, MAX_TILT, MAX_X, MAX_Y, POINT_SIZE, isStroke } from './format';
+import type { Stroke, Tool } from './format';
 
 /** The nearest whole number from 0 to `max`. Adding 0 turns -0 into 0. */
 function whole(value: number, max: number): number {
@@ -43,6 +43,22 @@ export function toPts(points: number[]): number[] {
     pts[i + 1] -= pts[i + 1 - POINT_SIZE];
   }
   return pts;
+}
+
+/** Any valid id, for a stroke that is not in a drawing. */
+export const SAMPLE_ID = '00000000-0000-4000-8000-000000000000';
+
+/** How a stroke looks: width in tenths of a unit, opacity in per cent. */
+export interface ToolStyle {
+  colour: string;
+  width: number;
+  opacity: number;
+}
+
+/** The style as it can be stored, or null if it is out of range. */
+export function storableStyle(tool: Tool, { colour, width, opacity }: ToolStyle): ToolStyle | null {
+  const style = { colour: colour.toLowerCase(), width: Math.round(width), opacity: Math.round(opacity) };
+  return isStroke({ id: SAMPLE_ID, tool, ...style, pts: [0, 0, 0, 0] }) ? style : null;
 }
 
 /** The width a stroke is drawn at a point, in the units of `stroke.width`. */

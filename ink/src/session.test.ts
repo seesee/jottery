@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { LIMITS, absolutePoints, openSession, readInk, writeInk } from './index';
+import { LIMITS, absolutePoints, centreLine, openSession, outline, readInk, writeInk } from './index';
 import type { Drawing, NewStroke, Stroke } from './index';
+import { distanceToSegment } from './points';
 import { nodeCodec, testPng } from './testPng';
 import { checkedSession, drawingOf, idsFrom, stroke, uuid } from './testSession';
 
@@ -160,6 +161,30 @@ describe('limits (Review Focus 1)', () => {
   });
 });
 
+describe('refusedByLimit', () => {
+  it('tells a limit from any other refusal, for the last operation only', () => {
+    const many = Array.from({ length: LIMITS.strokes - 1 }, (_, i) => stroke(i + 1, [5, 9000, 128, 0]));
+    const session = checkedSession(drawingOf([...many, row(0xfffff, 100)]), idsFrom(0x100000));
+    expect(session.refusedByLimit).toBe(false);
+    expect(session.addStroke(pen([1, 2, 3, 4]))).toBeNull();
+    expect(session.refusedByLimit).toBe(true);
+    expect(session.addStroke(pen([]))).toBeNull();
+    expect(session.refusedByLimit).toBe(false);
+    expect(session.eraseArea([500, 0, 500, 200], 50)).toBe(false);
+    expect(session.refusedByLimit).toBe(true);
+    expect(session.eraseArea([5000, 5000], 50)).toBe(false);
+    expect(session.refusedByLimit).toBe(false);
+    session.duplicate([uuid(1)], 1, 1);
+    expect(session.refusedByLimit).toBe(true);
+    expect(session.transform([uuid(1)], { ...MOVE, e: -50 })).toBe(false);
+    expect(session.refusedByLimit).toBe(false);
+    session.addStroke(pen(Array.from({ length: LIMITS.pointsPerStroke + 1 }, (_, i) => [i % 2, 0, 1, 1]).flat()));
+    expect(session.refusedByLimit).toBe(true);
+    session.eraseStrokes([uuid(1)]);
+    expect(session.refusedByLimit).toBe(false);
+  });
+});
+
 describe('eraseStrokes', () => {
   it('removes the strokes named and leaves the rest as they were', () => {
     const session = checkedSession(drawingOf([row(1, 100), row(2, 200), row(3, 300)]));
@@ -202,8 +227,8 @@ describe('eraseArea', () => {
     expect(l.slice(0, 4)).toEqual([0, 100, 128, 0]);
     expect(r.slice(-4)).toEqual([1000, 100, 128, 0]);
     // Cut at the edge of the eraser, not at the nearest stored point
-    expect(l.at(-4)).toBeGreaterThan(365);
-    expect(r[0]).toBeLessThan(635);
+    expect(l.at(-4)).toBeGreaterThan(355);
+    expect(r[0]).toBeLessThan(645);
   });
 
   it('cuts a long line between its two points', () => {
@@ -230,8 +255,52 @@ describe('eraseArea', () => {
     const session = checkedSession(drawingOf([row(1, 100, 3), stroke(2, [0, 500, 1, 2, 2, 0, 3, 4])]));
     session.eraseArea([0, 100, 200, 100], 10);
     expect(session.drawing().strokes.map(s => s.id)).toEqual([uuid(2)]);
-    session.eraseArea([3, 500], 2);
+    session.eraseArea([6, 500], 2);
     expect(session.drawing().strokes.map(s => s.pts)).toEqual([[0, 500, 1, 2]]);
+  });
+
+  it.each([[0, 200], [45, 300]])('clears the ink from the path of the eraser at tilt %i', (tilt, drawn) => {
+    const shade = { tool: 'shade', width: 200 };
+    const across = [5000, 3000, 5000, 5000];
+    const session = checkedSession(drawingOf([stroke(1, [2000, 4000, 128, tilt, 6000, 0, 128, tilt], shade)]));
+    expect(session.eraseArea(across, 100)).toBe(true);
+    expect(session.drawing().strokes).toHaveLength(2);
+    const reach: number[] = [];
+    for (const piece of session.drawing().strokes) {
+      const samples = centreLine(piece);
+      expect(samples[0].w).toBe(drawn);
+      const edge = outline(samples);
+      for (let i = 0; i < edge.length; i += 2) {
+        const [a, b, c, d] = across;
+        reach.push(distanceToSegment(edge[i], edge[i + 1], a, b, c, d));
+      }
+    }
+    // Cut close to the eraser's path, but never inside it
+    expect(Math.min(...reach)).toBeGreaterThanOrEqual(100);
+    expect(Math.min(...reach)).toBeLessThan(115);
+  });
+
+  it('erases ink it touches without reaching the centre line', () => {
+    const session = checkedSession(
+      drawingOf([stroke(1, [2000, 4000, 128, 0, 6000, 0, 128, 0], { tool: 'shade', width: 200 })])
+    );
+    expect(session.eraseArea([5000, 3750], 100)).toBe(false);
+    expect(session.eraseArea([5000, 3850], 100)).toBe(true);
+    expect(session.drawing().strokes).toHaveLength(2);
+  });
+
+  it('cuts by the width at each place, which the tilt changes along the stroke', () => {
+    const session = checkedSession(
+      drawingOf([stroke(1, [1000, 4000, 128, 0, 8000, 0, 128, 90], { tool: 'shade', width: 200 })])
+    );
+    // 100 from the path: inside the wide end's ink, outside the narrow end's
+    session.eraseArea([0, 3850, 10000, 3850], 10);
+    const [left, ...rest] = session.drawing().strokes;
+    expect(rest).toEqual([]);
+    const [x, , , tilt] = absolutePoints(left).slice(-4);
+    expect(x).toBeGreaterThan(4000);
+    expect(x).toBeLessThan(4300);
+    expect(tilt).toBe(35);
   });
 
   it('does nothing when the path misses, is empty or makes no sense', () => {
@@ -284,6 +353,17 @@ describe('transform', () => {
     const before = session.drawing();
     expect(session.transform([uuid(1), uuid(2)], { ...MOVE, ...by })).toBe(false);
     expect(session.drawing()).toBe(before);
+    expect(session.canUndo).toBe(false);
+  });
+
+  it.each([
+    ['is not finite', { a: Infinity }],
+    ['is not a number', { b: NaN }],
+    ['flattens', { a: 0 }],
+    ['collapses', { a: 0, d: 0 }],
+  ])('refuses a matrix that %s', (_, by) => {
+    const session = checkedSession(drawingOf([stroke(1, [0, 0, 1, 1])]));
+    expect(session.transform([uuid(1)], { ...MOVE, e: 5, ...by })).toBe(false);
     expect(session.canUndo).toBe(false);
   });
 
