@@ -39,6 +39,8 @@ struct SessionResetTests {
         state.offersFaceID = true
         state.presentedSheet = .settings
         state.recentSearches.record("looked for")
+        state.syncError = L.syncAttachmentsTooLarge("plan.png")
+        state.syncStatusMessage = L.syncStatusUpToDate
     }
 
     /// What both must leave empty.
@@ -60,6 +62,8 @@ struct SessionResetTests {
         #expect(!state.offersFaceID)
         #expect(state.presentedSheet == nil)
         #expect(state.recentSearches.queries.isEmpty)
+        #expect(state.syncError == nil)
+        #expect(state.syncStatusMessage == nil)
     }
 
     @Test func lockingLeavesNothingOfTheSession() async throws {
@@ -79,7 +83,6 @@ struct SessionResetTests {
 
         expectNoSession(in: state)
         #expect(state.searchQuery.isEmpty)
-        #expect(state.syncError == nil)
         #expect(state.isFirstLaunch)
     }
 

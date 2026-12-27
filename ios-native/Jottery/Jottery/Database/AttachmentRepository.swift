@@ -3,6 +3,13 @@ import Foundation
 import GRDB
 
 /// CRUD operations on attachment blobs in the `attachments` table.
+///
+/// The `uploaded` column says where each blob stands with the server:
+/// - 0: not known to be there. It goes with the next push of a note that has it.
+///   Every blob in a vault older than the column says 0, so this alone is no
+///   reason to send one.
+/// - 1: there.
+/// - 2: owed. The server has the note but not the blob, which goes by itself.
 struct AttachmentRepository: Sendable {
 
     let db: DatabaseManager
@@ -39,13 +46,14 @@ struct AttachmentRepository: Sendable {
     }
 
     /// Copy a blob under a new id, as one the server hasn't got. Copied inside the
-    /// database, so a large file never passes through memory. Does nothing if this
-    /// device doesn't hold it.
-    static func copyBlob(id: String, to newId: String, in db: Database) throws {
+    /// database, so a large file never passes through memory. Returns false, having
+    /// done nothing, if this device doesn't hold it.
+    static func copyBlob(id: String, to newId: String, in db: Database) throws -> Bool {
         try db.execute(sql: """
             INSERT INTO attachments (id, filename, mime_type, size, data, uploaded)
             SELECT ?, '', mime_type, size, data, 0 FROM attachments WHERE id = ?
         """, arguments: [newId, id])
+        return db.changesCount > 0
     }
 
     static func storeBlob(
@@ -75,7 +83,7 @@ struct AttachmentRepository: Sendable {
     /// The blob, unless the server is known to hold it already.
     func getBlobToUpload(id: String) throws -> Data? {
         try db.dbPool.read { db in
-            try Data.fetchOne(db, sql: "SELECT data FROM attachments WHERE id = ? AND uploaded = 0", arguments: [id])
+            try Data.fetchOne(db, sql: "SELECT data FROM attachments WHERE id = ? AND uploaded != 1", arguments: [id])
         }
     }
 
@@ -85,21 +93,48 @@ struct AttachmentRepository: Sendable {
         return try db.dbPool.read { db in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             let rows = try Row.fetchAll(db, sql: """
-                SELECT id, LENGTH(data) AS bytes FROM attachments WHERE uploaded = 0 AND id IN (\(placeholders))
+                SELECT id, LENGTH(data) AS bytes FROM attachments WHERE uploaded != 1 AND id IN (\(placeholders))
             """, arguments: StatementArguments(ids))
             return Dictionary(uniqueKeysWithValues: rows.map { ($0["id"], $0["bytes"]) })
         }
     }
 
     func markUploaded(ids: [String]) throws {
+        try setUploaded(1, ids: ids)
+    }
+
+    /// Note that the server has a note referring to these blobs, but not the
+    /// blobs. Ids this device holds no blob for are ignored.
+    func markOwed(ids: [String]) throws {
+        try setUploaded(2, ids: ids)
+    }
+
+    private func setUploaded(_ state: Int, ids: [String]) throws {
         guard !ids.isEmpty else { return }
         try db.dbPool.write { db in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             try db.execute(
-                sql: "UPDATE attachments SET uploaded = 1 WHERE id IN (\(placeholders))",
-                arguments: StatementArguments(ids)
+                sql: "UPDATE attachments SET uploaded = ? WHERE id IN (\(placeholders))",
+                arguments: [state] + StatementArguments(ids)
             )
         }
+    }
+
+    /// The owed blobs and their stored sizes, oldest first.
+    func owedSizes() throws -> [(id: String, bytes: Int)] {
+        try db.dbPool.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT id, LENGTH(data) AS bytes FROM attachments WHERE uploaded = 2 ORDER BY rowid
+            """).map { (id: $0["id"], bytes: $0["bytes"]) }
+        }
+    }
+
+    /// The attachments of every note that isn't in the recycle bin.
+    func liveReferences() throws -> [AttachmentRef] {
+        let lists = try db.dbPool.read { db in
+            try String.fetchAll(db, sql: "SELECT attachments FROM notes WHERE deleted = 0 AND attachments != '[]'")
+        }
+        return lists.flatMap { (try? JSONDecoder().decode([AttachmentRef].self, from: Data($0.utf8))) ?? [] }
     }
 
     /// Fetch the raw blob data for an attachment.

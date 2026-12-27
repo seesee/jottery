@@ -191,6 +191,58 @@ struct DuplicateNoteTests {
         #expect(copy.content == "![a](attachment:\(copied.id))")
     }
 
+    /// A note listing an attachment whose blob is still on its way here.
+    private func noteAwaitingItsAttachment(in state: AppState) throws -> DecryptedNote {
+        let note = try #require(try state.createNote(content: "with a picture"))
+        try state.addAttachment(to: note.id, data: Data("picture".utf8), filename: "a.png", mimeType: "image/png")
+        let original = try #require(state.notes.first { $0.id == note.id })
+        let ref = try #require(original.attachments.first)
+        try #require(state.attachmentRepo).deleteBlob(id: ref.data)
+        return original
+    }
+
+    /// It can't be copied yet, and under a new id it would never arrive.
+    @Test func duplicatingANoteKeepsAnAttachmentThatHasntArrived() async throws {
+        let state = try await makeState()
+        var original = try noteAwaitingItsAttachment(in: state)
+        let ref = try #require(original.attachments.first)
+        original.content = "![a](attachment:\(ref.id))"
+        try state.saveNote(original)
+
+        let copy = try duplicate(of: original, in: state)
+
+        #expect(copy.attachments.map(\.data) == original.attachments.map(\.data))
+        #expect(copy.attachments == original.attachments)
+        #expect(copy.content == original.content)
+        let stored = try #require(try state.noteRepo?.getRaw(id: copy.id))
+        let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(stored.attachments.utf8))
+        #expect(refs.count == 1)
+        #expect(refs.allSatisfy { AttachmentFilename.isEncrypted($0.filename) })
+    }
+
+    /// The notes share the id, so what happens to one mustn't take the blob from another.
+    @Test func anAttachmentThatArrivesLaterOutlivesTheOtherNotesThatShareIt() async throws {
+        let state = try await makeState()
+        let original = try noteAwaitingItsAttachment(in: state)
+        let ref = try #require(original.attachments.first)
+        let deleted = try duplicate(of: original, in: state)
+        let kept = try duplicate(of: original, in: state)
+        let blobs = try #require(state.attachmentRepo)
+
+        // One note lets go of it before the blob arrives, another afterwards.
+        try state.removeAttachment(from: original.id, attachmentId: ref.id)
+        let blob = Data("arrived".utf8)
+        try blobs.storeBlob(id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob, uploaded: true)
+        try state.permanentlyDeleteNote(id: deleted.id)
+
+        let keptRef = try #require(state.notes.first { $0.id == kept.id }?.attachments.first)
+        #expect(try blobs.getBlob(id: keptRef.data) == blob)
+
+        // Only that last note was holding it.
+        try state.removeAttachment(from: kept.id, attachmentId: keptRef.id)
+        #expect(try !blobs.hasBlob(id: ref.data))
+    }
+
     @Test func aCopyHoldsWhatsInTheEditorNow() async throws {
         let state = try await makeState()
         var note = try #require(try state.createNote(content: "as saved"))

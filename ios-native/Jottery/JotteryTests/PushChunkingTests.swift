@@ -7,9 +7,7 @@ import Testing
 /// arithmetic `push()` uses to split `listNeedingSync()` into sequential
 /// requests of at most `pushChunkSize` notes (jottery-l9dt). Covered here
 /// directly (empty / exact multiple / remainder) rather than through a full
-/// push() round-trip, mirroring the established pattern for other pure
-/// helpers on SyncService (see `collectRepairAttachments` in
-/// SyncAttachmentWarningTests.swift).
+/// push() round-trip.
 struct PushChunkingTests {
 
     /// Build `count` distinct records; only identity (id) matters for these

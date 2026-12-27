@@ -25,6 +25,13 @@ actor SyncService {
     private var unansweredTimes: [String] = []
     /// The server's clock, from the last pull.
     private var lastServerTime: Date?
+    /// Blobs the server refused by themselves, by the id they're stored under.
+    /// They stay owed, but sending one again would only waste the upload, so
+    /// that waits for a full sync, or the next service: the next unlock or launch.
+    private var refusedBlobs = Set<String>()
+    /// What the last push left behind for being too large, if anything. Not an
+    /// error: that push, and the sync it was part of, can still have finished.
+    private(set) var tooLarge: TooLargeToSync?
 
     /// - Parameter sseClient: replaces the live-updates listener. Only used by
     ///   tests, which need to reach it once the service has gone.
@@ -129,26 +136,6 @@ actor SyncService {
 
     // MARK: - Push
 
-    /// Build the attachments-only repair payload for server attachment
-    /// warnings: every warned blob the lookup can supply, deduplicated by id.
-    /// Pure logic split out for testability.
-    static func collectRepairAttachments(
-        for warnings: [AttachmentWarning],
-        blobLookup: (String) -> Data?
-    ) -> [SyncAttachment] {
-        var repairs: [SyncAttachment] = []
-        var seen = Set<String>()
-        for warning in warnings {
-            for attachmentId in warning.attachmentIds {
-                guard seen.insert(attachmentId).inserted else { continue }
-                if let blob = blobLookup(attachmentId) {
-                    repairs.append(SyncAttachment(id: attachmentId, data: blob.base64EncodedString()))
-                }
-            }
-        }
-        return repairs
-    }
-
     /// Notes per push request. Large pending batches (e.g. after being
     /// offline for days) are split into sequential chunks of this size —
     /// each chunk's acceptances are durably marked (`markSynced`) before the
@@ -193,8 +180,9 @@ actor SyncService {
     /// Roughly what pushing `record` adds to a request, as the server counts it.
     private func pushBytes(of record: NoteRecord) -> Int {
         let blobIds = Self.decodeAttachments(record.attachments).map(\.data)
-        let blobBytes = (try? attachmentRepo.uploadSizes(ids: blobIds).values.reduce(0, +)) ?? 0
-        return record.content.utf8.count + record.tags.utf8.count + blobBytes * 4 / 3
+        let blobSizes = (try? attachmentRepo.uploadSizes(ids: blobIds)) ?? [:]
+        return record.content.utf8.count + record.tags.utf8.count
+            + blobSizes.values.reduce(0) { $0 + Self.base64Length($1) }
     }
 
     /// Whether every record's attachment list could be read, and so is safe
@@ -279,34 +267,115 @@ actor SyncService {
         return syncVersions
     }
 
-    /// Gather attachment blobs for a batch of sync notes (ride along with
-    /// their note, deduplicated within the batch). Only blobs the server isn't
-    /// known to hold: sending them all on every edit could put a note over the
-    /// server's limit for good. A blob it lost anyway comes back through
-    /// `attachmentWarnings`.
+    /// Gather the blobs a batch of notes needs to send (deduplicated within the
+    /// batch). Only blobs the server isn't known to hold: sending them all on
+    /// every edit could put a note over the server's limit for good. A blob it
+    /// lost anyway comes back through `attachmentWarnings`.
+    ///
+    /// Blobs that would take the push past `budget` are `deferred`, named by
+    /// the id they're stored under: the note goes without them, and
+    /// `pushOwedBlobs` sends them afterwards.
     /// Use ref.id as the SyncAttachment ID — the server's attachments_data.id
     /// is a FK to attachments_meta.id, so they must match.
-    private func buildSyncAttachments(for notes: [SyncNote]) -> [SyncAttachment] {
-        var syncAttachments: [SyncAttachment] = []
-        var seenAttachmentIds = Set<String>()
+    private func buildSyncAttachments(
+        for notes: [SyncNote], budget: Int
+    ) throws -> (blobs: [SyncAttachment], deferred: Set<String>) {
+        let sizes = try attachmentRepo.uploadSizes(ids: notes.flatMap { $0.attachments.map(\.data) })
+        guard !sizes.isEmpty else { return ([], []) }
+        let owed = Set(try attachmentRepo.owedSizes().map(\.id))
+
+        var blobs: [SyncAttachment] = []
+        var deferred = Set<String>()
+        var seen = Set<String>()
+        var bytes = 0
         for note in notes {
             for ref in note.attachments {
-                guard seenAttachmentIds.insert(ref.id).inserted else { continue }
+                // A blob that's missing here too is no reason to hold the
+                // note back: the server warns if it has no copy either.
+                guard seen.insert(ref.id).inserted, let size = sizes[ref.data].map(Self.base64Length) else { continue }
+                // An owed blob isn't sent for a note in the bin (see `sendableOwedBlobs`).
+                if bytes + size > budget || refusedBlobs.contains(ref.data)
+                    || (note.deleted && owed.contains(ref.data)) {
+                    deferred.insert(ref.data)
+                    continue
+                }
                 do {
-                    if let blobData = try attachmentRepo.getBlobToUpload(id: ref.data) {
-                        syncAttachments.append(SyncAttachment(
-                            id: ref.id,
-                            data: blobData.base64EncodedString()
-                        ))
-                    }
-                    // A blob that's missing here too is no reason to hold the
-                    // note back: the server warns if it has no copy either.
+                    guard let data = try attachmentRepo.getBlobToUpload(id: ref.data) else { continue }
+                    blobs.append(SyncAttachment(id: ref.id, data: data.base64EncodedString()))
+                    bytes += size
                 } catch {
                     Log.debug("[Sync] push: attachment \(ref.id) (note \(note.id)) could not be read (\(error)) — pushing note without it")
                 }
             }
         }
-        return syncAttachments
+        return (blobs, deferred)
+    }
+
+    /// What `bytes` come to in a request.
+    private static func base64Length(_ bytes: Int) -> Int {
+        (bytes + 2) / 3 * 4
+    }
+
+    /// Owed blobs that a note outside the bin still refers to. Checked when
+    /// they're about to go, because a note can lose an attachment in more ways
+    /// than a push: an edit, a pull or a resolved conflict. A note in the bin
+    /// still owes its blobs, in case it's restored.
+    private func sendableOwedBlobs() throws -> [(ref: AttachmentRef, bytes: Int)] {
+        let owed = try attachmentRepo.owedSizes()
+        guard !owed.isEmpty else { return [] }
+        let live = Dictionary(
+            try attachmentRepo.liveReferences().map { ($0.data, $0) }, uniquingKeysWith: { first, _ in first }
+        )
+        return owed.compactMap { blob in live[blob.id].map { (ref: $0, bytes: Self.base64Length(blob.bytes)) } }
+    }
+
+    /// Send the blobs that didn't fit with their notes, or that the server has
+    /// lost, in pushes of their own. No client is told the server's limit, so a
+    /// push refused as too large is tried again at half its size.
+    ///
+    /// Blobs refused even alone go into `refusedBlobs`. They stay owed, in case
+    /// the limit is raised.
+    private func pushOwedBlobs() async throws {
+        var queue = try sendableOwedBlobs().filter { !refusedBlobs.contains($0.ref.data) }
+        var budget = Self.pushByteBudget
+
+        while !queue.isEmpty {
+            var group: [(ref: AttachmentRef, bytes: Int)] = []
+            var blobs: [SyncAttachment] = []
+            var bytes = 0
+            while let next = queue.first, group.isEmpty || bytes + next.bytes <= budget {
+                queue.removeFirst()
+                // Gone since the queue was read, so there's nothing to send.
+                guard let data = try attachmentRepo.getBlobToUpload(id: next.ref.data) else { continue }
+                group.append(next)
+                blobs.append(SyncAttachment(id: next.ref.id, data: data.base64EncodedString()))
+                bytes += next.bytes
+            }
+            guard !group.isEmpty else { break }
+
+            do {
+                _ = try await syncClient.push(SyncPushRequest(notes: [], attachments: blobs, versions: []))
+                try attachmentRepo.markUploaded(ids: group.map(\.ref.data))
+                Log.debug("[Sync] push: sent \(group.count) attachment(s) by themselves")
+            } catch SyncClientError.httpError(let status, _) where status == 413 {
+                if group.count > 1 {
+                    budget = bytes / 2
+                    queue.insert(contentsOf: group, at: 0)
+                } else {
+                    Log.debug("[Sync] push: attachment \(group[0].ref.id) is over the server's limit — leaving it behind")
+                    refusedBlobs.insert(group[0].ref.data)
+                }
+            }
+        }
+    }
+
+    /// What the server won't take for its size, by the names the user knows.
+    /// Attachments of a note in the bin aren't mentioned, as none is due to go.
+    private func findTooLarge(notes: Int) -> TooLargeToSync? {
+        let blobs = refusedBlobs.isEmpty ? [] : (try? sendableOwedBlobs()) ?? []
+        let names = blobs.filter { refusedBlobs.contains($0.ref.data) }
+            .map { AttachmentFilename.display(stored: $0.ref.filename, key: key) }
+        return names.isEmpty && notes == 0 ? nil : TooLargeToSync(attachments: names, notes: notes)
     }
 
     /// Push locally-changed notes/attachments/versions/deletions/saved
@@ -315,15 +384,16 @@ actor SyncService {
     /// even though content is unchanged) so callers can refresh incrementally.
     ///
     /// Sends `listNeedingSync()` in sequential batches limited by note count
-    /// and bytes (attachments/versions ride with their note). Each batch's
-    /// response is fully processed — `markSynced`, version snapshots,
-    /// attachment-warning healing, conflict queuing — before the next batch
+    /// and bytes (versions ride with their note, and so do the blobs that
+    /// fit). Each batch's response is fully processed — `markSynced`, version
+    /// snapshots, owed blobs, conflict queuing — before the next batch
     /// is sent, so a mid-batch network failure leaves already-accepted
     /// batches durably marked instead of losing the whole push. A failed
     /// batch throws and aborts the rest, except that one the server says is
     /// too large is split, so a note it can't take is left behind and the
-    /// others still go. Deletions and saved searches go last, in a request of
-    /// their own, so they don't wait for a note to change.
+    /// others still go. `tooLarge` then says what was. Deletions and saved
+    /// searches go in requests of their own, so they don't wait for a note to
+    /// change. Blobs still owed go last, once the notes they belong to are there.
     @discardableResult
     func push() async throws -> SyncChanges {
         var changes = SyncChanges()
@@ -332,7 +402,11 @@ actor SyncService {
         let deletions = try syncRepo.getPendingDeletions()
         let savedSearchRecords = try savedSearchRepo.listNeedingSync()
         Log.debug("[Sync] push: \(records.count) notes, \(deletions.count) deletions, \(savedSearchRecords.count) saved searches")
-        guard !records.isEmpty || !deletions.isEmpty || !savedSearchRecords.isEmpty else { return changes }
+        guard try !records.isEmpty || !deletions.isEmpty || !savedSearchRecords.isEmpty
+            || !sendableOwedBlobs().isEmpty else {
+            tooLarge = nil
+            return changes
+        }
 
         // Guard against clobbering an edit made while the push was in
         // flight: markSynced only clears needs_sync if modified_at still
@@ -344,8 +418,10 @@ actor SyncService {
         var queue = Self.chunked(
             records, size: Self.pushChunkSize, maxBytes: Self.pushByteBudget, bytes: { bytesById[$0.id] ?? 0 }
         )
-        var tooLarge = 0
+        var notesTooLarge = 0
         var quotaReached = false
+        // Also when something later fails: these were still refused.
+        defer { tooLarge = findTooLarge(notes: notesTooLarge) }
 
         while !queue.isEmpty, !quotaReached {
             let batch = queue.removeFirst()
@@ -357,7 +433,7 @@ actor SyncService {
                     queue.insert(contentsOf: [Array(batch[..<middle]), Array(batch[middle...])], at: 0)
                 } else {
                     Log.debug("[Sync] push: note \(batch[0].id) is over the server's limit — leaving it behind")
-                    tooLarge += 1
+                    notesTooLarge += 1
                 }
             } catch SyncClientError.storageQuotaExceeded {
                 quotaReached = true
@@ -372,38 +448,61 @@ actor SyncService {
         if !savedSearchRecords.isEmpty, !quotaReached {
             try await pushSavedSearches(savedSearchRecords)
         }
+        if !quotaReached {
+            do {
+                try await pushOwedBlobs()
+            } catch SyncClientError.storageQuotaExceeded {
+                quotaReached = true
+            }
+        }
 
         try syncRepo.updateLastPush(at: Date().iso8601)
         if quotaReached { throw SyncClientError.storageQuotaExceeded }
-        if tooLarge > 0 { throw SyncServiceError.notesTooLarge(count: tooLarge) }
         return changes
     }
 
-    /// Send one batch of notes and act on what the server says about it.
+    /// Send one batch of notes and act on what the server says about it. Blobs
+    /// that don't fit in `blobBudget` alongside the notes are owed once the
+    /// server has accepted their note. A single note too large with its blobs
+    /// goes without them.
     private func pushBatch(
         _ batch: [NoteRecord],
+        blobBudget: Int = SyncService.pushByteBudget,
         pushed: [String: NoteRecord],
         changes: inout SyncChanges
     ) async throws {
         let syncNotes = buildSyncNotes(for: batch)
+        let (blobs, deferred) = try buildSyncAttachments(
+            for: syncNotes, budget: blobBudget - syncNotes.reduce(0) { $0 + $1.content.utf8.count }
+        )
+        let sentBlobs = Set(blobs.map(\.id))
         let request = SyncPushRequest(
             notes: syncNotes,
-            attachments: buildSyncAttachments(for: syncNotes),
+            attachments: blobs,
             versions: try buildSyncVersions(for: batch),
             attachmentsAuthoritative: Self.attachmentListsAreComplete(batch) ? true : nil
         )
 
-        let response = try await syncClient.push(request)
+        let response: SyncPushResponse
+        do {
+            response = try await syncClient.push(request)
+        } catch SyncClientError.httpError(let status, _) where status == 413 && batch.count == 1 && !blobs.isEmpty {
+            return try await pushBatch(batch, blobBudget: 0, pushed: pushed, changes: &changes)
+        }
         Log.debug("[Sync] push: \(syncNotes.count) notes: accepted=\(response.accepted.count), rejected=\(response.rejected.count), errors=\(response.errors ?? [])")
         let now = Date().iso8601
 
         // Mark accepted notes as synced and create version snapshots. The server
         // only gets to speak for notes this batch actually sent.
         let inBatch = Set(batch.map(\.id))
-        var acceptedBlobIds: [String] = []
+        var acceptedRefs: [String: [AttachmentRef]] = [:]
         for accepted in response.accepted where inBatch.contains(accepted.id) {
             do {
                 let sent = pushed[accepted.id]
+                let refs = Self.decodeAttachments(sent?.attachments ?? "[]")
+                acceptedRefs[accepted.id] = refs
+                // First, so that a note never counts as synced with a blob forgotten.
+                try attachmentRepo.markOwed(ids: refs.map(\.data).filter(deferred.contains))
                 try noteRepo.markSynced(
                     id: accepted.id,
                     syncedAt: accepted.syncedAt.flatMap { SyncValidation.isTimestamp($0) ? $0 : nil } ?? now,
@@ -412,7 +511,6 @@ actor SyncService {
                     pushedHash: sent?.contentHash
                 )
                 changes.updatedIds.insert(accepted.id)
-                acceptedBlobIds += Self.decodeAttachments(sent?.attachments ?? "[]").map(\.data)
                 // Create a version snapshot of the accepted state
                 if let record = try noteRepo.getRaw(id: accepted.id) {
                     try versionRepo.createVersion(from: record, reason: "sync")
@@ -422,33 +520,16 @@ actor SyncService {
             }
         }
         // A blob for a note that wasn't accepted is ignored by the server.
-        try attachmentRepo.markUploaded(ids: acceptedBlobIds)
+        try attachmentRepo.markUploaded(
+            ids: acceptedRefs.values.joined().filter { sentBlobs.contains($0.id) }.map(\.data)
+        )
 
-        // React to server attachment warnings: re-upload blobs this device
-        // holds (one attachments-only push, no in-run retry — the next regular
-        // sync retries naturally); log the ones it cannot heal.
-        if let warnings = response.attachmentWarnings, !warnings.isEmpty {
-            // Attachment healing can touch note records in ways this method
-            // doesn't individually track — be conservative and let the
-            // caller fall back to a full reload.
-            changes.fullReloadRequired = true
-            let repairs = Self.collectRepairAttachments(for: warnings) { id in
-                try? attachmentRepo.getBlob(id: id)
-            }
-            for warning in warnings {
-                for attachmentId in warning.attachmentIds where !repairs.contains(where: { $0.id == attachmentId }) {
-                    Log.debug("[Sync] push: server has no data for attachment \(attachmentId) (note \(warning.noteId)) and neither does this device")
-                }
-            }
-            if !repairs.isEmpty {
-                Log.debug("[Sync] push: re-uploading \(repairs.count) attachment(s) the server is missing")
-                let repairRequest = SyncPushRequest(notes: [], attachments: repairs, versions: [])
-                do {
-                    _ = try await syncClient.push(repairRequest)
-                } catch {
-                    Log.debug("[Sync] push: attachment repair push failed — \(error)")
-                }
-            }
+        // The server has these notes but not all their blobs, whether deferred
+        // above or lost since. Any this device holds are owed.
+        for warning in response.attachmentWarnings ?? [] {
+            let missing = (acceptedRefs[warning.noteId] ?? []).filter { warning.attachmentIds.contains($0.id) }
+            Log.debug("[Sync] push: server has no data for \(warning.attachmentIds.count) attachment(s) of note \(warning.noteId)")
+            try attachmentRepo.markOwed(ids: missing.map(\.data))
         }
 
         // Handle rejected (conflicts) — queue for user resolution
@@ -1217,7 +1298,7 @@ actor SyncService {
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are
-    /// its own copies, and the references in its text name those.
+    /// its own copies where there is a blob to copy, and its text names those.
     private static func copyOfLocalSide(_ record: NoteRecord, key: SymmetricKey, in db: Database) throws -> NoteRecord {
         guard let local = decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) else {
             throw ConflictResolutionError.unreadable
@@ -1377,11 +1458,12 @@ actor SyncService {
     /// a note for good, takes its blob only when no note or version refers to it.
     /// But the two notes are separate from here on, so each gets its own.
     ///
-    /// A file this device never had is still listed, as it is on the original.
+    /// A blob that isn't here can't be copied, and may still be on its way: its
+    /// ref stays as it is, since no server would ever send one under a new id.
     private static func copyAttachments(_ refs: [AttachmentRef], in db: Database) throws -> [AttachmentRef] {
         try refs.map { ref in
             let newId = CryptoService.generateUUID()
-            try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db)
+            guard try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db) else { return ref }
             return AttachmentRef(
                 id: newId,
                 filename: ref.filename,
@@ -1399,11 +1481,13 @@ actor SyncService {
     /// Run a full sync with no incremental state — re-downloads all notes from
     /// the server. Callers always fall back to a full reload after this (it's
     /// the "force-resync" case from the incremental-refresh contract), so
-    /// this discards the per-note change tracking `pull()` does.
+    /// this discards the per-note change tracking `pull()` does. Attachments
+    /// refused as too large are tried again, in case the limit has been raised.
     func forceFullSync() async throws {
         guard !isSyncing, !isShutDown else { return }
         isSyncing = true
         lastError = nil
+        refusedBlobs = []
         defer { isSyncing = false }
 
         do {
@@ -1498,14 +1582,22 @@ enum SyncRetry {
     }
 }
 
-enum SyncServiceError: LocalizedError, Equatable {
-    /// Notes the server refused as too large, even one at a time.
-    case notesTooLarge(count: Int)
+/// What a push left on this device because the server refused it for its size,
+/// even by itself. Everything else can have synced.
+struct TooLargeToSync: Equatable, Sendable {
+    /// Filenames. The notes these belong to have synced.
+    var attachments: [String] = []
+    /// How many notes.
+    var notes = 0
 
-    var errorDescription: String? {
-        switch self {
-        case .notesTooLarge(let count): return L.syncNotesTooLarge(count)
-        }
+    /// Holds whether or not the rest of the sync worked, as `message` may not.
+    var attachmentsMessage: String? {
+        attachments.isEmpty ? nil : L.syncAttachmentsTooLarge(attachments.joined(separator: ", "))
+    }
+
+    /// For a sync that finished.
+    var message: String {
+        [attachmentsMessage, notes > 0 ? L.syncNotesTooLarge(notes) : nil].compactMap { $0 }.joined(separator: "\n")
     }
 }
 

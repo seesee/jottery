@@ -37,3 +37,16 @@ export function base64ToUint8Array(base64: string): Uint8Array {
   }
   return bytes;
 }
+
+const GCM_TAG_BYTES = 16;
+const BLOB_JSON_BYTES = 41; // {"ciphertext":"","iv":"<16 characters>"}
+
+/** Characters that bytes take up as Base64 */
+export const base64Length = (bytes: number): number => Math.ceil(bytes / 3) * 4;
+
+/**
+ * Characters an attachment takes up in a push. It is Base64 twice over: the ciphertext
+ * inside the stored JSON, then that JSON for sending.
+ */
+export const pushedBlobBytes = (plainBytes: number): number =>
+  base64Length(BLOB_JSON_BYTES + base64Length(plainBytes + GCM_TAG_BYTES));

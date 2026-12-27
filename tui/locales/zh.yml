@@ -180,6 +180,8 @@ sync:
   key_refused: "服务器未接受此设备的 API 密钥。请重新注册设备。"
   server_busy: "服务器繁忙。Jottery 将在 %{seconds} 秒后重试。"
   quota_exceeded: "您的账户已达到存储上限，因此无法上传更改。更改已安全保存在此设备上。请清空回收站或移除附件以腾出空间。"
+  refused_attachments: "超出您账户的上传限制，未能同步：%{names}。数据没有丢失，仍保留在此设备上。"
+  refused_notes: "%{count} 条笔记超出您账户的上传限制，未能同步。笔记已安全保存在此设备上。"
   deletions_held_title: "大量笔记被删除"
   deletions_held: "服务器称有 %{count} 条笔记已在别处被永久删除。这是您的操作吗？"
   deletions_held_warning: "y：在此移至回收站。n：保留并放回服务器。"

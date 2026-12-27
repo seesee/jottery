@@ -70,7 +70,19 @@ It is trusted for more than it should be. These are known, open limits (listed i
 
 ## Sync
 
-Each device registers with an approved account (email and account password) and gets its own API key. It pushes its changed notes, attachments, versions, saved searches and permanent deletions in one transaction, and pulls everything changed since its cursor. Conflicts are found with content hashes: each note carries its own hash, its parent's and a chain of ancestors, and a push is accepted when it builds on the server's copy. Anything else comes back as a rejection carrying the server's copy and, where one is found, the common ancestor, and the client merges or asks the user (web: `src/lib/services/conflictService.ts`). An edit beats an older deletion. A Server-Sent Events stream tells the other devices to pull. [sync-protocol.md](sync-protocol.md) is the reference; [SYNC-SPEC.md](SYNC-SPEC.md) explains encryption and device set-up for someone writing a client.
+Each device registers with an approved account (email and account password) and gets its own API key. It pushes its changed notes, attachments, versions, saved searches and permanent deletions, and pulls everything changed since its cursor. Conflicts are found with content hashes: each note carries its own hash, its parent's and a chain of ancestors, and a push is accepted when it builds on the server's copy. Anything else comes back as a rejection carrying the server's copy and, where one is found, the common ancestor, and the client merges or asks the user (web: `src/lib/services/conflictService.ts`). An edit beats an older deletion. A Server-Sent Events stream tells the other devices to pull. [sync-protocol.md](sync-protocol.md) is the reference; [SYNC-SPEC.md](SYNC-SPEC.md) explains encryption and device set-up for someone writing a client.
+
+Each push is one transaction, but a note and all its blobs needn't be in the same one. If they don't fit the account's upload limit together, the note goes first and the rest of its blobs follow in pushes of their own. Until they arrive they are **owed**, which each client records so that it survives a restart:
+
+| Client | An owed blob |
+|---|---|
+| Web | Listed in `pendingAttachmentIds` in the note's sync metadata |
+| iOS | `attachments.uploaded = 2` |
+| TUI | `attachments.pushed = 2` |
+
+In both of those columns 1 means the server has the blob, and 0 means unknown, not owed: every blob in a vault older than the column says 0.
+
+A blob the server refuses as too large by itself is named to the user and held back, still owed, while everything else syncs. It's tried again after an hour (on iOS, at the next unlock), or by a full sync.
 
 Settings (themes, colour names, shortcuts) are not synced.
 

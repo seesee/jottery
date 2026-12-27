@@ -44,6 +44,10 @@ class ToastStore {
   remove(id: number) {
     this.toasts = this.toasts.filter((t) => t.id !== id);
   }
+
+  clear() {
+    this.toasts = [];
+  }
 }
 
 export const toast = new ToastStore();

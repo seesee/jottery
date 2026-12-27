@@ -54,6 +54,12 @@ pub fn load_current_view(app: &mut App) -> Result<()> {
 /// an edit like any other, and leaves a version behind. A new note with nothing in it
 /// isn't a note.
 pub fn save_note(app: &mut App) -> Result<()> {
+    let result = write_open_note(app);
+    app.save_failed = result.is_err();
+    result
+}
+
+fn write_open_note(app: &mut App) -> Result<()> {
     if let (Some(db), Some(key)) = (&app.db, &app.key) {
         let repo = NoteRepository::new(db.connection());
 
@@ -506,6 +512,7 @@ pub fn view_note_readonly(app: &mut App, content: &str, syntax: crate::models::S
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::operations::sync::SyncOutcome;
     use super::*;
     use crate::db::Database;
     use crate::ui::input::note_view::handle_note_view_key;
@@ -834,5 +841,33 @@ mod tests {
 
         assert!(matches!(app.state, AppState::NoteList));
         assert!(app.error.is_none());
+    }
+
+    /// A sync can finish while a note is open, and what it says isn't about the edit.
+    #[test]
+    fn a_sync_notice_does_not_make_escape_discard_the_edit() {
+        let mut app = unlocked_app();
+        let id = app.notes[0].id.clone();
+        app.state = AppState::NoteView;
+        app.note_input = "My edit".to_string();
+        let outcome = SyncOutcome { skipped: 1, quota_exceeded: true, ..Default::default() };
+        crate::ui::operations::sync::report_finished_sync(&mut app, &outcome, false, None);
+        assert!(app.error.is_some());
+
+        press(&mut app, KeyCode::Esc);
+
+        assert_eq!(stored_note(&app, &id).content, "My edit");
+        assert!(matches!(app.state, AppState::NoteList));
+    }
+
+    /// Text saved after a failure isn't at the mercy of the next Esc either.
+    #[test]
+    fn a_save_that_works_again_ends_the_failure() {
+        let mut app = unlocked_app();
+        app.save_failed = true;
+
+        save_edit(&mut app, "My edit".to_string());
+
+        assert!(!app.save_failed);
     }
 }

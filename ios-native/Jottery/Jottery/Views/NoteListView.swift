@@ -580,7 +580,7 @@ struct NoteListView: View {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.red)
-                    .lineLimit(1)
+                    .lineLimit(3)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)

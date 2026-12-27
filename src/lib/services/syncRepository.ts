@@ -97,6 +97,41 @@ class IndexedDBSyncRepository {
   }
 
   /**
+   * Attachments whose note the server has, but whose blob it still has to be sent
+   */
+  async getOwedAttachmentIds(): Promise<string[]> {
+    const rows: Partial<NoteSyncMetadata>[] = await getDB().getAll(STORES.SYNC_METADATA);
+    return [...new Set(rows.flatMap(row => row.pendingAttachmentIds ?? []))];
+  }
+
+  /** Remember blobs to send for a note the server already has */
+  async oweAttachments(noteId: string, ids: string[]): Promise<void> {
+    const owed = (await this.getNoteSyncMetadata(noteId))?.pendingAttachmentIds ?? [];
+    await this.updateNoteSyncMetadata(noteId, { pendingAttachmentIds: [...new Set([...owed, ...ids])] });
+  }
+
+  /** Stop owing blobs, for every note that does: they were uploaded, or can't be */
+  async settleOwedAttachments(ids: string[], uploaded: boolean): Promise<void> {
+    const settled = new Set(ids);
+    const tx = getDB().transaction(STORES.SYNC_METADATA, 'readwrite');
+
+    for (let cursor = await tx.store.openCursor(); cursor; cursor = await cursor.continue()) {
+      const row: NoteSyncMetadata = cursor.value;
+      const done = row.pendingAttachmentIds?.filter(id => settled.has(id)) ?? [];
+      if (done.length === 0) continue;
+
+      await cursor.update({
+        ...row,
+        pendingAttachmentIds: row.pendingAttachmentIds?.filter(id => !settled.has(id)),
+        uploadedAttachmentIds: uploaded
+          ? [...new Set([...(row.uploadedAttachmentIds ?? []), ...done])]
+          : row.uploadedAttachmentIds,
+      });
+    }
+    await tx.done;
+  }
+
+  /**
    * Get all notes with pending sync
    */
   async getPendingNotes(): Promise<string[]> {

@@ -42,6 +42,12 @@ export interface NoteSyncMetadata {
   conflictData?: ConflictData;    // Server version data when in conflict
   /** Attachments of this note the server already has, so their blobs needn't be sent again */
   uploadedAttachmentIds?: string[];
+  /**
+   * Attachments whose blobs the server still has to be sent, although it has accepted
+   * the note. These win over `uploadedAttachmentIds`, where a pull lists every
+   * attachment of the note.
+   */
+  pendingAttachmentIds?: string[];
 }
 
 // Current sync status for UI display

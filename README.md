@@ -19,7 +19,7 @@ Most note-taking apps are either too heavy (designed for long-form documents) or
 *   **Multi-Select & Bulk Operations**: add or remove tags, colour, archive, export, delete or combine several notes at once.
 *   **Encrypted Backups**: a `.jottery-backup` file that any client can restore. See [docs/backup-format.md](docs/backup-format.md).
 *   **Tagging, Colours and Categories**: tags, eight note colours, and category names for the colours.
-*   **Attachments**: add, preview and download files, up to 10 MB each.
+*   **Attachments**: add, preview and download files, up to 10 MB each. With the server's default upload limit of 5 MB, a file over roughly 2.8 MB doesn't sync, because encryption and encoding make it larger. It stays on the device and the client names it. The administrator can raise an account's limit in the dashboard; run a full sync afterwards to try the file again at once.
 *   **Code, Calc and Outliner Notes**: syntax highlighting, a calculator note type, and an outliner.
 *   **Keyboard Shortcuts**: customisable in the web client.
 *   **Auto-Lock**: locks the vault after a period without use.
@@ -146,7 +146,7 @@ You can configure the server using environment variables:
 | `PORT` | `3030` | Internal server port |
 | `SESSION_EXPIRY_DAYS` | `1` | How long a dashboard session lasts, in days. Device keys don't expire, so sync isn't affected |
 | `DEFAULT_STORAGE_QUOTA_MB` | `1000` | Storage quota in MB that new users get |
-| `DEFAULT_MAX_UPLOAD_SIZE_MB` | `5` | Largest push in MB that new users can send |
+| `DEFAULT_MAX_UPLOAD_SIZE_MB` | `5` | Largest push in MB that new users can send. A file takes up about 1.8 times its size, so the default stops files over roughly 2.8 MB from syncing. Change an existing account's limit in the dashboard |
 | `DEFAULT_INBOX_MAX_ITEMS` | `100` | Inbox items that new users can hold |
 | `DEFAULT_INBOX_MAX_SIZE_MB` | `10` | Inbox size in MB that new users can hold |
 | `ENFORCE_STORAGE_QUOTA` | `false` | Refuse pushes that would take an account past its quota. Check accounts in the dashboard first: quotas weren't enforced before, so one may already be over, and a refused push stops that device's sync |

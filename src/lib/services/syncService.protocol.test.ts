@@ -5,10 +5,15 @@
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 
-// The message key is what matters here, not its translation
+// The message key is what matters here, not its translation, and any names put into it
 vi.mock('svelte-i18n', async importOriginal => ({
   ...await importOriginal<object>(),
-  _: { subscribe: (run: (format: (key: string) => string) => void) => { run((key: string) => key); return () => undefined; } },
+  _: {
+    subscribe: (run: (format: (key: string, options?: { values?: { names?: string } }) => string) => void) => {
+      run((key, options) => options?.values?.names ? `${key}: ${options.values.names}` : key);
+      return () => undefined;
+    },
+  },
 }));
 
 import { http, HttpResponse } from 'msw';
@@ -378,7 +383,7 @@ describe('sync protocol', () => {
     });
 
     it('is not sent on a repair push, which carries no notes', async () => {
-      await dirtyNote(1);
+      await dirtyNote(1, { attachments: [{ id: ID(90), filename: 'f', mimeType: 'image/png', size: 3, data: ID(90) }] });
       serve(() => ({}), body => (body.notes.length > 0
         ? { accepted: [{ id: ID(1) }], attachmentWarnings: [{ noteId: ID(1), attachmentIds: [ID(90)] }] }
         : {}));
@@ -502,6 +507,13 @@ describe('sync protocol', () => {
   describe('pushes the server refuses', { timeout: 30_000 }, () => {
     const MB = 1024 * 1024;
 
+    // What it remembers of refused blobs outlives a test, and the ids are used again
+    beforeEach(() => {
+      const memory = syncService as unknown as { refusedBlobs?: Map<string, number>; refusedNotice?: { at: number; ids: string } };
+      memory.refusedBlobs?.clear();
+      memory.refusedNotice = { at: 0, ids: '' };
+    });
+
     async function noteWithBlob(n: number, bytes: number, overrides: Partial<Note> = {}): Promise<void> {
       const { attachmentRepository } = await import('./attachmentRepository');
       await attachmentRepository.storeBlob(ID(100 + n), new Uint8Array(bytes).buffer);
@@ -517,13 +529,17 @@ describe('sync protocol', () => {
     const accept = (body: SyncPushRequest) => ({ accepted: body.notes.map(n => ({ id: n.id })) });
     const payloadBytes = (body: SyncPushRequest) => body.attachments.reduce((sum, a) => sum + a.data.length, 0);
 
-    /** The server's rule: over the limit fails the whole push, and writes nothing */
-    function serveWithLimit(limit: number) {
+    /**
+     * The server's rule: over the limit fails the whole push, and writes nothing.
+     * The push numbered `failAt` fails with `failStatus`, whatever it holds.
+     */
+    function serveWithLimit(limit: number, failAt?: number, failStatus = 500) {
       server.use(
         http.get(`${ENDPOINT}/api/v1/sync/status`, () => HttpResponse.json({ serverTime: NOW })),
         http.post(`${ENDPOINT}/api/v1/sync/push`, async ({ request }) => {
           const body = await request.json() as SyncPushRequest;
           pushes.push(body);
+          if (pushes.length === failAt) return new HttpResponse('nope', { status: failStatus });
           if (payloadBytes(body) > limit) return new HttpResponse('too large', { status: 413 });
           return HttpResponse.json({ rejected: [], ...accept(body) });
         }),
@@ -579,7 +595,7 @@ describe('sync protocol', () => {
       }
     });
 
-    it('isolates the one note that can never fit, and syncs the others', async () => {
+    it('isolates the one blob that can never fit, and syncs its note and the others', async () => {
       await noteWithBlob(1, 16);
       await noteWithBlob(2, 2 * MB);
       await noteWithBlob(3, 16);
@@ -589,8 +605,8 @@ describe('sync protocol', () => {
 
       expect((await noteRepository.getById(ID(1)))?.needsSync).toBe(false);
       expect((await noteRepository.getById(ID(3)))?.needsSync).toBe(false);
-      expect((await noteRepository.getById(ID(2)))?.needsSync).toBe(true);
-      expect((await syncRepository.getNoteSyncMetadata(ID(2)))?.lastSyncStatus).toBe('error');
+      expect((await noteRepository.getById(ID(2)))?.needsSync).toBe(false);
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([ID(102)]);
       expect(pulls).toHaveLength(1);
       expect(result.success).toBe(true);
     });
@@ -670,6 +686,281 @@ describe('sync protocol', () => {
 
       const repairs = pushes.filter(p => p.notes.length === 0);
       expect(repairs).toHaveLength(2);
+    });
+
+    const BLOB = 1.6 * MB; // about 2.1 MB in a push, so two never fit together
+    async function noteWithBlobs(n: number, sizes: number[]): Promise<string[]> {
+      const { attachmentRepository } = await import('./attachmentRepository');
+      const ids = sizes.map((_, i) => ID(200 + 10 * n + i));
+      for (const [i, id] of ids.entries()) await attachmentRepository.storeBlob(id, new Uint8Array(sizes[i]).buffer);
+      const filename = await encrypted('plan.png');
+      await noteWithBlob(n, 16, { attachments: ids.map((id, i) => ({ id, filename, mimeType: 'image/png', size: sizes[i], data: id })) });
+      return ids;
+    }
+
+    const sentIds = () => pushes.flatMap(p => p.attachments.map(a => a.id));
+
+    /** A note the server has, with every blob but the first still owed */
+    async function noteWithOwedBlobs(sizes: number[]): Promise<{ sent: string; owed: string[] }> {
+      const [sent, ...owed] = await noteWithBlobs(1, sizes);
+      serveWithLimit(5 * MB, 2);
+      await syncService.syncNow();
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual(owed);
+      pushes = [];
+      serveWithLimit(5 * MB);
+      return { sent, owed };
+    }
+
+    it('sends a note whose blobs exceed the limit together, in pushes that each fit', async () => {
+      const ids = await noteWithBlobs(1, [BLOB, BLOB, BLOB]);
+      serveWithLimit(5 * MB);
+      await syncService.syncNow();
+      expect(pushes.map(p => p.notes.length)).toEqual([1, 0, 0]);
+      expect(pushes[0].notes[0].attachments.map(a => a.id)).toEqual(ids);
+      expect(pushes.map(p => p.attachmentsAuthoritative)).toEqual([true, undefined, undefined]);
+      expect(pushes.flatMap(p => p.attachments.map(a => a.id)).sort()).toEqual(ids);
+      expect(pushes.every(p => payloadBytes(p) <= 5 * MB)).toBe(true);
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+    });
+
+    it('carries on with the blobs still to go after a failure part-way', async () => {
+      const ids = await noteWithBlobs(1, [BLOB, BLOB, BLOB]);
+      serveWithLimit(5 * MB, 2);
+      await syncService.syncNow();
+      const sent = pushes[0].attachments.map(a => a.id);
+      pushes = [];
+      serveWithLimit(5 * MB);
+      await syncService.syncNow();
+      expect(pushes.flatMap(p => p.notes)).toEqual([]);
+      expect(pushes.flatMap(p => p.attachments.map(a => a.id)).sort()).toEqual(ids.filter(id => !sent.includes(id)));
+    });
+
+    it('halves blob pushes for an account with a lower limit', async () => {
+      const ids = await noteWithBlobs(1, [600 * 1024, 600 * 1024, 600 * 1024]);
+      serveWithLimit(MB);
+      await syncService.syncNow();
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+      expect(pushes.filter(p => payloadBytes(p) <= MB).flatMap(p => p.attachments.map(a => a.id)).sort()).toEqual(ids);
+      expect((await syncRepository.getNoteSyncMetadata(ID(1)))?.uploadedAttachmentIds?.sort()).toEqual(ids);
+    });
+
+    it('does not send a deferred blob twice when the server warns about it', async () => {
+      const ids = await noteWithBlobs(1, [BLOB, BLOB]);
+      serve(() => ({}), b => b.notes.length ? { ...accept(b), attachmentWarnings: [{ noteId: ID(1), attachmentIds: [ids[1]] }] } : {});
+      await syncService.syncNow();
+      expect(pushes.flatMap(p => p.attachments.map(a => a.id))).toEqual(ids);
+    });
+
+    it('forgets an owed blob that has gone from this device', async () => {
+      const { attachmentRepository } = await import('./attachmentRepository');
+      const { owed } = await noteWithOwedBlobs([BLOB, BLOB, BLOB]);
+      await attachmentRepository.deleteBlob(owed[0]);
+
+      const result = await syncService.syncNow();
+
+      expect(result.success).toBe(true);
+      expect(sentIds()).toEqual([owed[1]]);
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+    });
+
+    it('does not send an owed blob whose attachment was removed from the note', async () => {
+      const { sent, owed } = await noteWithOwedBlobs([BLOB, BLOB, BLOB]);
+      const note = await noteRepository.getById(ID(1)) as Note;
+      const attachments = note.attachments.filter(a => a.id !== owed[0]);
+      await noteRepository.update({ ...note, attachments, needsSync: true }, false, true);
+
+      await syncService.syncNow();
+
+      expect(pushes[0].notes[0].attachments.map(a => a.id)).toEqual([sent, owed[1]]);
+      expect(sentIds()).toEqual([owed[1]]);
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+    });
+
+    it('does not send an owed blob whose attachment a pull took off the note', async () => {
+      const { sent } = await noteWithOwedBlobs([BLOB, BLOB]);
+      const note = await noteRepository.getById(ID(1)) as Note;
+      await noteRepository.update({ ...note, attachments: note.attachments.filter(a => a.id === sent) }, false, true);
+
+      await syncService.syncNow();
+
+      expect(pushes).toEqual([]);
+    });
+
+    it('does not send an owed blob while its note is in the bin, and does once it is restored', async () => {
+      const { owed } = await noteWithOwedBlobs([BLOB, BLOB]);
+      const note = await noteRepository.getById(ID(1)) as Note;
+      await noteRepository.update({ ...note, deleted: true, deletedAt: NOW }, false, true);
+
+      await syncService.syncNow();
+      expect(pushes).toEqual([]);
+
+      await noteRepository.update({ ...note, deleted: false, deletedAt: undefined }, false, true);
+      await syncService.syncNow();
+      expect(sentIds()).toEqual(owed);
+    });
+
+    it('does not send an owed blob whose note was permanently deleted', async () => {
+      const { noteService } = await import('./noteService');
+      await noteWithOwedBlobs([BLOB, BLOB]);
+      await noteService.permanentlyDeleteNote(ID(1));
+
+      await syncService.syncNow();
+
+      expect(pushes).toHaveLength(1);
+      expect(pushes[0].deletions?.map(d => d.id)).toEqual([ID(1)]);
+      expect(sentIds()).toEqual([]);
+    });
+
+    it('names an attachment too large on its own, and syncs the rest', async () => {
+      const error = vi.spyOn(toast, 'error');
+      const [big, small] = await noteWithBlobs(1, [2 * MB, 16]);
+      await noteWithBlob(2, 16);
+      serveWithLimit(MB);
+      const result = await syncService.syncNow();
+      expect(error).toHaveBeenCalledWith('sync.attachmentsRefused: plan.png');
+      expect(error).not.toHaveBeenCalledWith('sync.notesRefused');
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual([big]);
+      expect((await syncRepository.getNoteSyncMetadata(ID(1)))?.uploadedAttachmentIds).toContain(small);
+      expect((await noteRepository.getById(ID(2)))?.needsSync).toBe(false);
+      expect(pulls).toHaveLength(1);
+      expect(result.success).toBe(true);
+    });
+
+    describe('a blob refused on its own', () => {
+      const MINUTE = 60 * 1000;
+      const REFUSED = 'sync.attachmentsRefused: plan.png';
+      let now: number;
+      let error: { mock: { calls: unknown[][] } };
+
+      const notices = () => error.mock.calls.map(([message]) => message);
+
+      beforeEach(() => {
+        now = Date.parse(NOW);
+        vi.spyOn(Date, 'now').mockImplementation(() => now);
+        error = vi.spyOn(toast, 'error');
+        serveWithLimit(MB);
+      });
+
+      async function syncAfter(minutes: number, full = false): Promise<void> {
+        now += minutes * MINUTE;
+        pushes = [];
+        await syncService.syncNow(full);
+      }
+
+      it('is not sent or mentioned again for an hour, and then is', async () => {
+        const ids = await noteWithBlobs(1, [2 * MB]);
+        await syncAfter(0);
+        expect(notices()).toEqual([REFUSED]);
+
+        await syncAfter(59);
+        expect(pushes).toEqual([]);
+        expect(notices()).toEqual([REFUSED]);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual(ids);
+
+        await syncAfter(1);
+        expect(sentIds()).toEqual(ids);
+        expect(notices()).toEqual([REFUSED, REFUSED]);
+      });
+
+      it('is mentioned again at once after disconnecting', async () => {
+        await noteWithBlobs(1, [2 * MB]);
+        const connection = await syncRepository.getMetadata();
+        await syncAfter(0);
+
+        server.use(http.delete(`${ENDPOINT}/api/v1/sync/device`, () => new HttpResponse(null, { status: 204 })));
+        await syncService.disconnect();
+        await syncRepository.updateMetadata(connection!);
+        const note = await noteRepository.getById(ID(1)) as Note;
+        await noteRepository.update({ ...note, needsSync: true }, false, true);
+        await syncAfter(5);
+
+        expect(notices()).toEqual([REFUSED, REFUSED]);
+      });
+
+      it('does not go with an edit of its note in that hour, and is still owed', async () => {
+        const ids = await noteWithBlobs(1, [2 * MB]);
+        await syncAfter(0);
+        const note = await noteRepository.getById(ID(1)) as Note;
+        await noteRepository.update({ ...note, needsSync: true }, false, true);
+
+        await syncAfter(5);
+
+        expect(pushes.map(p => p.notes.length)).toEqual([1]);
+        expect(sentIds()).toEqual([]);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual(ids);
+      });
+
+      it('is mentioned sooner if another is refused too, but no more often for that', async () => {
+        await noteWithBlobs(1, [2 * MB]);
+        await syncAfter(0);
+        await noteWithBlobs(2, [2 * MB]);
+
+        await syncAfter(30);
+        expect(notices()).toEqual([REFUSED, `${REFUSED}, plan.png`]);
+
+        await syncAfter(30);
+        expect(sentIds()).toEqual([ID(210)]);
+        expect(notices()).toHaveLength(2);
+      });
+
+      it('is tried again by a full sync, which only the user starts', async () => {
+        const ids = await noteWithBlobs(1, [2 * MB]);
+        await syncAfter(0);
+        serveWithLimit(5 * MB);
+
+        await syncAfter(5, true);
+
+        expect(sentIds()).toEqual(ids);
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual([]);
+      });
+
+      it('is named and held back even if a later blob fails for another reason', async () => {
+        const [, small] = await noteWithBlobs(1, [2 * MB, 16]);
+        serveWithLimit(MB, 5); // the note with both, the note alone, both, the big one, the small one
+
+        const result = await syncService.syncNow();
+        expect(result.success).toBe(false);
+        expect(pushes[4].attachments.map(a => a.id)).toEqual([small]);
+        expect(notices()).toEqual([REFUSED]);
+
+        serveWithLimit(MB);
+        await syncAfter(5);
+        expect(sentIds()).toEqual([small]);
+      });
+    });
+
+    it('does not repeat a refused push that carried no blobs', async () => {
+      await noteWithBlobs(1, [3.5 * MB]); // over a push's own size, so the note goes first without it
+      server.use(
+        http.get(`${ENDPOINT}/api/v1/sync/status`, () => HttpResponse.json({ serverTime: NOW })),
+        http.post(`${ENDPOINT}/api/v1/sync/push`, async ({ request }) => {
+          pushes.push(await request.json() as SyncPushRequest);
+          return new HttpResponse('too large', { status: 413 });
+        }),
+        http.post(`${ENDPOINT}/api/v1/sync/pull`, () => HttpResponse.json({ notes: [], attachments: [], versions: [], syncedAt: NOW })),
+      );
+
+      await syncService.syncNow();
+
+      expect(pushes.map(p => p.attachments.length)).toEqual([0]);
+      expect((await syncRepository.getNoteSyncMetadata(ID(1)))?.lastSyncStatus).toBe('error');
+    });
+
+    it('keeps the blobs still to go if the account fills up part-way', async () => {
+      const quota = syncService as unknown as { quotaNoticeAt: number };
+      quota.quotaNoticeAt = 0;
+      const error = vi.spyOn(toast, 'error');
+      const ids = await noteWithBlobs(1, [BLOB, BLOB, BLOB, BLOB]);
+      serveWithLimit(5 * MB, 3, 507);
+
+      const result = await syncService.syncNow();
+      quota.quotaNoticeAt = 0;
+
+      expect(result.success).toBe(false);
+      expect(error.mock.calls).toEqual([['sync.storageQuotaExceeded']]);
+      expect(await syncRepository.getOwedAttachmentIds()).toEqual(ids.slice(2));
+      expect((await noteRepository.getById(ID(1)))?.needsSync).toBe(false);
+      expect(pulls).toHaveLength(1);
     });
   });
 
@@ -1535,6 +1826,24 @@ describe('sync protocol', () => {
 
     it('takes no preview setting, which stays per device so that a server cannot turn one on', async () => {
       expect((await pulledVersion())?.showPreview).toBeUndefined();
+    });
+  });
+
+  describe('a pulled note whose blob has not arrived', () => {
+    it('keeps the reference, and takes the blob when the unchanged note comes again with it', async () => {
+      const { attachmentRepository } = await import('./attachmentRepository');
+      const attachment = { id: ID(71), filename: 'f', mimeType: 'image/png', size: 3, data: ID(71) };
+      const note = await remoteNote(1, { attachments: [attachment] });
+      serve((_, index) => ({ notes: [note], attachments: index === 0 ? [] : [{ id: ID(71), data: 'AQID' }] }));
+
+      await syncService.syncNow();
+      expect((await noteRepository.getById(ID(1)))?.attachments).toEqual([attachment]);
+      expect(await attachmentRepository.getBlob(ID(71))).toBeNull();
+
+      await syncService.syncNow();
+      expect(pulls[1].knownAttachmentIds).toEqual([]);
+      expect(new Uint8Array(await attachmentRepository.getBlob(ID(71)) as ArrayBuffer)).toEqual(new Uint8Array([1, 2, 3]));
+      expect((await noteRepository.getById(ID(1)))?.attachments).toEqual([attachment]);
     });
   });
 

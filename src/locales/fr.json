@@ -1262,6 +1262,7 @@
     "syncing": "Synchronisation...",
     "syncProgress": "Synchronisation : {percentage}% terminé",
     "notesRefused": "Certaines notes dépassent la limite d'envoi de votre compte et n'ont pas été synchronisées. Tout le reste l'a été.",
+    "attachmentsRefused": "Non synchronisé, car trop volumineux pour la limite d'envoi de votre compte : {names}. Rien n'est perdu : tout reste sur cet appareil.",
     "accountDisabled": "Votre compte est désactivé ou en attente d'approbation, la synchronisation est donc arrêtée. Vos notes sur cet appareil sont en sécurité. Contactez votre administrateur.",
     "storageQuotaExceeded": "Votre compte a atteint sa limite de stockage, les modifications de cet appareil ne peuvent donc pas être envoyées. Supprimez définitivement des notes ou des pièces jointes pour libérer de l'espace.",
     "massDeletionHeld": "Le serveur a demandé la suppression de {count} notes d'un coup. Elles sont dans la corbeille au cas où cela ne viendrait pas de vous. Restaurez-les depuis celle-ci, ou videz-la si c'était voulu.",

@@ -281,6 +281,35 @@ describe('syncRepository', () => {
       });
     });
 
+    describe('owed attachments', () => {
+      it('stay owed when a pull lists them as uploaded', async () => {
+        await syncRepository.oweAttachments('n', ['a']);
+        await syncRepository.updateNoteSyncMetadata('n', { uploadedAttachmentIds: ['a'] });
+
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual(['a']);
+      });
+
+      it('are listed once, however many notes and warnings name them', async () => {
+        await syncRepository.oweAttachments('n', ['a']);
+        await syncRepository.oweAttachments('n', ['a', 'b']);
+        await syncRepository.oweAttachments('m', ['a']);
+
+        expect((await syncRepository.getOwedAttachmentIds()).sort()).toEqual(['a', 'b']);
+      });
+
+      it('are settled for every note, and count as uploaded only if they were', async () => {
+        await syncRepository.oweAttachments('n', ['a', 'b', 'c']);
+        await syncRepository.oweAttachments('m', ['a']);
+
+        await syncRepository.settleOwedAttachments(['a'], true);
+        await syncRepository.settleOwedAttachments(['b'], false);
+
+        expect(await syncRepository.getOwedAttachmentIds()).toEqual(['c']);
+        expect((await syncRepository.getNoteSyncMetadata('n'))?.uploadedAttachmentIds).toEqual(['a']);
+        expect((await syncRepository.getNoteSyncMetadata('m'))?.uploadedAttachmentIds).toEqual(['a']);
+      });
+    });
+
     describe('deleteNoteSyncMetadata', () => {
       it('should delete note metadata', async () => {
         await syncRepository.updateNoteSyncMetadata('note-1', createTestNoteSyncMetadata('note-1'));

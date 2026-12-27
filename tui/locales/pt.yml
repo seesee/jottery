@@ -180,6 +180,8 @@ sync:
   key_refused: "O servidor não aceitou a chave de API deste dispositivo. Registe o dispositivo novamente."
   server_busy: "O servidor está ocupado. O Jottery tentará novamente dentro de %{seconds} segundos."
   quota_exceeded: "A sua conta atingiu o limite de armazenamento, por isso as alterações não foram enviadas. Estão seguras neste dispositivo. Esvazie o lixo ou remova anexos para libertar espaço."
+  refused_attachments: "Não sincronizado por exceder o limite de envio da sua conta: %{names}. Nada se perde: tudo permanece neste dispositivo."
+  refused_notes: "%{count} notas excedem o limite de envio da sua conta e não foram sincronizadas. Estão seguras neste dispositivo."
   deletions_held_title: "Muitas notas eliminadas"
   deletions_held: "O servidor indica que %{count} notas foram eliminadas definitivamente noutro local. Foi você?"
   deletions_held_warning: "y: movê-las para o lixo aqui. n: mantê-las e repô-las no servidor."

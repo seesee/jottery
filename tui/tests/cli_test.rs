@@ -538,6 +538,21 @@ type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
 
 /// Stands in for the account routes on a loopback address, and records what it's asked.
 fn account_server() -> (String, Seen) {
+    stub_server(|line, _| {
+        let reply = if line.starts_with("POST /api/v1/user/login") {
+            r#"{"sessionId":"session","expiresAt":"2031-01-01T00:00:00Z"}"#
+        } else if line.starts_with("GET /api/v1/user/account") {
+            r#"{"email":"someone@example.com","noteCount":12,"attachmentCount":3,"storageUsedBytes":2097152,"storageQuotaMb":1000}"#
+        } else {
+            "{}"
+        };
+        ("200 OK", reply.to_string())
+    })
+}
+
+/// A server on a loopback address that answers each first line and body with a status
+/// and a body.
+fn stub_server(answer: fn(&str, &str) -> (&'static str, String)) -> (String, Seen) {
     use std::io::Read;
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -570,17 +585,11 @@ fn account_server() -> (String, Seen) {
                 }
             };
 
-            let reply = if line.starts_with("POST /api/v1/user/login") {
-                r#"{"sessionId":"session","expiresAt":"2031-01-01T00:00:00Z"}"#
-            } else if line.starts_with("GET /api/v1/user/account") {
-                r#"{"email":"someone@example.com","noteCount":12,"attachmentCount":3,"storageUsedBytes":2097152,"storageQuotaMb":1000}"#
-            } else {
-                "{}"
-            };
+            let (status, reply) = answer(&line, &body);
             recorded.lock().unwrap().push((line, body));
 
             let response = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                 reply.len(),
             );
             let _ = stream.write_all(response.as_bytes());
@@ -588,6 +597,70 @@ fn account_server() -> (String, Seen) {
     });
 
     (endpoint, seen)
+}
+
+/// A sync server that has lost every file it's sent, and won't take them again.
+fn server_that_loses_files(line: &str, body: &str) -> (&'static str, String) {
+    use serde_json::{json, Value};
+
+    if line.starts_with("GET /api/v1/auth/wrapped-key") {
+        return ("404 Not Found", "{}".to_string());
+    }
+    if line.contains("/auth/register-device") {
+        let id = uuid::Uuid::new_v4().to_string();
+        let device = json!({
+            "apiKey": "device-api-key", "clientId": id, "userId": id, "deviceName": "test",
+            "createdAt": "2026-01-01T00:00:00Z",
+        });
+        return ("200 OK", device.to_string());
+    }
+    if line.contains("/sync/pull") {
+        let page = json!({ "notes": [], "deletions": [], "attachments": [], "syncedAt": "2026-01-01T00:00:00Z" });
+        return ("200 OK", page.to_string());
+    }
+    if !line.contains("/sync/push") {
+        return ("200 OK", "{}".to_string());
+    }
+
+    let push: Value = serde_json::from_str(body).unwrap();
+    let notes = push["notes"].as_array().unwrap();
+    if notes.is_empty() {
+        return ("500 Internal Server Error", "{}".to_string());
+    }
+    let accepted: Vec<Value> = notes.iter()
+        .map(|note| json!({ "id": note["id"], "syncedAt": "2026-01-01T00:00:00Z" }))
+        .collect();
+    let lost: Vec<Value> = notes.iter()
+        .map(|note| {
+            let files: Vec<&Value> = note["attachments"].as_array().unwrap().iter().map(|file| &file["id"]).collect();
+            json!({ "noteId": note["id"], "attachmentIds": files })
+        })
+        .collect();
+    ("200 OK", json!({ "accepted": accepted, "attachmentWarnings": lost }).to_string())
+}
+
+#[test]
+fn a_sync_that_leaves_a_file_behind_fails() {
+    let (dir, db) = create_test_env();
+    let (endpoint, seen) = stub_server(server_that_loses_files);
+    let password = uuid::Uuid::new_v4().to_string();
+    let account_password = uuid::Uuid::new_v4().to_string();
+    let id = vault_with_note(&db, &password, "With a file");
+    let file = dir.path().join("plan.txt");
+    fs::write(&file, "the plan").unwrap();
+    let (ok, _, stderr) = run_on(&db, &["attach", &id, file.to_str().unwrap(), "-p", &password]);
+    assert!(ok, "{stderr}");
+    let (ok, _, stderr) = run_on(&db, &[
+        "register-device", "-s", &endpoint, "-e", "someone@example.com", "-p", &account_password, "-k", &password,
+    ]);
+    assert!(ok, "{stderr}");
+
+    let (ok, stdout, stderr) = run_on(&db, &["sync", "-p", &password]);
+
+    assert!(!ok, "{stdout}");
+    assert!(stderr.contains("Sync failed") && stderr.contains("500"), "{stderr}");
+    assert!(!stdout.contains('✓'), "{stdout}");
+    assert!(seen.lock().unwrap().iter().any(|(line, _)| line.contains("/sync/pull")), "the pull still went ahead");
 }
 
 #[test]

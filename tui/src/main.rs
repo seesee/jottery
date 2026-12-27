@@ -1045,7 +1045,9 @@ fn sync_if_connected(app: &mut App) {
     let syncs = app.sync_metadata().is_some_and(|metadata| metadata.sync_enabled);
     if syncs {
         match ui::operations::sync::perform_sync(app, false) {
-            Ok(outcome) => report_sync(&outcome),
+            Ok(outcome) => {
+                report_sync(&outcome);
+            }
             Err(e) => errln!("⚠ {}: {}", t!("sync.failed", error = ""), e),
         }
     }
@@ -1067,10 +1069,15 @@ fn set_note_archived(db_path: &Path, password: Option<String>, id: &str, archive
     Ok(())
 }
 
-/// Say what a finished sync did, including anything it couldn't do.
-fn report_sync(outcome: &ui::operations::sync::SyncOutcome) {
-    // codeql[rust/cleartext-logging] these are note counts; CodeQL taints the sync result via the `?` on the api_key
-    outln!("✓ {}: {}", t!("sync.success"), outcome.synced);
+/// Say what a finished sync did, including anything it couldn't do. Returns whether it
+/// worked: false if files are still waiting because sending them failed.
+fn report_sync(outcome: &ui::operations::sync::SyncOutcome) -> bool {
+    if let Some(error) = &outcome.blob_failure {
+        errln!("✗ {}", t!("sync.failed", error = error));
+    } else {
+        // codeql[rust/cleartext-logging] this is a note count; CodeQL taints the sync result via the `?` on the api_key
+        outln!("✓ {}: {}", t!("sync.success"), outcome.synced);
+    }
     if outcome.rejected > 0 {
         errln!("⚠ {}", t!("sync.rejected_notes", count = outcome.rejected));
     }
@@ -1080,12 +1087,17 @@ fn report_sync(outcome: &ui::operations::sync::SyncOutcome) {
     if outcome.quota_exceeded {
         errln!("⚠ {}", t!("sync.quota_exceeded"));
     }
+    if let Some(too_large) = outcome.too_large_message() {
+        // codeql[rust/cleartext-logging] the user's own filenames, on their own terminal; nothing logs them
+        errln!("⚠ {}", too_large);
+    }
     if outcome.deletions_held > 0 {
         errln!("⚠ {}", t!("sync.deletions_held_cli", count = outcome.deletions_held));
     }
     if outcome.clock_ahead {
         errln!("⚠ {}", t!("sync.clock_ahead"));
     }
+    outcome.blob_failure.is_none()
 }
 
 /// Format a note for display
@@ -1263,7 +1275,9 @@ fn run() -> Result<()> {
                 if metadata.sync_enabled {
                     outln!("{} {}...", t!("sync.pushing"), metadata.sync_endpoint);
                     match perform_cli_sync(&db_path, db, *key) {
-                        Ok(outcome) => report_sync(&outcome),
+                        Ok(outcome) => {
+                            report_sync(&outcome);
+                        }
                         Err(e) => {
                             errln!("⚠ {}: {}", t!("sync.failed", error = ""), e);
                             errln!("  {}", t!("sync.request_failed"));
@@ -1666,7 +1680,11 @@ fn run() -> Result<()> {
 
                     // Perform sync using helper function
                     match perform_cli_sync(&db_path, db, *key) {
-                        Ok(outcome) => report_sync(&outcome),
+                        Ok(outcome) => {
+                            if !report_sync(&outcome) {
+                                std::process::exit(1);
+                            }
+                        }
                         Err(e) => {
                             errln!("✗ {}: {}", t!("sync.failed", error = ""), e);
                             std::process::exit(1);

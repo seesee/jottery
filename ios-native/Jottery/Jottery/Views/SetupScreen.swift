@@ -416,6 +416,9 @@ private struct ConnectToServerView: View {
                 try await appState.loadNotes()
                 appState.lastSyncAt = Date()
                 appState.isSyncing = false
+                if let tooLarge = await syncService.tooLarge, appState.syncService === syncService {
+                    appState.syncError = tooLarge.message
+                }
 
                 let count = appState.notes.count
                 appState.syncStatusMessage = L.syncStatusNotes(count)
