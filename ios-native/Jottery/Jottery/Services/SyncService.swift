@@ -998,8 +998,11 @@ actor SyncService {
 
     // MARK: - Conflict Resolution
 
-    /// Resolve a conflict with the given strategy.
-    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy) throws {
+    /// Resolve a conflict with the given strategy. `unsavedEdit` is for Keep
+    /// Server: an edit that can't go on the note any more, so goes into history.
+    func resolveConflict(
+        noteId: String, strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields? = nil
+    ) throws {
         guard let conflictIndex = pendingConflicts.firstIndex(where: { $0.id == noteId }) else { return }
         let conflict = pendingConflicts[conflictIndex]
         guard conflict.allows(strategy) else { throw ConflictResolutionError.unreadable }
@@ -1037,13 +1040,17 @@ actor SyncService {
             try noteRepo.insertOrReplace(updated)
 
         case .keepServer:
-            // Apply server version (same as the old auto-accept behaviour)
-            let record = try recreateRecordIfMissing(noteId: noteId, conflict: conflict)
-            let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
-            // insertOrReplace (upsert) rather than updateRaw: the record may have
-            // just been recreated in-memory above and doesn't exist in the DB yet.
-            try noteRepo.insertOrReplace(updated)
-            try versionRepo.createVersion(from: updated, reason: "sync-conflict-resolved")
+            // What's replaced goes into history first: the note as it stands, as
+            // the conflict screen showed only the older snapshot. In one
+            // transaction, as for Keep Both.
+            let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
+            try noteRepo.rewrite(id: noteId) { stored, db in
+                let record = stored ?? fallback
+                try keepInHistory(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
+                try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", in: db)
+                return [updated]
+            }
 
         case .keepBoth:
             // The copy is made from the note as it stands, not from the conflict's
@@ -1106,6 +1113,37 @@ actor SyncService {
         updated.needsSync = false
         updated.syncedAt = syncedAt
         return updated
+    }
+
+    /// Put the local side into history, before Keep Server replaces it.
+    private func keepInHistory(
+        _ record: NoteRecord, unsavedEdit: NoteEditorFields?, conflict: ConflictInfo, in db: Database
+    ) throws {
+        let local = Self.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key)
+        if local != nil {
+            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+        } else if !conflict.localUnreadable {
+            // It has become unreadable since, so the user doesn't know.
+            throw ConflictResolutionError.unreadable
+        }
+        // Otherwise the screen said it couldn't be read, and Keep Server is the way
+        // to repair the note. A version nobody can open would only stop
+        // `VaultReKeyService`, which needs to read them all.
+
+        guard let unsavedEdit, unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
+        var edited = record
+        edited.content = try CryptoService.serializeEncryptedJSON(
+            CryptoService.encryptText(unsavedEdit.content, key: key)
+        )
+        edited.tags = try CryptoService.serializeEncryptedJSON(
+            CryptoService.encryptStringArray(unsavedEdit.tags, key: key)
+        )
+        edited.syntaxLanguage = unsavedEdit.syntaxLanguage
+        edited.wordWrap = unsavedEdit.wordWrap
+        edited.showPreview = unsavedEdit.showPreview
+        edited.color = unsavedEdit.color
+        try noteRepo.stampEdit(&edited, key: key)
+        try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", in: db)
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are

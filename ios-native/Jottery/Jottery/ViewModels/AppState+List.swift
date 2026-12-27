@@ -21,6 +21,14 @@ extension AppState {
         return saveEditorEdit(NoteEditorFields(note: pending))
     }
 
+    /// An edit staged for a note that has since been locked, archived or deleted,
+    /// which `saveEditorEdits` would drop.
+    func editNoteCannotTake(id: String) -> NoteEditorFields? {
+        guard let pending = pendingEditorNote, pending.id == id else { return nil }
+        if let latest = displayedNote(id: id), !latest.locked, !latest.archived { return nil }
+        return NoteEditorFields(note: pending)
+    }
+
     // MARK: - Previous and Next
 
     /// The note `offset` places from the open one in the list as shown, with its

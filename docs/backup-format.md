@@ -188,7 +188,7 @@ Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `
 |---|---|---|
 | `sync` | iOS, TUI | The note was synced |
 | `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time or restored. TUI: before an edit or a restore. iOS: before a note's first edit |
-| `pre-overwrite` | iOS | Before unsaved edits, or an import, replaced a stored copy |
+| `pre-overwrite` | iOS | Before unsaved edits, an import, or the server's copy in a conflict, replaced a stored copy |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced |
 | `sync-conflict-resolved` | iOS | A conflict was settled with the server's copy |
