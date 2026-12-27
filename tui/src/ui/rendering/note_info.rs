@@ -124,7 +124,7 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
     // Syntax language
     info_lines.push(Line::from(vec![
         Span::styled(label("info.syntax"), Style::default().fg(app.color_scheme.muted)),
-        Span::styled(format!("{}", note.syntax_language), Style::default().fg(app.color_scheme.accent_secondary)),
+        Span::styled(note.syntax_name(), Style::default().fg(app.color_scheme.accent_secondary)),
     ]));
 
     // Colour
@@ -189,4 +189,23 @@ fn build_info_lines<'a>(note: &Note, app: &App) -> Vec<Line<'a>> {
     ));
 
     info_lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_of_an_unknown_type_shows_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = App::new(dir.path().join("test.db"), None).unwrap();
+        let mut note = Note::new("Short".to_string());
+        note.set_syntax_name("drawing");
+
+        let shown: Vec<String> = build_info_lines(&note, &app).iter().map(|line| line.to_string()).collect();
+
+        let label = format!("{}:", t!("info.syntax"));
+        let line = shown.iter().find(|line| line.starts_with(&label)).unwrap();
+        assert!(line.ends_with(" drawing"), "{line}");
+    }
 }
