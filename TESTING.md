@@ -113,10 +113,10 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, the fixtures | `xcodebuild test` on the simulator; an unsigned Release build |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures | `xcodebuild test` on the simulator; an unsigned Release build |
 | `codeql-swift.yml` | `ios-native/**`, plus pushes to `main` that touch it and weekly | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
-| `webview-bundles.yml` | `webview-bundles/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
+| `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
 | `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image for amd64 without pushing, and starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities |
 | `dependency-audit.yml` | lock files and `audit.toml` | `cargo audit`, and `npm audit` (high and above) over every lock file. Weekly as well, with a check of the build tools pinned in the Dockerfile and workflows; a failed weekly run opens or updates one issue |
 

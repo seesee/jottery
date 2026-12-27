@@ -16,6 +16,6 @@
     "noUncheckedSideEffectImports": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte"],
+  "include": ["src/**/*.ts", "src/**/*.js", "src/**/*.svelte", "ink/**/*.ts"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

@@ -17,13 +17,14 @@ export default defineConfig({
       happyDOM: { settings: { fetch: { disableSameOriginPolicy: true } } },
     },
     setupFiles: ['./src/test/setup.ts'],
-    include: ['src/**/*.{test,spec}.{js,ts}'],
+    include: ['src/**/*.{test,spec}.{js,ts}', 'ink/**/*.{test,spec}.{js,ts}'],
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],
       exclude: [
         'node_modules/',
         'src/test/',
+        'ink/src/testPng.ts',
         '**/*.d.ts',
         '**/*.config.*',
         '**/mockData',
@@ -31,7 +32,7 @@ export default defineConfig({
       ],
       // Every module counts, whether or not a test loads it. Components are left
       // out: they are covered by the Playwright suite, not by these tests.
-      include: ['src/**/*.ts'],
+      include: ['src/**/*.ts', 'ink/**/*.ts'],
       // What the suite reached in December 2026, rounded down, so that coverage
       // can't fall. Raise these as it rises.
       thresholds: {
