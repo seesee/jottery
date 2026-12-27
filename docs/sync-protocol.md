@@ -75,9 +75,9 @@ The size of `attachments[].data` plus note content must fit the account's upload
 A 413 writes nothing. Its message may mention the limit, but no field gives it in a machine-readable form, so a client splits what it sends:
 
 1. Send the note first. Leave out blobs that would make the push too large, but keep their references in the note's `attachments`.
-2. Send the blobs left out in later pushes of their own: `{ notes: [], attachments: [...], versions: [] }`.
+2. Send the blobs left out in later pushes of their own: `{ notes: [], attachments: [...], versions: [] }`. A blob is still wanted while a note outside the bin lists it, or a stored version of such a note does.
 3. After a 413, send the same items again in halves. Notes that went with blobs go again without them first.
-4. A blob refused in a push by itself is over the limit. Name it to the user and hold it back for a while: each try uploads the whole file. Sync everything else.
+4. A blob refused in a push by itself is over the limit. Hold it back for a while, as each try uploads the whole file, and sync everything else. Name it to the user only while a note outside the bin lists it: one that only history holds is retried without a message.
 
 ### Response
 

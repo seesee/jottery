@@ -3,7 +3,7 @@
   import { _ } from 'svelte-i18n';
   import { selectedNote, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
-  import { noteService, tagService, attachmentService, syncService, versionRepository, noteRepository, syncRepository } from '../services';
+  import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
   import { isApplicationLockedError } from '../errors';
   import { EDITOR_AUTOSAVE_DELAY_MS } from '../constants';
@@ -554,29 +554,7 @@
     }
 
     try {
-      // Get the encrypted note from repository (not decrypted from service)
-      const currentNote = await noteRepository.getById(targetNoteId);
-      if (!currentNote) {
-        return;
-      }
-
-      // Check for duplicate BEFORE incrementing version
-      const latestVersion = await versionRepository.getLatestVersion(targetNoteId);
-      if (latestVersion && latestVersion.content === currentNote.content) {
-        return; // Skip if content unchanged
-      }
-
-      // Increment version only if we're actually creating a snapshot
-      currentNote.version = (currentNote.version || 0) + 1;
-
-      // Save the note with incremented version (update() will set modifiedAt)
-      await noteRepository.update(currentNote);
-
-      // Create version snapshot with the new version number
-      await versionRepository.createVersion(currentNote, {
-        syncedAt: new Date().toISOString(),
-        reason: 'manual-sync',
-      });
+      await noteService.keepClosingVersion(targetNoteId);
     } catch (error) {
       console.error('[EditorPane] Failed to create version for note:', targetNoteId, error);
     }
@@ -1387,45 +1365,23 @@
   noteId={$selectedNote?.id}
   currentVersion={$selectedNote?.version}
   onClose={() => showVersionHistory = false}
-  onRestore={async (versionNumber) => {
-    if (!$selectedNote?.id) return;
-
-    // Get the version to restore
-    const version = await versionRepository.getVersion($selectedNote.id, versionNumber);
-    if (!version) {
-      console.error(`Version ${versionNumber} not found`);
-      return;
-    }
-
-    // Get current note
-    const currentNote = await noteRepository.getById($selectedNote.id);
-    if (!currentNote) {
-      console.error(`Note ${$selectedNote.id} not found`);
-      return;
-    }
-
-    // Snapshot current state before restoring
-    await versionRepository.createVersion(currentNote, {
-      syncedAt: new Date().toISOString(),
-      reason: 'manual-sync',
-    });
-
-    // Restore version data to the note in database
-    await noteService.restoreVersion(currentNote.id, version);
-
+  onRestored={async (restoredId) => {
     // Reload the note to get decrypted content for display
-    const updatedNote = await noteService.getNote($selectedNote.id);
-    if (updatedNote) {
+    const updatedNote = await noteService.getNote(restoredId);
+    if (!updatedNote) return;
+
+    // Another note may have been opened while attachments were being fetched
+    if ($selectedNote?.id === restoredId) {
       content = updatedNote.content;
       tags = updatedNote.tags;
       attachments = updatedNote.attachments;
       language = updatedNote.syntaxLanguage || 'plain';
       wordWrap = updatedNote.wordWrap ?? true;
       showPreview = updatedNote.showPreview ?? false;
-
-      // Update note in store and search index
-      updateNoteInStoreAndSearch(updatedNote);
     }
+
+    // Update note in store and search index
+    updateNoteInStoreAndSearch(updatedNote);
   }}
 />
 

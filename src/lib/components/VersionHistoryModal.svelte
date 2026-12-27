@@ -2,11 +2,12 @@
   import { get } from 'svelte/store';
   import { onMount, onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { versionRepository, noteRepository, noteService, cryptoService, keyManager } from '../services';
+  import { versionRepository, noteService, cryptoService, keyManager } from '../services';
   import { decryptTags } from '../services/tagConversionService';
   import type { DecryptedNoteVersion, NoteVersion } from '../types';
   import { formatDate } from '../utils/dateFormat';
   import ConfirmModal from './ConfirmModal.svelte';
+  import { VersionAttachmentsMissingError } from '../errors';
   import { toast } from '../utils/toast.svelte';
   import { modal, createBackdropHandler } from '../actions';
   import { getColorHex, getTagColor } from '../services/colorService';
@@ -20,7 +21,8 @@
   export let noteId: string | undefined = undefined;
   export let currentVersion: number | undefined = undefined;
   export let onClose: () => void;
-  export let onRestore: ((version: number) => Promise<void>) | undefined = undefined;
+  /** Called once a version has been restored to this note, before the modal closes */
+  export let onRestored: ((noteId: string) => Promise<void>) | undefined = undefined;
   export let readOnly: boolean = false;
 
   let versions: DecryptedNoteVersion[] = [];
@@ -28,6 +30,7 @@
   let selectedVersion: DecryptedNoteVersion | null = null;
   let showRestoreConfirm = false;
   let versionToRestore: number | null = null;
+  let restoring = false;
 
   // Theme detection using DOM class check
   let currentTheme: 'light' | 'dark' = 'light';
@@ -113,33 +116,28 @@
 
   async function confirmRestore() {
     showRestoreConfirm = false;
-    if (versionToRestore === null || !noteId) return;
+    if (versionToRestore === null || !noteId || restoring) return;
+
+    // This can take a while, and the modal may be showing another note's history by then
+    const restoringId = noteId;
+    const version = versionToRestore;
+    versionToRestore = null;
+    restoring = true;
 
     try {
-      if (onRestore) {
-        await onRestore(versionToRestore);
-      } else {
-        // Restore the version directly
-        const version = await versionRepository.getVersion(noteId, versionToRestore);
-        if (!version) throw new Error(`Version ${versionToRestore} not found`);
-
-        const currentNote = await noteRepository.getById(noteId);
-        if (!currentNote) throw new Error(`Note ${noteId} not found`);
-
-        // Snapshot current state before restoring
-        await versionRepository.createVersion(currentNote, {
-          syncedAt: new Date().toISOString(),
-          reason: 'manual-sync',
-        });
-
-        // Restore version data
-        await noteService.restoreVersion(noteId, version);
-      }
-      versionToRestore = null;
-      onClose();
+      await noteService.restoreNoteVersion(restoringId, version);
+      await onRestored?.(restoringId);
+      if (noteId === restoringId) onClose();
     } catch (error) {
       console.error('Failed to restore version:', error);
+      if (error instanceof VersionAttachmentsMissingError) {
+        const key = error.reason === 'unreachable' ? 'attachmentsUnreachable' : 'attachmentsMissing';
+        toast.error($_(`versionHistory.${key}`, { values: { count: error.count } }));
+        return;
+      }
       toast.error($_('versionHistory.restoreFailed', { values: { error: error instanceof Error ? error.message : String(error) } }));
+    } finally {
+      restoring = false;
     }
   }
 
@@ -315,8 +313,13 @@
           {#if !readOnly && selectedVersion && selectedVersion.version !== currentVersion}
             <button
               on:click={handleRestoreClick}
-              class="px-4 py-2.5 min-h-11 bg-blue-600 active:bg-blue-700 text-white font-medium rounded-md transition-colors"
+              disabled={restoring}
+              aria-busy={restoring}
+              class="px-4 py-2.5 min-h-11 inline-flex items-center gap-2 bg-blue-600 active:bg-blue-700 text-white font-medium rounded-md transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
+              {#if restoring}
+                <span class="animate-spin rounded-full h-4 w-4 border-b-2 border-white" aria-hidden="true"></span>
+              {/if}
               {$_('versionHistory.restoreButton')}
             </button>
           {/if}

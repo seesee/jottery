@@ -1149,7 +1149,9 @@
       "message": "Weet u zeker dat u deze versie wilt herstellen? Uw huidige notitie wordt opgeslagen als een nieuwe versie voordat wordt hersteld.",
       "confirmButton": "Herstellen"
     },
-    "restoreFailed": "Herstellen van versie mislukt: {error}"
+    "restoreFailed": "Herstellen van versie mislukt: {error}",
+    "attachmentsMissing": "Deze versie kan hier niet worden hersteld: {count, plural, one {een bijlage ervan heeft} other {# bijlagen ervan hebben}} dit apparaat en de server nooit bereikt. Er is niets gewijzigd.",
+    "attachmentsUnreachable": "Deze versie kan nog niet worden hersteld: {count, plural, one {een bijlage ervan kon} other {# bijlagen ervan konden}} niet worden opgehaald. Probeer het opnieuw wanneer dit apparaat de server kan bereiken. Er is niets gewijzigd."
   },
   "header": {
     "menu": "Menu",

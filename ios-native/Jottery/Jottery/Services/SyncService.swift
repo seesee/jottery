@@ -316,10 +316,10 @@ actor SyncService {
         (bytes + 2) / 3 * 4
     }
 
-    /// Owed blobs that a note outside the bin still refers to. Checked when
-    /// they're about to go, because a note can lose an attachment in more ways
-    /// than a push: an edit, a pull or a resolved conflict. A note in the bin
-    /// still owes its blobs, in case it's restored.
+    /// Owed blobs that a note outside the bin, or its history, still refers to.
+    /// Checked when they're about to go, because a note can lose an attachment in
+    /// more ways than a push: an edit, a pull or a resolved conflict. A note in
+    /// the bin still owes its blobs, in case it's restored.
     private func sendableOwedBlobs() throws -> [(ref: AttachmentRef, bytes: Int)] {
         let owed = try attachmentRepo.owedSizes()
         guard !owed.isEmpty else { return [] }
@@ -370,10 +370,13 @@ actor SyncService {
     }
 
     /// What the server won't take for its size, by the names the user knows.
-    /// Attachments of a note in the bin aren't mentioned, as none is due to go.
+    /// Attachments of a note in the bin aren't mentioned, as none is due to go,
+    /// nor are those only history holds: the user has already taken them off.
     private func findTooLarge(notes: Int) -> TooLargeToSync? {
         let blobs = refusedBlobs.isEmpty ? [] : (try? sendableOwedBlobs()) ?? []
-        let names = blobs.filter { refusedBlobs.contains($0.ref.data) }
+        let onNotes = blobs.isEmpty
+            ? [] : Set(((try? attachmentRepo.liveReferences(includingHistory: false)) ?? []).map(\.data))
+        let names = blobs.filter { refusedBlobs.contains($0.ref.data) && onNotes.contains($0.ref.data) }
             .map { AttachmentFilename.display(stored: $0.ref.filename, key: key) }
         return names.isEmpty && notes == 0 ? nil : TooLargeToSync(attachments: names, notes: notes)
     }

@@ -187,6 +187,44 @@ export class NoteReadOnlyError extends AppError {
 }
 
 /**
+ * The note was edited, locked, archived or synced to other contents after an operation
+ * read it, so what that worked out no longer fits. Nothing was written; it can be tried
+ * again.
+ */
+export class NoteChangedError extends AppError {
+  constructor(noteId: string) {
+    super(`Note ${noteId} changed while it was being updated`);
+    this.name = 'NoteChangedError';
+  }
+}
+
+/** The note doesn't list the attachment it was asked to change. */
+export class AttachmentNotOnNoteError extends AppError {
+  constructor(noteId: string, attachmentId: string) {
+    super(`Note ${noteId} has no attachment ${attachmentId}`);
+    this.name = 'AttachmentNotOnNoteError';
+  }
+}
+
+/**
+ * A version can't be restored, as some of its attachments aren't on this device, couldn't
+ * be fetched and aren't on the note now. The note is as it was.
+ */
+export class VersionAttachmentsMissingError extends AppError {
+  /** How many attachments the reason applies to */
+  readonly count: number;
+  /** Whether the server lacks them too, or they may yet be fetched another time */
+  readonly reason: 'not-on-server' | 'unreachable';
+
+  constructor(count: number, reason: 'not-on-server' | 'unreachable') {
+    super(`${count} attachment(s) of the version could not be fetched: ${reason}`);
+    this.name = 'VersionAttachmentsMissingError';
+    this.count = count;
+    this.reason = reason;
+  }
+}
+
+/**
  * The account already has a key, so this device isn't the first one. Uploading
  * this device's key would replace the account's real key.
  */

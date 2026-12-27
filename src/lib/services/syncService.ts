@@ -142,6 +142,11 @@ function withOverlap(lastSyncAt: string | undefined): string | undefined {
   return Number.isNaN(time) ? lastSyncAt : new Date(time - PULL_OVERLAP_MS).toISOString();
 }
 
+/** The attachments that any of these notes or versions lists. An old version may have no list. */
+function attachmentIdsOf(holders: { attachments?: Attachment[] }[]): Set<string> {
+  return new Set(holders.flatMap(holder => holder.attachments ?? []).map(attachment => attachment.id));
+}
+
 class SyncService {
   private isSyncing = false;
   private syncStartTime = 0; // Timestamp when sync started
@@ -784,7 +789,13 @@ class SyncService {
       const alreadyThere = new Set(previous?.uploadedAttachmentIds ?? []);
       const owedBefore = new Set(previous?.pendingAttachmentIds);
       const attachmentIds = (pushedNotes.get(item.id)?.attachments ?? []).map(attachment => attachment.id);
-      const pendingAttachmentIds = attachmentIds
+      // One the note has dropped is still owed if its history needs it. The server takes
+      // it, having had the reference before.
+      const dropped = [...owedBefore].filter(id => !attachmentIds.includes(id));
+      const heldByVersions = dropped.length === 0
+        ? new Set<string>()
+        : attachmentIdsOf(await versionRepository.getVersionsForNote(item.id));
+      const pendingAttachmentIds = [...attachmentIds, ...dropped.filter(id => heldByVersions.has(id))]
         .filter(id => deferred.has(id) || (owedBefore.has(id) && !sentBlobs.has(id)));
       const uploadedAttachmentIds = attachmentIds
         .filter(id => !pendingAttachmentIds.includes(id) && (sentBlobs.has(id) || alreadyThere.has(id)));
@@ -1174,17 +1185,22 @@ class SyncService {
   }
 
   /**
-   * Owed blobs that a live note here still refers to. Checked when they are about to go,
-   * as a note can lose an attachment in more ways than a push: an edit, a pull or a
-   * resolved conflict. A note in the bin still owes its blobs, for if it's restored.
+   * Owed blobs that a live note here still refers to, itself or in its history. Checked
+   * when they are about to go, as a note can lose an attachment in more ways than a push:
+   * an edit, a pull or a resolved conflict. A note in the bin still owes its blobs, for if
+   * it's restored.
    */
   private async owedIdsInUse(): Promise<string[]> {
     const owed = await syncRepository.getOwedAttachmentIds();
     if (owed.length === 0) return [];
 
-    const notes = await noteRepository.getAll();
-    const inUse = new Set(notes.filter(note => !note.deleted).flatMap(note => note.attachments.map(a => a.id)));
-    return owed.filter(id => inUse.has(id));
+    const live = (await noteRepository.getAll()).filter(note => !note.deleted);
+    const listed = attachmentIdsOf(live);
+    if (owed.every(id => listed.has(id))) return owed;
+
+    const liveIds = new Set(live.map(note => note.id));
+    const held = attachmentIdsOf((await versionRepository.getAll()).filter(version => liveIds.has(version.noteId)));
+    return owed.filter(id => listed.has(id) || held.has(id));
   }
 
   /** What the user calls these attachments, which only the notes holding them say */
@@ -1196,10 +1212,17 @@ class SyncService {
 
   /**
    * Name the blobs the server won't take, at most once an interval for the same ones.
-   * That includes any held back now, so a new one doesn't seem to be the only one.
+   * That includes any held back now, so a new one doesn't seem to be the only one. One
+   * that only history holds is retried without a word: the user has already taken it off
+   * the note.
    */
   private async tellOfRefusedBlobs(now: number): Promise<void> {
-    const refused = (await this.owedIdsInUse()).filter(id => this.refusedBlobs.has(id)).sort();
+    const listed = attachmentIdsOf((await noteRepository.getAll()).filter(note => !note.deleted));
+    const refused = (await syncRepository.getOwedAttachmentIds())
+      .filter(id => listed.has(id) && this.refusedBlobs.has(id))
+      .sort();
+    if (refused.length === 0) return;
+
     const ids = refused.join();
     if (ids === this.refusedNotice.ids && now - this.refusedNotice.at < REFUSED_BLOB_INTERVAL_MS) {
       return;

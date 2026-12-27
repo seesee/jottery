@@ -1231,7 +1231,9 @@
       "message": "Are you sure you want to restore this version? Your current note will be saved as a new version before restoring.",
       "confirmButton": "Restore"
     },
-    "restoreFailed": "Failed to restore version: {error}"
+    "restoreFailed": "Failed to restore version: {error}",
+    "attachmentsMissing": "This version can't be restored here: {count, plural, one {an attachment} other {# attachments}} from it never reached this device or the server. Nothing was changed.",
+    "attachmentsUnreachable": "This version can't be restored yet: {count, plural, one {an attachment} other {# attachments}} from it couldn't be fetched. Try again when this device can reach the server. Nothing was changed."
   },
   "header": {
     "menu": "Menu",

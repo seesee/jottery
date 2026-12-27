@@ -5,20 +5,37 @@
 
 import type { Note, DecryptedNote, SortOrder, Attachment } from '../types';
 import { DEFAULT_NOTE } from '../types';
-import { noteRepository } from './noteRepository';
+import { STORES, writeTogether } from './db';
+import { noteRepository, stampChange } from './noteRepository';
+import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { versionRepository } from './versionRepository';
-import { advanceContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
+import { advanceContentHash, applyContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
-import { ApplicationLockedError, NotFoundError, NoteReadOnlyError, CryptoError } from '../errors';
+import {
+  ApplicationLockedError,
+  AttachmentNotOnNoteError,
+  CryptoError,
+  NoteChangedError,
+  NoteReadOnlyError,
+  NotFoundError,
+  VersionAttachmentsMissingError,
+} from '../errors';
 import { syncToStorage } from './tagConversionService';
 import { syncRepository } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
+import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { getNoteTitle } from '../utils/noteTitle';
 import { localeIncludes, localeSort } from '../utils/stringUtils';
 import { asTimestampString, compareTimestamps } from '../utils/timestamps';
+
+/** Attachments that couldn't be had, by id: the server lacks them too, or couldn't be asked */
+type MissingAttachments = Map<string, VersionAttachmentsMissingError['reason']>;
+
+/** What restoring a version puts back */
+type RestorableContents = Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>;
 
 /**
  * Note service class
@@ -469,34 +486,207 @@ class NoteService {
   }
 
   /**
-   * Put a note back to an earlier version. This counts as a new change: without a new
-   * hash, other devices would treat the note as identical and keep what they have,
-   * and a later edit there would undo the restore.
+   * Put a new file in place of one of a note's attachments, under a new id, and move the
+   * references in its text to that id. The note as it was goes into history, so the old
+   * file is kept.
+   *
+   * One transaction, so it all happens or none does. IndexedDB closes a transaction that
+   * waits for anything but its own requests, so everything is encrypted beforehand. If the
+   * note has changed by then, this throws `NoteChangedError`.
    */
-  async restoreVersion(
-    id: string,
-    version: Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>
-  ): Promise<Note> {
-    const note = await noteRepository.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-
-    if (note.locked || note.archived) {
-      throw new NoteReadOnlyError(id);
-    }
-
+  async replaceAttachment(
+    noteId: string,
+    oldAttachmentId: string,
+    file: File
+  ): Promise<{ note: Note; attachment: Attachment }> {
     const masterKey = keyManager.getMasterKey();
     if (!masterKey) {
       throw new ApplicationLockedError();
     }
 
+    const read = await this.getEditableNote(noteId);
+    if (!read.attachments.some(a => a.id === oldAttachmentId)) {
+      throw new AttachmentNotOnNoteError(noteId, oldAttachmentId);
+    }
+
+    const { attachment, blob, thumbnail } = await attachmentService.prepareAttachment(file);
+    const text = rewriteAttachmentReferences(
+      await cryptoService.decryptText(JSON.parse(read.content), masterKey.key),
+      new Map([[oldAttachmentId, attachment.id]])
+    );
+    const swapped = {
+      content: JSON.stringify(await cryptoService.encryptText(text, masterKey.key)),
+      attachments: read.attachments.map(a => (a.id === oldAttachmentId ? attachment : a)),
+    };
+    const contentHash = await cryptoService.computeContentHash({ ...read, ...swapped });
+
+    const stores = [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.ATTACHMENTS, STORES.THUMBNAILS];
+    const note = await writeTogether(stores, async tx => {
+      const current = await tx.objectStore(STORES.NOTES).get(noteId);
+      // The text as well, for a note from before there were hashes. The bin isn't hashed.
+      if (!current || current.deleted || current.contentHash !== read.contentHash || current.content !== read.content) {
+        throw new NoteChangedError(noteId);
+      }
+
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      const { version, noteVersion } = versionRepository.buildSnapshot(
+        current,
+        { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync' },
+        await versions.index('noteId').getAll(noteId)
+      );
+      if (version) {
+        await versions.add(version);
+      }
+
+      await tx.objectStore(STORES.ATTACHMENTS).put(blob, attachment.id);
+      if (thumbnail) {
+        await tx.objectStore(STORES.THUMBNAILS).put(thumbnail, attachment.id);
+      }
+
+      // From the note as it is now: a sync may have recorded something since it was read
+      const updated: Note = { ...current, ...swapped, version: noteVersion };
+      applyContentHash(updated, contentHash);
+      stampChange(updated);
+      await tx.objectStore(STORES.NOTES).put(updated);
+      return updated;
+    });
+
+    // Notify backup scheduler of note update (fire and forget)
+    backupSchedulerService.onNoteUpdated().catch(() => {});
+
+    return { note, attachment };
+  }
+
+  /**
+   * Keep a note in history as the editor leaves it, unless the latest version already has
+   * its text. The note takes the number its version was stored under.
+   */
+  async keepClosingVersion(noteId: string): Promise<void> {
+    await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(noteId);
+      if (!note) return;
+
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      const version = versionRepository.buildClosingVersion(
+        note,
+        { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
+        await versions.index('noteId').getAll(noteId)
+      );
+      if (!version) return;
+
+      await versions.add(version);
+      note.version = version.version;
+      stampChange(note);
+      await tx.objectStore(STORES.NOTES).put(note);
+    });
+  }
+
+  /**
+   * Fetch the attachments of a version that this device lacks.
+   * @returns Those that couldn't be had, by id, with the reason
+   */
+  private async fetchVersionAttachments(version: Pick<Note, 'attachments'>): Promise<MissingAttachments> {
+    const missing: MissingAttachments = new Map();
+    for (const attachment of version.attachments ?? []) {
+      if (await attachmentRepository.getBlob(attachment.data)) continue;
+
+      const result = await repairAttachment(attachment.id);
+      if (await attachmentRepository.getBlob(attachment.data)) continue;
+      missing.set(attachment.id, result === 'failed' ? 'unreachable' : 'not-on-server');
+    }
+    return missing;
+  }
+
+  /**
+   * Throw `VersionAttachmentsMissingError` if a restore would add a missing attachment to
+   * the note. One the note lists already is no reason to refuse: a file lost for good
+   * would otherwise keep every earlier text out of reach.
+   */
+  private refuseNewlyMissing(note: Note, missing: MissingAttachments): void {
+    const listed = new Set(note.attachments.map(attachment => attachment.id));
+    const reasons = [...missing].filter(([id]) => !listed.has(id)).map(([, reason]) => reason);
+    if (reasons.length === 0) return;
+
+    const reason = reasons.includes('not-on-server') ? 'not-on-server' : 'unreachable';
+    throw new VersionAttachmentsMissingError(reasons.filter(r => r === reason).length, reason);
+  }
+
+  /** A note whose contents may be replaced: not in the bin, locked or archived */
+  private async getEditableNote(id: string): Promise<Note> {
+    const note = await noteRepository.getById(id);
+    if (!note || note.deleted) {
+      throw new NotFoundError('Note', id);
+    }
+    if (note.locked || note.archived) {
+      throw new NoteReadOnlyError(id);
+    }
+    return note;
+  }
+
+  /**
+   * Put a note back to a version in its history, and keep the note as it was there.
+   * If this is refused, neither the note nor its history has changed.
+   */
+  async restoreNoteVersion(noteId: string, version: number): Promise<Note> {
+    if (!keyManager.getMasterKey()) {
+      throw new ApplicationLockedError();
+    }
+
+    const stored = await versionRepository.getVersion(noteId, version);
+    if (!stored) {
+      throw new NotFoundError('Version', `${noteId}:${version}`);
+    }
+
+    await this.getEditableNote(noteId);
+    const missing = await this.fetchVersionAttachments(stored);
+
+    // Read again, as the note may have been edited or locked while they were fetched
+    const note = await this.getEditableNote(noteId);
+    this.refuseNewlyMissing(note, missing);
+    const { noteVersion } = await versionRepository.snapshot(note, {
+      syncedAt: new Date().toISOString(),
+      reason: 'manual-sync',
+    });
+    return await this.writeVersion(noteId, stored, noteVersion);
+  }
+
+  /**
+   * Replace a note's contents with a version's, unless that would add an attachment that
+   * can't be had. This keeps nothing of the note as it was: `restoreNoteVersion` does.
+   * @param noteVersion - The number `versionRepository.snapshot` gave when it kept the
+   *   note's current state. Saved with the note, so its next snapshot has a free number.
+   */
+  async restoreVersion(id: string, version: RestorableContents, noteVersion?: number): Promise<Note> {
+    if (!keyManager.getMasterKey()) {
+      throw new ApplicationLockedError();
+    }
+
+    const missing = await this.fetchVersionAttachments(version);
+    this.refuseNewlyMissing(await this.getEditableNote(id), missing);
+    return await this.writeVersion(id, version, noteVersion);
+  }
+
+  /**
+   * The write of a restore. It counts as a new change: without a new hash, other devices
+   * would treat the note as identical and keep what they have, and a later edit there
+   * would undo the restore.
+   */
+  private async writeVersion(id: string, version: RestorableContents, noteVersion?: number): Promise<Note> {
+    const masterKey = keyManager.getMasterKey();
+    if (!masterKey) {
+      throw new ApplicationLockedError();
+    }
+
+    const note = await this.getEditableNote(id);
     note.content = version.content;
     // Versions pulled by older clients can hold the sync format
     note.tags = await syncToStorage(version.tags, masterKey.key);
     note.attachments = version.attachments;
     note.syntaxLanguage = version.syntaxLanguage;
     note.wordWrap = version.wordWrap;
+    if (noteVersion !== undefined) {
+      note.version = noteVersion;
+    }
 
     await advanceContentHash(note);
     return await noteRepository.update(note);

@@ -643,9 +643,10 @@ struct VaultHealthTests {
 
     // MARK: - Restoring a version whose files aren't here
 
-    /// A note whose only version names two files, neither on this device or on the note now.
+    /// A note whose only version names two files, neither on this device. The last
+    /// `removing` of them aren't on the note now either.
     private func versionWithMissingFiles(
-        in state: AppState
+        in state: AppState, removing: Int = 2
     ) throws -> (noteId: String, version: NoteVersionRecord, refs: [AttachmentRef]) {
         let (note, first) = try noteWithAttachment(in: state, keepBlob: true)
         let second = try #require(try state.addAttachment(
@@ -653,8 +654,10 @@ struct VaultHealthTests {
         ))
         try state.keepCurrentVersion(ofNote: note.id)
         let version = try #require(try state.versionRepo?.getVersions(noteId: note.id).last)
-        for ref in [first, second] {
+        for ref in [first, second].suffix(removing) {
             try state.removeAttachment(from: note.id, attachmentId: ref.id)
+        }
+        for ref in [first, second] {
             try state.attachmentRepo?.deleteBlob(id: ref.data)
         }
         return (note.id, version, [first, second])
@@ -696,6 +699,42 @@ struct VaultHealthTests {
         }
 
         #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    /// Refusing would keep every earlier text out of reach for good, and the note
+    /// is no worse off for the restore.
+    @Test func aRestoreIsntRefusedOverAFileTheNoteAlreadyLacks() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        var (note, ref) = try noteWithAttachment(in: state, content: "earlier", keepBlob: false)
+        try state.keepCurrentVersion(ofNote: note.id)
+        let version = try #require(try state.versionRepo?.getVersions(noteId: note.id).last)
+        note.content = "later"
+        try state.saveNote(note)
+        state.syncClient = makeClient()
+
+        try await state.restoreVersion(noteId: note.id, version: version)
+
+        let restored = try #require(try state.noteRepo?.get(id: note.id, key: key))
+        #expect(restored.content == "earlier")
+        #expect(restored.attachments.map(\.id) == [ref.id])
+        #expect(HealthServer.requested.map(\.path) == [blobPath + ref.id], "it's still asked for")
+        #expect(try state.attachmentRepo?.hasBlob(id: ref.data) == false)
+    }
+
+    /// The message names the file that stands in the way, not the one before it.
+    @Test func aRestoreIsRefusedOverAMissingFileOnlyTheVersionLists() async throws {
+        let state = try await makeVault()
+        let (noteId, version, refs) = try versionWithMissingFiles(in: state, removing: 1)
+        state.syncClient = makeClient()
+        let before = try TestVaults.snapshot(state)
+
+        await #expect(throws: AppStateError.versionAttachmentUnavailable(filename: "second.txt")) {
+            try await state.restoreVersion(noteId: noteId, version: version)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+        #expect(HealthServer.requested.map(\.path) == refs.map { blobPath + $0.id })
     }
 
     @Test func aRestoreWithNoServerToAskChangesNothing() async throws {

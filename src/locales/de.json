@@ -1149,7 +1149,9 @@
       "message": "Möchten Sie diese Version wirklich wiederherstellen? Ihre aktuelle Notiz wird vor der Wiederherstellung als neue Version gespeichert.",
       "confirmButton": "Wiederherstellen"
     },
-    "restoreFailed": "Fehler beim Wiederherstellen der Version: {error}"
+    "restoreFailed": "Fehler beim Wiederherstellen der Version: {error}",
+    "attachmentsMissing": "Diese Version kann hier nicht wiederhergestellt werden: {count, plural, one {Ein Anhang davon hat} other {# Anhänge davon haben}} weder dieses Gerät noch den Server erreicht. Es wurde nichts geändert.",
+    "attachmentsUnreachable": "Diese Version kann noch nicht wiederhergestellt werden: {count, plural, one {Ein Anhang davon konnte} other {# Anhänge davon konnten}} nicht abgerufen werden. Versuchen Sie es erneut, wenn dieses Gerät den Server erreichen kann. Es wurde nichts geändert."
   },
   "header": {
     "menu": "Menü",

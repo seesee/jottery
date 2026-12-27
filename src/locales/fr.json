@@ -1149,7 +1149,9 @@
       "message": "Êtes-vous sûr de vouloir restaurer cette version ? Votre note actuelle sera sauvegardée comme nouvelle version avant la restauration.",
       "confirmButton": "Restaurer"
     },
-    "restoreFailed": "Échec de la restauration de la version : {error}"
+    "restoreFailed": "Échec de la restauration de la version : {error}",
+    "attachmentsMissing": "Cette version ne peut pas être restaurée ici : {count, plural, one {une de ses pièces jointes n'est jamais arrivée} other {# de ses pièces jointes ne sont jamais arrivées}} sur cet appareil ni sur le serveur. Rien n'a été modifié.",
+    "attachmentsUnreachable": "Cette version ne peut pas encore être restaurée : {count, plural, one {une de ses pièces jointes n'a pas pu être récupérée} other {# de ses pièces jointes n'ont pas pu être récupérées}}. Réessayez lorsque cet appareil pourra joindre le serveur. Rien n'a été modifié."
   },
   "header": {
     "menu": "Menu",

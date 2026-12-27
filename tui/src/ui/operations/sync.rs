@@ -551,7 +551,6 @@ fn with_hash(run: &Run<'_>, mut note: Note) -> Result<Note> {
 struct PushBatch {
     notes: Vec<Note>,
     request: SyncPushRequest,
-    version_keys: Vec<String>,
     /// Blobs the notes need that go later, in pushes of their own
     deferred: HashSet<String>,
     bytes: usize,
@@ -571,7 +570,6 @@ impl PushBatch {
         self.request.notes.push(sync_note);
 
         for version in run.version_repo().get_unpushed_versions(&note.id, run.key)? {
-            self.version_keys.push(version.version_key.clone());
             self.request.versions.push(version_for_sync(run, &version)?);
         }
 
@@ -720,11 +718,17 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
             attachment_repo.mark_owed(&attachment.id)?;
         }
 
+        // The server drops the versions of a note it didn't accept, so those go again
+        let sent_versions: Vec<String> = batch.request.versions.iter()
+            .filter(|version| version.note_id == note.id)
+            .map(|version| version.version_key.clone())
+            .collect();
+        version_repo.mark_pushed(&sent_versions)?;
+
         if let Ok(Some(stored)) = note_repo.get(&accepted.id, run.key) {
             let _ = version_repo.create_version(&stored, accepted.synced_at, VersionReason::Sync, run.key);
         }
     }
-    version_repo.mark_pushed(&batch.version_keys)?;
 
     for rejected in response.rejected {
         if !pushed.contains_key(rejected.id.as_str()) {
@@ -811,10 +815,11 @@ fn owed_blob(run: &Run<'_>, id: &str) -> Result<Option<(String, SyncAttachment)>
     Ok(Some((filename, blob_for_sync(run, id, &data)?)))
 }
 
-/// Name the owed files that are held back because the server refused them earlier.
+/// Name the owed files that are held back because the server refused them earlier. One
+/// that only history holds isn't named, as the user has already taken it off its note.
 fn name_held_back_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
     for id in run.attachment_repo().list_owed()? {
-        if !run.link.refused_uploads().is_held_back(&id, run.now) {
+        if !run.link.refused_uploads().is_held_back(&id, run.now) || !run.attachment_repo().is_on_a_live_note(&id)? {
             continue;
         }
         if let Ok(Some((filename, _, _, _))) = run.attachment_repo().get(&id, run.key) {
@@ -828,8 +833,8 @@ fn name_held_back_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> 
 /// of their own.
 ///
 /// A push refused as too large is tried again at half its size. A blob refused by itself
-/// is named in the outcome and stays owed, in case the limit is raised, but it's held back
-/// for a while. A push that fails some other way ends this, and the outcome says why.
+/// is named in the outcome if a note still has it. It stays owed, in case the limit is
+/// raised, but it's held back for a while. A push that fails some other way ends this, and the outcome says why.
 fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
     let mut queue: VecDeque<String> = run.attachment_repo().list_owed()?.into();
     queue.retain(|id| !run.link.refused_uploads().is_held_back(id, run.now));
@@ -879,7 +884,9 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
                 Some(SyncRefused::TooLarge(_)) => {
                     for (blob, filename) in request.attachments.into_iter().zip(filenames) {
                         run.link.refused_uploads().hold_back(&blob.id, run.now);
-                        outcome.refuse_file(blob.id, filename);
+                        if run.attachment_repo().is_on_a_live_note(&blob.id)? {
+                            outcome.refuse_file(blob.id, filename);
+                        }
                     }
                 }
                 Some(_) => return Err(e),
@@ -4804,15 +4811,75 @@ mod tests {
         assert!(sent_blobs(&server.all_pushes()[1..]).is_empty());
     }
 
+    /// The version made when the note was accepted lists it, and goes with the edit.
     #[test]
-    fn a_blob_owed_for_an_attachment_since_removed_is_not_sent() {
+    fn an_owed_blob_history_still_holds_is_sent() {
         let server = StubServer::start(vec![], vec![]);
-        let (mut app, note, _) = app_owing_a_blob(&server);
+        let (mut app, note, id) = app_owing_a_blob(&server);
 
         edit_note(&app, &note.id, |note| note.attachments.clear());
         perform_sync(&mut app, false).unwrap();
 
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id.clone()]);
+        assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_pushed(&id).unwrap());
+    }
+
+    #[test]
+    fn an_owed_blob_nothing_holds_is_not_sent() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        app.db.as_ref().unwrap().connection()
+            .execute("DELETE FROM note_versions WHERE note_id = ?1", [&note.id])
+            .unwrap();
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(!stored_note(&app, &note.id).needs_sync);
         assert!(sent_blobs(&server.all_pushes()).is_empty());
+        assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&id).unwrap());
+    }
+
+    /// The server only has a version once it has accepted its note.
+    #[test]
+    fn an_owed_blob_waits_until_the_server_has_the_version_that_holds_it() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        server.refuse(&note.id);
+        assert_eq!(perform_sync(&mut app, false).unwrap().rejected, 1);
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+        assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&id).unwrap());
+
+        server.refuse.lock().unwrap().clear();
+        open_conflict_resolution(&mut app, &note.id).unwrap();
+        resolve_keep_local(&mut app).unwrap();
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id]);
+    }
+
+    #[test]
+    fn a_binned_notes_version_held_blob_waits() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| {
+            note.attachments.clear();
+            note.deleted = true;
+            note.deleted_at = Some(Utc::now());
+        });
+        perform_sync(&mut app, false).unwrap();
+        perform_sync(&mut app, false).unwrap();
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+
+        edit_note(&app, &note.id, |note| {
+            note.deleted = false;
+            note.deleted_at = None;
+        });
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id]);
     }
 
     #[test]
@@ -4853,6 +4920,33 @@ mod tests {
         *server.upload_limit.lock().unwrap() = None;
         assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
         assert_eq!(sent_blobs(&server.all_pushes()).len(), 1);
+    }
+
+    #[test]
+    fn a_refused_blob_only_history_holds_is_retried_without_a_message() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, ids) = add_note_with_blobs(&app, &[2048]);
+        assert_eq!(perform_sync(&mut app, false).unwrap().refused_attachments.len(), 1);
+        let is_owed = |app: &App| {
+            AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&ids[0]).unwrap()
+        };
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        let uploads = server.too_large().len();
+        assert!(perform_sync(&mut app, false).unwrap().refused_attachments.is_empty());
+        assert_eq!(server.too_large().len(), uploads, "still held back");
+        assert!(is_owed(&app));
+
+        // Tried again, and refused again
+        assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
+        assert_eq!(server.too_large().len(), uploads + 1);
+        assert!(is_owed(&app));
+
+        *server.upload_limit.lock().unwrap() = None;
+        assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
+        assert_eq!(sent_blobs(&server.all_pushes()), ids);
     }
 
     #[test]
@@ -5223,6 +5317,101 @@ mod tests {
         let wrapped: EncryptedData = serde_json::from_str(&blob).unwrap();
         let wrapping_key = crypto.derive_wrapping_key(&new_password, user_id).unwrap();
         assert_eq!(&crypto.unwrap_master_key(&wrapping_key, &wrapped).unwrap(), key());
+    }
+
+    /// The keys of the versions of a note the server is still to be sent.
+    fn unpushed_versions(app: &App, note_id: &str) -> Vec<String> {
+        NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+            .get_unpushed_versions(note_id, key())
+            .unwrap()
+            .into_iter()
+            .map(|version| version.version_key)
+            .collect()
+    }
+
+    /// The keys of a note's versions in a push.
+    fn sent_versions(push: &Value, note_id: &str) -> Vec<String> {
+        push["versions"].as_array().unwrap().iter()
+            .filter(|version| version["noteId"] == json!(note_id))
+            .map(|version| version["versionKey"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A synced note, edited since, with a version the server hasn't got.
+    fn edited_note_with_a_version(app: &mut App, text: &str) -> (Note, Vec<String>) {
+        let note = pending_note(app, text);
+        perform_sync(app, false).unwrap();
+        edit_note(app, &note.id, |note| note.content.push_str(", edited"));
+        let versions = unpushed_versions(app, &note.id);
+        assert_eq!(versions.len(), 1);
+        (note, versions)
+    }
+
+    /// The server only stores the versions of a note it accepts.
+    #[test]
+    fn a_rejected_notes_versions_are_sent_again_once_it_is_accepted() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (rejected, rejected_versions) = edited_note_with_a_version(&mut app, "Rejected");
+        server.refuse(&rejected.id);
+        let accepted = pending_note(&app, "Accepted");
+        let db = app.db.as_ref().unwrap();
+        NoteVersionRepository::new(db.connection())
+            .create_version(&accepted, Utc::now(), VersionReason::Sync, key())
+            .unwrap();
+        let accepted_versions = unpushed_versions(&app, &accepted.id);
+        assert_eq!(accepted_versions.len(), 1);
+
+        assert_eq!(perform_sync(&mut app, false).unwrap().rejected, 1);
+
+        let push = server.last_push();
+        assert_eq!(sent_versions(&push, &rejected.id), rejected_versions);
+        assert_eq!(sent_versions(&push, &accepted.id), accepted_versions);
+        assert_eq!(unpushed_versions(&app, &rejected.id), rejected_versions);
+        assert!(unpushed_versions(&app, &accepted.id).is_empty());
+
+        server.refuse.lock().unwrap().clear();
+        open_conflict_resolution(&mut app, &rejected.id).unwrap();
+        resolve_keep_local(&mut app).unwrap();
+        perform_sync(&mut app, false).unwrap();
+
+        let push = server.last_push();
+        assert_eq!(push["notes"].as_array().unwrap().len(), 1);
+        let sent = sent_versions(&push, &rejected.id);
+        assert!(rejected_versions.iter().all(|version| sent.contains(version)));
+        let unpushed = unpushed_versions(&app, &rejected.id);
+        assert!(rejected_versions.iter().all(|version| !unpushed.contains(version)));
+    }
+
+    #[test]
+    fn an_unanswered_notes_versions_are_sent_again() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, versions) = edited_note_with_a_version(&mut app, "Passed over");
+        server.pass_over(&note.id);
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(unpushed_versions(&app, &note.id), versions);
+
+        server.passed_over.lock().unwrap().clear();
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(sent_versions(&server.last_push(), &note.id), versions);
+    }
+
+    #[test]
+    fn an_accepted_notes_versions_are_not_sent_twice() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, versions) = edited_note_with_a_version(&mut app, "Accepted");
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_versions(&server.last_push(), &note.id), versions);
+
+        edit_note(&app, &note.id, |note| note.content.push_str(" again"));
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        let sent = sent_versions(&server.last_push(), &note.id);
+        assert!(versions.iter().all(|version| !sent.contains(version)));
     }
 
     /// A conflict set up the way a refused push leaves one, and opened for resolving.

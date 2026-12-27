@@ -1901,29 +1901,32 @@ final class AppState {
     /// Restore a note to a previous version, attachments and all. The current
     /// state goes into history first.
     ///
-    /// Files this device lacks are fetched before anything is written, and if
-    /// one can't be had nothing changes: the note would list a file it hasn't got.
+    /// Files this device lacks are fetched before anything is written. If one
+    /// can't be had, nothing changes unless the note lists it already: a restore
+    /// mustn't leave the note missing more than it was.
     func restoreVersion(noteId: String, version: NoteVersionRecord) async throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { return }
 
         let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
         var fetched: [String: Data] = [:]
+        var unavailable = Set<String>()
         for ref in refs where try fetched[ref.data] == nil && !attachmentRepo.hasBlob(id: ref.data) {
             guard let syncClient, case .fetched(let blob) = await VaultHealthService.fetchBlob(
                 attachmentId: ref.id, blobId: ref.data, client: syncClient, key: key
             ) else {
                 // Under a changed key, nothing the server sent would open.
                 try requireUnchangedKey(key)
-                throw AppStateError.versionAttachmentUnavailable(
-                    filename: AttachmentFilename.display(stored: ref.filename, key: key)
-                )
+                unavailable.insert(ref.data)
+                continue
             }
             fetched[ref.data] = blob
         }
         try requireUnchangedKey(key)
 
-        try noteRepo.restoreVersion(version, noteId: noteId, fetchedBlobs: fetched, key: key)
+        try noteRepo.restoreVersion(
+            version, noteId: noteId, fetchedBlobs: fetched, unavailableBlobs: unavailable, key: key
+        )
         refreshNoteFromStore(id: noteId)
     }
 

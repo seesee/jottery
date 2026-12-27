@@ -27,6 +27,7 @@ RUN npm ci --ignore-scripts || npm ci --ignore-scripts
 
 # Copy rest of web client source
 COPY src ./src
+COPY ink ./ink
 COPY public ./public
 COPY index.html .
 COPY tsconfig.json .

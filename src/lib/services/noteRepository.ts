@@ -9,6 +9,22 @@ import { advanceContentHash } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
 
+/**
+ * Mark a note as changed, as every save does
+ * @param updateModifiedAt - If false, preserves the existing modifiedAt timestamp (for UI-only changes)
+ * @param skipSyncFlag - If true, doesn't set needsSync flag (used when clearing flag after sync)
+ */
+export function stampChange(note: Note, updateModifiedAt: boolean = true, skipSyncFlag: boolean = false): void {
+  // Update modified timestamp only for content changes, not UI state changes
+  if (updateModifiedAt) {
+    note.modifiedAt = new Date().toISOString();
+  }
+  // Mark note as needing sync when any change is made (unless explicitly skipped)
+  if (!skipSyncFlag) {
+    note.needsSync = true;
+  }
+}
+
 class IndexedDBNoteRepository implements NoteRepository {
   /**
    * Get all notes (including deleted)
@@ -55,14 +71,7 @@ class IndexedDBNoteRepository implements NoteRepository {
    */
   async update(note: Note, updateModifiedAt: boolean = true, skipSyncFlag: boolean = false): Promise<Note> {
     const db = getDB();
-    // Update modified timestamp only for content changes, not UI state changes
-    if (updateModifiedAt) {
-      note.modifiedAt = new Date().toISOString();
-    }
-    // Mark note as needing sync when any change is made (unless explicitly skipped)
-    if (!skipSyncFlag) {
-      note.needsSync = true;
-    }
+    stampChange(note, updateModifiedAt, skipSyncFlag);
     // Note: version is NOT incremented here - only when creating version snapshots
     await db.put(STORES.NOTES, note);
     return note;
