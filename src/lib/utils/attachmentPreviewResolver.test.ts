@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { newDrawing, writeInk } from '../../../ink/src';
 import { nodeCodec, pngChunk, testPng } from '../../../ink/src/testPng';
+import { spanning } from '../../../ink/src/testSession';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { attachmentService } from '../services/attachmentService';
 import { keyManager } from '../services/keyManager';
@@ -74,6 +75,36 @@ describe('drawings in the preview', () => {
     expect(buttons()).toEqual([]);
     expect(image().src).toMatch(/^blob:/);
     expect(container.textContent?.trim()).toBe('');
+  });
+
+  it('shows one too detailed to edit, says so, and offers no editing', async () => {
+    const attachment = await add(writeInk(PNG, { ...newDrawing('plain', null), strokes: [spanning(20_000)] }, inkCodec));
+    show(attachment);
+    await resolve([attachment]);
+    expect(buttons()).toEqual([]);
+    expect(image().src).toMatch(/^blob:/);
+    expect(image().hidden).toBe(false);
+    expect(container.textContent).toContain('This drawing is too detailed to edit here');
+  });
+
+  it('says of each button which drawing it is for', async () => {
+    const [a, b] = [await add(DRAWING), await add(DRAWING)];
+    container.innerHTML = renderMarkdown(`![Shed](attachment:${a.id})\n\n![Roof](attachment:${b.id})\n\n![Roof](attachment:${b.id})`, {
+      attachments: [a, b], openLinksInNewTab: false,
+    });
+    await resolve([a, b]);
+    const described = buttons().map(button => document.importNode(container, true).querySelector(`[id="${button.getAttribute('aria-describedby')}"]`));
+    expect(described.map(image => image?.getAttribute('alt'))).toEqual(['Shed', 'Roof', 'Roof']);
+    expect(new Set(described.map(image => image?.id)).size).toBe(3);
+  });
+
+  it('reads a drawing\'s file once', async () => {
+    const read = vi.spyOn(attachmentService, 'getAttachmentData');
+    const attachment = await add(DRAWING);
+    show(attachment);
+    await resolve([attachment]);
+    expect(image().src).toMatch(/^blob:/);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 
   it('says that a newer version made it, and offers no editing', async () => {

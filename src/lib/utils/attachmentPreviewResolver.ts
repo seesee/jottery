@@ -70,12 +70,14 @@ export async function showAttachmentImage(
   onEditDrawing?: (attachment: Attachment) => void
 ): Promise<void> {
   if (img.getAttribute('data-loaded') !== 'true') {
-    const { kind } = await isDrawingAttachment(attachment) ? await loadDrawing(attachment) : { kind: 'plain' };
-    img.setAttribute(DRAWING_KIND, kind);
+    const loaded = await isDrawingAttachment(attachment)
+      ? await loadDrawing(attachment)
+      : { kind: 'plain' as const, file: await attachmentService.getAttachmentData(attachment) };
+    img.setAttribute(DRAWING_KIND, loaded.kind);
 
     // A drawing that hasn't arrived is looked for again next time
-    if (kind !== 'missing') {
-      const blobUrl = await imageObjectUrl(await attachmentService.getAttachmentData(attachment));
+    if (loaded.kind !== 'missing') {
+      const blobUrl = await imageObjectUrl(loaded.file);
       blobUrls.add(blobUrl);
       img.setAttribute('src', blobUrl);
       img.setAttribute('data-loaded', 'true');
@@ -98,9 +100,13 @@ function figureAround(img: HTMLElement): HTMLElement | null {
   return figure;
 }
 
+/** How many images have been given an id */
+let images = 0;
+
 function showDrawingControl(img: HTMLElement, attachmentId: string, onEdit?: () => void): void {
   const kind = img.getAttribute(DRAWING_KIND);
-  const control = kind === 'newer' || kind === 'missing' ? kind : kind === 'drawing' && onEdit ? 'edit' : null;
+  const isNoteOnly = kind === 'newer' || kind === 'tooDetailed' || kind === 'missing';
+  const control = isNoteOnly ? kind : kind === 'drawing' && onEdit ? 'edit' : null;
   img.hidden = kind === 'missing';
 
   const existing = img.parentElement?.querySelector<HTMLElement>(':scope > [data-drawing-control]');
@@ -123,6 +129,9 @@ function showDrawingControl(img: HTMLElement, attachmentId: string, onEdit?: () 
   if (element.textContent !== text) element.textContent = text;
   if (onEdit && control === 'edit') {
     element.dataset.drawingId = attachmentId;
+    // Which of several it is for. The same drawing can be shown twice.
+    img.id ||= `drawing-image-${++images}`;
+    element.setAttribute('aria-describedby', img.id);
     element.onclick = event => {
       // The image may be in a link
       event.preventDefault();

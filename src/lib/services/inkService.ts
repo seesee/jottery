@@ -2,7 +2,7 @@
  * Drawings as a note's attachments: a PNG that carries its strokes. What a drawing is,
  * and how it is written, is in `ink/`.
  */
-import { exportDrawing, isInkFilename, readInk } from '../../../ink/src';
+import { MOST_RENDER_COST, exportDrawing, isInkFilename, readInk, renderCost } from '../../../ink/src';
 import type { Drawing, Rasterise } from '../../../ink/src';
 import { attachmentService } from './attachmentService';
 import { noteService } from './noteService';
@@ -13,12 +13,15 @@ import type { Attachment, Note } from '../types';
 
 const PNG_TYPE = 'image/png';
 
+/** What a file is. All but a missing one come with it, as a picture to show. */
 export type LoadedDrawing =
-  | { kind: 'drawing'; drawing: Drawing }
+  | { kind: 'drawing'; drawing: Drawing; file: Blob }
   /** Made by a newer version: show it, don't edit it */
-  | { kind: 'newer' }
+  | { kind: 'newer'; file: Blob }
+  /** Sound, but its strokes would take seconds to show: likewise */
+  | { kind: 'tooDetailed'; file: Blob }
   /** A picture without a drawing in it, or anything malformed */
-  | { kind: 'plain' }
+  | { kind: 'plain'; file: Blob }
   /** Its file isn't on this device yet */
   | { kind: 'missing' };
 
@@ -50,11 +53,13 @@ export async function loadDrawing(attachment: Attachment): Promise<LoadedDrawing
   const read = readInk(new Uint8Array(await file.arrayBuffer()), inkCodec);
   switch (read.kind) {
     case 'drawing':
-      return { kind: 'drawing', drawing: read.drawing };
+      return renderCost(read.drawing) > MOST_RENDER_COST
+        ? { kind: 'tooDetailed', file }
+        : { kind: 'drawing', drawing: read.drawing, file };
     case 'newer':
-      return { kind: 'newer' };
+      return { kind: 'newer', file };
     case 'none':
-      return { kind: 'plain' };
+      return { kind: 'plain', file };
   }
 }
 

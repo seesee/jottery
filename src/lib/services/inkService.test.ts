@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DrawingTooLargeError, newDrawing, readInk, writeInk } from '../../../ink/src';
 import type { Drawing, Rasterise, Stroke } from '../../../ink/src';
 import { nodeCodec, pngChunk, testPng } from '../../../ink/src/testPng';
+import { handwritten, spanning } from '../../../ink/src/testSession';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { newDrawingFile, isDrawingAttachment, loadDrawing, saveDrawing } from './inkService';
@@ -77,13 +78,13 @@ describe('inkService', () => {
   describe('loadDrawing', () => {
     it('gives the drawing', async () => {
       const attachment = await addPng(writeInk(PNG, withStrokes(), inkCodec));
-      expect(await loadDrawing(attachment)).toEqual({ kind: 'drawing', drawing: withStrokes() });
+      expect(await loadDrawing(attachment)).toMatchObject({ kind: 'drawing', drawing: withStrokes() });
     });
 
     it('says when a newer version made it', async () => {
       const payload = inkCodec.deflate(new TextEncoder().encode('{"v":2}'));
       const later = testPng(nodeCodec, { before: [pngChunk('joIK', Uint8Array.of(2, ...payload))] });
-      expect(await loadDrawing(await addPng(later))).toEqual({ kind: 'newer' });
+      expect(await loadDrawing(await addPng(later))).toMatchObject({ kind: 'newer' });
     });
 
     it.each([
@@ -91,7 +92,29 @@ describe('inkService', () => {
       ['a malformed chunk', () => testPng(nodeCodec, { before: [pngChunk('joIK', Uint8Array.of(1, 9, 9))] })],
       ['not a PNG at all', () => new TextEncoder().encode('hello')],
     ])('%s is plain', async (_name, bytes) => {
-      expect(await loadDrawing(await addPng(bytes()))).toEqual({ kind: 'plain' });
+      expect(await loadDrawing(await addPng(bytes()))).toMatchObject({ kind: 'plain' });
+    });
+
+    it.each([
+      ['one stroke of a kilobyte or so', [spanning(20_000)]],
+      ['shading that is filled as one', Array.from({ length: 20 }, (_, i) => spanning(20_000, 'shade', i + 1))],
+    ])('does not offer to edit what would take seconds to show: %s', async (_name, strokes) => {
+      const file = writeInk(PNG, { ...newDrawing('plain', null), strokes }, inkCodec);
+      expect(file.length).toBeLessThan(50_000);
+      const loaded = await loadDrawing(await addPng(file));
+      expect(loaded.kind).toBe('tooDetailed');
+      expect(loaded).not.toHaveProperty('drawing');
+    });
+
+    it('offers to edit one that was a lot of work', async () => {
+      const file = writeInk(PNG, { ...newDrawing('plain', null), strokes: handwritten(3000, 60) }, inkCodec);
+      expect((await loadDrawing(await addPng(file))).kind).toBe('drawing');
+    });
+
+    it('gives the file too, so that it need not be read again', async () => {
+      const bytes = writeInk(PNG, withStrokes(), inkCodec);
+      const loaded = await loadDrawing(await addPng(bytes));
+      expect(loaded.kind !== 'missing' && new Uint8Array(await loaded.file.arrayBuffer())).toEqual(new Uint8Array(bytes));
     });
 
     it('says when the file is not on this device', async () => {
@@ -119,7 +142,7 @@ describe('inkService', () => {
       expect((await read(noteId)).attachments.map(a => a.id)).toEqual([attachment.id]);
       expect((await read(noteId)).content).toBe(`a ![d](attachment:${attachment.id}) b`);
       expect(await attachmentService.getDecryptedFilename(attachment)).toBe('Drawing 2026-12-27.ink.png');
-      expect(await loadDrawing(attachment)).toEqual({ kind: 'drawing', drawing: { ...withStrokes(), parent: old.id } });
+      expect(await loadDrawing(attachment)).toMatchObject({ kind: 'drawing', drawing: { ...withStrokes(), parent: old.id } });
 
       const versions = await versionRepository.getVersionsForNote(noteId);
       expect(versions.flatMap(version => version.attachments.map(a => a.id))).toContain(old.id);
