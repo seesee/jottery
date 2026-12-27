@@ -532,6 +532,8 @@ struct NoteEditorView: View {
         // one go. It holds nothing the note lacks then, and would lose the drawing's line.
         let hasNoEdits = appState.textBeforeDrawing[incoming.noteId] == fields
         let base = hasNoEdits ? fields : followedBaseline
+        // Only this once: later, the same text can be one the user went back to.
+        if hasNoEdits { appState.textBeforeDrawing[incoming.noteId] = nil }
         switch NoteEditorFields.reconcile(editor: fields, baseline: base, incoming: incoming) {
         case .nothing:
             baseline = incoming
