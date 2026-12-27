@@ -1,25 +1,67 @@
 # ink
 
-The drawing file format: a PNG that carries its pen strokes in a private chunk.
-This directory reads, writes and checks that chunk. It draws nothing.
+Pen drawings: the file format, which is a PNG that carries its pen strokes in a
+private chunk, and the engine that edits, draws and saves one. There is no user
+interface here.
 
+- `src/index.ts`: what other code may import
 - `src/format.ts`: the types, the limits and `validateDrawing`
 - `src/png.ts`: `readInk` and `writeInk`
-- `src/index.ts`: what other code may import
+- `src/session.ts`: `openSession`, the operations on a drawing, with undo
+- `src/hit.ts`: finding strokes near a point or inside a lasso
+- `src/geometry.ts`: a stroke's curve and outline, shapes, and straightening
+- `src/render.ts`: drawing the paper and the strokes on a 2D context
+- `src/export.ts`: `exportDrawing`, the PNG to save, small enough to sync
+- `src/input.ts`: `openInput`, from pointer events to strokes, pan and zoom
+- `src/points.ts`: what these share about points; not exported
+- `src/testPng.ts`, `src/testSession.ts`, `src/fakeContext.ts`: for tests only
 
-The web client imports it from `src/lib/utils/inkCodec.ts`. The drawing page the
+The web client imports the format from `src/lib/utils/inkCodec.ts`. The drawing page the
 iOS app will show in a web view is to be built from it too, by `webview-bundles/`.
 
 **It has no dependencies.** Nothing here may import from `node_modules`, from
 `src/` or from the DOM: the `webview-bundles` build installs only its own
 packages, so any other import would fail there. Compression is passed in as an
-`InkCodec`. Tests, and the helpers in `src/testPng.ts`, may use Vitest and Node's
-own modules.
+`InkCodec`, the canvas as a `Context2D` or a `Rasterise`, ids as a function, and
+time with each pointer event. Nothing reads a clock or uses chance, so the same
+input gives the same drawing everywhere. Tests and their helpers may use Vitest
+and Node's own modules.
+
+**Strokes and drawings are never changed, only replaced.** Undo steps share them,
+and `hit.ts` and `session.ts` remember what they measured of each. Treat whatever
+`drawing()` returns as read only.
 
 **If you change a stroke's `pts`, drop its unknown fields.** Splitting, moving,
 resizing and straightening all count. A later client may keep a list with an entry
 for each point, which would no longer match. Give every piece of a split stroke a
 new id. Unknown fields on the drawing, the page and untouched strokes are kept.
 See [docs/ink-format.md](../docs/ink-format.md#compatibility).
+
+## Using the engine
+
+`openSession(drawing, newId)` holds the drawing, and `openInput(session, view,
+canvas, onChange)` changes it. A user interface has to:
+
+- pass on every pointer event with its `timeStamp`, and draw again in the next
+  animation frame after `onChange`. `state.preview` is worked out when it is
+  read, so read it once a frame;
+- call `move` again with the last pointer once `HOLD_TO_STRAIGHTEN_MS` have
+  passed without an event. A pointer held still sends none, and the engine has no
+  timer, so otherwise the shape snaps only when the pointer lifts;
+- draw again by itself after `session.undo()`, `redo()` or `setPaper()`. `onChange`
+  reports only what came through the input. While a pointer is down, `undo` and
+  `redo` may do nothing;
+- keep finished strokes on canvases of their own, one for shade and one above it
+  for pen and pencil, and draw only `state.preview` each frame. Drawing thousands
+  of strokes takes tens of milliseconds;
+- say so if a stroke disappears when the pointer lifts: `addStroke` refuses one
+  that would pass a limit;
+- set `parent` on the drawing it passes to `exportDrawing`, and catch
+  `DrawingTooLargeError`.
+
+Coordinates are in tenths of a unit, as in the file. Only `View`, `Box` and
+`InkPointer` differ: they say so where they are defined.
+
+## Tests
 
 The tests run with the web client's: `npx vitest run ink` from the repository root.

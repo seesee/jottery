@@ -20,3 +20,5 @@ export { PAPER_COLOUR, RULE_COLOUR, inkBox, renderDrawing, renderPaper, renderSt
 export type { Box, Context2D, View } from './render';
 export { DrawingTooLargeError, MAX_DRAWING_BYTES, exportDrawing } from './export';
 export type { Rasterise } from './export';
+export { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, openInput } from './input';
+export type { InkPointer, Input, InputState, ToolChoice, ToolStyle } from './input';
