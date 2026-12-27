@@ -1149,7 +1149,8 @@
       "message": "Bu sürümü geri yüklemek istediğinizden emin misiniz? Mevcut notunuz geri yüklemeden önce yeni bir sürüm olarak kaydedilecektir.",
       "confirmButton": "Geri Yükle"
     },
-    "restoreFailed": "Sürüm geri yüklenemedi: {error}"
+    "restoreFailed": "Sürüm geri yüklenemedi: {error}",
+    "attachmentsMissing": "Bu sürüm burada geri yüklenemiyor: {count, plural, one {bir eki} other {# eki}} bu cihaza da sunucuya da hiç ulaşmadı. Hiçbir şey değiştirilmedi."
   },
   "header": {
     "menu": "Menü",

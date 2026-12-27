@@ -1149,7 +1149,8 @@
       "message": "Tem certeza de que deseja restaurar esta versão? Sua nota atual será salva como uma nova versão antes da restauração.",
       "confirmButton": "Restaurar"
     },
-    "restoreFailed": "Falha ao restaurar versão: {error}"
+    "restoreFailed": "Falha ao restaurar versão: {error}",
+    "attachmentsMissing": "Não é possível restaurar esta versão aqui: {count, plural, one {um dos seus anexos nunca chegou} other {# dos seus anexos nunca chegaram}} a este dispositivo nem ao servidor. Nada foi alterado."
   },
   "header": {
     "menu": "Menu",

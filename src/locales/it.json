@@ -1149,7 +1149,8 @@
       "message": "Sei sicuro di voler ripristinare questa versione? La nota corrente verrà salvata come nuova versione prima del ripristino.",
       "confirmButton": "Ripristina"
     },
-    "restoreFailed": "Impossibile ripristinare la versione: {error}"
+    "restoreFailed": "Impossibile ripristinare la versione: {error}",
+    "attachmentsMissing": "Questa versione non può essere ripristinata qui: {count, plural, one {un suo allegato non è mai arrivato} other {# suoi allegati non sono mai arrivati}} su questo dispositivo né sul server. Non è stato modificato nulla."
   },
   "header": {
     "menu": "Menu",

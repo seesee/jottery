@@ -1149,7 +1149,8 @@
       "message": "このバージョンを復元してもよろしいですか? 現在のノートは復元前に新しいバージョンとして保存されます。",
       "confirmButton": "復元"
     },
-    "restoreFailed": "バージョンの復元に失敗しました: {error}"
+    "restoreFailed": "バージョンの復元に失敗しました: {error}",
+    "attachmentsMissing": "このバージョンはここでは復元できません。{count, plural, other {添付ファイル#件}}がこのデバイスにもサーバーにも届いていません。何も変更されていません。"
   },
   "header": {
     "menu": "メニュー",

@@ -7,6 +7,7 @@ import type { Note, DecryptedNote, SortOrder, Attachment } from '../types';
 import { DEFAULT_NOTE } from '../types';
 import { getDB, STORES } from './db';
 import { noteRepository, stampChange } from './noteRepository';
+import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { versionRepository } from './versionRepository';
@@ -20,6 +21,7 @@ import {
   NoteChangedError,
   NoteReadOnlyError,
   NotFoundError,
+  VersionAttachmentsMissingError,
 } from '../errors';
 import { syncToStorage } from './tagConversionService';
 import { syncRepository } from './syncRepository';
@@ -571,9 +573,31 @@ class NoteService {
   }
 
   /**
+   * Make sure this device has every attachment of a version, fetching what it lacks from
+   * the server. Throws `VersionAttachmentsMissingError` if any can't be had.
+   */
+  async fetchVersionAttachments(version: Pick<Note, 'attachments'>): Promise<void> {
+    let missing = 0;
+    for (const attachment of version.attachments ?? []) {
+      if (await attachmentRepository.getBlob(attachment.data)) continue;
+
+      await repairAttachment(attachment.id);
+      if (!(await attachmentRepository.getBlob(attachment.data))) missing++;
+    }
+
+    if (missing > 0) {
+      throw new VersionAttachmentsMissingError(missing);
+    }
+  }
+
+  /**
    * Put a note back to an earlier version. This counts as a new change: without a new
    * hash, other devices would treat the note as identical and keep what they have,
    * and a later edit there would undo the restore.
+   *
+   * A version whose attachments can't be had isn't restored. A caller that takes a
+   * snapshot first should call `fetchVersionAttachments` before that, so that a refusal
+   * leaves history alone too, and the snapshot isn't out of date once they're fetched.
    * @param noteVersion - The number `versionRepository.snapshot` gave when it kept the
    *   note's current state. Saved with the note, so its next snapshot has a free number.
    */
@@ -582,6 +606,14 @@ class NoteService {
     version: Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>,
     noteVersion?: number
   ): Promise<Note> {
+    const masterKey = keyManager.getMasterKey();
+    if (!masterKey) {
+      throw new ApplicationLockedError();
+    }
+
+    // Before the note is read, as an edit could be saved while they are fetched
+    await this.fetchVersionAttachments(version);
+
     const note = await noteRepository.getById(id);
     if (!note) {
       throw new NotFoundError('Note', id);
@@ -589,11 +621,6 @@ class NoteService {
 
     if (note.locked || note.archived) {
       throw new NoteReadOnlyError(id);
-    }
-
-    const masterKey = keyManager.getMasterKey();
-    if (!masterKey) {
-      throw new ApplicationLockedError();
     }
 
     note.content = version.content;

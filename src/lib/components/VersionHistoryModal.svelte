@@ -7,6 +7,7 @@
   import type { DecryptedNoteVersion, NoteVersion } from '../types';
   import { formatDate } from '../utils/dateFormat';
   import ConfirmModal from './ConfirmModal.svelte';
+  import { VersionAttachmentsMissingError } from '../errors';
   import { toast } from '../utils/toast.svelte';
   import { modal, createBackdropHandler } from '../actions';
   import { getColorHex, getTagColor } from '../services/colorService';
@@ -123,6 +124,9 @@
         const version = await versionRepository.getVersion(noteId, versionToRestore);
         if (!version) throw new Error(`Version ${versionToRestore} not found`);
 
+        // Before the snapshot, so nothing at all changes if they can't be had
+        await noteService.fetchVersionAttachments(version);
+
         const currentNote = await noteRepository.getById(noteId);
         if (!currentNote) throw new Error(`Note ${noteId} not found`);
 
@@ -139,6 +143,10 @@
       onClose();
     } catch (error) {
       console.error('Failed to restore version:', error);
+      if (error instanceof VersionAttachmentsMissingError) {
+        toast.error($_('versionHistory.attachmentsMissing', { values: { count: error.count } }));
+        return;
+      }
       toast.error($_('versionHistory.restoreFailed', { values: { error: error instanceof Error ? error.message : String(error) } }));
     }
   }

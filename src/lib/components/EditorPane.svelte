@@ -1397,6 +1397,9 @@
       return;
     }
 
+    // Before the snapshot, so nothing at all changes if they can't be had
+    await noteService.fetchVersionAttachments(version);
+
     // Get current note
     const currentNote = await noteRepository.getById($selectedNote.id);
     if (!currentNote) {

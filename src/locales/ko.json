@@ -1149,7 +1149,8 @@
       "message": "이 버전을 복원하시겠습니까? 현재 노트는 복원하기 전에 새 버전으로 저장됩니다.",
       "confirmButton": "복원"
     },
-    "restoreFailed": "버전 복원 실패: {error}"
+    "restoreFailed": "버전 복원 실패: {error}",
+    "attachmentsMissing": "이 버전은 여기에서 복원할 수 없습니다. {count, plural, other {첨부 파일 #개}}가 이 기기에도 서버에도 도착하지 않았습니다. 변경된 내용은 없습니다."
   },
   "header": {
     "menu": "메뉴",

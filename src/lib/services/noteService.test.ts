@@ -3,7 +3,13 @@
  * Focuses on UI state persistence and sync-related behaviour
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+vi.mock('./vaultHealthService', async importOriginal => {
+  const original = await importOriginal<typeof import('./vaultHealthService')>();
+  return { ...original, repairAttachment: vi.fn(original.repairAttachment) };
+});
+
 import { get } from 'svelte/store';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
@@ -11,8 +17,8 @@ import { versionRepository } from './versionRepository';
 import { keyManager } from './keyManager';
 import { attachmentRepository } from './attachmentRepository';
 import { cryptoService, MAX_HASH_CHAIN_LENGTH } from './crypto';
-import { NoteReadOnlyError } from '../errors';
-import { undecryptableNotes, resetVaultHealth } from './vaultHealthService';
+import { NoteReadOnlyError, VersionAttachmentsMissingError } from '../errors';
+import { repairAttachment, undecryptableNotes, resetVaultHealth } from './vaultHealthService';
 import type { Note } from '../types';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 
@@ -299,6 +305,47 @@ describe('noteService', () => {
       expect((await noteRepository.getById(created.id))?.version).toBe(noteVersion);
       expect(await versionRepository.getVersion(created.id, noteVersion)).toBeNull();
       expect(await versionRepository.getVersionsForNote(created.id)).toEqual([version]);
+    });
+
+    describe('when this device lacks an attachment of the version', () => {
+      const attachment = (id: string) => ({ id, filename: '{}', mimeType: 'image/png', size: 4, data: id });
+
+      /** A note without attachments, and a version of it that had these */
+      async function noteAndVersion(ids: string[]): Promise<{ before: Note; version: Note }> {
+        const { id } = await noteService.createNote('now');
+        const before = await noteRepository.getById(id) as Note;
+        return { before, version: { ...before, attachments: ids.map(attachment) } };
+      }
+
+      beforeEach(() => vi.mocked(repairAttachment).mockClear());
+      afterEach(() => vi.mocked(repairAttachment).mockReset());
+
+      it('restoring a version fetches an attachment this device lacks', async () => {
+        const { before, version } = await noteAndVersion(['here', 'elsewhere']);
+        await attachmentRepository.storeBlob('here', new ArrayBuffer(4));
+        vi.mocked(repairAttachment).mockImplementation(async id => {
+          await attachmentRepository.storeBlob(id, new ArrayBuffer(4));
+          return 'repaired';
+        });
+
+        await noteService.restoreVersion(before.id, version);
+
+        expect(vi.mocked(repairAttachment).mock.calls).toEqual([['elsewhere']]);
+        expect((await noteRepository.getById(before.id))?.attachments).toEqual(version.attachments);
+        expect(await attachmentRepository.getBlob('elsewhere')).not.toBeNull();
+      });
+
+      it('a version whose attachment is nowhere is not restored, and the note is unchanged', async () => {
+        const { before, version } = await noteAndVersion(['here', 'nowhere', 'lost']);
+        await attachmentRepository.storeBlob('here', new ArrayBuffer(4));
+        vi.mocked(repairAttachment).mockResolvedValue('not-on-server');
+
+        const error = await noteService.restoreVersion(before.id, version).catch(e => e);
+
+        expect(error).toBeInstanceOf(VersionAttachmentsMissingError);
+        expect(error.count).toBe(2);
+        expect(await noteRepository.getById(before.id)).toEqual(before);
+      });
     });
   });
 
