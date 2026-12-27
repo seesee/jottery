@@ -1577,6 +1577,60 @@ struct SyncProtocolTests {
         return record
     }
 
+    /// The server's clock is years ahead of this device's, and so is the deletion.
+    @Test func aKeptNoteIsDatedAfterItsDeletionIfThisDevicesClockIsBehindIt() async throws {
+        let fixture = try makeFixture()
+        let edited = try outrankedNote(fixture)
+        let deletedAt = "2101-01-01T11:00:00.123456789Z"
+        ScriptedServerProtocol.pushHandler = { self.answer(skippedDeleted: $0.notes.map(\.id)) }
+        ScriptedServerProtocol.pullReplies = [page(
+            deletions: [SyncDeletion(id: edited.id, deletedAt: deletedAt)], syncedAt: "2101-01-01T12:00:00Z"
+        )]
+
+        try await fixture.service.sync()
+
+        let kept = try #require(try fixture.repo.getRaw(id: edited.id))
+        #expect(kept.needsSync)
+        #expect(Date.isLater(kept.modifiedAt, than: deletedAt))
+        #expect(Date.isLater("2101-01-01T11:00:01Z", than: kept.modifiedAt), "only just after")
+    }
+
+    /// The server lets any edit beat such a deletion, and refuses a note dated after it.
+    @Test func aKeptNoteIsNotDatedAfterADeletionTheServerWouldNotBelieve() async throws {
+        let fixture = try makeFixture()
+        let edited = try outrankedNote(fixture)
+        ScriptedServerProtocol.pushHandler = { self.answer(skippedDeleted: $0.notes.map(\.id)) }
+        ScriptedServerProtocol.pullReplies = [page(
+            deletions: [SyncDeletion(id: edited.id, deletedAt: "2101-01-02T13:00:00Z")], syncedAt: "2101-01-01T12:00:00Z"
+        )]
+
+        try await fixture.service.sync()
+
+        let kept = try #require(try fixture.repo.getRaw(id: edited.id))
+        #expect(Date.isLater("2101-01-01T12:00:01Z", than: kept.modifiedAt))
+    }
+
+    @Test(arguments: [ConflictResolutionStrategy.keepServer, .keepLocal, .keepBoth])
+    func resolvingAConflictOverADeletedNoteDatesItAfterTheDeletion(strategy: ConflictResolutionStrategy) async throws {
+        let fixture = try makeFixture()
+        let record = try outrankedNote(fixture)
+        await fixture.service.addPendingConflictForTesting(
+            try conflict(on: record, archived: nil, locked: nil, color: nil)
+        )
+        let deletedAt = "2101-01-01T11:00:00Z"
+        ScriptedServerProtocol.pullReplies = [page(
+            deletions: [SyncDeletion(id: record.id, deletedAt: deletedAt)], syncedAt: "2101-01-01T12:00:00Z"
+        )]
+        try await fixture.service.pull()
+
+        try await fixture.service.resolveConflict(noteId: record.id, strategy: strategy)
+
+        let kept = try #require(try fixture.repo.getRaw(id: record.id))
+        #expect(!kept.deleted)
+        #expect(kept.needsSync)
+        #expect(Date.isLater(kept.modifiedAt, than: deletedAt))
+    }
+
     /// The server takes back only a note modified later than its deletion.
     @Test func aNoteWithUnsentChangesRefusedAsDeletedIsSentAgainAndComesBack() async throws {
         let fixture = try makeFixture()

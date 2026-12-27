@@ -606,17 +606,28 @@ actor SyncService {
                 continue
             }
             // When it was deleted isn't given, but what was sent wasn't later.
-            try applyDeletion(of: record.id, at: record.modifiedAt, changes: &changes)
+            try applyDeletion(of: record.id, at: record.modifiedAt, serverTime: nil, changes: &changes)
         }
     }
 
     /// Act on the server saying a note was deleted for good, at `deletedAt` or
     /// later. One with unsent changes stays, and goes up again.
-    private func applyDeletion(of id: String, at deletedAt: String, changes: inout SyncChanges) throws {
+    private func applyDeletion(
+        of id: String, at statedTime: String, serverTime: Date?, changes: inout SyncChanges
+    ) throws {
+        // The server lets any edit beat a deletion it doesn't believe, over a day
+        // ahead of its clock, and refuses a note dated after one. So its own time
+        // stands in for that.
+        var deletedAt = statedTime
+        let latest = (serverTime ?? Date()).addingTimeInterval(Self.clockTolerance)
+        if let stated = Date(iso8601: statedTime), stated > latest {
+            deletedAt = (serverTime ?? Date()).iso8601
+        }
+
         // A conflict is an edit the user hasn't decided about yet. The deletion may
         // not be listed again, so it's noted, and resolving the conflict dates the note.
         if let waiting = pendingConflicts.firstIndex(where: { $0.id == id }) {
-            pendingConflicts[waiting].serverDeletedForGood = true
+            pendingConflicts[waiting].serverDeletedForGoodAt = deletedAt
         }
         switch try noteRepo.applyServerDeletion(id: id) {
         case .movedToBin:
@@ -625,12 +636,12 @@ actor SyncService {
         case .keptLocalEdit:
             Log.debug("[Sync] kept note \(id): its unsent change outranks a deletion elsewhere")
             guard !pendingConflicts.contains(where: { $0.id == id }) else { return }
-            let now = Date().iso8601
+            let date = Date.toOutlast(deletedAt)
             try noteRepo.rewrite(id: id) { stored, db in
                 // Only an edit later than the deletion brings the note back.
                 guard let stored, !Date.isLater(stored.modifiedAt, than: deletedAt) else { return [] }
                 changes.updatedIds.insert(id)
-                return [try bringingBack(stored, at: now, in: db)]
+                return [try bringingBack(stored, at: date, in: db)]
             }
         case .nothingToDo:
             break
@@ -836,8 +847,9 @@ actor SyncService {
         }
 
         // Process deletions
+        let serverTime = page.syncedAt.flatMap { Date(iso8601: $0) }
         for deletion in page.deletions ?? [] {
-            try applyDeletion(of: deletion.id, at: deletion.deletedAt, changes: &changes)
+            try applyDeletion(of: deletion.id, at: deletion.deletedAt, serverTime: serverTime, changes: &changes)
         }
 
         // Store pulled version snapshots
@@ -1005,7 +1017,7 @@ actor SyncService {
         // moves on to the newest server copy, though, because the pull won't
         // deliver this one again, and Keep Server has to take what's there now.
         if let waiting = pendingConflicts.firstIndex(where: { $0.id == syncNote.id }) {
-            pendingConflicts[waiting].serverDeletedForGood = false
+            pendingConflicts[waiting].serverDeletedForGoodAt = nil
             if syncNote.contentHash != pendingConflicts[waiting].serverContentHash,
                let localRecord = try noteRepo.getRaw(id: syncNote.id) {
                 pendingConflicts[waiting] = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
@@ -1107,6 +1119,7 @@ actor SyncService {
         let conflict = pendingConflicts[conflictIndex]
         guard conflict.allows(strategy) else { throw ConflictResolutionError.unreadable }
         let now = Date().iso8601
+        let date = Date.toOutlast(conflict.serverDeletedForGoodAt)
 
         switch strategy {
         case .keepLocal:
@@ -1117,11 +1130,11 @@ actor SyncService {
                 let record = stored ?? fallback
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
                 var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
-                if stored == nil { local = try bringingBack(local, at: now, in: db) }
+                if stored == nil { local = try bringingBack(local, at: date, in: db) }
                 // The choice is an edit made now. With its old time the note would
                 // lose to a deletion on another device, or to a server copy that
                 // has no hash to compare.
-                local.modifiedAt = now
+                local.modifiedAt = date
                 return [Self.rebasing(local, onto: conflict)]
             }
 
@@ -1136,7 +1149,7 @@ actor SyncService {
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
                 try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", in: db)
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
-                return [isGone ? try bringingBack(updated, at: now, in: db) : updated]
+                return [isGone ? try bringingBack(updated, at: date, in: db) : updated]
             }
 
         case .keepBoth:
@@ -1152,7 +1165,7 @@ actor SyncService {
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [
-                    isGone ? try bringingBack(updated, at: now, in: db) : updated,
+                    isGone ? try bringingBack(updated, at: date, in: db) : updated,
                     try Self.copyOfLocalSide(local, key: key, in: db),
                 ]
             }
@@ -1168,21 +1181,22 @@ actor SyncService {
     /// that side was in the bin, though: it's in the bin here now, and needn't go
     /// back into every other device's.
     private static func isGoneFromServer(_ updated: NoteRecord, conflict: ConflictInfo) -> Bool {
-        conflict.serverDeletedForGood && !updated.deleted
+        conflict.serverDeletedForGoodAt != nil && !updated.deleted
     }
 
     /// `record` set to outlast its own deletion: the note had been deleted for good
     /// here or on another device, and choosing a side of its conflict since then,
-    /// or an unsent change to it, brings it back. A deletion still queued here is taken off the queue. The
-    /// server may have carried it out already, though, and only an edit later than
-    /// that brings the note back there, so it goes up dated now, whichever side it is.
-    private func bringingBack(_ record: NoteRecord, at now: String, in db: Database) throws -> NoteRecord {
+    /// or an unsent change to it, brings it back. A deletion still queued here is
+    /// taken off the queue. The server may have carried it out already, though, and
+    /// only an edit later than that brings the note back there, so it goes up with
+    /// `date`, from `Date.toOutlast`, whichever side it is.
+    private func bringingBack(_ record: NoteRecord, at date: String, in db: Database) throws -> NoteRecord {
         try SyncRepository.cancelDeletion(id: record.id, in: db)
         var updated = record
         // The conflict's snapshot has no hash, and without one the server could
         // only compare times.
         if updated.contentHash == nil { try noteRepo.stampEdit(&updated, key: key) }
-        updated.modifiedAt = now
+        updated.modifiedAt = date
         updated.needsSync = true
         return updated
     }
