@@ -236,8 +236,11 @@ struct NoteRepository: Sendable {
     ///
     /// `fetchedBlobs` holds the files the version needs that weren't on this
     /// device, by `AttachmentRef.data`. They came from the server, so it has them.
+    /// `unavailableBlobs` holds those that couldn't be had. Throws if the note as
+    /// it is now doesn't list one of them.
     func restoreVersion(
-        _ version: NoteVersionRecord, noteId: String, fetchedBlobs: [String: Data], key: SymmetricKey
+        _ version: NoteVersionRecord, noteId: String, fetchedBlobs: [String: Data],
+        unavailableBlobs: Set<String> = [], key: SymmetricKey
     ) throws {
         // Encrypted afresh, so the hash is a new one. The old one is in the
         // note's chain, and the server would take it for a state it has seen.
@@ -250,6 +253,14 @@ struct NoteRepository: Sendable {
         try db.dbPool.write { db in
             // It can have been deleted for good while the files were fetched.
             guard var record = try NoteRecord.fetchOne(db, key: noteId) else { throw AppStateError.noteNotFound }
+
+            let listedNow = Set(Self.attachments(in: record).map(\.data))
+            if let ref = refs.first(where: { unavailableBlobs.contains($0.data) && !listedNow.contains($0.data) }) {
+                throw AppStateError.versionAttachmentUnavailable(
+                    filename: AttachmentFilename.display(stored: ref.filename, key: key)
+                )
+            }
+
             try VersionRepository.createVersion(from: record, reason: "pre-restore", in: db)
 
             for ref in refs {
