@@ -123,7 +123,8 @@ export function outline(samples: Sample[]): number[] {
 
   const ahead: number[] = [];
   if (line.length === 1) {
-    pushArc(ahead, line[0], 0, 2 * Math.PI);
+    // The way every other outline winds, or two filled together would cancel out
+    pushArc(ahead, line[0], 0, -2 * Math.PI);
     // The last point is the first again
     return ahead.slice(0, -2);
   }
@@ -276,6 +277,26 @@ const FLAT_TOLERANCE = 0.25;
  */
 const MIN_TRAVEL = 0.7;
 const MAX_TRAVEL = 1.5;
+/**
+ * Travel is measured between points at least this far apart, as a part of the
+ * chord or the diagonal. A slow hand trembles, and point to point its line would
+ * be many times as long.
+ */
+const TREMOR = 0.04;
+
+/** The distance travelled along flat points, passing over those within `least` of the last. */
+function travel(points: number[], least: number): number {
+  const last = points.length - POINT_SIZE;
+  let [x, y, total] = [points[0], points[1], 0];
+  for (let i = POINT_SIZE; i <= last; i += POINT_SIZE) {
+    const step = Math.hypot(points[i] - x, points[i + 1] - y);
+    // The end always counts
+    if (step < least && i < last) continue;
+    total += step;
+    [x, y] = [points[i], points[i + 1]];
+  }
+  return total;
+}
 
 /**
  * The clean shape a rough stroke was meant to be, or null. Flat points in and out.
@@ -293,10 +314,9 @@ export function straighten(
 ): { kind: 'line' | 'rectangle' | 'ellipse'; points: number[] } | null {
   const last = points.length - POINT_SIZE;
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
-  let [travelled, pressure, tilt] = [0, 0, 0];
+  let [pressure, tilt] = [0, 0];
   for (let i = 0; i <= last; i += POINT_SIZE) {
     const [x, y] = [points[i], points[i + 1]];
-    if (i > 0) travelled += Math.hypot(x - points[i - POINT_SIZE], y - points[i - POINT_SIZE + 1]);
     minX = Math.min(minX, x);
     maxX = Math.max(maxX, x);
     minY = Math.min(minY, y);
@@ -304,7 +324,7 @@ export function straighten(
     pressure += points[i + 2];
     tilt += points[i + 3];
   }
-  if (last < POINT_SIZE || travelled < MIN_STRAIGHTEN) return null;
+  if (last < POINT_SIZE || travel(points, 0) < MIN_STRAIGHTEN) return null;
 
   const make = (kind: 'line' | 'rectangle' | 'ellipse', ...ends: [number, number, number, number]) => {
     const count = points.length / POINT_SIZE;
@@ -322,11 +342,14 @@ export function straighten(
   for (let i = 0; i <= last; i += POINT_SIZE) {
     furthest = Math.max(furthest, distanceToSegment(points[i], points[i + 1], x0, y0, x1, y1));
   }
-  if (furthest <= LINE_TOLERANCE * chord && travelled <= MAX_TRAVEL * chord) return make('line', x0, y0, x1, y1);
+  if (furthest <= LINE_TOLERANCE * chord && travel(points, TREMOR * chord) <= MAX_TRAVEL * chord) {
+    return make('line', x0, y0, x1, y1);
+  }
 
   const diagonal = Math.hypot(maxX - minX, maxY - minY);
   if (chord > CLOSED_TOLERANCE * diagonal) return null;
 
+  const travelled = travel(points, TREMOR * diagonal);
   /** How far the stroke strays from the shape, or Infinity if it isn't as long. */
   const strays = (kind: 'rectangle' | 'ellipse'): number => {
     const edge = shapePoints(kind, minX, minY, maxX, maxY);

@@ -167,6 +167,16 @@ describe('outline', () => {
     expect(outline([])).toEqual([]);
   });
 
+  it('winds every shape the same way, so that shapes filled together never cancel out', () => {
+    const signed = (polygon: XY[]) =>
+      polygon.reduce((sum, [x, y], i) => {
+        const [nextX, nextY] = polygon[(i + 1) % polygon.length];
+        return sum + x * nextY - nextX * y;
+      }, 0);
+    const lines: XY[][] = [[[50, 50]], [[0, 0], [100, 0]], [[100, 0], [0, 0]], [[0, 0], [0, 100], [100, 100]], [[0, 100], [0, 0], [100, 0]]];
+    for (const points of lines) expect(signed(xy(centreLine(through(points))))).toBeLessThan(0);
+  });
+
   it.each([
     ['along the page', [0, 0], [3000, 0]],
     ['at an angle', [100, 100], [2300, 1700]],
@@ -372,6 +382,23 @@ describe('straighten', () => {
       ]);
     expect(straighten(flat(round(1)))?.kind).toBe('ellipse');
     expect(straighten(flat(round(2)))).toBeNull();
+  });
+
+  it('snaps a slow line by a hand that trembles', () => {
+    const tremor: XY[] = [[0, 15], [15, 0], [0, -15], [-15, 0]];
+    const slow = Array.from({ length: 601 }, (_, i): XY => [
+      1000 + i * 5 + tremor[i % 4][0], 1000 + tremor[i % 4][1],
+    ]);
+    expect(straighten(flat(slow))?.kind).toBe('line');
+    // And a rectangle by the same hand
+    const box: XY[] = [[1000, 1000], [3000, 1000], [3000, 2200], [1000, 2200], [1000, 1000]];
+    const round = box.slice(1).flatMap(([x1, y1], side) =>
+      Array.from({ length: 200 }, (_, i): XY => [
+        box[side][0] + ((x1 - box[side][0]) * i) / 200 + tremor[i % 4][0],
+        box[side][1] + ((y1 - box[side][1]) * i) / 200 + tremor[i % 4][1],
+      ])
+    );
+    expect(straighten(flat(round))?.kind).toBe('rectangle');
   });
 
   it('leaves a zigzag along a line alone', () => {
