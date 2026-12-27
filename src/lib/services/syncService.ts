@@ -26,7 +26,7 @@ import { cryptoService, findCommonAncestor } from './crypto';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
 import { storeConflict } from './conflictService';
-import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64';
+import { arrayBufferToBase64, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
 import { notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
 import { toast } from '../utils/toast.svelte';
@@ -702,7 +702,7 @@ class SyncService {
     const onServer = await this.attachmentsOnServer(note, forceAll);
     return note.attachments
       .filter(attachment => !onServer.has(attachment.id))
-      .reduce((bytes, attachment) => bytes + Math.ceil(attachment.size / 3) * 4, note.content.length);
+      .reduce((bytes, attachment) => bytes + pushedBlobBytes(attachment.size), note.content.length);
   }
 
   /** Collect saved searches that need syncing */
