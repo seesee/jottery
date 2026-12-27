@@ -1573,7 +1573,6 @@
     "notSynced": "Bu çizim henüz bu cihazla eşitlenmedi",
     "discardTitle": "Bu çizimdeki değişiklikler atılsın mı?",
     "discardMessage": "Açtığınızdan beri çizdikleriniz kaybolacak.",
-    "discardSinceSave": "Son kaydedilmesinden beri çizdikleriniz kaybolacak.",
     "discardConfirm": "At",
     "keepDrawing": "Çizmeye devam et",
     "saving": "Çizim kaydediliyor…",

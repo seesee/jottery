@@ -1573,7 +1573,6 @@
     "notSynced": "此绘图尚未同步到此设备",
     "discardTitle": "放弃对此绘图的更改？",
     "discardMessage": "打开后绘制的内容将会丢失。",
-    "discardSinceSave": "自上次保存以来绘制的内容将会丢失。",
     "discardConfirm": "放弃",
     "keepDrawing": "继续绘制",
     "saving": "正在保存绘图…",

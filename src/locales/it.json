@@ -1573,7 +1573,6 @@
     "notSynced": "Questo disegno non è ancora stato sincronizzato su questo dispositivo",
     "discardTitle": "Scartare le modifiche a questo disegno?",
     "discardMessage": "Quello che hai disegnato da quando l'hai aperto andrà perso.",
-    "discardSinceSave": "Quello che hai disegnato dall'ultimo salvataggio andrà perso.",
     "discardConfirm": "Scarta",
     "keepDrawing": "Continua a disegnare",
     "saving": "Salvataggio del disegno…",

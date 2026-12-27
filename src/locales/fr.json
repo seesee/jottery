@@ -1573,7 +1573,6 @@
     "notSynced": "Ce dessin n'a pas encore été synchronisé sur cet appareil",
     "discardTitle": "Abandonner les modifications de ce dessin ?",
     "discardMessage": "Ce que vous avez dessiné depuis son ouverture sera perdu.",
-    "discardSinceSave": "Ce que vous avez dessiné depuis le dernier enregistrement sera perdu.",
     "discardConfirm": "Abandonner",
     "keepDrawing": "Continuer à dessiner",
     "saving": "Enregistrement du dessin…",

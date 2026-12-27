@@ -1573,7 +1573,6 @@
     "notSynced": "Ten rysunek nie został jeszcze zsynchronizowany z tym urządzeniem",
     "discardTitle": "Odrzucić zmiany w tym rysunku?",
     "discardMessage": "To, co narysowano od jego otwarcia, zostanie utracone.",
-    "discardSinceSave": "To, co narysowano od ostatniego zapisu, zostanie utracone.",
     "discardConfirm": "Odrzuć",
     "keepDrawing": "Rysuj dalej",
     "saving": "Zapisywanie rysunku…",

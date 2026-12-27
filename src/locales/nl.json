@@ -1573,7 +1573,6 @@
     "notSynced": "Deze tekening is nog niet naar dit apparaat gesynchroniseerd",
     "discardTitle": "Wijzigingen in deze tekening verwerpen?",
     "discardMessage": "Wat u sinds het openen hebt getekend, gaat verloren.",
-    "discardSinceSave": "Wat u sinds de laatste keer opslaan hebt getekend, gaat verloren.",
     "discardConfirm": "Verwerpen",
     "keepDrawing": "Verder tekenen",
     "saving": "Tekening opslaan…",

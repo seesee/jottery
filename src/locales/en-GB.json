@@ -1559,7 +1559,6 @@
     "notSynced": "This drawing hasn't synced to this device yet",
     "discardTitle": "Discard changes to this drawing?",
     "discardMessage": "What you have drawn since you opened it will be lost.",
-    "discardSinceSave": "What you have drawn since it was last saved will be lost.",
     "discardConfirm": "Discard",
     "keepDrawing": "Keep drawing",
     "saving": "Saving drawing…",

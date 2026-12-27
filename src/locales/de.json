@@ -1573,7 +1573,6 @@
     "notSynced": "Diese Zeichnung wurde noch nicht mit diesem Gerät synchronisiert",
     "discardTitle": "Änderungen an dieser Zeichnung verwerfen?",
     "discardMessage": "Was Sie seit dem Öffnen gezeichnet haben, geht verloren.",
-    "discardSinceSave": "Was Sie seit dem letzten Speichern gezeichnet haben, geht verloren.",
     "discardConfirm": "Verwerfen",
     "keepDrawing": "Weiterzeichnen",
     "saving": "Zeichnung wird gespeichert…",
