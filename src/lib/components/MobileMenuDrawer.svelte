@@ -9,6 +9,8 @@
   export let archiveMode: boolean = false;
 
   export let onClose: () => void;
+  export let onNewDrawing: () => void;
+  export let disableNewDrawing: boolean = false;
   export let onOpenRecycleBin: () => void;
   export let onToggleArchiveMode: () => void;
   export let onOpenSettings: () => void;
@@ -66,6 +68,17 @@
 
       <!-- Menu Items -->
       <nav class="flex-1 overflow-y-auto p-2">
+        <!-- Also in the header, where there is room for it -->
+        <button
+          on:click={() => handleItemClick(onNewDrawing)}
+          disabled={disableNewDrawing}
+          class="w-full flex items-center gap-3 px-4 py-3 min-h-11 text-left active:bg-gray-100 dark:active:bg-gray-700 rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          data-testid="btn-new-drawing-menu"
+        >
+          <span class="text-xl">✏️</span>
+          <span class="flex-1 text-sm font-medium">{$_('drawingNote.new')}</span>
+        </button>
+
         <button
           on:click={() => handleItemClick(onOpenRecycleBin)}
           class="w-full flex items-center gap-3 px-4 py-3 min-h-11 text-left active:bg-gray-100 dark:active:bg-gray-700 rounded-md transition-colors"

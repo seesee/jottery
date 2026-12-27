@@ -381,7 +381,7 @@
         </button>
       {:else}
         <!-- Greyed-out placeholder to prevent layout shift. A phone needs its room for
-             New drawing, which is shown there in the list only. -->
+             New drawing, which is shown there in the list only, and always in the menu. -->
         <div class="min-h-11 min-w-11 p-2.5 opacity-30 max-[429px]:hidden">
           <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
@@ -546,7 +546,7 @@
 
     {#if forceMobileLayout}
       <!-- Mobile: Always-visible search bar -->
-      <div class="flex-1 ml-3 mr-1">
+      <div class="min-w-0 flex-1 ml-3 mr-1">
         <div class="relative">
           <input
             id="search-input-mobile"
@@ -688,7 +688,7 @@
         <button
           on:click={onNewDrawing}
           disabled={disableNewNote}
-          class="{onBackToList ? 'max-[429px]:hidden' : ''} min-h-11 min-w-11 p-3 bg-blue-600 active:bg-blue-700 text-white rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          class="{onBackToList ? 'max-[429px]:hidden' : 'max-[359px]:hidden'} min-h-11 min-w-11 p-3 bg-blue-600 active:bg-blue-700 text-white rounded-md transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
           title={disableNewNote ? $_('header.creatingNote') : $_('drawingNote.create')}
           aria-label={$_('drawingNote.new')}
           data-testid="btn-new-drawing-mobile"
@@ -777,6 +777,8 @@
 
   <!-- Mobile Menu Drawer -->
   <MobileMenuDrawer
+    {onNewDrawing}
+    disableNewDrawing={disableNewNote}
     bind:show={showMobileMenu}
     {forceMobileLayout}
     {rememberPasswordEnabled}
