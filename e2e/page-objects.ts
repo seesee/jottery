@@ -386,11 +386,39 @@ export class JotteryPage {
     return this.page.getByTestId('ink-modal');
   }
 
-  /** A button or tool of the canvas, by its name */
+  /** A button or tool of the canvas, by its name, in the modal or a Drawing note */
   drawingButton(name: string): Locator {
-    return this.drawingModal.getByRole('button', { name, exact: true })
-      .or(this.drawingModal.getByRole('radio', { name, exact: true }))
+    const canvas = this.drawingModal.or(this.drawingNoteEditor);
+    return canvas.getByRole('button', { name, exact: true })
+      .or(canvas.getByRole('radio', { name, exact: true }))
       .first();
+  }
+
+  get newDrawingButton(): Locator {
+    return this.page.getByTestId('btn-new-drawing').or(this.page.getByTestId('btn-new-drawing-mobile')).first();
+  }
+
+  /** Where the pages of a Drawing note are drawn on and managed */
+  get drawingNoteEditor(): Locator {
+    return this.page.getByTestId('drawing-note-editor');
+  }
+
+  /** One for each page, on a large screen */
+  get pageButtons(): Locator {
+    return this.page.getByTestId('drawing-page');
+  }
+
+  /** Make a Drawing note, with a blank page to draw on */
+  async createDrawing() {
+    await this.newDrawingButton.click();
+    await expect(this.drawingNoteEditor).toBeVisible();
+    await expect(this.drawingButton('Undo')).toBeDisabled();
+  }
+
+  /** Go on with a blank page at the end */
+  async addPage() {
+    await this.page.getByTestId('btn-add-page').click();
+    await expect(this.drawingButton('Undo')).toBeDisabled();
   }
 
   /** Open an empty canvas for the open Markdown note, which gets the drawing when it is saved */
