@@ -122,6 +122,12 @@ impl StoredNote {
 }
 
 /// Repository for note operations
+/// A note in use with something the server hasn't got, which a deletion made on another
+/// device mustn't remove. The local side of a conflict is only here, marked or not.
+const HAS_UNSENT_CHANGE: &str = "(notes.deleted = 0 AND (notes.needs_sync = 1 OR notes.id IN (
+    SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict'
+)))";
+
 pub struct NoteRepository<'a> {
     conn: &'a Connection,
     crypto: CryptoService,
@@ -448,8 +454,8 @@ impl<'a> NoteRepository<'a> {
         Ok(())
     }
 
-    /// The server won't take this note because it was permanently deleted after this
-    /// edit. Stop sending it, and treat it as any other deletion from the server, unless
+    /// The server won't take this note, which is in the bin, because it was permanently
+    /// deleted after this change. Stop sending it, and treat it as any other deletion from the server, unless
     /// it's changed since it was read for the push: an edit later than the deletion beats
     /// the deletion, so that one goes on the next push.
     pub fn hold_skipped_note(&self, pushed: &Note) -> Result<()> {
@@ -486,6 +492,15 @@ impl<'a> NoteRepository<'a> {
     pub fn mark_all_pending(&self) -> Result<()> {
         self.conn.execute("UPDATE notes SET needs_sync = 1", [])?;
         Ok(())
+    }
+
+    /// Whether this note is in use and has something the server hasn't got.
+    pub fn has_unsent_change(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND {HAS_UNSENT_CHANGE})"),
+            params![id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Whether this note has a change for the server made after `time`.
@@ -604,9 +619,11 @@ impl<'a> NoteRepository<'a> {
     /// How many notes still visible here the held deletions would take away.
     pub fn count_held_deletions(&self) -> Result<usize> {
         let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM held_deletions
-             JOIN notes ON notes.id = held_deletions.id
-             WHERE notes.deleted = 0",
+            &format!(
+                "SELECT COUNT(*) FROM held_deletions
+                 JOIN notes ON notes.id = held_deletions.id
+                 WHERE notes.deleted = 0 AND NOT {HAS_UNSENT_CHANGE}"
+            ),
             [],
             |row| row.get(0),
         )?;
@@ -640,7 +657,8 @@ impl<'a> NoteRepository<'a> {
         Ok(count as usize)
     }
 
-    /// Move held deletions into the bin, returning how many notes went there.
+    /// Move held deletions into the bin, returning how many notes went there. A note with
+    /// an unsent change stays, including one made since the deletion was held.
     ///
     /// The server's word isn't proof that one of this user's devices asked for this, so
     /// these stay restorable. The time is this device's, so the server can't say the
@@ -649,13 +667,15 @@ impl<'a> NoteRepository<'a> {
         let now = Utc::now().to_rfc3339();
 
         let moved = self.conn.execute(
-            "UPDATE notes SET deleted = 1, deleted_at = ?1, needs_sync = 0
-             WHERE deleted = 0 AND id IN (SELECT id FROM held_deletions)",
+            &format!(
+                "UPDATE notes SET deleted = 1, deleted_at = ?1, needs_sync = 0
+                 WHERE deleted = 0 AND id IN (SELECT id FROM held_deletions) AND NOT {HAS_UNSENT_CHANGE}"
+            ),
             params![now],
         )?;
         self.conn.execute(
             "UPDATE notes SET remote_deleted_at = ?1
-             WHERE remote_deleted_at IS NULL AND id IN (SELECT id FROM held_deletions)",
+             WHERE deleted = 1 AND remote_deleted_at IS NULL AND id IN (SELECT id FROM held_deletions)",
             params![now],
         )?;
         self.conn.execute("DELETE FROM held_deletions", [])?;
@@ -1429,7 +1449,8 @@ mod tests {
         let (db, key) = setup_test_db();
         let repo = NoteRepository::new(db.connection());
 
-        let note = Note::new("Test".to_string());
+        let mut note = Note::new("Test".to_string());
+        note.needs_sync = false;
         repo.create(&note, &key).unwrap();
 
         repo.hold_deletion(&note.id).unwrap();
@@ -1463,7 +1484,8 @@ mod tests {
     fn a_purge_takes_the_versions_with_the_note() {
         let (db, key) = setup_test_db();
         let repo = NoteRepository::new(db.connection());
-        let note = Note::new("Test".to_string());
+        let mut note = Note::new("Test".to_string());
+        note.needs_sync = false;
         repo.create(&note, &key).unwrap();
         let versions = crate::repository::NoteVersionRepository::new(db.connection());
         versions.create_version(&note, Utc::now(), crate::repository::VersionReason::Sync, &key).unwrap();
