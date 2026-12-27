@@ -153,9 +153,10 @@ describe('VersionRepository', () => {
       await versionRepository.createVersion(note, METADATA);
       await versionRepository.createVersion({ ...note, version: 2, content: 'b' }, METADATA);
 
-      const again = await versionRepository.createVersion({ ...note, tags: ['second'] }, METADATA);
+      expect(await versionRepository.createVersion(note, METADATA)).toBeNull();
+      const retagged = await versionRepository.createVersion({ ...note, tags: ['second'] }, METADATA);
 
-      expect(again).toBeNull();
+      expect(retagged?.version).toBe(3);
       expect((await versionRepository.getVersion(note.id, 1))?.tags).toEqual(['first']);
     });
 
@@ -201,6 +202,37 @@ describe('VersionRepository', () => {
       expect((await versionRepository.snapshot(swapped, METADATA)).version?.version).toBe(2);
       expect((await versionRepository.snapshot(reordered, METADATA)).version?.version).toBe(3);
       expect(await stored(note.id)).toHaveLength(3);
+    });
+
+    test.each([
+      ['tags', { tags: ['second'] }],
+      ['syntax language', { syntaxLanguage: 'markdown' }],
+    ])('a change to the %s alone is a new snapshot', async (_name, change) => {
+      const note = createTestNote({ version: 1, tags: ['first'], syntaxLanguage: 'plain' });
+      await versionRepository.snapshot(note, METADATA);
+
+      const { version } = await versionRepository.snapshot({ ...note, ...change, version: 2 }, METADATA);
+
+      expect(version).toMatchObject({ version: 2, ...change });
+      expect(await versionRepository.countVersionsForNote(note.id)).toBe(2);
+    });
+
+    test('a pulled version leaves a local one with the same number alone', async () => {
+      const note = createTestNote({ version: 1, content: 'local' });
+      const local = await versionRepository.createVersion(note, METADATA);
+
+      await versionRepository.storeRemoteVersion({ ...local!, content: 'remote', versionKey: 'anything' });
+
+      expect(await versionRepository.getVersionsForNote(note.id)).toEqual([local]);
+    });
+
+    test('a pulled version is stored when its number is free', async () => {
+      const note = createTestNote({ version: 1, content: 'local' });
+      const local = await versionRepository.createVersion(note, METADATA);
+
+      await versionRepository.storeRemoteVersion({ ...local!, version: 2, content: 'remote' });
+
+      expect(await stored(note.id)).toEqual([[1, 'local'], [2, 'remote']]);
     });
   });
 

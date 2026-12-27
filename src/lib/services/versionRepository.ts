@@ -18,13 +18,18 @@ interface Snapshot {
   noteVersion: number;
 }
 
-/** Whether a stored version already holds a note's text and its attachments, in order */
+/** Whether a stored version already holds what restoring it is meant to bring back */
 function holdsSameContents(version: NoteVersion, note: Note): boolean {
+  const same = (held: string[], wanted: string[]) =>
+    held.length === wanted.length && held.every((value, index) => value === wanted[index]);
   const ids = (attachments: Note['attachments'] | undefined) => (attachments ?? []).map(a => a.id);
-  const [held, wanted] = [ids(version.attachments), ids(note.attachments)];
+
+  // Ciphertexts, which change only when what they hold does. Tags are encrypted again
+  // when a version is pulled, so one of those can be kept twice, but nothing is lost.
   return version.content === note.content
-    && held.length === wanted.length
-    && held.every((id, index) => id === wanted[index]);
+    && version.syntaxLanguage === note.syntaxLanguage
+    && same(version.tags ?? [], note.tags ?? [])
+    && same(ids(version.attachments), ids(note.attachments));
 }
 
 /** The first number from the note's own that none of its stored versions uses */
@@ -114,11 +119,15 @@ class VersionRepository {
   }
 
   /**
-   * Store a version pulled from a server, as it came. Anything left out here would be
-   * missing when this device pushes the version again.
+   * Store a version pulled from a server, as it came, unless this device has one with its
+   * number. Anything left out here would be missing when this device pushes the version again.
    */
   async storeRemoteVersion(version: NoteVersion): Promise<void> {
-    await getDB().put(STORES.NOTE_VERSIONS, { ...version, versionKey: `${version.noteId}:${version.version}` });
+    await this.store(version.noteId, existing =>
+      existing.some(held => held.version === version.version)
+        ? null
+        : { ...version, versionKey: `${version.noteId}:${version.version}` }
+    );
   }
 
   /** Every stored version of every note, as stored: for backups and storage cleanup */
