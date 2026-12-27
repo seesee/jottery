@@ -178,6 +178,39 @@ This writer throws a `TypeError` if the drawing is invalid or the picture isn't 
 
 A client must not write to a file whose result was `newer`.
 
+## Rendering
+
+How a drawing looks, so that every client draws it alike. This changes no file: a reader accepts the same drawings whatever it makes of this section, and nothing here is checked. The code is `ink/src/geometry.ts` and `ink/src/render.ts`.
+
+**Width.** The width at a point depends on the tool, with pressure `p` (0 to 255) and `tilt` (0 to 90):
+
+| Tool | Width at a point |
+|---|---|
+| `pen` | `width × (0.35 + 0.65 × p / 255)` |
+| `pencil` | `width × 0.6 × (1 + tilt / 90)` |
+| `shade` | `width × (1 + tilt / 90)` |
+
+**Curve.** The points are as the device reported them, so they are joined by a curve, not by straight lines: a centripetal Catmull-Rom spline through every point. Beyond each end, the spline uses the second point mirrored in the first, and the last but one mirrored in the last. The width changes evenly along the spline's parameter from one point to the next. Points in the same place as the one before count as one point, with the greatest of their widths. Ends and joins are round, and a stroke of one point is a disc.
+
+The format has no mark for a corner. A client that draws a shape with straight sides stores extra points on them, close to each corner, so that the curve keeps to the sides.
+
+**Opacity.** Each stroke is one filled shape at `opacity / 100`, so it is even where it crosses itself, and a second stroke over it darkens it. A pencil stroke is filled at `opacity / 100 × (0.55 + 0.45 × mean / 255)`, where `mean` is the mean pressure of its points. There is no random texture.
+
+**Order.** Paper, then every `shade` stroke, then every `pen` and `pencil` stroke. Within each group, strokes are in drawing order.
+
+**Paper.** Opaque `#ffffff`, with any marks in `#c9d4e3`:
+
+| Paper | Marks |
+|---|---|
+| `plain` | None |
+| `ruled` | Horizontal lines, 1 unit wide, every 40 units from y = 80 |
+| `grid` | Horizontal and vertical lines, 1 unit wide, every 40 units |
+| `dots` | Dots of radius 1.2 units, every 40 units both ways |
+
+Grid lines and dots start 40 units in from the left and top. There are none on the edges of the page.
+
+**The picture in the file.** It shows the ink and a margin of 24 units on every side, as far as the page goes. An empty drawing shows the top 300 units of the page. It is made at 2 pixels a unit. If the whole file would be over 2,500,000 bytes, it is made again at 0.8 times the scale until it fits, but never below 0.5 pixels a unit. A drawing that doesn't fit even then isn't saved. The ink chunk is the same at every scale.
+
 ## Fixtures
 
 [`ink-fixture/cases.json`](ink-fixture/cases.json) lists each sample file with the result it must give (`expect`), the number of strokes and points where that matters, and why it is there. The web suite runs them in `ink/src/fixture.test.ts`, and with the compression the web client really uses in `src/lib/utils/inkCodec.test.ts`. Their pictures are a single white pixel, not a rendering of the strokes.
