@@ -185,13 +185,26 @@ class IndexedDBNoteRepository implements NoteRepository {
    * Apply a permanent deletion from another device: delete the note with its versions and
    * sync state, unless it has an unsent change. One transaction, so a change made while
    * the sync ran counts. The deletion isn't recorded, as the server has it.
-   * @returns The note as it was deleted, or null if it was kept or isn't here
+   *
+   * The server takes back only a note modified later than its deletion, so one that is
+   * kept is dated now if it isn't. That is all that changes: with no copy to compare
+   * with, the server doesn't look at the hash. A conflict is left for the person to
+   * resolve.
+   * @param deletedAt - When it was deleted, or a time known to be no later than that
+   * @returns The note as it was deleted, if it was, and whether it was kept with a new date
    */
-  async deleteUnlessUnsent(id: string): Promise<Note | null> {
+  async deleteUnlessUnsent(id: string, deletedAt: string): Promise<{ deleted: Note | null; redated: boolean }> {
     return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA], async tx => {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
-      if (note && hasUnsentChange(note, syncState)) return null;
+      if (note && hasUnsentChange(note, syncState)) {
+        const outlasts = Date.parse(note.modifiedAt) > Date.parse(deletedAt);
+        if (outlasts || syncState?.lastSyncStatus === 'conflict') return { deleted: null, redated: false };
+
+        stampChange(note);
+        await tx.objectStore(STORES.NOTES).put(note);
+        return { deleted: null, redated: true };
+      }
 
       // What belonged to the note goes even if the note has already gone
       const versions = tx.objectStore(STORES.NOTE_VERSIONS);
@@ -200,7 +213,7 @@ class IndexedDBNoteRepository implements NoteRepository {
       }
       await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
       await tx.objectStore(STORES.NOTES).delete(id);
-      return note ?? null;
+      return { deleted: note ?? null, redated: false };
     });
   }
 
@@ -428,24 +441,6 @@ class IndexedDBNoteRepository implements NoteRepository {
     }
 
     await tx.done;
-  }
-
-  /**
-   * Apply a remote deletion (from server pull)
-   * Hard-deletes the note locally without recording it for sync
-   */
-  async applyRemoteDeletion(id: string): Promise<boolean> {
-    const db = getDB();
-
-    // Check if note exists
-    const note = await db.get(STORES.NOTES, id);
-    if (note) {
-      // Delete the note without recording in deletions store
-      await db.delete(STORES.NOTES, id);
-      return true;
-    }
-
-    return false;
   }
 
   /**

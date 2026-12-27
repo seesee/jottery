@@ -869,21 +869,6 @@ class NoteService {
   }
 
   /**
-   * Remove a note another device permanently deleted, and everything kept for it here
-   * @returns Whether this device had the note
-   */
-  async applyRemoteDeletion(id: string): Promise<boolean> {
-    const note = await noteRepository.getById(id);
-
-    await versionRepository.deleteVersionsForNote(id);
-    await syncRepository.deleteNoteSyncMetadata(id);
-    const deleted = await noteRepository.applyRemoteDeletion(id);
-
-    await deleteUnreferencedAttachments(note?.attachments.map(attachment => attachment.id) ?? []);
-    return deleted;
-  }
-
-  /**
    * Get deleted notes (recycle bin)
    */
   async getDeletedNotes(): Promise<DecryptedNote[]> {

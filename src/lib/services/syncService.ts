@@ -175,12 +175,6 @@ class SyncService {
   private clockNoticeAt = 0;
   /** Notes the last push found were deleted elsewhere, as they were sent */
   private skippedDeletedNotes = new Map<string, Note>();
-  /**
-   * Notes kept here although the server refuses them, as they were deleted elsewhere after
-   * the edit, by the modifiedAt it refused. The same edit would only be refused again, so
-   * it waits for a later one, a full sync, or the next start.
-   */
-  private outrankedEdits = new Map<string, string>();
   /** Times on whatever the last push sent and heard nothing back about */
   private unansweredTimes: string[] = [];
 
@@ -1113,7 +1107,7 @@ class SyncService {
 
     const modifiedNotes = forceAll
       ? await noteRepository.getAll()
-      : (await noteRepository.getNotesNeedingSync()).filter(note => this.outrankedEdits.get(note.id) !== note.modifiedAt);
+      : await noteRepository.getNotesNeedingSync();
     const savedSearches = await this.collectSavedSearchesForPush();
     const deletions = await noteRepository.getPendingDeletions();
     const owedBlobs = (await this.owedIdsInUse()).filter(id => forceAll || !this.isHeldBack(id));
@@ -1354,7 +1348,6 @@ class SyncService {
     }
 
     const remoteNote = validated.value;
-    this.outrankedEdits.delete(remoteNote.id); // The server has the note again
     const localNote = await noteRepository.getById(remoteNote.id);
     const tagsForStorage = await syncToStorage(remoteNote.tags, masterKey);
     const noteForStorage: Note = {
@@ -1680,14 +1673,14 @@ class SyncService {
   /**
    * Process hard deletions from server. Past the limit, a note goes to the recycle bin
    * instead, so that a pull like that can be undone. A note with an unsent change is
-   * kept, and stays marked for the next push.
+   * kept, dated so that the next push brings it back to the other devices.
    *
-   * @returns How many notes went from here, and how many of those are held in the bin
+   * @returns How many notes the list has to show differently, and how many are held in the bin
    */
   private async processRemoteDeletions(
-    deletions: Array<{ id: string }>,
+    deletions: SyncDeletion[],
     budget: DeletionBudget
-  ): Promise<{ removed: number; held: number }> {
+  ): Promise<{ changed: number; held: number }> {
     const valid = deletions.filter(deletion => {
       if (isUuid(deletion?.id)) return true;
       recordRejectedRemoteRecord('deletion', deletion?.id, 'invalid id');
@@ -1719,20 +1712,24 @@ class SyncService {
       if (await noteRepository.holdUnlessUnsent(id)) held++;
     }
 
-    let removed = held;
+    let changed = held;
     // A held note waits for the person to decide. Asking again doesn't change that, or
     // a second pull would delete from the bin what the first couldn't delete outright.
     for (const deletion of valid) {
       if (toHold.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
-      const deleted = await noteRepository.deleteUnlessUnsent(deletion.id);
+      const { deleted, redated } = await noteRepository.deleteUnlessUnsent(deletion.id, deletion.deletedAt);
+      if (redated) {
+        console.log(`[SyncService] Kept note ${deletion.id}, deleted elsewhere, for its unsent change`);
+        changed++;
+      }
       if (deleted) {
         await deleteUnreferencedAttachments(deleted.attachments.map(attachment => attachment.id));
         console.log(`[SyncService] Hard deleted note ${deletion.id} (from server)`);
-        removed++;
+        changed++;
       }
     }
 
-    return { removed, held };
+    return { changed, held };
   }
 
   /**
@@ -1740,17 +1737,16 @@ class SyncService {
    * deletions so that it can't be used to get round their limit. This matters for a
    * device past the deletion in the pull's order, which won't be sent it again.
    *
-   * What was sent is still unsent, so the note stays, and isn't sent again until it
-   * changes: the server takes only an edit later than the deletion. A full sync also
-   * sends notes with nothing unsent, and those go.
+   * What was sent is still unsent, so the note stays, and the next push brings it back.
+   * A full sync also sends notes with nothing unsent, and those go.
    */
-  private async dropNotesDeletedElsewhere(budget: DeletionBudget): Promise<{ removed: number; held: number }> {
-    const deletions: Array<{ id: string }> = [];
+  private async settleSkippedNotes(budget: DeletionBudget): Promise<{ changed: number; held: number }> {
+    const deletions: SyncDeletion[] = [];
     for (const [id, pushed] of this.skippedDeletedNotes) {
       const note = await noteRepository.getById(id);
       if (note && this.isUnchangedSincePush(note, pushed)) {
-        deletions.push({ id });
-        this.outrankedEdits.set(id, pushed.modifiedAt);
+        // When it was deleted isn't given, but the edit sent wasn't later
+        deletions.push({ id, deletedAt: pushed.modifiedAt });
       }
     }
     this.skippedDeletedNotes.clear();
@@ -1845,9 +1841,9 @@ class SyncService {
         await this.processSavedSearchesFromServer(result.savedSearches, syncedAt);
       }
       if (result.deletions) {
-        const { removed, held } = await this.processRemoteDeletions(result.deletions, deletionBudget);
+        const { changed, held } = await this.processRemoteDeletions(result.deletions, deletionBudget);
         heldDeletions += held;
-        totalNotes += removed; // So the list refreshes
+        totalNotes += changed; // So the list refreshes
       }
 
       // The server sends the whole inbox on every page, or nothing if it's empty
@@ -1889,9 +1885,9 @@ class SyncService {
       }
     }
 
-    const dropped = await this.dropNotesDeletedElsewhere(deletionBudget);
-    heldDeletions += dropped.held;
-    totalNotes += dropped.removed;
+    const skipped = await this.settleSkippedNotes(deletionBudget);
+    heldDeletions += skipped.held;
+    totalNotes += skipped.changed;
 
     if (heldDeletions > 0) {
       toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(heldDeletions) } }));
@@ -2194,7 +2190,6 @@ class SyncService {
     // Clear all sync metadata (credentials, client ID, etc.)
     await syncRepository.clearAll();
     this.refusedBlobs.clear();
-    this.outrankedEdits.clear();
     this.refusedNotice = { at: 0, ids: '' };
     inboxItems.set([]);
 
