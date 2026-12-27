@@ -102,6 +102,15 @@ const REFUSED_BLOB_INTERVAL_MS = QUOTA_NOTICE_INTERVAL_MS;
 // The server skips anything dated further ahead of its clock than this
 const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * The time a note must be later than to outlast its deletion. One the server wouldn't
+ * believe, unreadable or over a day ahead, loses to any edit, and an edit dated after it
+ * would be refused, so the server's own time stands in for it.
+ */
+function believableDeletionTime(deletedAt: string, serverTime: string): string {
+  return Date.parse(deletedAt) < Date.parse(serverTime) + CLOCK_TOLERANCE_MS ? deletedAt : serverTime;
+}
+
 /** Live notes deleted so far in one pull, and how many that may reach */
 interface DeletionBudget {
   limit: number | null;
@@ -1402,6 +1411,13 @@ class SyncService {
     const syncState = await syncRepository.getNoteSyncMetadata(remoteNote.id);
     const hasUnsentEdit = !!localNote.needsSync || syncState?.lastSyncStatus === 'conflict';
 
+    if (syncState?.conflictData?.serverDeletedAt) {
+      // The server has the note again, so keeping its version needn't bring it back
+      await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
+        conflictData: { ...syncState.conflictData, serverDeletedAt: undefined },
+      });
+    }
+
     let isConflict = false;
     let isFastForward = false;
 
@@ -1675,11 +1691,13 @@ class SyncService {
    * instead, so that a pull like that can be undone. A note with an unsent change is
    * kept, dated so that the next push brings it back to the other devices.
    *
+   * @param serverTime - The server's clock, to judge the deletions' times by
    * @returns How many notes the list has to show differently, and how many are held in the bin
    */
   private async processRemoteDeletions(
     deletions: SyncDeletion[],
-    budget: DeletionBudget
+    budget: DeletionBudget,
+    serverTime: string
   ): Promise<{ changed: number; held: number }> {
     const valid = deletions.filter(deletion => {
       if (isUuid(deletion?.id)) return true;
@@ -1717,7 +1735,8 @@ class SyncService {
     // a second pull would delete from the bin what the first couldn't delete outright.
     for (const deletion of valid) {
       if (toHold.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
-      const { deleted, redated } = await noteRepository.deleteUnlessUnsent(deletion.id, deletion.deletedAt);
+      const deletedAt = believableDeletionTime(deletion.deletedAt, serverTime);
+      const { deleted, redated } = await noteRepository.deleteUnlessUnsent(deletion.id, deletedAt);
       if (redated) {
         console.log(`[SyncService] Kept note ${deletion.id}, deleted elsewhere, for its unsent change`);
         changed++;
@@ -1740,7 +1759,7 @@ class SyncService {
    * What was sent is still unsent, so the note stays, and the next push brings it back.
    * A full sync also sends notes with nothing unsent, and those go.
    */
-  private async settleSkippedNotes(budget: DeletionBudget): Promise<{ changed: number; held: number }> {
+  private async settleSkippedNotes(budget: DeletionBudget, serverTime: string): Promise<{ changed: number; held: number }> {
     const deletions: SyncDeletion[] = [];
     for (const [id, pushed] of this.skippedDeletedNotes) {
       const note = await noteRepository.getById(id);
@@ -1751,7 +1770,7 @@ class SyncService {
     }
     this.skippedDeletedNotes.clear();
 
-    return this.processRemoteDeletions(deletions, budget);
+    return this.processRemoteDeletions(deletions, budget, serverTime);
   }
 
   /**
@@ -1841,7 +1860,7 @@ class SyncService {
         await this.processSavedSearchesFromServer(result.savedSearches, syncedAt);
       }
       if (result.deletions) {
-        const { changed, held } = await this.processRemoteDeletions(result.deletions, deletionBudget);
+        const { changed, held } = await this.processRemoteDeletions(result.deletions, deletionBudget, syncedAt);
         heldDeletions += held;
         totalNotes += changed; // So the list refreshes
       }
@@ -1885,7 +1904,7 @@ class SyncService {
       }
     }
 
-    const skipped = await this.settleSkippedNotes(deletionBudget);
+    const skipped = await this.settleSkippedNotes(deletionBudget, serverTime ?? new Date().toISOString());
     heldDeletions += skipped.held;
     totalNotes += skipped.changed;
 

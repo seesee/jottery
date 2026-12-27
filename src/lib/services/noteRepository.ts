@@ -25,6 +25,16 @@ export function stampChange(note: Note, updateModifiedAt: boolean = true, skipSy
   }
 }
 
+/**
+ * The date for a note that is to come back after a permanent deletion on another device.
+ * The server takes it only if it is later than the deletion, which this device's clock
+ * may be behind.
+ */
+export function dateToOutlast(deletedAt: string | undefined): string {
+  const earliest = Date.parse(deletedAt ?? '') + 1;
+  return new Date(Math.max(Date.now(), earliest || 0)).toISOString();
+}
+
 /** Equal, or read from the same stored value: one from an older import can be a Date, say */
 function isSameValue(a: unknown, b: unknown): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -187,9 +197,9 @@ class IndexedDBNoteRepository implements NoteRepository {
    * the sync ran counts. The deletion isn't recorded, as the server has it.
    *
    * The server takes back only a note modified later than its deletion, so one that is
-   * kept is dated now if it isn't. That is all that changes: with no copy to compare
-   * with, the server doesn't look at the hash. A conflict is left for the person to
-   * resolve.
+   * kept is given a later date if it isn't. That is all that changes: with no copy to
+   * compare with, the server doesn't look at the hash. A conflict is left for the person
+   * to resolve, and remembers the deletion, so that whichever side they keep comes back.
    * @param deletedAt - When it was deleted, or a time known to be no later than that
    * @returns The note as it was deleted, if it was, and whether it was kept with a new date
    */
@@ -198,10 +208,18 @@ class IndexedDBNoteRepository implements NoteRepository {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
       if (note && hasUnsentChange(note, syncState)) {
-        const outlasts = Date.parse(note.modifiedAt) > Date.parse(deletedAt);
-        if (outlasts || syncState?.lastSyncStatus === 'conflict') return { deleted: null, redated: false };
+        if (syncState?.lastSyncStatus === 'conflict') {
+          const conflict = syncState.conflictData;
+          if (conflict && !(Date.parse(conflict.serverDeletedAt ?? '') >= Date.parse(deletedAt))) {
+            conflict.serverDeletedAt = deletedAt;
+            await tx.objectStore(STORES.SYNC_METADATA).put(syncState, `note:${id}`);
+          }
+          return { deleted: null, redated: false };
+        }
+        if (Date.parse(note.modifiedAt) > Date.parse(deletedAt)) return { deleted: null, redated: false };
 
-        stampChange(note);
+        note.modifiedAt = dateToOutlast(deletedAt);
+        note.needsSync = true;
         await tx.objectStore(STORES.NOTES).put(note);
         return { deleted: null, redated: true };
       }

@@ -8,7 +8,7 @@
  */
 
 import type { Note, ConflictData, Attachment } from '../types';
-import { noteRepository } from './noteRepository';
+import { dateToOutlast, noteRepository } from './noteRepository';
 import { syncRepository } from './syncRepository';
 import { noteService } from './noteService';
 import { advanceContentHash, cryptoService, encryptStringArray, updateHashChain } from './crypto';
@@ -228,15 +228,14 @@ export async function resolveKeepMine(noteId: string): Promise<void> {
   );
 
   // Update note with current timestamp and corrected hash chain
-  const now = new Date().toISOString();
   await noteRepository.update({
     ...note,
-    modifiedAt: now,
+    modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
     needsSync: true,
     contentHash,
     parentHash,
     hashChain,
-  });
+  }, false);
 
   // Clear conflict status
   await syncRepository.updateNoteSyncMetadata(noteId, {
@@ -272,19 +271,24 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
   }
 
-  // Update note with server data, including hash chain fields. It now matches the
-  // server, so it keeps the server's time and isn't marked for sync. Conflict data
+  // The server may have deleted the note since. The person chose to keep it, so it has to
+  // go up again, dated to come back. Not from the bin, though: another device's bin
+  // needn't have it back.
+  const goneFromServer = conflict.serverDeletedAt !== undefined && !existingNote.deleted;
+
+  // Update note with server data, including hash chain fields. Otherwise it now matches
+  // the server, so it keeps the server's time and isn't marked for sync. Conflict data
   // holds tags in the sync format, which a stored note can't.
   await noteRepository.update({
     ...existingNote,
     content: conflict.serverContent,
     tags: await syncToStorage(conflict.serverTags, masterKey.key),
-    modifiedAt: conflict.serverModifiedAt,
+    modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
     pinned: conflict.serverPinned,
     syntaxLanguage: conflict.serverSyntaxLanguage,
     wordWrap: conflict.serverWordWrap,
     attachments: conflict.serverAttachments as Attachment[],
-    needsSync: false,
+    needsSync: goneFromServer,
     contentHash: conflict.serverContentHash,
     parentHash: conflict.serverParentHash,
     hashChain: conflict.serverHashChain || [],
@@ -296,7 +300,7 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     syncedAt: new Date().toISOString(),
     syncHash: conflict.serverContentHash || '',
     serverVersion: conflict.serverVersion,
-    lastSyncStatus: 'synced',
+    lastSyncStatus: goneFromServer ? 'pending' : 'synced',
     errorMessage: undefined,
     conflictData: undefined,
   });
@@ -348,7 +352,6 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
   }
 
   // Update original note's hash chain to acknowledge server version
-  const now = new Date().toISOString();
   const originalNote = await noteRepository.getById(noteId);
   if (originalNote) {
     const contentHash = await cryptoService.computeContentHash(originalNote);
@@ -360,12 +363,12 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
 
     await noteRepository.update({
       ...originalNote,
-      modifiedAt: now,
+      modifiedAt: dateToOutlast(conflict.serverDeletedAt),
       needsSync: true,
       contentHash,
       parentHash,
       hashChain,
-    });
+    }, false);
   }
 
   await syncRepository.updateNoteSyncMetadata(noteId, {
@@ -424,15 +427,14 @@ export async function resolveMerge(
   );
 
   // Update note with merged content and corrected hash chain
-  const now = new Date().toISOString();
   await noteRepository.update({
     ...updatedNote,
-    modifiedAt: now,
+    modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
     needsSync: true,
     contentHash: mergedContentHash,
     parentHash,
     hashChain,
-  });
+  }, false);
 
   // Clear conflict status
   await syncRepository.updateNoteSyncMetadata(noteId, {

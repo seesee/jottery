@@ -26,6 +26,7 @@ import { noteService } from './noteService';
 import { versionRepository } from './versionRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
+import { resolveKeepBoth, resolveKeepMine, resolveKeepServer, resolveMerge, storeConflict } from './conflictService';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
@@ -1589,14 +1590,15 @@ describe('sync protocol', () => {
     });
 
     it('comes back again if it is deleted again, later still', async () => {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(MUCH_LATER) });
       await noteHere({ needsSync: true });
       const remote = serverThatDeleted(LATER);
-      await syncService.syncNow();
-      const kept = (await stored()).modifiedAt;
-      remote.tombstone = kept; // As late as the note is now, so the server refuses it again
-      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(kept) + 60_000 });
 
       try {
+        await syncService.syncNow();
+        remote.tombstone = (await stored()).modifiedAt; // As late as the note is now, so the server refuses it again
+        vi.setSystemTime(Date.parse(MUCH_LATER) + 60_000);
+
         await syncService.syncNow();
         await syncService.syncNow();
       } finally {
@@ -1626,6 +1628,101 @@ describe('sync protocol', () => {
       await syncService.syncNow();
 
       expect((await stored()).modifiedAt).toBe(MUCH_LATER);
+    });
+
+    /** The device's clock is at NOW, behind the server's */
+    async function withSlowClock(run: () => Promise<void>): Promise<void> {
+      vi.useFakeTimers({ toFake: ['Date'], now: Date.parse(NOW) });
+      try {
+        await run();
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+
+    it('is dated after the deletion if this device\'s clock is behind it', () => withSlowClock(async () => {
+      await noteHere({ needsSync: true });
+      const remote = serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect((await stored()).modifiedAt).toBe(new Date(Date.parse(LATER) + 1).toISOString());
+
+      await syncService.syncNow();
+      expect(remote.tombstone).toBeUndefined();
+      expect(await stored()).toMatchObject({ deleted: false, needsSync: false });
+    }));
+
+    it('is not dated after a deletion too far ahead to be believed, which the server would refuse', () => withSlowClock(async () => {
+      await noteHere({ needsSync: true });
+      serverThatDeleted('2027-06-01T00:00:00.000Z').busy = true;
+
+      await syncService.syncNow();
+
+      const { modifiedAt } = await stored();
+      expect(Date.parse(modifiedAt) - Date.parse(NOW)).toBeLessThan(60_000);
+    }));
+
+    describe('of a note in conflict', () => {
+      const serverCopy = () => remoteNote(1, {
+        modifiedAt: NOW, contentHash: HASH('c'), parentHash: HASH('a'), hashChain: [HASH('c'), HASH('a')],
+      });
+
+      /** The note has an edit here, and the server's own version of it waiting to be chosen */
+      async function conflicted(): Promise<void> {
+        await noteHere({ contentHash: HASH('b') });
+        const remote = await serverCopy();
+        await storeConflict(ID(1), {
+          serverContent: remote.content, serverTags: [], serverModifiedAt: NOW, serverVersion: 3, serverAttachments: [],
+          serverPinned: false, serverContentHash: HASH('c'), serverParentHash: HASH('a'), serverHashChain: [HASH('c'), HASH('a')],
+        });
+      }
+
+      it('keeping the server\'s version brings the note back', async () => {
+        await conflicted();
+        const remote = serverThatDeleted(LATER);
+        await syncService.syncNow();
+
+        await resolveKeepServer(ID(1));
+
+        const kept = await stored();
+        expect(kept).toMatchObject({ needsSync: true, contentHash: HASH('c') });
+        expect(Date.parse(kept.modifiedAt)).toBeGreaterThan(Date.parse(LATER));
+
+        pushes = [];
+        await syncService.syncNow();
+        expect(pushes.flatMap(push => push.notes).map(note => note.contentHash)).toEqual([HASH('c')]);
+        expect(remote.tombstone).toBeUndefined();
+        expect(await stored()).toMatchObject({ deleted: false, needsSync: false });
+      });
+
+      it.each([
+        ['the server\'s version', resolveKeepServer],
+        ['this device\'s version', resolveKeepMine],
+        ['both', resolveKeepBoth],
+        ['a merge', (id: string) => resolveMerge(id, 'merged', [])],
+      ])('keeping %s dates it after the deletion, if this device\'s clock is behind it', (_, resolve) => withSlowClock(async () => {
+        await conflicted();
+        serverThatDeleted(LATER);
+        await syncService.syncNow();
+
+        await resolve(ID(1));
+
+        expect(await stored()).toMatchObject({ needsSync: true, modifiedAt: new Date(Date.parse(LATER) + 1).toISOString() });
+      }));
+
+      it('keeping the server\'s version has nothing to send once the server has the note again', async () => {
+        await conflicted();
+        serverThatDeleted(LATER);
+        await syncService.syncNow();
+        const back = await serverCopy();
+        serve(() => ({ notes: [back] }));
+        await syncService.syncNow();
+
+        await resolveKeepServer(ID(1));
+
+        expect(await stored()).toMatchObject({ needsSync: false, modifiedAt: NOW });
+      });
     });
 
     it('shows the note with its new date in the list', async () => {

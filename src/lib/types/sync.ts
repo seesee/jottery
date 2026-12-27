@@ -190,6 +190,7 @@ export interface ConflictData {
   serverWordWrap?: boolean;
   serverShowPreview?: boolean;
   detectedAt: string;              // When conflict was detected (ISO 8601)
+  serverDeletedAt?: string;        // Set if the note was then permanently deleted elsewhere: that time, or an earlier one
   // Hash chain fields for git-like conflict detection
   serverContentHash?: string;
   serverParentHash?: string | null;
