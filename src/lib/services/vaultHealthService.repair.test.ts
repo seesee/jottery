@@ -66,6 +66,13 @@ describe('repairAttachment', () => {
     expect(new TextDecoder().decode(storedBuffer)).toBe('hello');
   });
 
+  it('stores nothing when the server answers with another attachment', async () => {
+    (fetchAttachment as Mock).mockResolvedValue({ id: 'att2', data: 'aGVsbG8=' });
+
+    expect(await repairAttachment('att1')).toBe('failed');
+    expect(attachmentRepository.storeBlob).not.toHaveBeenCalled();
+  });
+
   it('reports not-on-server when the server returns 404', async () => {
     (fetchAttachment as Mock).mockRejectedValue(new SyncApiError('Attachment fetch failed', 404, 'Attachment not found'));
     expect(await repairAttachment('att1')).toBe('not-on-server');

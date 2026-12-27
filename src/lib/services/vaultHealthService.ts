@@ -161,7 +161,8 @@ export type RepairResult = 'repaired' | 'not-on-server' | 'failed';
  * - 'not-on-server': the server has no data for this attachment either
  *   (e.g. a client pushed the reference but the upload never completed);
  *   the remedy is to open the note and remove the dead reference
- * - 'failed': sync unconfigured, app locked, or a transport error
+ * - 'failed': sync unconfigured, app locked, a transport error, or an answer
+ *   that isn't this attachment
  */
 export async function repairAttachment(attachmentId: string): Promise<RepairResult> {
   try {
@@ -173,7 +174,11 @@ export async function repairAttachment(attachmentId: string): Promise<RepairResu
 
     const apiKey = await cryptoService.decryptText(JSON.parse(metadata.apiKey), masterKey.key);
     const result = await fetchAttachment(metadata.syncEndpoint, apiKey, attachmentId);
-    await attachmentRepository.storeBlob(result.id, base64ToArrayBuffer(result.data));
+    // The id decides which file here is written, so it's never the server's to choose
+    if (result.id !== attachmentId) {
+      throw new Error('The server answered with another attachment');
+    }
+    await attachmentRepository.storeBlob(attachmentId, base64ToArrayBuffer(result.data));
     return 'repaired';
   } catch (error) {
     console.error(`[VaultHealth] Failed to repair attachment ${attachmentId}:`, error);
