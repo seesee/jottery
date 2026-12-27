@@ -8,6 +8,7 @@ import { MAX_PRESSURE, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
 import type { Drawing, Paper, Stroke } from './format';
 import { centreLine, outline } from './geometry';
 import { strokeBounds } from './hit';
+import { SAMPLE_ID } from './points';
 
 /** The part of CanvasRenderingContext2D the engine uses. */
 export interface Context2D {
@@ -195,6 +196,37 @@ function curveBounds(stroke: Stroke): Box {
   return box;
 }
 
+/**
+ * How many numbers a generation of outlines may hold: at eight bytes each, 32 MB.
+ * Two are kept, so what is drawn often stays, and an endless undo history can't
+ * fill the memory of a phone.
+ */
+const MOST_KEPT = 4_000_000;
+let recent = new WeakMap<Stroke, Float64Array>();
+let earlier = new WeakMap<Stroke, Float64Array>();
+let kept = 0;
+
+/**
+ * A stroke's outline as flat x, y in units. Kept by stroke, which is never changed:
+ * working them all out again takes longer than a frame, and panning needs them in
+ * every one.
+ */
+function edgeOf(stroke: Stroke): Float64Array {
+  const known = recent.get(stroke);
+  if (known) return known;
+  const edge = earlier.get(stroke) ?? Float64Array.from(outline(centreLine(stroke)), value => value / TENTHS);
+  // One in progress is another object each frame
+  if (stroke.id === SAMPLE_ID) return edge;
+  if (kept > MOST_KEPT) {
+    earlier = recent;
+    recent = new WeakMap();
+    kept = 0;
+  }
+  recent.set(stroke, edge);
+  kept += edge.length;
+  return edge;
+}
+
 /** Whether any of the stroke's ink could be in the box, which is in units. */
 function reaches(stroke: Stroke, clip: Box): boolean {
   const meets = ({ x, y, w, h }: Box) =>
@@ -250,9 +282,9 @@ export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View, cli
     ctx.fillStyle = fill[0].colour;
     ctx.beginPath();
     for (const stroke of fill) {
-      const edge = outline(centreLine(stroke));
-      ctx.moveTo(edge[0] / TENTHS, edge[1] / TENTHS);
-      for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i] / TENTHS, edge[i + 1] / TENTHS);
+      const edge = edgeOf(stroke);
+      ctx.moveTo(edge[0], edge[1]);
+      for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i], edge[i + 1]);
       ctx.closePath();
     }
     ctx.fill();
