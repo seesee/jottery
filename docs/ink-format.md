@@ -224,7 +224,7 @@ Grid lines and dots start 40 units in from the left and top. There are none on t
 
 ## Fixtures
 
-[`ink-fixture/cases.json`](ink-fixture/cases.json) lists each sample file with the result it must give (`expect`), the number of strokes and points where that matters, and why it is there. The web suite runs them in `ink/src/fixture.test.ts`, and with the compression the web client really uses in `src/lib/utils/inkCodec.test.ts`. Their pictures are a single white pixel, not a rendering of the strokes.
+[`ink-fixture/cases.json`](ink-fixture/cases.json) lists each sample file with the result it must give (`expect`), the number of strokes and points where that matters, and why it is there. The web suite runs them in `ink/src/fixture.test.ts`, and with the compression the web client really uses in `src/lib/utils/inkCodec.test.ts`. The iOS suite puts them through the drawing page the app ships, in `InkFixtureTests.swift`. Their pictures are a single white pixel, not a rendering of the strokes.
 
 To change them, edit `ink/scripts/make-fixtures.mjs`, run it from the repository root and commit what it writes:
 
@@ -234,4 +234,4 @@ node ink/scripts/make-fixtures.mjs
 
 The script doesn't use the code in `ink/src`, so the files check that code independently. The same version of Node always writes the same bytes. Another version may compress differently, which changes the bytes but not what the files mean.
 
-Only the web suite reads the fixtures for now, so `docs/ink-fixture/**` is in no workflow's path filter: the web workflow runs on every pull request. The iOS suite is to run them once the app can open drawings, and its filter needs the path then.
+`docs/ink-fixture/**` is in the path filter of `ios-tests.yml`. The web workflow runs on every pull request.

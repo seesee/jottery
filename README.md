@@ -21,7 +21,7 @@ Most note-taking apps are either too heavy (designed for long-form documents) or
 *   **Tagging, Colours and Categories**: tags, eight note colours, and category names for the colours.
 *   **Attachments**: add, preview and download files, up to 10 MB each. With the server's default upload limit of 5 MB, a file over roughly 2.8 MB doesn't sync, because encryption and encoding make it larger. It stays on the device and the client names it. The administrator can raise an account's limit in the dashboard; run a full sync afterwards to try the file again at once.
 *   **Code, Calc and Outliner Notes**: syntax highlighting, a calculator note type, and an outliner.
-*   **Drawings** (web client): draw with a pen, finger or mouse in a Drawing note with several pages, or inside a Markdown note. The other clients have each drawing as an ordinary PNG attachment.
+*   **Drawings** (web and iOS): draw with a pen, finger or mouse inside a Markdown note, and in the web client also in a Drawing note with several pages. The other clients have each drawing as an ordinary PNG attachment.
 *   **Keyboard Shortcuts**: customisable in the web client.
 *   **Auto-Lock**: locks the vault after a period without use.
 *   **15 Languages**: English (UK and US), German, French, Spanish, Italian, Dutch, Polish, Portuguese, Russian, Turkish, Greek, Japanese, Korean and Chinese. The TUI has all but US English.

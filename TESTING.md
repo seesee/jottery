@@ -91,7 +91,7 @@ in December 2026, but the stop is still in Runestone's code.
 
 ### Editor bundles (`webview-bundles`)
 
-The Markdown preview, calc and outliner pages that iOS and Android show in web views are built from `webview-bundles/` into `webview-bundles/dist`, which is committed. `npm run check:dist` fails if the committed files aren't what the lock file builds; after changing anything there, run `npm run build` and commit `dist`. Android has older copies in `android-native/app/src/main/assets/`; that client is parked, so they are no longer updated or checked.
+The Markdown preview, calc and outliner pages that iOS and Android show in web views, and the drawing page that only iOS has, are built from `webview-bundles/` into `webview-bundles/dist`, which is committed. `npm run check:dist` fails if the committed files aren't what the lock file builds; after changing anything there, run `npm run build` and commit `dist`. Android has older copies in `android-native/app/src/main/assets/`; that client is parked, so they are no longer updated or checked.
 
 ## Shared fixtures
 
@@ -100,7 +100,7 @@ Four contracts in `docs/` keep the clients in agreement, and each suite that run
 - `docs/search-query-fixture.json`: search queries and the notes each should find. Run by `src/lib/services/searchService.query.test.ts`, `tui/src/search.rs`, `JotteryTests/SearchQueryFixtureTests.swift` and Android's `SearchFixtureTest.kt`.
 - `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
 - `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
-- `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts` and `src/lib/utils/inkCodec.test.ts`; only web reads drawings so far.
+- `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts`, `src/lib/utils/inkCodec.test.ts` and, through the drawing page iOS ships, `InkFixtureTests.swift`.
 
 A change to the search or title fixture triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
 
