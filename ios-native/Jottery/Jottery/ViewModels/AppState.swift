@@ -919,7 +919,9 @@ final class AppState {
         isLocking = true
         let release = holdBackgroundTime()
         lockInProgress = Task {
-            if await !pendingSaves.runAll(limit: Self.lastSaveLimit) { reportWhenSeen(L.inkLostOnLock) }
+            // A page iOS has suspended doesn't answer, whether or not there's anything to lose.
+            let isDone = await pendingSaves.runAll(limit: Self.lastSaveLimit)
+            if !isDone, openDrawing?.hasUnsaved == true { reportWhenSeen(L.inkLostOnLock) }
             if !isLocked { lock() }
             isLocking = false
             lockInProgress = nil

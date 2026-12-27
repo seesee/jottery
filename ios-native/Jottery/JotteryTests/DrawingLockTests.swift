@@ -70,6 +70,22 @@ struct DrawingLockTests {
         #expect(state.displayedNote(id: id)?.content.contains("attachment:") == true)
     }
 
+    /// As when iOS has already suspended the page of a canvas nobody has touched.
+    @Test(arguments: [false, true])
+    func onlyALossIsReportedAsOne(isDrawnOn: Bool) async throws {
+        let state = try await makeState()
+        state.pendingSaves.pause = { _ in }
+        let (_, _, page) = try openCanvas(in: state)
+        if isDrawnOn { page.draw(testPNG("one")) }
+        page.answer = nil
+
+        await state.requestLock()
+        #expect(state.isLocked)
+        try await state.unlock(password: Self.password)
+
+        #expect(state.userErrorMessage == (isDrawnOn ? L.inkLostOnLock : nil))
+    }
+
     @Test("a canvas that never answers does not stop the lock")
     func lockGoesAhead() async throws {
         let state = try await makeState()
