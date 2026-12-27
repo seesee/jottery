@@ -116,11 +116,38 @@ async function generateThumbnail(
   });
 }
 
+/** An attachment ready to be stored: its reference, and its encrypted file and thumbnail */
+export interface PreparedAttachment {
+  attachment: Attachment;
+  blob: ArrayBuffer;
+  thumbnail?: ArrayBuffer;
+}
+
 class AttachmentService {
   /**
    * Add attachment from file
    */
   async addAttachment(file: File): Promise<Attachment> {
+    const { attachment, blob, thumbnail } = await this.prepareAttachment(file);
+    await attachmentRepository.storeBlob(attachment.id, blob);
+
+    if (thumbnail) {
+      try {
+        await attachmentRepository.storeThumbnail(attachment.id, thumbnail);
+      } catch (error) {
+        console.warn('Failed to store thumbnail:', error);
+        attachment.thumbnailData = undefined; // Continue without thumbnail
+      }
+    }
+
+    return attachment;
+  }
+
+  /**
+   * Everything adding a file takes short of storing it, for a caller that stores it
+   * together with something else
+   */
+  async prepareAttachment(file: File): Promise<PreparedAttachment> {
     // Validate file size
     if (file.size > MAX_FILE_SIZE) {
       throw new ValidationError(
@@ -147,14 +174,12 @@ class AttachmentService {
       masterKey.key
     );
 
-    // Store encrypted file data
-    const dataBlob = new TextEncoder().encode(
+    const blob = new TextEncoder().encode(
       JSON.stringify(encryptedData)
     ).buffer;
-    await attachmentRepository.storeBlob(id, dataBlob);
 
-    // Generate and store thumbnail if it's an image
-    let thumbnailStored = false;
+    // Generate thumbnail if it's an image
+    let thumbnail: ArrayBuffer | undefined;
     if (THUMBNAIL_MIME_TYPES.includes(file.type)) {
       try {
         const thumbnailData = await generateThumbnail(file);
@@ -163,11 +188,9 @@ class AttachmentService {
             thumbnailData,
             masterKey.key
           );
-          const thumbnailBlob = new TextEncoder().encode(
+          thumbnail = new TextEncoder().encode(
             JSON.stringify(encryptedThumbnail)
           ).buffer;
-          await attachmentRepository.storeThumbnail(id, thumbnailBlob);
-          thumbnailStored = true;
         }
       } catch (error) {
         console.warn('Failed to generate thumbnail:', error);
@@ -188,10 +211,10 @@ class AttachmentService {
       mimeType: file.type,
       size: file.size,
       data: id, // Reference to blob storage
-      thumbnailData: thumbnailStored ? id : undefined,
+      thumbnailData: thumbnail ? id : undefined,
     };
 
-    return attachment;
+    return { attachment, blob, thumbnail };
   }
 
   /**

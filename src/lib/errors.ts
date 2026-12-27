@@ -187,6 +187,26 @@ export class NoteReadOnlyError extends AppError {
 }
 
 /**
+ * The note was edited, locked, archived or synced to other contents after an operation
+ * read it, so what that worked out no longer fits. Nothing was written; it can be tried
+ * again.
+ */
+export class NoteChangedError extends AppError {
+  constructor(noteId: string) {
+    super(`Note ${noteId} changed while it was being updated`);
+    this.name = 'NoteChangedError';
+  }
+}
+
+/** The note doesn't list the attachment it was asked to change. */
+export class AttachmentNotOnNoteError extends AppError {
+  constructor(noteId: string, attachmentId: string) {
+    super(`Note ${noteId} has no attachment ${attachmentId}`);
+    this.name = 'AttachmentNotOnNoteError';
+  }
+}
+
+/**
  * The account already has a key, so this device isn't the first one. Uploading
  * this device's key would replace the account's real key.
  */

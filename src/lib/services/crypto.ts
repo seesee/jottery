@@ -362,7 +362,15 @@ export function updateHashChain(
  * covers. It does nothing if the hash hasn't changed.
  */
 export async function advanceContentHash(note: Note): Promise<void> {
-  const contentHash = await cryptoService.computeContentHash(note);
+  applyContentHash(note, await cryptoService.computeContentHash(note));
+}
+
+/**
+ * The part of `advanceContentHash` that needs no crypto, for use inside an IndexedDB
+ * transaction, which would close during any other wait.
+ * @param contentHash - `computeContentHash` of the note as it is being saved
+ */
+export function applyContentHash(note: Note, contentHash: string): void {
   if (contentHash === note.contentHash) {
     return;
   }

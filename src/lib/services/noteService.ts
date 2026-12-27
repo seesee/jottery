@@ -5,17 +5,26 @@
 
 import type { Note, DecryptedNote, SortOrder, Attachment } from '../types';
 import { DEFAULT_NOTE } from '../types';
-import { noteRepository } from './noteRepository';
+import { getDB, STORES } from './db';
+import { noteRepository, stampChange } from './noteRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { versionRepository } from './versionRepository';
-import { advanceContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
+import { advanceContentHash, applyContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
-import { ApplicationLockedError, NotFoundError, NoteReadOnlyError, CryptoError } from '../errors';
+import {
+  ApplicationLockedError,
+  AttachmentNotOnNoteError,
+  CryptoError,
+  NoteChangedError,
+  NoteReadOnlyError,
+  NotFoundError,
+} from '../errors';
 import { syncToStorage } from './tagConversionService';
 import { syncRepository } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
+import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { getNoteTitle } from '../utils/noteTitle';
 import { localeIncludes, localeSort } from '../utils/stringUtils';
 import { asTimestampString, compareTimestamps } from '../utils/timestamps';
@@ -466,6 +475,99 @@ class NoteService {
     }
 
     return updatedNote;
+  }
+
+  /**
+   * Put a new file in place of one of a note's attachments, under a new id, and move the
+   * references in its text to that id. The note as it was goes into history, so the old
+   * file is kept.
+   *
+   * One transaction, so it all happens or none does. IndexedDB closes a transaction that
+   * waits for anything but its own requests, so everything is encrypted beforehand. If the
+   * note has changed by then, this throws `NoteChangedError`.
+   */
+  async replaceAttachment(
+    noteId: string,
+    oldAttachmentId: string,
+    file: File
+  ): Promise<{ note: Note; attachment: Attachment }> {
+    const masterKey = keyManager.getMasterKey();
+    if (!masterKey) {
+      throw new ApplicationLockedError();
+    }
+
+    const read = await noteRepository.getById(noteId);
+    if (!read || read.deleted) {
+      throw new NotFoundError('Note', noteId);
+    }
+    if (read.locked || read.archived) {
+      throw new NoteReadOnlyError(noteId);
+    }
+    if (!read.attachments.some(a => a.id === oldAttachmentId)) {
+      throw new AttachmentNotOnNoteError(noteId, oldAttachmentId);
+    }
+
+    const { attachment, blob, thumbnail } = await attachmentService.prepareAttachment(file);
+    const text = rewriteAttachmentReferences(
+      await cryptoService.decryptText(JSON.parse(read.content), masterKey.key),
+      new Map([[oldAttachmentId, attachment.id]])
+    );
+    const swapped = {
+      content: JSON.stringify(await cryptoService.encryptText(text, masterKey.key)),
+      attachments: read.attachments.map(a => (a.id === oldAttachmentId ? attachment : a)),
+    };
+    const contentHash = await cryptoService.computeContentHash({ ...read, ...swapped });
+
+    const tx = getDB().transaction(
+      [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.ATTACHMENTS, STORES.THUMBNAILS],
+      'readwrite'
+    );
+    // Handled here too, as an abort rejects it while a request is what's being waited for
+    tx.done.catch(() => {});
+
+    let note: Note;
+    try {
+      const current = await tx.objectStore(STORES.NOTES).get(noteId);
+      // The text as well, for a note from before there were hashes. The bin isn't hashed.
+      if (!current || current.deleted || current.contentHash !== read.contentHash || current.content !== read.content) {
+        throw new NoteChangedError(noteId);
+      }
+
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      const { version, noteVersion } = versionRepository.buildSnapshot(
+        current,
+        { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync' },
+        await versions.index('noteId').getAll(noteId)
+      );
+      if (version) {
+        await versions.add(version);
+      }
+
+      await tx.objectStore(STORES.ATTACHMENTS).put(blob, attachment.id);
+      if (thumbnail) {
+        await tx.objectStore(STORES.THUMBNAILS).put(thumbnail, attachment.id);
+      }
+
+      // From the note as it is now: a sync may have recorded something since it was read
+      note = { ...current, ...swapped, version: noteVersion };
+      applyContentHash(note, contentHash);
+      stampChange(note);
+      await tx.objectStore(STORES.NOTES).put(note);
+      await tx.done;
+    } catch (error) {
+      try {
+        tx.abort();
+      } catch {
+        // It had already aborted
+      }
+      await tx.done.catch(() => {});
+      throw error;
+    }
+
+    // Notify backup scheduler of note update (fire and forget)
+    backupSchedulerService.onNoteUpdated().catch(() => {});
+
+    return { note, attachment };
   }
 
   /**
