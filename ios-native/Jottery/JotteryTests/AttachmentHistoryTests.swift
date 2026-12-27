@@ -593,19 +593,62 @@ struct AttachmentHistoryTests {
         #expect(try TestVaults.snapshot(state) == before)
     }
 
-    /// A sync can archive a note while its drawing is being edited, and refusing
-    /// would lose what's been drawn.
-    @Test func anAttachmentOnAnArchivedNoteCanBeReplaced() throws {
+    /// As on the web. The caller has to put what was drawn somewhere else.
+    @Test("an archived note's attachment is not replaced")
+    func anArchivedNotesAttachmentIsNotReplaced() throws {
         let state = try makeUnlockedState()
-        let (id, old, other) = try noteWithDrawing(in: state)
+        let (id, old, _) = try noteWithDrawing(in: state)
         try state.archiveNote(id: id)
+        let before = try TestVaults.snapshot(state)
 
-        let new = try replace(old, with: "two", on: id, in: state)
+        #expect(throws: NoteRepository.ReplaceAttachmentError.noteArchived) {
+            try replace(old, with: "two", on: id, in: state)
+        }
 
-        let stored = try raw(id, in: state)
-        #expect(stored.archived)
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    /// Ids from another client can be in either case, and a drawing's `parent`
+    /// is always in lower case. The text, the thumbnail and unsaved text go by
+    /// the id as the note has it, so those must follow too.
+    @Test("a replace finds the attachment whatever the case of its id", arguments: [false, true])
+    func aReplaceFindsTheAttachmentWhateverTheCaseOfItsId(storedInUpperCase: Bool) async throws {
+        let state = try makeUnlockedState()
+        state.attachmentThumbnails = AttachmentThumbnails()
+        let (id, drawing, other) = try noteWithDrawing(in: state)
+        var old = drawing
+        if storedInUpperCase {
+            let upper = old.id.uppercased()
+            try TestVaults.execute(state, "UPDATE notes SET attachments = REPLACE(attachments, ?, ?) WHERE id = ?", [
+                old.id, upper, id,
+            ])
+            old = AttachmentRef(id: upper, filename: old.filename, mimeType: old.mimeType, size: old.size, data: upper)
+            let key = try #require(state.keyManager.masterKey)
+            var note = try #require(try state.noteRepo?.get(id: id, key: key))
+            note.content = "![a](attachment:\(upper))"
+            try state.saveNote(note)
+            try await state.loadNotes()
+        }
+        var staged = try #require(state.displayedNote(id: id))
+        staged.content += "\nunsaved ![a](attachment:\(old.id))"
+        state.pendingEditorNote = staged
+        let bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        let picture = UIGraphicsImageRenderer(bounds: bounds).pngData { $0.fill(bounds) }
+        _ = await state.attachmentThumbnails.image(for: old) { picture }
+        try #require(state.attachmentThumbnails.cached(old.id) != nil)
+
+        let asked = storedInUpperCase ? old.id.lowercased() : old.id.uppercased()
+        let new = try state.replaceAttachment(
+            in: id, attachmentId: asked, data: Data("two".utf8), filename: "two.png", mimeType: "image/png"
+        )
+
         #expect(try storedAttachmentIds(of: id, in: state) == [new.id, other.id])
-        #expect(state.archivedNotes.first { $0.id == id }?.attachments.map(\.id) == [new.id, other.id])
+        let shown = try #require(state.displayedNote(id: id))
+        #expect(shown.content.contains(new.id))
+        #expect(!shown.content.contains(old.id))
+        #expect(state.pendingEditorNote?.content == staged.content.replacingOccurrences(of: old.id, with: new.id))
+        #expect(state.replacedAttachments(ofNote: id) == [old.id: new.id])
+        #expect(state.attachmentThumbnails.cached(old.id) == nil)
     }
 
     @Test(arguments: [AppStateError.vaultBusy, .notInitialised])

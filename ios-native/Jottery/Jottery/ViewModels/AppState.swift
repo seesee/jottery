@@ -1740,6 +1740,8 @@ final class AppState {
 
     /// Put new contents in place of one of a note's attachments, keeping the old
     /// one in the note's history. Returns the new attachment, its name in the clear.
+    /// The case of `attachmentId` doesn't matter. Throws a `ReplaceAttachmentError`
+    /// for a note that is locked, archived or gone.
     ///
     /// Synchronous on purpose: it's for saving as the app locks or goes to the
     /// background, when there may be no later.
@@ -1750,17 +1752,17 @@ final class AppState {
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
         let filename = AttachmentFilename.safe(rawFilename)
 
-        var new = try noteRepo.replaceAttachment(
+        var (new, replacedId) = try noteRepo.replaceAttachment(
             noteId: noteId, attachmentId: attachmentId, data: data, filename: filename, mimeType: mimeType, key: key
         )
-        attachmentThumbnails.remove(attachmentId)
+        attachmentThumbnails.remove(replacedId)
         refreshNoteFromStore(id: noteId)
 
         // Text that isn't saved yet names the old one, and would put it back.
-        let earlier = replacedAttachmentIds[noteId, default: [:]].mapValues { $0 == attachmentId ? new.id : $0 }
-        replacedAttachmentIds[noteId] = earlier.merging([attachmentId: new.id]) { $1 }
+        let earlier = replacedAttachmentIds[noteId, default: [:]].mapValues { $0 == replacedId ? new.id : $0 }
+        replacedAttachmentIds[noteId] = earlier.merging([replacedId: new.id]) { $1 }
         if var pending = pendingEditorNote, pending.id == noteId {
-            pending.content = NoteCombining.content(pending.content, followingCopies: [attachmentId: new.id])
+            pending.content = NoteCombining.content(pending.content, followingCopies: [replacedId: new.id])
             pending.attachments = displayedNote(id: noteId)?.attachments ?? pending.attachments
             pendingEditorNote = pending
         }
