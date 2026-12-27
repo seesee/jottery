@@ -298,7 +298,7 @@ describe('the rows', () => {
   it('have it behind two buttons where there is not', () => {
     const { get, find, click, controls, nameOf, surface, toolbarHost, key } = setUp({ touchOnly: true }, {}, 639);
     expect(controls().map(nameOf)).toEqual([
-      L.style, L.pen, L.pencil, L.shade, L.eraser, L.areaEraser, L.lasso, L.shapes, L.undo, L.redo, L.more, L.done, L.cancel,
+      L.style, L.pen, L.pencil, L.shade, L.eraser, L.areaEraser, L.lasso, L.shapes, L.more, L.undo, L.redo, L.done, L.cancel,
     ]);
     click(L.shade);
     click(L.style);
@@ -334,6 +334,37 @@ describe('the rows', () => {
     expect(get(L.style).getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('keep undo and redo beside Done where the rest may scroll out of sight', () => {
+    const { get, toolbarHost, host, surface } = setUp({}, {}, 320);
+    for (const name of [L.undo, L.redo]) expect(get(name).closest('.ink-end')).not.toBeNull();
+    resizeTo(toolbarHost, 1000, 50);
+    resizeTo(host, 1000, 400);
+    surface.layout();
+    for (const name of [L.undo, L.redo]) expect(get(name).closest('.ink-scroll')).not.toBeNull();
+  });
+
+  it('fade at the ends where there is more to scroll to', () => {
+    const { toolbarHost, toolbar } = setUp({}, {}, 320);
+    const row = toolbarHost.querySelector('.ink-scroll')!;
+    const fades = () => ['ink-more-before', 'ink-more-after'].map(name => row.classList.contains(name));
+    const scrollTo = (scrollLeft: number) => {
+      row.scrollLeft = scrollLeft;
+      row.dispatchEvent(new Event('scroll'));
+      return fades();
+    };
+    toolbar.refresh();
+    expect(fades()).toEqual([false, false]);
+
+    for (const [key, value] of Object.entries({ clientWidth: 130, scrollWidth: 400 })) {
+      Object.defineProperty(row, key, { value, configurable: true });
+    }
+    toolbar.refresh();
+    expect(fades()).toEqual([false, true]);
+    expect(scrollTo(100)).toEqual([true, true]);
+    // Not to the pixel: a browser may stop at a fraction of one
+    expect(scrollTo(269.5)).toEqual([true, false]);
+  });
+
   it('follow the host when it gets another width', () => {
     const { host, toolbarHost, surface, find, get } = setUp();
     get(swatch(1)).focus();
@@ -353,7 +384,7 @@ describe('the rows', () => {
     const { style: _style, more: _more, ...rest } = L;
     const { controls, nameOf } = setUp({ labels: rest }, {}, 400);
     const names = controls().map(nameOf);
-    expect([names[0], names.at(-3)]).toEqual([L.colour, L.paper]);
+    expect([names[0], names.at(-5)]).toEqual([L.colour, L.paper]);
   });
 
   it('end with Cancel, so that a dialog can keep the focus inside', () => {

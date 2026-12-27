@@ -314,6 +314,14 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   const strip = make('div', 'ink-strip');
   const panel = (...children: Node[]) => make('div', 'ink-popover', ...children);
 
+  /** Where a row has more than it shows. It has no scrollbar to tell by. */
+  function showEnds(row: HTMLElement): void {
+    const { scrollLeft, scrollWidth, clientWidth } = row;
+    row.classList.toggle('ink-more-before', scrollLeft >= 1);
+    row.classList.toggle('ink-more-after', scrollWidth - clientWidth - scrollLeft >= 1);
+  }
+  for (const row of [bar, strip]) row.addEventListener('scroll', () => showEnds(row), { passive: true });
+
   function toolControls() {
     const tools = TOOLS.map(([tool, name]) => {
       const element = iconButton(name, labels[name], () => input.setTool(tool));
@@ -555,9 +563,10 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     const moreButton = iconButton('more', labels.more ?? labels.paper, () => {});
     popover(moreButton, morePanel, focusFirst(morePanel));
 
+    const end = endControls();
     // The end comes last, also after what is hidden: a dialog that keeps the focus
     // inside looks for the last control there is
-    root.append(bar, strip, shapePanel, paperPanel, customPanel, stylePanel, morePanel, endControls(), liveRegion());
+    root.append(bar, strip, shapePanel, paperPanel, customPanel, stylePanel, morePanel, end, liveRegion());
 
     return narrow => {
       open?.close();
@@ -569,7 +578,9 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
         colours.append(openers[1], field);
         stylePanel.replaceChildren(colours, widthGroup, opacityGroup, selection);
         morePanel.replaceChildren(papers, view, finger);
-        bar.replaceChildren(styleButton, tools, history, moreButton);
+        bar.replaceChildren(styleButton, tools, moreButton);
+        // These have to stay in sight, whatever the row is scrolled to
+        end.prepend(history);
       } else {
         colours.append(openers[0]);
         customPanel.replaceChildren(field);
@@ -591,6 +602,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       arrange(narrow);
     }
     for (const update of updates) update();
+    showEnds(bar);
+    showEnds(strip);
     closeStale();
     // A control that can't be used any more would lose the focus, and the shortcuts with it
     if (hadFocus && (focused.matches(':disabled') || focused.closest('[hidden]') || !root.contains(doc.activeElement))) {

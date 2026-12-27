@@ -168,6 +168,21 @@
   display: none;
 }
 
+/* What goes on past the end fades out there */
+.ink-more-before,
+.ink-more-after {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--ink-fade-before, 0px), #000 calc(100% - var(--ink-fade-after, 0px)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--ink-fade-before, 0px), #000 calc(100% - var(--ink-fade-after, 0px)), transparent);
+}
+
+.ink-more-before {
+  --ink-fade-before: 28px;
+}
+
+.ink-more-after {
+  --ink-fade-after: 28px;
+}
+
 .ink-scroll > *,
 .ink-strip > * {
   flex: none;
