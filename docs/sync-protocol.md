@@ -88,7 +88,7 @@ A 413 writes nothing. Its message may mention the limit, but no field gives it i
 | `errors` | string[] | Items skipped without failing the push, such as a blob with invalid base64. For logging: don't parse these |
 | `attachmentWarnings` | `{ noteId, attachmentIds }`[] | Only present when non-empty. Accepted notes referencing attachments the server has no blob for. That includes blobs you left out of this push on purpose. Send any you hold in a later push |
 | `rejectedDeletions` | string[] | Always present. Note ids whose deletion was refused (see [Deletions](#deletions)) |
-| `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. The edit is still unsent, so [keep the note](#what-a-client-does-with-a-deletion), but don't send the same edit again. An older server doesn't send it, so treat it as empty |
+| `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. If the edit is still unsent, [keep the note, date it now and push it again](#what-a-client-does-with-a-deletion). Otherwise remove it. An older server doesn't send it, so treat it as empty |
 
 ### How a note is accepted
 
@@ -291,12 +291,19 @@ A deletion for a note the server doesn't have is ignored. No tombstone is record
 
 ### What a client does with a deletion
 
-**On a device, an unsent edit wins, whichever came first.** A client doesn't remove a note named in `deletions` or `skippedDeleted` while it has something the server hasn't accepted: an edit since its last accepted push, a note never pushed, or the local side of a conflict. It keeps the note with its versions and attachments, still marked for a push. The check and the removal happen together, so a change made while the pull was out counts.
+**On a device, an unsent change wins, whichever came first.** A client doesn't remove a note named in `deletions` or `skippedDeleted` while it has something the server hasn't accepted:
 
-- If the edit is later than the deletion, the next push brings the note back to every device.
-- If the deletion is later, the server refuses the edit and names the note in `skippedDeleted`. The note stays on this device only. The client doesn't push the same edit again on each sync, as it would be refused each time, but the note's next edit is later than the deletion, and brings it back. A full sync tries again, and so does restarting the client.
+- a change since its last accepted push,
+- a note that was never pushed, which includes every note the TUI marks for its first sync with an account, or
+- the local side of a conflict.
 
-A note with nothing unsent is removed: web deletes it, and iOS and the TUI move it to the bin. Putting a note in the bin isn't an edit that outranks a deletion, so web deletes a binned note if that is all that's unsent, and iOS and the TUI leave it in the bin and stop sending it.
+It keeps the note with its versions and attachments, and pushes it, so that it returns to the other devices. The check and the removal happen together, so a change made while the pull was out counts.
+
+The server takes the note back only if its `modifiedAt` is later than the deletion. If it isn't, the client sets `modifiedAt` to the time it keeps the note, and **that becomes the note's modified time everywhere**. Nothing else changes: no version is stored, and the hashes stay as they are, because the server has no copy to compare them with. The note goes with the next push and is then an ordinary note. If it's deleted again, later still, the same happens again. `skippedDeleted` doesn't say when the note was deleted, but it wasn't before the `modifiedAt` that was sent. A note in conflict isn't dated until the user resolves it.
+
+A note with nothing unsent is removed. Putting a note in the bin isn't a change that outranks a deletion, so a binned note is removed too if that is all that's unsent. One with another unsent change is kept as above, in the bin.
+
+**Removing** differs by client. Web deletes the note, or holds it in the bin if a sync would delete a large part of the vault. iOS and the TUI only ever move it to the bin, and leave it there if that's where it is, no longer to be pushed. Nothing authenticates the deletions list, so a compromised server could otherwise make every device delete every note. The note goes from the bin after 30 days by the device's own clock.
 
 ## Other endpoints
 
@@ -482,4 +489,4 @@ To adopt these additions, a client needs to:
 5. Treat 403 from a device endpoint as "account disabled", not "device removed".
 6. Honour `Retry-After` on 429.
 7. Say what it wants on every `PUT /auth/wrapped-key`, as described under [Wrapped master key](#wrapped-master-key), and treat 409 as "read it again".
-8. Read `skippedDeleted`, treating its absence as an empty list, and stop sending those edits. Keep the notes, as set out under [What a client does with a deletion](#what-a-client-does-with-a-deletion).
+8. Read `skippedDeleted`, treating its absence as an empty list, and keep or remove those notes as set out under [What a client does with a deletion](#what-a-client-does-with-a-deletion).
