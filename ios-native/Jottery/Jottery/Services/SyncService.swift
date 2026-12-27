@@ -18,6 +18,10 @@ actor SyncService {
     private(set) var lastSyncAt: String?
     private(set) var lastError: String?
     private(set) var pendingConflicts: [ConflictInfo] = []
+
+    /// Notes with nothing unsent that a first sync sends anyway, and that the server
+    /// hasn't accounted for yet.
+    private var undelivered: Set<String> = []
     private var postSyncHandler: (@Sendable (SyncChanges) async -> Void)?
     /// Set when the server said to wait. No sync starts until then.
     private var retryNotBefore: Date?
@@ -386,7 +390,10 @@ actor SyncService {
     /// to locally (accepted notes get `markSynced` — new `syncedAt`/version —
     /// even though content is unchanged) so callers can refresh incrementally.
     ///
-    /// Sends `listNeedingSync()` in sequential batches limited by note count
+    /// The first sync with an account sends every note, whether or not anything in
+    /// it is unsent. Later ones send `listNeedingSync()`.
+    ///
+    /// Sends the notes in sequential batches limited by note count
     /// and bytes (versions ride with their note, and so do the blobs that
     /// fit). Each batch's response is fully processed — `markSynced`, version
     /// snapshots, owed blobs, conflict queuing — before the next batch
@@ -401,7 +408,11 @@ actor SyncService {
     func push() async throws -> SyncChanges {
         var changes = SyncChanges()
         unansweredTimes = []
-        let records = try noteRepo.listNeedingSync()
+        // Not marked for it, though: a mark says there's an edit, which outlasts a
+        // deletion made elsewhere, and these may have come out of a backup.
+        let settled = try syncRepo.getMetadata()?.lastSyncAt == nil ? noteRepo.listSettled() : []
+        undelivered = Set(settled.map(\.id))
+        let records = try noteRepo.listNeedingSync() + settled
         let deletions = try syncRepo.getPendingDeletions()
         let savedSearchRecords = try savedSearchRepo.listNeedingSync()
         Log.debug("[Sync] push: \(records.count) notes, \(deletions.count) deletions, \(savedSearchRecords.count) saved searches")
@@ -540,6 +551,14 @@ actor SyncService {
             guard !pendingConflicts.contains(where: { $0.id == rejected.id }),
                   let record = try noteRepo.getRaw(id: rejected.id) else { continue }
 
+            if !record.needsSync {
+                // Sent only because this is the first sync. If the server's copy grew
+                // out of this one, the pull brings it. If not, this one can hold an
+                // edit from before a backup, and has to last as long as any other.
+                if let hash = record.contentHash, rejected.serverHashChain?.contains(hash) == true { continue }
+                try noteRepo.markNeedingSync(ids: [rejected.id])
+            }
+
             // Decrypt local content for display
             let local = Self.decryptNoteForDisplay(
                 content: record.content, tags: record.tags, key: key
@@ -597,6 +616,7 @@ actor SyncService {
     ) throws {
         let answered = Set(response.accepted.map(\.id)).union(response.rejected.map(\.id))
         let deletedElsewhere = Set(response.skippedDeleted ?? []).subtracting(answered)
+        undelivered.subtract(answered.union(deletedElsewhere).intersection(batch.map(\.id)))
 
         for record in batch where !answered.contains(record.id) {
             guard deletedElsewhere.contains(record.id) else {
@@ -799,6 +819,9 @@ actor SyncService {
         }
 
         let overlapped = (startedAt ?? Date()).addingTimeInterval(-Self.pullOverlap)
+        // The next sync isn't a first one, and only sends what's queued.
+        try noteRepo.markNeedingSync(ids: undelivered)
+        undelivered = []
         try syncRepo.updateLastSync(at: overlapped.iso8601)
         try syncRepo.updateLastPull(at: Date().iso8601)
         return changes
@@ -817,6 +840,7 @@ actor SyncService {
             // Deleted here and not pushed yet: the server decides that one, and
             // if it refuses, the note comes back on a later pull.
             guard !pendingDeletions.contains(syncNote.id) else { continue }
+            undelivered.remove(syncNote.id)
             do {
                 try processNote(syncNote, syncedAt: now, changes: &changes)
                 // Index attachment refs by their blob ID (ref.data)
@@ -849,6 +873,7 @@ actor SyncService {
         // Process deletions
         let serverTime = page.syncedAt.flatMap { Date(iso8601: $0) }
         for deletion in page.deletions ?? [] {
+            undelivered.remove(deletion.id)
             try applyDeletion(of: deletion.id, at: deletion.deletedAt, serverTime: serverTime, changes: &changes)
         }
 

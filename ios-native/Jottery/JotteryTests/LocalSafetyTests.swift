@@ -59,6 +59,9 @@ struct LocalSafetyTests {
         #expect(state.notesOnlyOnThisDevice() == 2)
 
         state.settings.syncEnabled = true
+        #expect(state.notesOnlyOnThisDevice() == 2, "this account may have none of them yet")
+
+        try state.syncRepo?.updateLastSync(at: Date().iso8601)
         #expect(state.notesOnlyOnThisDevice() == 1)
     }
 

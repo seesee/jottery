@@ -64,11 +64,35 @@ struct NoteRepository: Sendable {
         }
     }
 
-    /// Count of notes in use that the server hasn't got.
+    /// Fetch the records with nothing unsent, which a first sync sends as well.
+    func listSettled() throws -> [NoteRecord] {
+        try db.dbPool.read { db in
+            try NoteRecord.filter(Column("needs_sync") == false).fetchAll(db)
+        }
+    }
+
+    /// Queue notes for the next push.
+    func markNeedingSync(ids: Set<String>) throws {
+        try db.dbPool.write { db in
+            for id in ids {
+                try db.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [id])
+            }
+        }
+    }
+
+    /// Count of notes in use that the server may not have: until a first sync has
+    /// finished, that's all of them.
     func countUnsynced() throws -> Int {
         try db.dbPool.read { db in
-            try NoteRecord.filter(Column("deleted") == false && Column("needs_sync") == true).fetchCount(db)
+            let inUse = NoteRecord.filter(Column("deleted") == false)
+            guard try Self.hasSynced(db) else { return try inUse.fetchCount(db) }
+            return try inUse.filter(Column("needs_sync") == true).fetchCount(db)
         }
+    }
+
+    /// Whether a sync has finished since this device was linked.
+    private static func hasSynced(_ db: Database) throws -> Bool {
+        try String.fetchOne(db, sql: "SELECT last_sync_at FROM sync_metadata WHERE id = 1") != nil
     }
 
     /// Count of active notes.
@@ -726,11 +750,17 @@ struct NoteRepository: Sendable {
     /// Write a batch of restored notes in one transaction. A note here that's
     /// at least as new as the backup's copy stays as it is: it holds edits the
     /// backup doesn't, and they'd otherwise be overwritten and synced everywhere.
+    ///
+    /// On a device that has never synced they aren't queued: the first sync sends
+    /// every note anyway, and a restored note isn't an edit, which would outlast a
+    /// deletion made on another device since the backup.
     func restore(_ records: [NoteRecord]) throws -> (restored: Int, keptNewer: Int) {
         try db.dbPool.write { db in
+            let hasSynced = try Self.hasSynced(db)
             var restored = 0
             var keptNewer = 0
-            for record in records {
+            for var record in records {
+                record.needsSync = hasSynced
                 if let existing = try NoteRecord.fetchOne(db, key: record.id),
                    !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1
