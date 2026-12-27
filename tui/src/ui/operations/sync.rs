@@ -30,8 +30,8 @@ use crate::{
         },
     },
     repository::{
-        attachment::AttachmentRepository, sync::SyncRepository, NoteRepository, NoteVersionRepository,
-        SavedSearchRepository, VersionReason,
+        attachment::AttachmentRepository, note::date_to_outlast, sync::SyncRepository, NoteRepository,
+        NoteVersionRepository, SavedSearchRepository, VersionReason,
     },
 };
 
@@ -109,6 +109,9 @@ pub struct SyncOutcome {
     /// The latest date on any note the server said nothing about. A server skips what's
     /// dated too far ahead without saying so, and only a pull says what time it is there.
     pub(crate) unanswered_until: Option<DateTime<Utc>>,
+    /// Notes with nothing unsent that a first sync sends anyway, and that the server hasn't
+    /// accounted for yet
+    pub(crate) undelivered: BTreeSet<String>,
 }
 
 impl SyncOutcome {
@@ -631,6 +634,7 @@ fn conflict_from_rejection(rejected: crate::models::sync::SyncRejected) -> Confl
         server_show_preview: rejected.server_show_preview,
         server_color: rejected.server_color,
         detected_at: Utc::now(),
+        server_deleted_at: None,
         // Hash chain fields for git-like conflict detection
         server_content_hash: rejected.server_content_hash,
         server_parent_hash: rejected.server_parent_hash,
@@ -666,6 +670,7 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
         server_show_preview: remote.show_preview,
         server_color: remote.color.clone(),
         detected_at: Utc::now(),
+        server_deleted_at: None,
         server_content_hash: remote.content_hash.clone(),
         server_parent_hash: remote.parent_hash.clone(),
         server_hash_chain: remote.hash_chain.clone(),
@@ -755,6 +760,7 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
     let answered: HashSet<&str> = accepted_ids.iter().chain(&rejected_ids).chain(&response.skipped_deleted)
         .map(String::as_str)
         .collect();
+    outcome.undelivered.retain(|id| !answered.contains(id.as_str()));
     for note in batch.notes.iter().filter(|note| !answered.contains(note.id.as_str())) {
         outcome.unanswered_until = outcome.unanswered_until.max(Some(latest_date(note)));
     }
@@ -913,15 +919,24 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
 fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOutcome) -> Result<()> {
     let note_repo = run.note_repo();
 
-    // The first sync with an account pushes the whole vault
-    if metadata.last_sync_at.is_none() {
+    // The first sync with an account pushes the whole vault. The device may only have been
+    // linked again, though, so what a server has had isn't marked: a mark says there's a
+    // change that outlasts a deletion made elsewhere.
+    let first_sync = metadata.last_sync_at.is_none();
+    if first_sync {
         run.link.write(|| {
-            note_repo.mark_all_pending()?;
+            note_repo.mark_never_synced_pending()?;
             run.saved_search_repo().mark_all_pending()
         })?;
     }
 
-    let (vouched, unproven): (Vec<Note>, Vec<Note>) = note_repo.get_pending(run.key)?.notes
+    let mut notes = note_repo.get_pending(run.key)?.notes;
+    if first_sync {
+        let settled = note_repo.get_settled(run.key)?.notes;
+        outcome.undelivered = settled.iter().map(|note| note.id.clone()).collect();
+        notes.extend(settled);
+    }
+    let (vouched, unproven): (Vec<Note>, Vec<Note>) = notes
         .into_iter()
         .partition(|note| note.attachments_complete);
 
@@ -1282,6 +1297,9 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
             }
 
             sync_repo.set_conflict(&remote_note.id, &newer)?;
+        } else if conflict.server_deleted_at.is_some() {
+            // The server has the note again, so keeping its side needn't bring it back
+            sync_repo.set_conflict(&remote_note.id, &ConflictData { server_deleted_at: None, ..conflict })?;
         }
         return Ok(applied);
     }
@@ -1389,9 +1407,11 @@ fn apply_remote_versions(run: &Run<'_>, versions: Vec<SyncNoteVersion>) -> Resul
 }
 
 /// Queue notes the server says were permanently deleted. An unsent edit wins, whichever
-/// came first, so that note stays, and the next push brings it back. Nothing is removed until the whole pull is in: see `settle_remote_deletions`.
-fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>) -> Result<()> {
+/// came first, so that note stays, and the next push brings it back. Nothing is removed
+/// until the whole pull is in: see `settle_remote_deletions`.
+fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>, server_now: DateTime<Utc>) -> Result<()> {
     let note_repo = run.note_repo();
+    let sync_repo = run.sync_repo();
 
     for deletion in deletions {
         if !note_repo.exists(&deletion.id)? {
@@ -1399,7 +1419,17 @@ fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>) -> Result<
         }
         if note_repo.has_unsent_change(&deletion.id)? {
             (run.log)(&format!("Pull - Keeping note {}, deleted elsewhere: it has an unsent change", deletion.id));
-            note_repo.outlast_deletion(&deletion.id, deletion.deleted_at)?;
+            // The server lets any edit beat a deletion it doesn't believe, and refuses a
+            // note dated after one, so its own time stands in for that
+            let unbelievable = beyond_server_clock(deletion.deleted_at, server_now);
+            let deleted_at = if unbelievable { server_now } else { deletion.deleted_at };
+            note_repo.outlast_deletion(&deletion.id, deleted_at)?;
+
+            // Whichever side of a conflict the user keeps has to come back
+            if let Some(mut conflict) = sync_repo.get_note_sync(&deletion.id)?.and_then(|sync| sync.conflict_data) {
+                conflict.server_deleted_at = Some(deleted_at);
+                sync_repo.set_conflict(&deletion.id, &conflict)?;
+            }
             continue;
         }
         note_repo.hold_deletion(&deletion.id)?;
@@ -1620,6 +1650,7 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
             // would hold the cursor back and block every later change for good.
             for remote_note in response.notes {
                 let note_id = remote_note.id.clone();
+                outcome.undelivered.remove(&note_id);
                 match apply_remote_note(&page, remote_note) {
                     Ok(applied) => {
                         outcome.synced += applied.changed as usize;
@@ -1639,7 +1670,7 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
             if cursor_mode || is_last_page {
                 versions_waiting.extend(response.versions);
                 versions_waiting = apply_remote_versions(run, std::mem::take(&mut versions_waiting))?;
-                hold_remote_deletions(run, response.deletions)?;
+                hold_remote_deletions(run, response.deletions, response.synced_at)?;
                 apply_remote_saved_searches(run, response.saved_searches, response.synced_at, outcome)?;
             }
 
@@ -1764,7 +1795,11 @@ fn push_and_pull(
     // last_sync_at stays on this device's clock. The pull position in last_pull_at
     // is the server's.
     metadata.last_sync_at = Some(Utc::now());
-    run.link.write(|| run.sync_repo().record_finished_sync(&metadata))?;
+    run.link.write(|| {
+        // The next sync isn't a first one, and only sends what's marked
+        run.note_repo().mark_undelivered_pending(&outcome.undelivered)?;
+        run.sync_repo().record_finished_sync(&metadata)
+    })?;
 
     Ok((pulled.inbox_items, metadata.server_key_stale))
 }
@@ -2230,7 +2265,7 @@ fn build_on_server_version(crypto: &CryptoService, key: &[u8; 32], note: &mut No
         note.parent_hash = conflict.server_content_hash.clone();
     }
     note.content_hash = Some(hash);
-    note.modified_at = Utc::now();
+    note.modified_at = date_to_outlast(conflict.server_deleted_at);
     note.version = note.version.max(conflict.server_version) + 1;
     note.needs_sync = true;
 }
@@ -2252,13 +2287,21 @@ fn server_attachments(crypto: &CryptoService, key: &[u8; 32], conflict: &Conflic
     (attachments, complete)
 }
 
+/// When the server deleted a note in conflict, if it has. A sync can hear of that while
+/// the conflict is open on screen.
+fn stored_server_deletion(sync_repo: &SyncRepository<'_>, note_id: &str) -> Result<Option<DateTime<Utc>>> {
+    Ok(sync_repo.get_note_sync(note_id)?
+        .and_then(|sync| sync.conflict_data)
+        .and_then(|conflict| conflict.server_deleted_at))
+}
+
 /// Resolve conflict by keeping local version
 /// Clears conflict status and marks note for sync
 pub fn resolve_keep_local(app: &mut App) -> Result<()> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
-    let conflict_data = app.conflict_data.clone()
+    let mut conflict_data = app.conflict_data.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
@@ -2266,6 +2309,7 @@ pub fn resolve_keep_local(app: &mut App) -> Result<()> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
+    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
     let transaction = db.connection().unchecked_transaction()?;
     if let Some(mut note) = note_repo.get(&note_id, key)? {
@@ -2288,7 +2332,7 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
-    let conflict_data = app.conflict_data.clone()
+    let mut conflict_data = app.conflict_data.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
@@ -2296,6 +2340,7 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
+    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
     let version_repo = NoteVersionRepository::new(db.connection());
 
     let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
@@ -2313,7 +2358,15 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
         updated_note.tags = app.conflict_server_tags.clone();
         updated_note.attachments = attachments.clone();
         updated_note.attachments_complete = complete;
-        updated_note.modified_at = conflict_data.server_modified_at;
+        // The server may have deleted the note since. The user chose to keep it, so it goes
+        // up again, dated to come back. Not from the bin, though: another device's bin
+        // needn't have it back.
+        let gone_from_server = conflict_data.server_deleted_at.is_some() && !local_note.deleted;
+        updated_note.modified_at = if gone_from_server {
+            date_to_outlast(conflict_data.server_deleted_at)
+        } else {
+            conflict_data.server_modified_at
+        };
         updated_note.synced_at = Some(Utc::now());
         updated_note.version = conflict_data.server_version;
         updated_note.pinned = conflict_data.server_pinned;
@@ -2329,11 +2382,11 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
         }
         updated_note.show_preview = conflict_data.server_show_preview;
         updated_note.color = conflict_data.server_color.clone();
-        // It's the server's note now, history and all, so there's nothing to push
+        // It's the server's note now, history and all, so there's nothing else to push
         updated_note.content_hash = conflict_data.server_content_hash.clone();
         updated_note.parent_hash = conflict_data.server_parent_hash.clone();
         updated_note.hash_chain = conflict_data.server_hash_chain.clone();
-        updated_note.needs_sync = false;
+        updated_note.needs_sync = gone_from_server;
 
         note_repo.store(&updated_note, key)?;
     }
@@ -2357,7 +2410,7 @@ pub fn resolve_keep_both(app: &mut App) -> Result<String> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
-    let conflict_data = app.conflict_data.clone()
+    let mut conflict_data = app.conflict_data.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
@@ -2365,6 +2418,7 @@ pub fn resolve_keep_both(app: &mut App) -> Result<String> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
+    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
     let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
 
@@ -3960,6 +4014,257 @@ mod tests {
         perform_sync(&mut app, false).unwrap();
 
         assert!(stored_note(&app, &note.id).deleted, "the bin, as nothing the server says deletes a note outright");
+    }
+
+    /// Signing the device in again, as `register_device` leaves it: nothing says it has
+    /// ever synced, and it starts from the top.
+    fn relink_to(app: &App, server: &StubServer) {
+        let repo_db = app.db.as_ref().unwrap();
+        let repo = SyncRepository::new(repo_db.connection());
+        let mut metadata = repo.get_metadata().unwrap().unwrap();
+        metadata.sync_endpoint = server.endpoint.clone();
+        metadata.last_sync_at = None;
+        metadata.last_pull_at = None;
+        metadata.pull_cursor = None;
+        repo.update_metadata(&metadata).unwrap();
+    }
+
+    /// A device that has synced a note with a server, and hasn't been linked since.
+    fn app_that_synced(text: &str) -> (App, Note) {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, text);
+        perform_sync(&mut app, false).unwrap();
+        let note = stored_note(&app, &note.id);
+        assert!(!note.needs_sync);
+        (app, note)
+    }
+
+    #[test]
+    fn linking_again_does_not_undo_a_deletion_made_elsewhere_meanwhile() {
+        let (mut app, note) = app_that_synced("In agreement");
+        let server = server_that_outranks(&note);
+        relink_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let stored = stored_note(&app, &note.id);
+        assert!(stored.deleted, "nothing here was unsent");
+        assert!(!stored.needs_sync);
+        assert_eq!(stored.modified_at, note.modified_at);
+
+        let pushes = server.all_pushes().len();
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(server.all_pushes().len(), pushes);
+    }
+
+    #[test]
+    fn linking_again_leaves_a_note_deleted_elsewhere_earlier_in_the_bin_and_unsent() {
+        let (mut app, note) = app_that_synced("In agreement");
+        let first = server_that_outranks(&note);
+        connect_to(&app, &first);
+        perform_sync(&mut app, false).unwrap();
+        let binned = stored_note(&app, &note.id);
+        assert!(binned.deleted);
+        let server = StubServer::start(vec![], vec![]);
+        relink_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(server.all_pushes().iter().all(|push| push["notes"].as_array().unwrap().is_empty()));
+        let stored = stored_note(&app, &note.id);
+        assert!(stored.deleted);
+        assert!(!stored.needs_sync);
+        assert_eq!(stored.modified_at, binned.modified_at);
+    }
+
+    #[test]
+    fn a_note_edited_while_unlinked_outlasts_its_deletion() {
+        let (mut app, note) = app_that_synced("In agreement");
+        edit_note(&app, &note.id, |note| note.content = "Edited while unlinked".to_string());
+        let edited = stored_note(&app, &note.id);
+        let server = server_that_outranks(&edited);
+        relink_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+        server.add_to_push_replies(json!({ "skippedDeleted": [] }));
+        perform_sync(&mut app, false).unwrap();
+
+        assert!(sent_date(&server.last_push()) > edited.modified_at + chrono::Duration::hours(1));
+        let stored = stored_note(&app, &note.id);
+        assert!(!stored.deleted);
+        assert!(!stored.needs_sync);
+        assert_eq!(stored.content, "Edited while unlinked");
+    }
+
+    /// One from a build that didn't mark it, say. No server ever took it.
+    #[test]
+    fn a_note_no_server_ever_took_counts_as_unsent_on_the_first_sync() {
+        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut note = Note::new("Only here".to_string());
+        note.needs_sync = false;
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).create(&note, key()).unwrap();
+        let server = server_that_outranks(&note);
+        connect_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let stored = stored_note(&app, &note.id);
+        assert!(!stored.deleted);
+        assert!(stored.needs_sync);
+    }
+
+    #[test]
+    fn a_note_with_nothing_unsent_that_only_the_push_says_was_deleted_goes_to_the_bin() {
+        let (mut app, note) = app_that_synced("In agreement");
+        let server = StubServer::start(vec![], vec![]);
+        server.add_to_push_replies(json!({ "accepted": [], "skippedDeleted": [note.id] }));
+        relink_to(&app, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(server.last_push()["notes"][0]["id"], json!(note.id));
+        let stored = stored_note(&app, &note.id);
+        assert!(stored.deleted);
+        assert!(!stored.needs_sync);
+        assert_eq!(stored.modified_at, note.modified_at);
+    }
+
+    /// The first sync sends the whole vault once, so what didn't arrive has to be marked.
+    #[test]
+    fn a_note_the_first_sync_could_not_deliver_goes_with_the_next() {
+        let (mut app, note) = app_that_synced("In agreement");
+        for undelivered in ["passed over", "too large", "over the quota"] {
+            let server = StubServer::start(vec![], vec![]);
+            match undelivered {
+                "passed over" => server.pass_over(&note.id),
+                "too large" => { server.refuse_as_too_large.lock().unwrap().insert(note.id.clone()); }
+                _ => *server.quota_full.lock().unwrap() = true,
+            }
+            relink_to(&app, &server);
+            perform_sync(&mut app, false).unwrap();
+            assert!(stored_note(&app, &note.id).needs_sync, "{undelivered}");
+
+            server.passed_over.lock().unwrap().clear();
+            server.refuse_as_too_large.lock().unwrap().clear();
+            *server.quota_full.lock().unwrap() = false;
+            perform_sync(&mut app, false).unwrap();
+            assert_eq!(server.last_push()["notes"][0]["id"], json!(note.id), "{undelivered}");
+            assert!(!stored_note(&app, &note.id).needs_sync, "{undelivered}");
+        }
+    }
+
+    /// The stub's clock is years ahead of this device's.
+    #[test]
+    fn a_kept_note_is_dated_after_its_deletion_if_this_devices_clock_is_behind_it() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = outranked_note(&app);
+        server.add_to_push_replies(json!({ "accepted": [], "skippedDeleted": [note.id] }));
+        let mut page = cursor_page(vec![], "c1", false);
+        page["deletions"] = json!([{ "id": note.id, "deletedAt": server_time(-60) }]);
+        server.script(vec![page]);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let kept = stored_note(&app, &note.id);
+        assert!(kept.needs_sync);
+        assert_eq!(kept.modified_at, server_time(-60) + chrono::Duration::milliseconds(1));
+    }
+
+    /// The server lets any edit beat such a deletion, and refuses a note dated after it.
+    #[test]
+    fn a_kept_note_is_not_dated_after_a_deletion_the_server_would_not_believe() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = outranked_note(&app);
+        server.pass_over(&note.id);
+        let mut page = cursor_page(vec![], "c1", false);
+        page["deletions"] = json!([{ "id": note.id, "deletedAt": server_time(0) + chrono::Duration::hours(25) }]);
+        server.script(vec![page]);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let kept = stored_note(&app, &note.id);
+        assert!(kept.modified_at <= server_time(0) + chrono::Duration::milliseconds(1));
+    }
+
+    /// The server drops a note's history when it deletes the note.
+    #[test]
+    fn a_note_that_outlasts_its_deletion_takes_its_whole_history_back() {
+        let (mut app, note) = app_that_synced("First");
+        for text in ["Second", "Third"] {
+            edit_note(&app, &note.id, |note| note.content = text.to_string());
+            perform_sync(&mut app, false).unwrap();
+        }
+        edit_note(&app, &note.id, |note| note.content = "Fourth".to_string());
+        let versions = NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+            .get_versions_for_note(&note.id, key()).unwrap();
+        assert_eq!(versions.len(), 3);
+        let server = server_that_outranks(&stored_note(&app, &note.id));
+        connect_to(&app, &server);
+        perform_sync(&mut app, false).unwrap();
+
+        server.add_to_push_replies(json!({ "skippedDeleted": [] }));
+        perform_sync(&mut app, false).unwrap();
+
+        let sent = sent_versions(&server.last_push(), &note.id);
+        assert!(versions.iter().all(|version| sent.contains(&version.version_key)));
+        let unpushed = unpushed_versions(&app, &note.id);
+        assert!(versions.iter().all(|version| !unpushed.contains(&version.version_key)));
+    }
+
+    /// A conflict whose note the server then deleted for good, open for resolving.
+    fn app_resolving_a_conflict_over_a_deleted_note(server: &StubServer, note: &Note) -> App {
+        let mut app = app_resolving_a_conflict(server, note);
+        let mut page = cursor_page(vec![], "c1", false);
+        page["deletions"] = json!([{ "id": note.id, "deletedAt": server_time(5) }]);
+        server.script(vec![page]);
+        // The conflict is still open on screen
+        perform_sync(&mut app, false).unwrap();
+        app
+    }
+
+    #[test]
+    fn keeping_either_side_of_a_conflict_over_a_note_deleted_elsewhere_brings_it_back() {
+        type Resolve = fn(&mut App) -> Result<()>;
+        let choices: [(Resolve, &str); 3] = [
+            (resolve_keep_server, "The server's text"),
+            (resolve_keep_local, "My edit"),
+            (|app| resolve_keep_both(app).map(|_| ()), "My edit"),
+        ];
+        for (resolve, text) in choices {
+            let note = Note::new("My edit".to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict_over_a_deleted_note(&server, &note);
+
+            resolve(&mut app).unwrap();
+
+            let kept = stored_note(&app, &note.id);
+            assert_eq!(kept.content, text);
+            assert!(kept.needs_sync, "{text}");
+            assert_eq!(kept.modified_at, server_time(5) + chrono::Duration::milliseconds(1));
+
+            perform_sync(&mut app, false).unwrap();
+            assert!(server.last_push()["notes"].as_array().unwrap().iter().any(|sent| sent["id"] == json!(note.id)));
+            assert!(!stored_note(&app, &note.id).needs_sync);
+        }
+    }
+
+    #[test]
+    fn keeping_the_servers_side_sends_nothing_once_the_server_has_the_note_again() {
+        let note = Note::new("My edit".to_string());
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_resolving_a_conflict_over_a_deleted_note(&server, &note);
+        let mut back = remote_notes(1).remove(0);
+        back["id"] = json!(note.id);
+        server.script(vec![cursor_page(vec![back], "c2", false)]);
+        perform_sync(&mut app, false).unwrap();
+        open_conflict_resolution(&mut app, &note.id).unwrap();
+
+        resolve_keep_server(&mut app).unwrap();
+
+        assert!(!stored_note(&app, &note.id).needs_sync);
     }
 
     #[test]

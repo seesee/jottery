@@ -121,6 +121,14 @@ impl StoredNote {
     }
 }
 
+/// The date for a note that is to come back after it was permanently deleted elsewhere.
+/// The server takes it only if it's later than the deletion, which this device's clock may
+/// be behind.
+pub fn date_to_outlast(deleted_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
+    let earliest = deleted_at.and_then(|at| at.checked_add_signed(chrono::Duration::milliseconds(1)));
+    earliest.map_or_else(Utc::now, |earliest| earliest.max(Utc::now()))
+}
+
 /// A note waiting for its conflict to be resolved. Its local side is only here.
 const IN_CONFLICT: &str =
     "notes.id IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict')";
@@ -466,10 +474,10 @@ impl<'a> NoteRepository<'a> {
         Ok(())
     }
 
-    /// The server won't take this note, which is in the bin, because it was permanently
-    /// deleted after this change. Stop sending it, and treat it as any other deletion from the server, unless
-    /// it's changed since it was read for the push: an edit later than the deletion beats
-    /// the deletion, so that one goes on the next push.
+    /// The server won't take this note, which has nothing else unsent, because it was
+    /// permanently deleted after this change. Stop sending it, and treat it as any other
+    /// deletion from the server, unless it's changed since it was read for the push: an
+    /// edit later than the deletion beats the deletion, so that one goes on the next push.
     pub fn hold_skipped_note(&self, pushed: &Note) -> Result<()> {
         let unchanged = self.conn.execute(
             "UPDATE notes SET needs_sync = 0
@@ -500,9 +508,37 @@ impl<'a> NoteRepository<'a> {
             .is_some())
     }
 
-    /// Put every note up for pushing, as the first sync with an account does.
-    pub fn mark_all_pending(&self) -> Result<()> {
-        self.conn.execute("UPDATE notes SET needs_sync = 1", [])?;
+    /// Mark as pending the notes no server ever took. A sync sets `synced_at` when a note
+    /// is accepted or pulled, and it stays when the device is linked again.
+    pub fn mark_never_synced_pending(&self) -> Result<()> {
+        self.conn.execute("UPDATE notes SET needs_sync = 1 WHERE synced_at IS NULL", [])?;
+        Ok(())
+    }
+
+    /// The notes with nothing unsent, for a first sync, which sends those too. What another
+    /// device deleted stays out: the server has that already, or let it go.
+    pub fn get_settled(&self, key: &[u8; 32]) -> Result<NoteList> {
+        self.query_notes(
+            &format!(
+                "WHERE needs_sync = 0 AND NOT (deleted = 1 AND remote_deleted_at IS NOT NULL)
+                 AND NOT {IN_CONFLICT} ORDER BY modified_at ASC"
+            ),
+            [],
+            key,
+        )
+    }
+
+    /// Mark as pending the notes a first sync sent and got no answer about, so that they go
+    /// again. One since deleted elsewhere has nowhere to go.
+    pub fn mark_undelivered_pending<'b>(&self, ids: impl IntoIterator<Item = &'b String>) -> Result<()> {
+        for id in ids {
+            self.conn.execute(
+                "UPDATE notes SET needs_sync = 1
+                 WHERE id = ?1 AND NOT (deleted = 1 AND remote_deleted_at IS NOT NULL)
+                    AND id NOT IN (SELECT id FROM held_deletions)",
+                params![id],
+            )?;
+        }
         Ok(())
     }
 
@@ -517,7 +553,9 @@ impl<'a> NoteRepository<'a> {
 
     /// Keep a note that was deleted elsewhere at `deleted_at`, or no earlier than that, for
     /// its unsent change. The server takes back only a note modified later than its deletion,
-    /// so unless it was, it's dated now. A conflict is left for the user to resolve.
+    /// so unless it was, it gets a later date. A conflict is left for the user to resolve.
+    ///
+    /// The server dropped the note's history with it, so all of that goes back too.
     pub fn outlast_deletion(&self, id: &str, deleted_at: DateTime<Utc>) -> Result<()> {
         let modified_at: Option<String> = self.conn
             .query_row(
@@ -528,21 +566,13 @@ impl<'a> NoteRepository<'a> {
             .optional()?;
 
         if modified_at.is_some_and(|text| text.parse::<DateTime<Utc>>().map_or(true, |at| at <= deleted_at)) {
-            self.bring_back("id = ?2", &[&id])?;
+            self.conn.execute(
+                "UPDATE notes SET modified_at = ?1, needs_sync = 1 WHERE id = ?2",
+                params![date_to_outlast(Some(deleted_at)).to_rfc3339(), id],
+            )?;
         }
+        self.conn.execute("UPDATE note_versions SET pushed = 0 WHERE note_id = ?1", params![id])?;
         Ok(())
-    }
-
-    /// Date the notes matching `condition` now and mark them for pushing. A note modified
-    /// later than its deletion returns to every device. `?1` is the date.
-    fn bring_back(&self, condition: &str, parameters: &[&dyn rusqlite::ToSql]) -> Result<usize> {
-        let now = Utc::now().to_rfc3339();
-        let mut all: Vec<&dyn rusqlite::ToSql> = vec![&now];
-        all.extend(parameters);
-        Ok(self.conn.execute(
-            &format!("UPDATE notes SET modified_at = ?1, needs_sync = 1 WHERE {condition}"),
-            all.as_slice(),
-        )?)
     }
 
     /// Mark as pending every note changed since the last sync, which is how a restore
@@ -720,7 +750,14 @@ impl<'a> NoteRepository<'a> {
     /// Keep what the held deletions named, and push those notes back to the server. An
     /// edit later than a deletion beats it, so they return to every device.
     pub fn refuse_held_deletions(&self) -> Result<usize> {
-        let kept = self.bring_back("id IN (SELECT id FROM held_deletions)", &[])?;
+        self.conn.execute(
+            "UPDATE note_versions SET pushed = 0 WHERE note_id IN (SELECT id FROM held_deletions)",
+            [],
+        )?;
+        let kept = self.conn.execute(
+            "UPDATE notes SET modified_at = ?1, needs_sync = 1 WHERE id IN (SELECT id FROM held_deletions)",
+            params![Utc::now().to_rfc3339()],
+        )?;
         self.conn.execute("DELETE FROM held_deletions", [])?;
 
         Ok(kept)
