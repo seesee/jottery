@@ -1150,7 +1150,8 @@
       "confirmButton": "Ripristina"
     },
     "restoreFailed": "Impossibile ripristinare la versione: {error}",
-    "attachmentsMissing": "Questa versione non può essere ripristinata qui: {count, plural, one {un suo allegato non è mai arrivato} other {# suoi allegati non sono mai arrivati}} su questo dispositivo né sul server. Non è stato modificato nulla."
+    "attachmentsMissing": "Questa versione non può essere ripristinata qui: {count, plural, one {un suo allegato non è mai arrivato} other {# suoi allegati non sono mai arrivati}} su questo dispositivo né sul server. Non è stato modificato nulla.",
+    "attachmentsUnreachable": "Questa versione non può ancora essere ripristinata: {count, plural, one {non è stato possibile recuperare un suo allegato} other {non è stato possibile recuperare # suoi allegati}}. Riprova quando questo dispositivo potrà raggiungere il server. Non è stato modificato nulla."
   },
   "header": {
     "menu": "Menu",

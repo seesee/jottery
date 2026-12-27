@@ -1150,7 +1150,8 @@
       "confirmButton": "Przywróć"
     },
     "restoreFailed": "Nie udało się przywrócić wersji: {error}",
-    "attachmentsMissing": "Nie można tu przywrócić tej wersji: {count, plural, one {jeden jej załącznik nigdy nie dotarł} few {# jej załączniki nigdy nie dotarły} many {# jej załączników nigdy nie dotarło} other {# jej załącznika nigdy nie dotarło}} na to urządzenie ani na serwer. Nic nie zostało zmienione."
+    "attachmentsMissing": "Nie można tu przywrócić tej wersji: {count, plural, one {jeden jej załącznik nigdy nie dotarł} few {# jej załączniki nigdy nie dotarły} many {# jej załączników nigdy nie dotarło} other {# jej załącznika nigdy nie dotarło}} na to urządzenie ani na serwer. Nic nie zostało zmienione.",
+    "attachmentsUnreachable": "Nie można jeszcze przywrócić tej wersji: nie udało się pobrać {count, plural, one {jednego jej załącznika} few {# jej załączników} many {# jej załączników} other {# jej załącznika}}. Spróbuj ponownie, gdy to urządzenie będzie mogło połączyć się z serwerem. Nic nie zostało zmienione."
   },
   "header": {
     "menu": "Menu",

@@ -1150,7 +1150,8 @@
       "confirmButton": "Restaurar"
     },
     "restoreFailed": "Falha ao restaurar versão: {error}",
-    "attachmentsMissing": "Não é possível restaurar esta versão aqui: {count, plural, one {um dos seus anexos nunca chegou} other {# dos seus anexos nunca chegaram}} a este dispositivo nem ao servidor. Nada foi alterado."
+    "attachmentsMissing": "Não é possível restaurar esta versão aqui: {count, plural, one {um dos seus anexos nunca chegou} other {# dos seus anexos nunca chegaram}} a este dispositivo nem ao servidor. Nada foi alterado.",
+    "attachmentsUnreachable": "Ainda não é possível restaurar esta versão: não foi possível obter {count, plural, one {um dos seus anexos} other {# dos seus anexos}}. Tente novamente quando este dispositivo conseguir ligar-se ao servidor. Nada foi alterado."
   },
   "header": {
     "menu": "Menu",

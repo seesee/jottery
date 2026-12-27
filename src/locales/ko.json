@@ -1150,7 +1150,8 @@
       "confirmButton": "복원"
     },
     "restoreFailed": "버전 복원 실패: {error}",
-    "attachmentsMissing": "이 버전은 여기에서 복원할 수 없습니다. {count, plural, other {첨부 파일 #개}}가 이 기기에도 서버에도 도착하지 않았습니다. 변경된 내용은 없습니다."
+    "attachmentsMissing": "이 버전은 여기에서 복원할 수 없습니다. {count, plural, other {첨부 파일 #개}}가 이 기기에도 서버에도 도착하지 않았습니다. 변경된 내용은 없습니다.",
+    "attachmentsUnreachable": "이 버전은 아직 복원할 수 없습니다. {count, plural, other {첨부 파일 #개}}를 가져오지 못했습니다. 이 기기가 서버에 연결할 수 있을 때 다시 시도하세요. 변경된 내용은 없습니다."
   },
   "header": {
     "menu": "메뉴",

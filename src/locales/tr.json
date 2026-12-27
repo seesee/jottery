@@ -1150,7 +1150,8 @@
       "confirmButton": "Geri Yükle"
     },
     "restoreFailed": "Sürüm geri yüklenemedi: {error}",
-    "attachmentsMissing": "Bu sürüm burada geri yüklenemiyor: {count, plural, one {bir eki} other {# eki}} bu cihaza da sunucuya da hiç ulaşmadı. Hiçbir şey değiştirilmedi."
+    "attachmentsMissing": "Bu sürüm burada geri yüklenemiyor: {count, plural, one {bir eki} other {# eki}} bu cihaza da sunucuya da hiç ulaşmadı. Hiçbir şey değiştirilmedi.",
+    "attachmentsUnreachable": "Bu sürüm henüz geri yüklenemiyor: {count, plural, one {bir eki} other {# eki}} alınamadı. Bu cihaz sunucuya ulaşabildiğinde yeniden deneyin. Hiçbir şey değiştirilmedi."
   },
   "header": {
     "menu": "Menü",

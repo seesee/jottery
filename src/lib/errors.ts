@@ -207,17 +207,20 @@ export class AttachmentNotOnNoteError extends AppError {
 }
 
 /**
- * A version can't be restored, as some of its attachments are neither on this device nor
- * to be had from the server. The note is as it was.
+ * A version can't be restored, as some of its attachments aren't on this device and
+ * couldn't be fetched. The note is as it was.
  */
 export class VersionAttachmentsMissingError extends AppError {
-  /** How many attachments are missing */
+  /** How many attachments the reason applies to */
   readonly count: number;
+  /** Whether the server lacks them too, or they may yet be fetched another time */
+  readonly reason: 'not-on-server' | 'unreachable';
 
-  constructor(count: number) {
-    super(`${count} attachment(s) of the version could not be found`);
+  constructor(count: number, reason: 'not-on-server' | 'unreachable') {
+    super(`${count} attachment(s) of the version could not be fetched: ${reason}`);
     this.name = 'VersionAttachmentsMissingError';
     this.count = count;
+    this.reason = reason;
   }
 }
 

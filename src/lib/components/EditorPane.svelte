@@ -1387,48 +1387,23 @@
   noteId={$selectedNote?.id}
   currentVersion={$selectedNote?.version}
   onClose={() => showVersionHistory = false}
-  onRestore={async (versionNumber) => {
-    if (!$selectedNote?.id) return;
-
-    // Get the version to restore
-    const version = await versionRepository.getVersion($selectedNote.id, versionNumber);
-    if (!version) {
-      console.error(`Version ${versionNumber} not found`);
-      return;
-    }
-
-    // Before the snapshot, so nothing at all changes if they can't be had
-    await noteService.fetchVersionAttachments(version);
-
-    // Get current note
-    const currentNote = await noteRepository.getById($selectedNote.id);
-    if (!currentNote) {
-      console.error(`Note ${$selectedNote.id} not found`);
-      return;
-    }
-
-    // Snapshot current state before restoring
-    const { noteVersion } = await versionRepository.snapshot(currentNote, {
-      syncedAt: new Date().toISOString(),
-      reason: 'manual-sync',
-    });
-
-    // Restore version data to the note in database
-    await noteService.restoreVersion(currentNote.id, version, noteVersion);
-
+  onRestored={async (restoredId) => {
     // Reload the note to get decrypted content for display
-    const updatedNote = await noteService.getNote($selectedNote.id);
-    if (updatedNote) {
+    const updatedNote = await noteService.getNote(restoredId);
+    if (!updatedNote) return;
+
+    // Another note may have been opened while attachments were being fetched
+    if ($selectedNote?.id === restoredId) {
       content = updatedNote.content;
       tags = updatedNote.tags;
       attachments = updatedNote.attachments;
       language = updatedNote.syntaxLanguage || 'plain';
       wordWrap = updatedNote.wordWrap ?? true;
       showPreview = updatedNote.showPreview ?? false;
-
-      // Update note in store and search index
-      updateNoteInStoreAndSearch(updatedNote);
     }
+
+    // Update note in store and search index
+    updateNoteInStoreAndSearch(updatedNote);
   }}
 />
 

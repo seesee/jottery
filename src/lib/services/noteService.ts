@@ -498,13 +498,7 @@ class NoteService {
       throw new ApplicationLockedError();
     }
 
-    const read = await noteRepository.getById(noteId);
-    if (!read || read.deleted) {
-      throw new NotFoundError('Note', noteId);
-    }
-    if (read.locked || read.archived) {
-      throw new NoteReadOnlyError(noteId);
-    }
+    const read = await this.getEditableNote(noteId);
     if (!read.attachments.some(a => a.id === oldAttachmentId)) {
       throw new AttachmentNotOnNoteError(noteId, oldAttachmentId);
     }
@@ -576,28 +570,73 @@ class NoteService {
    * Make sure this device has every attachment of a version, fetching what it lacks from
    * the server. Throws `VersionAttachmentsMissingError` if any can't be had.
    */
-  async fetchVersionAttachments(version: Pick<Note, 'attachments'>): Promise<void> {
-    let missing = 0;
+  private async fetchVersionAttachments(version: Pick<Note, 'attachments'>): Promise<void> {
+    let nowhere = 0;
+    let unreachable = 0;
     for (const attachment of version.attachments ?? []) {
       if (await attachmentRepository.getBlob(attachment.data)) continue;
 
-      await repairAttachment(attachment.id);
-      if (!(await attachmentRepository.getBlob(attachment.data))) missing++;
+      const result = await repairAttachment(attachment.id);
+      if (await attachmentRepository.getBlob(attachment.data)) continue;
+      if (result === 'failed') {
+        unreachable++;
+      } else {
+        nowhere++;
+      }
     }
 
-    if (missing > 0) {
-      throw new VersionAttachmentsMissingError(missing);
+    if (nowhere > 0) {
+      throw new VersionAttachmentsMissingError(nowhere, 'not-on-server');
+    }
+    if (unreachable > 0) {
+      throw new VersionAttachmentsMissingError(unreachable, 'unreachable');
     }
   }
 
+  /** A note whose contents may be replaced: not in the bin, locked or archived */
+  private async getEditableNote(id: string): Promise<Note> {
+    const note = await noteRepository.getById(id);
+    if (!note || note.deleted) {
+      throw new NotFoundError('Note', id);
+    }
+    if (note.locked || note.archived) {
+      throw new NoteReadOnlyError(id);
+    }
+    return note;
+  }
+
   /**
-   * Put a note back to an earlier version. This counts as a new change: without a new
+   * Put a note back to a version in its history, and keep the note as it was there.
+   * If this is refused, neither the note nor its history has changed.
+   */
+  async restoreNoteVersion(noteId: string, version: number): Promise<Note> {
+    if (!keyManager.getMasterKey()) {
+      throw new ApplicationLockedError();
+    }
+
+    const stored = await versionRepository.getVersion(noteId, version);
+    if (!stored) {
+      throw new NotFoundError('Version', `${noteId}:${version}`);
+    }
+
+    await this.getEditableNote(noteId);
+    await this.fetchVersionAttachments(stored);
+
+    // Read again, as the note may have been edited or locked while they were fetched
+    const { noteVersion } = await versionRepository.snapshot(await this.getEditableNote(noteId), {
+      syncedAt: new Date().toISOString(),
+      reason: 'manual-sync',
+    });
+    return await this.restoreVersion(noteId, stored, noteVersion);
+  }
+
+  /**
+   * Replace a note's contents with a version's. This counts as a new change: without a new
    * hash, other devices would treat the note as identical and keep what they have,
    * and a later edit there would undo the restore.
    *
-   * A version whose attachments can't be had isn't restored. A caller that takes a
-   * snapshot first should call `fetchVersionAttachments` before that, so that a refusal
-   * leaves history alone too, and the snapshot isn't out of date once they're fetched.
+   * A version whose attachments can't be had isn't restored. This keeps nothing of the
+   * note as it was: `restoreNoteVersion` does.
    * @param noteVersion - The number `versionRepository.snapshot` gave when it kept the
    *   note's current state. Saved with the note, so its next snapshot has a free number.
    */
@@ -613,15 +652,7 @@ class NoteService {
 
     // Before the note is read, as an edit could be saved while they are fetched
     await this.fetchVersionAttachments(version);
-
-    const note = await noteRepository.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-
-    if (note.locked || note.archived) {
-      throw new NoteReadOnlyError(id);
-    }
+    const note = await this.getEditableNote(id);
 
     note.content = version.content;
     // Versions pulled by older clients can hold the sync format
