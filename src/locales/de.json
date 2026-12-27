@@ -1626,6 +1626,9 @@
     "name": "Name",
     "pages": "Seiten",
     "otherText": "Diese Notiz enthält auch Text, der keine Seite ist. Ändere ihren Typ, um ihn zu sehen.",
-    "empty": "Zeichne auf der Seite, um zu beginnen"
+    "empty": "Zeichne auf der Seite, um zu beginnen",
+    "noteDetails": "Notizdetails",
+    "fullWindow": "Ganzes Fenster",
+    "unsavedLost": "Was du zuletzt gezeichnet hast, konnte nicht gespeichert werden und geht verloren."
   }
 }

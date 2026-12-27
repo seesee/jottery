@@ -1612,6 +1612,9 @@
     "name": "Name",
     "pages": "Pages",
     "otherText": "This note also has text that isn't a page. Change its type to see it.",
-    "empty": "Draw on the page to begin"
+    "empty": "Draw on the page to begin",
+    "noteDetails": "Note details",
+    "fullWindow": "Full window",
+    "unsavedLost": "What you drew last couldn't be saved, and will be lost."
   }
 }

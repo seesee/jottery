@@ -7,6 +7,7 @@
   import WysiwygToolbar from './WysiwygToolbar.svelte';
   import TagInput from '../TagInput.svelte';
   import { buildSandboxedPreview } from '../../utils/markdownPreview';
+  import { coveredBy } from '../../stores/appStore';
   import { DRAWING_LANGUAGE } from '../../utils/drawingNote';
   import type { EditorHooks } from '../../utils/drawingFlow';
   import type { DrawingNoteLost } from '../DrawingNoteEditor.svelte';
@@ -38,6 +39,8 @@
   export let onDrawingLost: DrawingNoteLost | undefined = undefined;
   export let drawingNote: DrawingNoteEditor | null = null;
   export let forceMobileLayout: boolean = false;
+  /** Back to the note list */
+  export let onBack: () => void = () => {};
 
   // WYSIWYG editor ref (WysiwygEditor component)
   let wysiwygEditor: WysiwygEditorRef | null = null;
@@ -141,6 +144,7 @@
   }
 </script>
 
+<div class="contents" inert={$coveredBy !== null}>
 <!-- Read-only banner -->
 {#if readOnly && readOnlyBanner}
   <div class="bg-amber-100 dark:bg-amber-900/30 border-b border-amber-200 dark:border-amber-700 px-4 py-2 text-sm text-amber-800 dark:text-amber-200 flex items-center gap-2">
@@ -182,6 +186,7 @@
     disabled={readOnly}
   />
 </div>
+</div>
 
 <!-- Content Editor with CodeMirror/WYSIWYG OR Preview (swap, not side-by-side) -->
 <div class="flex-1 overflow-hidden bg-white dark:bg-gray-900 flex flex-col" data-testid="editor-content">
@@ -195,6 +200,8 @@
         {attachments}
         readonly={readOnly}
         {forceMobileLayout}
+        {onBack}
+        notice={hasConflict ? $_('conflict.bannerText') : readOnly ? readOnlyBanner : undefined}
         hooks={drawingHooks}
         onLost={onDrawingLost}
       />

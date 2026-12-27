@@ -1626,6 +1626,9 @@
     "name": "Nazwa",
     "pages": "Strony",
     "otherText": "Ta notatka zawiera też tekst, który nie jest stroną. Zmień jej typ, aby go zobaczyć.",
-    "empty": "Rysuj na stronie, aby zacząć"
+    "empty": "Rysuj na stronie, aby zacząć",
+    "noteDetails": "Szczegóły notatki",
+    "fullWindow": "Pełne okno",
+    "unsavedLost": "Nie udało się zapisać tego, co narysowano ostatnio, i zostanie to utracone."
   }
 }

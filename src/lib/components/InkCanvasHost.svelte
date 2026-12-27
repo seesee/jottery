@@ -100,9 +100,10 @@
     return saver?.cancelQuestion() ?? null;
   }
 
-  /** Leave what is unsaved unsaved */
-  export function discard(): void {
-    isDiscarded = true;
+  /** Leave what is unsaved unsaved, or not after all */
+  export function discard(isDiscarding = true): void {
+    isDiscarded = isDiscarding;
+    guardLeaving();
   }
 
   /** Have the note as if the canvas had never been opened. If this rejects, the canvas says so. */

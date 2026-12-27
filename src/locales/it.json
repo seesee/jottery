@@ -1626,6 +1626,9 @@
     "name": "Nome",
     "pages": "Pagine",
     "otherText": "Questa nota contiene anche testo che non è una pagina. Cambiane il tipo per vederlo.",
-    "empty": "Disegna sulla pagina per iniziare"
+    "empty": "Disegna sulla pagina per iniziare",
+    "noteDetails": "Dettagli della nota",
+    "fullWindow": "Finestra intera",
+    "unsavedLost": "Quello che hai disegnato per ultimo non è stato salvato e andrà perso."
   }
 }

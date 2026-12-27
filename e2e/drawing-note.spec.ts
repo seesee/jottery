@@ -154,10 +154,16 @@ for (const width of [320, 375]) {
     await inMenu.click();
     await expect(typePicker(page)).toHaveValue('drawing');
 
-    // Now in the editor
+    // Now in the editor, once the drawing no longer fills the window
+    await page.getByRole('button', { name: 'Back to notes', exact: true }).click();
     await expect(app.newNoteButtonMobile).toBeInViewport({ ratio: 1 });
     await app.newNoteButtonMobile.click();
     await expect(typePicker(page)).toHaveValue('markdown');
+    // Nothing lies over the menu button
+    expect(await app.hamburgerMenu.evaluate(button => {
+      const { left, top, height } = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(left + 2, top + height / 2));
+    })).toBe(true);
     await app.hamburgerMenu.click();
     await inMenu.click();
     await expect(typePicker(page)).toHaveValue('drawing');
@@ -546,4 +552,381 @@ test('at 375 px the page bar and the tools are on screen', async ({ page }) => {
   await button('Previous page').click();
   await expect(page.getByTestId('drawing-page-position')).toHaveText('Page 1 of 2');
   await expectStrokes(page, [1, 1]);
+});
+
+/** Keep what a page is saved with from being stored, until `release` */
+async function holdSaves(page: Page) {
+  await page.evaluate(async () => {
+    const { attachmentService } = await import('/src/lib/services/attachmentService.ts' as string);
+    const prepare = attachmentService.prepareAttachment.bind(attachmentService);
+    const gate = { held: 0, open: () => {} };
+    const opened = new Promise<void>(resolve => { gate.open = resolve; });
+    attachmentService.prepareAttachment = async (file: File) => {
+      gate.held++;
+      await opened;
+      return prepare(file);
+    };
+    Object.assign(window, { gate });
+  });
+  const gate = () => page.evaluate(() => (window as unknown as { gate: { held: number } }).gate.held);
+  return {
+    whenHeld: () => expect.poll(gate).toBeGreaterThan(0),
+    release: () => page.evaluate(() => (window as unknown as { gate: { open: () => void } }).gate.open()),
+  };
+}
+
+/** Have no page be stored any more */
+const refuseSaves = (page: Page) => page.evaluate(async () => {
+  const { attachmentService } = await import('/src/lib/services/attachmentService.ts' as string);
+  attachmentService.prepareAttachment = () => Promise.reject(new Error('No room'));
+});
+
+/** Strokes in all the Drawing notes together */
+const strokesStored = async (page: Page) => (await storedDrawings(page))
+  .flatMap(({ pages }) => pages.map(({ strokes }) => Number(strokes))).reduce((sum, strokes) => sum + strokes, 0);
+
+test.describe('A Drawing note left while it is being saved', () => {
+  let app: JotteryPage;
+
+  test.beforeEach(async ({ page }) => {
+    app = new JotteryPage(page);
+    await app.setup();
+    await app.createNote('Somewhere else to go');
+  });
+
+  test('coming straight back shows the page that was still being saved', async ({ page }) => {
+    await app.createDrawing();
+    await app.drawStroke(LINE);
+    await app.addPage();
+    await expectStrokes(page, [1]);
+    const saves = await holdSaves(page);
+    await app.drawStroke(LINE);
+    await app.noteListItem(/Somewhere else/).click();
+    await expect(app.drawingNoteEditor).toBeHidden();
+    await app.noteListItem(/1 page/).click();
+    await saves.whenHeld();
+    await saves.release();
+    await expect(app.pageButtons).toHaveCount(2);
+    await expectStrokes(page, [1, 1]);
+  });
+
+  test('coming straight back to a page and drawing on it makes no second one', async ({ page }) => {
+    await app.createDrawing();
+    await app.drawStroke(LINE);
+    await app.addPage();
+    await app.pageButtons.first().click();
+    await expectStrokes(page, [1]);
+    const saves = await holdSaves(page);
+    await app.drawStroke(ANOTHER_LINE);
+    await app.noteListItem(/Somewhere else/).click();
+    await expect(app.drawingNoteEditor).toBeHidden();
+    await app.noteListItem(/1 page/).click();
+    await saves.whenHeld();
+    // As soon as there is a canvas, whether or not the save has ended
+    const canvas = page.getByTestId('ink-canvas');
+    if (await canvas.isVisible()) await app.drawStroke([[0.4, 0.7], [0.6, 0.7]]);
+    await saves.release();
+    await expect(canvas).toBeVisible();
+    await app.drawStroke([[0.4, 0.6], [0.6, 0.6]]);
+    await page.getByRole('button', { name: 'Close note' }).click();
+    await expectStrokes(page, [3]);
+    await expect(page.getByText('changed elsewhere')).toHaveCount(0);
+  });
+
+  test('coming straight back to a text note shows what was still being saved', async ({ page }) => {
+    await app.createNote('Another text to go on with');
+    await page.evaluate(async () => {
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const update = noteService.updateNote.bind(noteService);
+      const opened = new Promise<void>(resolve => Object.assign(window, { release: resolve }));
+      noteService.updateNote = async (...args: unknown[]) => {
+        await opened;
+        return update(...args);
+      };
+    });
+    await app.editorContent.click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.insertText(' and the last words');
+    await app.noteListItem(/Somewhere else/).click();
+    await expect(app.editorContent).toContainText('Somewhere else');
+    await app.noteListItem(/Another text/).click();
+    await expect(app.editorContent).toContainText('Another text');
+    await page.evaluate(() => (window as unknown as { release: () => void }).release());
+    await expect(app.editorContent).toContainText('and the last words');
+  });
+});
+
+test.describe('Keys after a change to the pages', () => {
+  const changes: Record<string, (app: JotteryPage, page: Page) => Promise<void>> = {
+    'deleting a page': async (app, page) => {
+      await pageMenu(app, 'Page 2').click();
+      await app.drawingNoteEditor.getByRole('button', { name: 'Delete page', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Delete page' }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    },
+    'not deleting a page': async (app, page) => {
+      await pageMenu(app, 'Page 2').click();
+      await app.drawingNoteEditor.getByRole('button', { name: 'Delete page', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+    },
+    'moving a page': async (app) => {
+      await pageMenu(app, 'Page 2').click();
+      await app.drawingNoteEditor.getByRole('button', { name: 'Move page up' }).click();
+      await expect(app.pageButtons.first()).toHaveAccessibleName(/Page 2$/);
+    },
+    'renaming a page': async (app, page) => {
+      await pageMenu(app, 'Page 2').click();
+      await app.drawingNoteEditor.getByRole('button', { name: 'Rename page', exact: true }).click();
+      await page.keyboard.insertText('Roof');
+      await page.keyboard.press('Enter');
+      await expect(app.pageButtons.nth(1)).toHaveAccessibleName(/Roof$/);
+    },
+    'adding a page': async (app) => {
+      await app.addPage();
+    },
+    'closing the menu of a page': async (app, page) => {
+      await pageMenu(app, 'Page 2').click();
+      await app.drawingNoteEditor.getByRole('button', { name: 'Rename page', exact: true }).focus();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('drawing-page-menu')).toHaveCount(0);
+    },
+  };
+
+  for (const [name, change] of Object.entries(changes)) {
+    test(`after ${name} they still don't act on the note`, async ({ page }) => {
+      const app = new JotteryPage(page);
+      await app.setup();
+      await app.createNote('Another note, which the arrows would open');
+      await app.createDrawing();
+      await app.drawStroke(LINE);
+      await app.addPage();
+      await app.drawStroke(LINE);
+      await app.pageButtons.first().click();
+      await expectStrokes(page, [1, 1]);
+
+      await change(app, page);
+      // At once, and once all is done
+      for (let i = 0; i < 2; i++) {
+        for (const key of ['Delete', 'p', 'ArrowDown']) await page.keyboard.press(key);
+        await expect(app.drawingNoteEditor).toHaveAttribute('aria-busy', 'false');
+        await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="drawing-note-editor"]'))).toBe(true);
+      }
+      await expect(app.drawingNoteEditor).toBeVisible();
+      await expect(app.noteListItems).toHaveCount(2);
+      expect(await page.evaluate(async () => {
+        const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+        return (await noteRepository.getAll()).some((note: { pinned: boolean; deleted: boolean }) => note.pinned || note.deleted);
+      })).toBe(false);
+    });
+  }
+
+  test('the pen is at hand in a new drawing', async ({ page }) => {
+    const app = new JotteryPage(page);
+    await app.setup();
+    await app.createDrawing();
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('[data-testid="ink-canvas"]'))).toBe(true);
+  });
+});
+
+test.describe('A Drawing note on a small screen', () => {
+  for (const [width, height, least] of [[375, 667, 467], [667, 375, 230], [844, 390, 245], [320, 568, 350]]) {
+    test(`the drawing fills the window at ${width}x${height}, and Back saves it`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      const app = new JotteryPage(page);
+      await app.setup();
+      if (await app.newDrawingButton.isVisible()) {
+        await app.newDrawingButton.click();
+      } else {
+        await app.hamburgerMenu.click();
+        await page.getByTestId('btn-new-drawing-menu').click();
+      }
+      const box = async () => (await page.getByTestId('ink-canvas').boundingBox()) ?? { x: -1, y: -1, width: 0, height: 0 };
+      await expect.poll(async () => (await box()).height).toBeGreaterThanOrEqual(least);
+      const { x, y, width: across, height: down } = await box();
+      expect([x, across, y + down]).toEqual([0, width, height]);
+
+      const button = (name: string | RegExp) => app.drawingNoteEditor.getByRole('button', { name, exact: true });
+      const back = button('Back to notes');
+      const controls = [back, page.getByTestId('drawing-name'), button('Previous page'), button('Next page'), button('Add page'), button(/^More: /),
+        page.getByTestId('drawing-page-position'), app.drawingButton('Undo'), app.drawingButton('Pen')];
+      for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+      const name = await page.getByTestId('drawing-name').boundingBox();
+      expect(name?.width).toBeGreaterThan(70);
+
+      // What it covers is out of reach of Tab, too
+      for (let i = 0; i < 30; i++) {
+        await page.keyboard.press('Tab');
+        expect(await page.evaluate(() => {
+          const { activeElement } = document;
+          const isInside = !activeElement || activeElement === document.body || !!activeElement.closest('[data-testid="drawing-note-editor"]');
+          return isInside ? null : activeElement.outerHTML.slice(0, 200);
+        })).toBeNull();
+      }
+
+      // The tags, the pin and the type are a step away
+      await button(/^More: /).click();
+      await button('Note details').click();
+      await expect(typePicker(page)).toBeInViewport({ ratio: 1 });
+      await typePicker(page).focus();
+      await expect(typePicker(page)).toBeFocused();
+      await button('Full window').click();
+      await expect.poll(async () => (await box()).height).toBeGreaterThanOrEqual(least);
+
+      await app.drawStroke(LINE);
+      await back.click();
+      await expect(app.drawingNoteEditor).toBeHidden();
+      await expect(app.noteListItem(/1 page/)).toBeVisible();
+      await expectStrokes(page, [1]);
+      await app.noteListItem(/1 page/).click();
+      await expect(page.getByTestId('ink-canvas')).toBeVisible();
+    });
+  }
+});
+
+test.describe('Drawing while a page is being saved', () => {
+  let app: JotteryPage;
+
+  test.beforeEach(async ({ page }) => {
+    app = new JotteryPage(page);
+    await app.setup();
+    await app.createDrawing();
+  });
+
+  const quick = async (page: Page, count: number) => {
+    const box = await page.getByTestId('ink-canvas').boundingBox();
+    if (!box) throw new Error('No canvas on screen');
+    for (let i = 0; i < count; i++) {
+      const [x, y] = [box.x + box.width * (0.3 + i * 0.04), box.y + box.height * 0.2];
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 8, y + 30, { steps: 2 });
+      await page.mouse.up();
+    }
+  };
+  const writeOffTheBottom = async (page: Page) => {
+    await page.getByTestId('ink-canvas').hover();
+    await page.mouse.wheel(0, 5000);
+    await app.drawStroke([[0.5, 0.1], [0.5, 0.95]], { release: false });
+    await page.mouse.up();
+  };
+
+  test('quick strokes after writing off the bottom are all kept', async ({ page }) => {
+    await writeOffTheBottom(page);
+    await quick(page, 8);
+    await expect(app.pageButtons).toHaveCount(2);
+    await expect(app.pageButtons.nth(1)).toHaveAttribute('aria-current', 'page');
+    await expect(app.drawingNoteEditor).toHaveAttribute('aria-busy', 'false');
+    await page.getByRole('button', { name: 'Close note' }).click();
+    await expect.poll(() => strokesStored(page)).toBe(9);
+  });
+
+  test('strokes made during a slow page change are kept, and a stroke under way is not cut', async ({ page }) => {
+    const saves = await holdSaves(page);
+    await writeOffTheBottom(page);
+    await saves.whenHeld();
+    await quick(page, 3);
+    await app.drawStroke([[0.3, 0.6], [0.4, 0.6]], { release: false });
+    await saves.release();
+    await expectStrokes(page, [1]);
+    // The page waits for the pen
+    await expect(app.pageButtons.first()).toHaveAttribute('aria-current', 'page');
+    await page.mouse.up();
+    await expect(app.pageButtons.nth(1)).toHaveAttribute('aria-current', 'page');
+    await expectStrokes(page, [5]);
+  });
+
+  test('a stroke made while a note locked elsewhere is being saved is kept with the rest', async ({ page }) => {
+    await app.drawStroke(LINE);
+    await app.addPage();
+    await expectStrokes(page, [1]);
+    await app.drawStroke(LINE);
+    const saves = await holdSaves(page);
+    await page.evaluate(async () => {
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+      const { updateNoteInStoreAndSearch } = await import('/src/lib/stores/storeHelpers.ts' as string);
+      const [{ id }] = await noteRepository.getAll();
+      await noteService.lockNote(id);
+      updateNoteInStoreAndSearch(await noteService.getNote(id));
+    });
+    await saves.whenHeld();
+    await quick(page, 1);
+    await saves.release();
+    await expect(page.getByText('saved in a new note')).toBeVisible();
+    await expect.poll(() => strokesStored(page)).toBe(3);
+    await expect(app.drawingButton('Pen')).toHaveCount(0);
+  });
+});
+
+test.describe('A page that cannot be saved', () => {
+  let app: JotteryPage;
+  const reason = /couldn't be saved/;
+
+  test.beforeEach(async ({ page }) => {
+    app = new JotteryPage(page);
+    await app.setup();
+    await app.createDrawing();
+    await app.drawStroke(LINE);
+    await app.addPage();
+    await expectStrokes(page, [1]);
+    await app.pageButtons.first().click();
+    await expect(app.pageButtons.first()).toHaveAttribute('aria-current', 'page');
+    await refuseSaves(page);
+    await app.drawStroke(ANOTHER_LINE);
+  });
+
+  test('can be deleted, and the question says what is lost', async ({ page }) => {
+    await app.drawingNoteEditor.getByRole('button', { name: /^More: Drawing/ }).click();
+    await app.drawingNoteEditor.getByRole('button', { name: 'Delete page', exact: true }).click();
+    const question = page.getByRole('dialog');
+    await expect(question).toContainText('will be lost');
+    await question.getByRole('button', { name: 'Cancel' }).click();
+    await expect(app.drawingButton('Undo')).toBeEnabled();
+
+    await app.drawingNoteEditor.getByRole('button', { name: 'Delete page', exact: true }).click();
+    await question.getByRole('button', { name: 'Delete page' }).click();
+    await expect.poll(async () => (await storedDrawing(page)).pages).toEqual([]);
+    await expect(app.drawingButton('Undo')).toBeDisabled();
+  });
+
+  test('goes with its note, and the question says what is lost', async ({ page }) => {
+    await app.openMoreMenu();
+    await page.getByRole('button', { name: /Delete Note/i }).click();
+    const question = page.getByRole('dialog');
+    await expect(question).toContainText('will be lost');
+    await question.getByRole('button', { name: 'Delete', exact: true }).click();
+    await expect(app.noteListItems).toHaveCount(0);
+    await expect(app.drawingNoteEditor).toBeHidden();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await storedDrawings(page)).toEqual([]);
+  });
+
+  test('stops what would lose it, which says why', async ({ page }) => {
+    const toast = page.getByRole('alert').filter({ hasText: reason });
+    const dismissAll = () => page.evaluate(async () => {
+      const { toast } = await import('/src/lib/utils/toast.svelte.ts' as string);
+      toast.clear();
+    });
+    const refused: Record<string, () => Promise<void>> = {
+      'New note': () => app.newNoteButton.click(),
+      'Delete in the list': async () => {
+        await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+        await page.keyboard.press('Delete');
+      },
+      Archive: async () => {
+        await app.openMoreMenu();
+        await page.getByRole('button', { name: /^\S*\s*Archive$/ }).last().click();
+      },
+    };
+    for (const act of Object.values(refused)) {
+      await app.drawingNoteEditor.getByRole('alert').getByRole('button', { name: 'Close' }).click({ timeout: 500 }).catch(() => {});
+      await dismissAll();
+      await act();
+      await expect(toast.and(page.locator('[data-testid="drawing-note-editor"] *'))).toHaveCount(1);
+      await expect(page.locator('[aria-live="polite"]').getByText(reason)).toBeVisible();
+      await expect(app.noteListItems).toHaveCount(1);
+      await expect(app.drawingButton('Undo')).toBeEnabled();
+    }
+  });
 });

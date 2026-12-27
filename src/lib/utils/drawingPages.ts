@@ -11,6 +11,7 @@ import { newDrawing } from '../../../ink/src';
 import type { Drawing } from '../../../ink/src';
 import { NoteChangedError, NoteReadOnlyError, NotFoundError } from '../errors';
 import { loadDrawing } from '../services/inkService';
+import type { LoadedDrawing } from '../services/inkService';
 import { noteService } from '../services/noteService';
 import type { Attachment, DecryptedNote } from '../types';
 import { findSwaps } from './attachmentSwaps';
@@ -74,6 +75,7 @@ export class DrawingPages {
   private attachments: readonly Attachment[] = [];
   private currentKey = '';
   private shown: Shown | null = null;
+  private prepared: { id: string; loaded: LoadedDrawing } | null = null;
   /** The blank page shown in place of none */
   private placeholder = '';
   /** By the id of an attachment made for a page, the key of that page */
@@ -127,6 +129,16 @@ export class DrawingPages {
     return this.current;
   }
 
+  /**
+   * Read the file of a page, so that `open` can show it at once: until then, the open page
+   * can still be drawn on and saved.
+   */
+  async prepare(index: number): Promise<void> {
+    const id = this.pages[index]?.attachmentId;
+    const attachment = id ? this.attachmentOf(id) : undefined;
+    if (attachment) this.prepared = { id: attachment.id, loaded: await loadDrawing(attachment) };
+  }
+
   /** @returns The drawing on the page, or null if there is none to edit or, meanwhile, another page was opened */
   async open(index: number): Promise<Drawing | null> {
     const page = this.pages[index];
@@ -146,7 +158,11 @@ export class DrawingPages {
     }
 
     const attachment = this.attachmentOf(page.attachmentId);
-    const loaded = attachment ? await loadDrawing(attachment) : { kind: 'missing' as const };
+    const { prepared } = this;
+    this.prepared = null;
+    const loaded = !attachment ? { kind: 'missing' as const }
+      : prepared?.id === attachment.id ? prepared.loaded
+      : await loadDrawing(attachment);
     if (this.shown !== shown) return null;
 
     this.setPage(shown.key, { status: loaded.kind });

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, afterUpdate, tick } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { arrivedAttachments, selectedNote, selectedNoteId, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
+  import { arrivedAttachments, coveredBy, selectedNote, selectedNoteId, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
@@ -15,7 +15,7 @@
   import { registerPendingSave, tellOnceUnlocked } from '../utils/pendingSave';
   import { createSaveQueue, EditorSession } from '../utils/editorSession';
   import type { EditorState } from '../utils/editorSession';
-  import { OpenDrawing, PLACE } from '../utils/drawingFlow';
+  import { drawingErrorKey, OpenDrawing, PLACE } from '../utils/drawingFlow';
   import { focusDrawing } from '../utils/focusDrawing';
   import { newDrawing } from '../../../ink/src';
   import type { EditorHooks } from '../utils/drawingFlow';
@@ -116,6 +116,8 @@
   let showAttachmentsModal: boolean = false; // Mobile: show attachments in modal
   let showColorPicker: boolean = false;
   let showDeleteConfirm: boolean = false;
+  /** Whether the open page couldn't be saved, so that the bin won't have all of the note */
+  let deleteLosesPage: boolean = false;
   let attachmentToDelete: Attachment | null = null;
   let hasContentChanged: boolean = false; // Track if content modified since note loaded
   let isDarkMode: boolean = false; // Track if dark mode is active (updated via MutationObserver)
@@ -506,13 +508,14 @@
 
   /**
    * Save the page being drawn before something happens to the whole note. Returns false if
-   * that failed: the canvas says why, and still has it.
+   * that failed: the canvas still has it, and the user is told why nothing happened.
    */
-  async function isPageSaved(): Promise<boolean> {
+  async function isPageSaved({ isToldElsewhere = false } = {}): Promise<boolean> {
     try {
       await drawingNote?.saveNow();
       return true;
-    } catch {
+    } catch (error) {
+      if (!isToldElsewhere) toast.error($_(drawingErrorKey(error)));
       return false;
     }
   }
@@ -607,8 +610,12 @@
     }
   }
 
-  function requestDelete() {
+  async function requestDelete() {
     if (!$selectedNote) return;
+    const { id } = $selectedNote;
+    const isSaved = await isPageSaved({ isToldElsewhere: true });
+    if ($selectedNote?.id !== id) return;
+    deleteLosesPage = !isSaved;
     showDeleteConfirm = true;
   }
 
@@ -622,8 +629,20 @@
     try {
       const noteId = $selectedNote.id;
       // Or what was drawn would come back in a note of its own
-      if (!(await isPageSaved()) || $selectedNote?.id !== noteId) return;
-      await noteService.deleteNote(noteId);
+      const isSaved = await isPageSaved({ isToldElsewhere: true });
+      if ($selectedNote?.id !== noteId) return;
+      if (!isSaved && !deleteLosesPage) {
+        deleteLosesPage = true;
+        showDeleteConfirm = true;
+        return;
+      }
+      if (!isSaved) drawingNote?.discard();
+      try {
+        await noteService.deleteNote(noteId);
+      } catch (error) {
+        drawingNote?.discard(false);
+        throw error;
+      }
       handleClose(); // Clear selection and return to list on mobile
 
       // Remove note from store and search index
@@ -1256,6 +1275,7 @@
     aria-label={$_('editor.noteEditor')}
   >
     <!-- Toolbar -->
+    <div class="contents" inert={$coveredBy !== null}>
     <EditorToolbar
       pinned={$selectedNote?.pinned || false}
       archived={$selectedNote?.archived || false}
@@ -1296,6 +1316,7 @@
       {noteInfoShortcut}
       {versionHistoryShortcut}
     />
+    </div>
 
     <!-- Tags Input + Content Editor/Preview -->
     <EditorContent
@@ -1316,6 +1337,7 @@
       drawingHooks={pageHooks}
       onDrawingLost={onPageLost}
       bind:drawingNote
+      onBack={handleClose}
       {forceMobileLayout}
       onResolveConflict={handleResolveConflict}
       bind:codeEditor
@@ -1331,6 +1353,7 @@
       {attachments}
     />
 
+    <div class="contents" inert={$coveredBy !== null}>
     <!-- Attachments Section - Only show if attachments exist or dragging files (hidden on mobile) -->
     {#if !forceMobileLayout && (listedAttachments.length > 0 || isDraggingFile)}
       <AttachmentsPanel
@@ -1358,6 +1381,7 @@
         onShowVersionHistory={handleShowVersionHistory}
       />
     {/if}
+    </div>
   </div>
 {:else}
   <div class="h-full flex items-center justify-center text-gray-500 dark:text-gray-400">
@@ -1464,7 +1488,7 @@
 <ConfirmModal
   show={showDeleteConfirm}
   title={$_('editor.confirmDelete.title')}
-  message={$_('editor.confirmDelete.message')}
+  message={$_('editor.confirmDelete.message') + (deleteLosesPage ? `\n\n${$_('drawingNote.unsavedLost')}` : '')}
   confirmText={$_('common.delete')}
   cancelText={$_('common.cancel')}
   confirmClass="bg-red-600 hover:bg-red-700"

@@ -15,7 +15,7 @@
   import { _ } from 'svelte-i18n';
   import type { Drawing } from '../../../ink/src';
   import { EDITOR_AUTOSAVE_DELAY_MS } from '../constants';
-  import { arrivedAttachments, clearSelection } from '../stores/appStore';
+  import { arrivedAttachments, clearSelection, coveredBy } from '../stores/appStore';
   import type { Attachment, DecryptedNote } from '../types';
   import { drawingErrorKey } from '../utils/drawingFlow';
   import type { EditorHooks } from '../utils/drawingFlow';
@@ -37,12 +37,15 @@
   export let readonly: boolean = false;
   export let forceMobileLayout: boolean = false;
   export let hooks: EditorHooks;
+  /** Back to the note list, from where the drawing fills the window */
+  export let onBack: () => void = () => {};
+  /** What the note's banner says, which can't be seen then */
+  export let notice: string | undefined = undefined;
   export let onLost: DrawingNoteLost = () => tellOnceUnlocked(translate('ink.lostOnLock'));
 
   /** What is shown of a page. Another object, and so another canvas, each time one is opened. */
   interface View {
     drawing: Drawing | null;
-    picture: string | null;
     status: PageState['status'] | 'failed';
   }
 
@@ -58,7 +61,12 @@
   let current = 0;
   let hasOtherText = false;
   let view: View | null = null;
+  /** The picture of a page that can't be drawn on, which comes a moment later */
+  let picture: string | null = null;
+  /** Whether a page is being saved or read. It can still be drawn on. */
   let isBusy = false;
+  /** Whether the open page is about to go, so that nothing should be drawn on it */
+  let isBlocked = false;
   let isGone = false;
   let isBlank = true;
   let tools: InkTools | null = null;
@@ -73,6 +81,20 @@
   let menuKey: string | null = null;
   let focusedKey: string | null = null;
   let pageToDelete: string | null = null;
+  /** Whether the page to delete couldn't be saved, so that no version will have all of it */
+  let deleteLoses = false;
+  /** What waits for the pen to be lifted */
+  let whenLifted: (() => void)[] = [];
+
+  /** The least height in which the canvas, below the name and its tools, has some 300 pixels */
+  const ROOM_IN_PANE = 425;
+  /** The height that the pane has for all this. None while it is out of sight. */
+  let room = 0;
+  let showsDetails = false;
+  const cover = {};
+  $: isCompact = forceMobileLayout || (room > 0 && room < ROOM_IN_PANE);
+  $: isCovering = isCompact && room > 0 && !showsDetails;
+  $: coveredBy.update(by => (isCovering ? cover : by === cover ? null : by));
 
   $: currentPage = pages[current] as PageState | undefined;
   $: roving = pages.some(({ key }) => key === focusedKey) ? focusedKey : currentPage?.key;
@@ -89,7 +111,18 @@
 
   async function load() {
     await model.load(content, attachments);
-    await inTurn(() => show(0));
+    await inTurn(() => busily(async () => {
+      // This note may have been left a moment ago, and what was drawn is still being saved
+      const queue = hooks.inOrder ?? (task => task());
+      await queue(hooks.flush).catch(error => console.error('[DrawingNoteEditor] Failed to read the note anew:', error));
+      await tick();
+      if (isGone) return;
+      await show(0);
+      // As the text of another note would, but not from under someone who is typing
+      const { activeElement } = document;
+      if (activeElement?.matches('input, textarea, select, [contenteditable="true"]') || document.querySelector('[role="dialog"]')) return;
+      focusCanvas();
+    }));
   }
 
   /** Show what the model has */
@@ -105,31 +138,27 @@
 
   /**
    * The open page was changed elsewhere: what was drawn on it here becomes a page of its
-   * own, and without that, what there is now is shown. Not in the middle of a stroke.
+   * own, and without that, what there is now is shown.
    */
   function goOnIfReplaced() {
     if (!view || !model.isReplaced || canvas?.isActive()) return;
     void inTurn(async () => {
       if (isGone || !model.isReplaced) return;
-      try {
-        if (canvas?.hasUnsaved()) await canvas.saveNow();
-      } catch {
-        // The canvas says why, and still has it
-        return;
-      }
-      if (model.isReplaced) await withFocusKept(() => show(model.pageToShow()));
+      await busily(async () => {
+        if (await settlePage() && model.isReplaced) await show(model.pageToShow());
+      });
     });
   }
 
   async function followReadOnly(isReadOnly: boolean) {
     if (isReadOnly === model.readOnly) return;
-    await inTurn(async () => {
-      if (isGone || readonly === model.readOnly || !(await leavePage())) return;
+    await inTurn(() => busily(async () => {
+      if (isGone || readonly === model.readOnly || !(await settlePage())) return;
       model.readOnly = readonly;
       draft = null;
       menuKey = null;
-      await withFocusKept(() => show(model.current));
-    });
+      await show(model.current);
+    }));
   }
 
   function showArrived(arrived: ReadonlySet<string>) {
@@ -139,67 +168,116 @@
     });
   }
 
-  /** Only once what is on the canvas is saved */
+  /**
+   * Put another page on the canvas. Only once what is on it is saved, and its file is
+   * read: from here to the next page nothing waits, so no stroke can fall in between.
+   */
   async function show(index: number): Promise<void> {
     let next: View;
     try {
       const drawing = await model.open(index);
-      const status = model.pages[model.current].status;
-      next = { drawing, status, picture: !drawing && model.picture ? await imageObjectUrl(model.picture) : null };
+      next = { drawing, status: model.pages[model.current].status };
     } catch (error) {
       console.error('[DrawingNoteEditor] Failed to open a page:', error);
-      next = { drawing: null, status: 'failed', picture: null };
+      next = { drawing: null, status: 'failed' };
     }
-    if (view?.picture) URL.revokeObjectURL(view.picture);
-    if (isGone) {
-      if (next.picture) URL.revokeObjectURL(next.picture);
-      return;
-    }
+    if (isGone) return;
+    const hadFocus = canvasArea?.contains(document.activeElement);
+    // Keys should still come here meanwhile, and not go to the note list
+    if (hadFocus) root.focus({ preventScroll: true });
+    if (picture) URL.revokeObjectURL(picture);
+    picture = null;
     view = next;
     isBlank = !next.drawing?.strokes.length;
+    if (!next.drawing && model.picture) void showPicture(next, model.picture);
     refresh();
     await tick();
+    if (hadFocus && document.activeElement === root) focusCanvas();
     root?.querySelector('[data-testid="drawing-page"][aria-current]')?.scrollIntoView({ block: 'nearest' });
     // It may have changed while its file was read
     goOnIfReplaced();
   }
 
-  /** Save the open page, and remember what it was drawn with. Returns false if that failed. */
-  async function leavePage(): Promise<boolean> {
-    try {
-      await canvas?.saveNow();
-      tools = canvas?.currentTools() ?? tools;
-      return true;
-    } catch {
-      // The canvas says why, and still has it
-      return false;
-    }
+  async function showPicture(of: View, file: Blob) {
+    const url = await imageObjectUrl(file);
+    if (!isGone && view === of) picture = url;
+    else if (url) URL.revokeObjectURL(url);
+  }
+
+  /** When nothing is being drawn. A save would end the stroke. */
+  function lifted(): Promise<void> {
+    if (!canvas?.isActive()) return Promise.resolve();
+    return new Promise(resolve => whenLifted.push(resolve));
+  }
+
+  function tellLifted() {
+    const waiting = whenLifted;
+    whenLifted = [];
+    for (const go of waiting) go();
   }
 
   /**
-   * Nothing can be drawn while the page changes, so the canvas can't have the focus. But
-   * keys should still come here, and not go to the note list.
+   * Save the open page, with what is drawn on it meanwhile, and remember what it was drawn
+   * with. It can be left as soon as this returns true. Returns false if that failed: the
+   * canvas says why, and still has it.
    */
-  async function withFocusKept(change: () => Promise<unknown>): Promise<void> {
-    const hadFocus = canvasArea?.contains(document.activeElement);
-    if (hadFocus) root.focus({ preventScroll: true });
-    isBusy = true;
-    try {
-      await change();
-    } finally {
-      isBusy = false;
-      await tick();
-      if (hadFocus && !isGone && document.activeElement === root) canvas?.focus();
+  async function settlePage(): Promise<boolean> {
+    for (;;) {
+      await lifted();
+      if (isGone) return false;
+      if (!canvas?.hasUnsaved()) {
+        tools = canvas?.currentTools() ?? tools;
+        return true;
+      }
+      try {
+        await canvas.saveNow();
+      } catch {
+        return false;
+      }
     }
   }
 
+  async function busily(task: () => Promise<unknown>): Promise<void> {
+    isBusy = true;
+    try {
+      await task();
+    } finally {
+      isBusy = false;
+    }
+  }
+
+  function focusCanvas() {
+    if (canvas) canvas.focus();
+    else root?.focus({ preventScroll: true });
+  }
+
+  /**
+   * The control that was used is gone, and with the focus nowhere, the keys of the note
+   * list would act on this note. There are no buttons for the pages on a small screen.
+   */
+  async function focusPage(key: string | undefined) {
+    await tick();
+    const button = root?.querySelector<HTMLElement>(`[data-testid="drawing-page"][data-key="${key}"]`);
+    (button ?? root)?.focus({ preventScroll: true });
+  }
+
   /** Go to a page, once the open one is saved */
-  function goTo(find: () => number): Promise<void> {
+  async function goTo(find: () => number, isWanted: () => boolean = () => true): Promise<void> {
     menuKey = null;
-    return inTurn(() => withFocusKept(async () => {
-      if (isGone || !(await leavePage())) return;
-      const index = find();
-      if (index !== model.current || model.isReplaced) await show(index);
+    await inTurn(() => busily(async () => {
+      if (isGone || !isWanted() || !(await settlePage())) return;
+      const to = find(); // Which may add a page
+      const key = model.pages[to]?.key;
+      refresh();
+      try {
+        if (key) await model.prepare(indexOf(key));
+      } catch {
+        // Opening it says so
+      }
+      // It could be drawn on meanwhile
+      if (!key || !(await settlePage())) return;
+      const index = indexOf(key);
+      if (index !== model.current || model.isReplaced || view?.status === 'failed') await show(index);
       else refresh();
     }));
   }
@@ -208,43 +286,80 @@
     const index = model.pages.findIndex(page => page.key === key);
     return index === -1 ? model.current : index;
   };
-  const addPage = () => goTo(() => model.addPage());
-  const goToNext = () => goTo(() => (model.current + 1 < model.pages.length ? model.current + 1 : model.addPage()));
+  async function addPage() {
+    await goTo(() => model.addPage());
+    if (!isGone) await focusPage(model.pages[model.current]?.key);
+  }
+  /** Once for each page, however often the writing goes off it before the next is there */
+  const goToNext = (from: View) => goTo(
+    () => (model.current + 1 < model.pages.length ? model.current + 1 : model.addPage()),
+    () => view === from
+  );
 
-  /** Make a change to the pages, and say so if it failed */
-  async function change(task: () => Promise<void>): Promise<void> {
+  /** Make a change to the pages. If it failed, say so and return false. */
+  async function change(task: () => Promise<void>): Promise<boolean> {
     try {
       await task();
+      return true;
     } catch (error) {
       console.error('[DrawingNoteEditor] Failed to change the pages:', error);
       const key = drawingErrorKey(error);
       toast.error($_(key === 'ink.saveFailed' ? 'editor.errors.updateFailed' : key));
+      return false;
     } finally {
       refresh();
     }
   }
 
-  function movePage(key: string, by: number) {
-    void inTurn(() => change(async () => {
+  async function movePage(key: string, by: number) {
+    menuKey = null;
+    await focusPage(key);
+    await inTurn(() => change(async () => {
       const index = model.pages.findIndex(page => page.key === key);
       if (index !== -1) await model.movePage(index, Math.min(model.pages.length - 1, Math.max(0, index + by)));
     }));
+    if (!isGone) await focusPage(key);
   }
 
-  function deletePage() {
+  const isOpen = (key: string) => model.pages[model.current]?.key === key;
+
+  /** Ask before a page is deleted. The open one is saved first, so that earlier versions have all of it. */
+  function askToDelete(key: string) {
+    void inTurn(() => busily(async () => {
+      deleteLoses = isOpen(key) && !(await settlePage());
+      if (!isGone && model.pages.some(page => page.key === key)) pageToDelete = key;
+    }));
+  }
+
+  async function deletePage() {
     const key = pageToDelete;
     pageToDelete = null;
     menuKey = null;
     if (!key) return;
-    void inTurn(() => withFocusKept(() => change(async () => {
-      const isOpen = model.pages[model.current]?.key === key;
-      // So that earlier versions have all of it
-      if (isOpen && !(await leavePage())) return;
-      const index = model.pages.findIndex(page => page.key === key);
-      if (index === -1) return;
-      await model.removePage(index);
-      if (isOpen) await show(model.current);
-    })));
+    await tick();
+    root.focus({ preventScroll: true });
+    await inTurn(() => busily(async () => {
+      const wasOpen = isOpen(key);
+      if (wasOpen && !(await settlePage())) {
+        if (isGone) return;
+        if (!deleteLoses) {
+          // It could still be saved when this was asked
+          deleteLoses = true;
+          pageToDelete = key;
+          return;
+        }
+        canvas?.discard();
+      }
+      isBlocked = wasOpen;
+      const isDeleted = await change(async () => {
+        const index = model.pages.findIndex(page => page.key === key);
+        if (index !== -1) await model.removePage(index);
+      });
+      if (!isDeleted) canvas?.discard(false);
+      else if (wasOpen) await show(model.current);
+      isBlocked = false;
+    }));
+    if (!isGone && !pageToDelete) await focusPage(model.pages[model.current]?.key);
   }
 
   // --- Names
@@ -289,12 +404,14 @@
     if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
     event.preventDefault();
     event.stopPropagation();
+    const inList = draft?.isInList ? draft.key : null;
     if (event.key === 'Escape') {
       clearTimeout(draftTimer);
       draft = null;
     }
-    if (draft?.isInList || event.key === 'Escape') void closeName();
     root.focus({ preventScroll: true });
+    if (inList || event.key === 'Escape') void closeName();
+    if (inList) void focusPage(inList);
   }
 
   function focusNow(node: HTMLInputElement) {
@@ -322,15 +439,25 @@
     }
   }
 
+  /** The note is to be deleted without what couldn't be saved, or not after all */
+  export function discard(isDiscarding = true): void {
+    canvas?.discard(isDiscarding);
+    if (!isDiscarding) return;
+    clearTimeout(draftTimer);
+    draft = null;
+  }
+
   export function hasUnsaved(): boolean {
     return !!canvas?.hasUnsaved() || isNameUnsaved();
   }
 
   onDestroy(() => {
     isGone = true;
+    tellLifted();
+    coveredBy.update(by => (by === cover ? null : by));
     // The canvas does the same for what is on it
     void saveName();
-    if (view?.picture) URL.revokeObjectURL(view.picture);
+    if (picture) URL.revokeObjectURL(picture);
   });
 
   // --- Keys
@@ -343,10 +470,12 @@
     if (menuKey && event.key === 'Escape' && !event.defaultPrevented) {
       event.preventDefault();
       event.stopPropagation();
+      const key = menuKey;
       menuKey = null;
+      void focusPage(key);
       return;
     }
-    if (!isBusy) canvas?.handleKey(event);
+    if (!isBlocked) canvas?.handleKey(event);
     if (!event.ctrlKey && !event.metaKey && !event.altKey && event.key !== 'Escape') event.stopPropagation();
   }
 
@@ -359,6 +488,14 @@
     event.preventDefault();
     event.stopPropagation();
     buttons[Math.min(buttons.length - 1, Math.max(0, to))].focus();
+  }
+
+  /** The tags, the toolbar of the note and its banners are beneath */
+  async function showDetails() {
+    menuKey = null;
+    showsDetails = true;
+    await tick();
+    root.focus({ preventScroll: true });
   }
 
   const nameOf = (page: PageState, index: number, wording: (number: number) => string) => page.label || wording(index + 1);
@@ -383,18 +520,25 @@
 
 {#snippet menu(page: PageState, index: number)}
   <div class="rounded-md border border-gray-300 bg-gray-100 p-1 dark:border-gray-600 dark:bg-gray-700" data-testid="drawing-page-menu" use:showWhole>
+    {#if isCovering}
+      <button type="button" class={MENU_BUTTON} on:click={showDetails}>
+        {$_('drawingNote.noteDetails')}
+      </button>
+    {/if}
+    {#if !readonly}
     <button type="button" class={MENU_BUTTON} on:click={() => { menuKey = null; draft = { key: page.key, text: page.label, isInList: true }; }}>
       {$_('drawingNote.renamePage')}
     </button>
-    <button type="button" class={MENU_BUTTON} disabled={index === 0} on:click={() => movePage(page.key, -1)}>
+    <button type="button" class={MENU_BUTTON} disabled={index === 0} on:click={() => void movePage(page.key, -1)}>
       {$_('drawingNote.movePageUp')}
     </button>
-    <button type="button" class={MENU_BUTTON} disabled={index === pages.length - 1} on:click={() => movePage(page.key, 1)}>
+    <button type="button" class={MENU_BUTTON} disabled={index === pages.length - 1} on:click={() => void movePage(page.key, 1)}>
       {$_('drawingNote.movePageDown')}
     </button>
-    <button type="button" class="{MENU_BUTTON} !text-red-700 dark:!text-red-300" on:click={() => (pageToDelete = page.key)}>
+    <button type="button" class="{MENU_BUTTON} !text-red-700 dark:!text-red-300" on:click={() => askToDelete(page.key)}>
       {$_('drawingNote.deletePage')}
     </button>
+    {/if}
   </div>
 {/snippet}
 
@@ -413,9 +557,10 @@
 {/snippet}
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div class="h-full min-h-0" bind:clientHeight={room}>
 <div
   bind:this={root}
-  class="ink-theme-by-class flex h-full min-h-0 flex-col focus:outline-none"
+  class="ink-theme-by-class flex min-h-0 flex-col bg-white focus:outline-none dark:bg-gray-900 {isCovering ? 'fixed inset-0 z-40' : 'h-full'}"
   role="group"
   aria-label={$_('drawingNote.typeName')}
   aria-busy={isBusy}
@@ -425,10 +570,25 @@
 >
   <span class="sr-only" role="status">{position}</span>
 
-  <div class="relative flex flex-shrink-0 items-center gap-1 border-b border-gray-200 px-2 py-1 dark:border-gray-700">
+  <!-- In two rows where the names of the pages are long, or the screen is very narrow -->
+  <div class="relative flex flex-shrink-0 flex-wrap items-center justify-end gap-1 border-b border-gray-200 px-1 py-1 dark:border-gray-700">
+    <div class="flex min-w-32 flex-1 items-center gap-1">
+    {#if isCovering}
+      <button type="button" class="{ICON_BUTTON} !w-9" aria-label={$_('editor.backToNotes')} title={$_('editor.backToNotes')} on:click={onBack}>
+        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+        </svg>
+      </button>
+    {:else if isCompact}
+      <button type="button" class="{ICON_BUTTON} !w-9" aria-label={$_('drawingNote.fullWindow')} title={$_('drawingNote.fullWindow')} on:click={() => { showsDetails = false; focusCanvas(); }}>
+        <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+        </svg>
+      </button>
+    {/if}
     <input
       type="text"
-      class="{FIELD} {forceMobileLayout ? 'h-11 flex-1 text-base' : 'max-w-md py-1.5 text-sm font-medium'}"
+      class="{FIELD} {isCompact ? 'h-11 flex-1 text-base' : 'max-w-md py-1.5 text-sm font-medium'}"
       aria-label={$_('drawingNote.name')}
       placeholder={$_('drawingNote.name')}
       readonly={readonly}
@@ -438,11 +598,13 @@
       on:blur={closeName}
       on:keydown={handleNameKeydown}
     />
+    </div>
 
-    {#if forceMobileLayout}
+    {#if isCompact}
+      <div class="flex flex-shrink-0 items-center">
       <button
         type="button"
-        class={ICON_BUTTON}
+        class="{ICON_BUTTON} !w-10"
         aria-label={$_('drawingNote.previousPage')}
         title={$_('drawingNote.previousPage')}
         disabled={current === 0}
@@ -455,7 +617,7 @@
       <span class="flex-shrink-0 whitespace-nowrap text-xs tabular-nums text-gray-700 dark:text-gray-200" aria-hidden="true" data-testid="drawing-page-position">{position}</span>
       <button
         type="button"
-        class={ICON_BUTTON}
+        class="{ICON_BUTTON} !w-10"
         aria-label={$_('drawingNote.nextPage')}
         title={$_('drawingNote.nextPage')}
         disabled={current === pages.length - 1}
@@ -466,9 +628,11 @@
         </svg>
       </button>
       {#if !readonly && currentPage}
-        <button type="button" class={ICON_BUTTON} aria-label={$_('drawingNote.addPage')} title={$_('drawingNote.addPage')} data-testid="btn-add-page" on:click={addPage}>
+        <button type="button" class="{ICON_BUTTON} !w-10" aria-label={$_('drawingNote.addPage')} title={$_('drawingNote.addPage')} data-testid="btn-add-page" on:click={addPage}>
           {@render plus()}
         </button>
+      {/if}
+      {#if currentPage && (!readonly || isCovering)}
         <button
           type="button"
           class="{ICON_BUTTON} !w-8"
@@ -485,9 +649,15 @@
           </div>
         {/if}
       {/if}
+      </div>
     {/if}
   </div>
 
+  {#if isCovering && notice}
+    <p class="flex-shrink-0 truncate border-b border-gray-200 bg-amber-100 px-3 py-1 text-xs text-amber-900 dark:border-gray-700 dark:bg-amber-900/30 dark:text-amber-100" title={notice}>
+      {notice}
+    </p>
+  {/if}
   {#if hasOtherText}
     <p class="flex-shrink-0 border-b border-gray-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-gray-700 dark:bg-amber-900/30 dark:text-amber-100">
       {$_('drawingNote.otherText')}
@@ -495,7 +665,7 @@
   {/if}
 
   <div class="flex min-h-0 flex-1">
-    {#if !forceMobileLayout}
+    {#if !isCompact}
       <nav class="flex w-36 flex-shrink-0 flex-col border-r border-gray-200 bg-gray-50 dark:border-gray-700 dark:bg-gray-800" aria-label={$_('drawingNote.pages')}>
         <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
         <ol class="min-h-0 flex-1 space-y-3 overflow-y-auto p-3" on:keydown={handleListKeydown}>
@@ -509,6 +679,7 @@
                   aria-current={index === current ? 'page' : undefined}
                   tabindex={page.key === roving ? 0 : -1}
                   data-testid="drawing-page"
+                  data-key={page.key}
                   on:focus={() => (focusedKey = page.key)}
                   on:click={() => goTo(() => indexOf(page.key))}
                 >
@@ -555,6 +726,7 @@
     <div bind:this={canvasArea} class="relative flex min-h-0 min-w-0 flex-1 flex-col">
       {#if view}
         {#key view}
+          {@const open = view}
           {#if view.drawing}
             <InkCanvasHost
               bind:this={canvas}
@@ -562,29 +734,30 @@
               onSave={drawing => model.saveCurrent(drawing)}
               isNew={view.status === 'new'}
               readOnly={model.readOnly}
-              isSaving={isBusy}
+              isSaving={isBlocked}
               hideDoneCancel
               {tools}
               onCancel={clearSelection}
               onChange={() => {
                 isBlank = canvas?.isBlank() ?? isBlank;
+                if (!canvas?.isActive()) tellLifted();
                 goOnIfReplaced();
               }}
-              onOverflow={goToNext}
+              onOverflow={() => void goToNext(open)}
               onLost={(drawing, reason) => tellLost(drawing, model.target, reason)}
             />
           {:else}
             <div class="flex min-h-0 flex-1 flex-col items-center gap-3 overflow-auto bg-gray-200 p-4 dark:bg-gray-900" data-testid="drawing-page-notice">
               {#if view.status !== 'plain'}
-                <p class="flex-shrink-0 rounded-md bg-white px-4 py-3 text-center text-sm text-gray-800 shadow dark:bg-gray-700 dark:text-gray-100 {view.picture ? '' : 'my-auto'}">
+                <p class="flex-shrink-0 rounded-md bg-white px-4 py-3 text-center text-sm text-gray-800 shadow dark:bg-gray-700 dark:text-gray-100 {picture ? '' : 'my-auto'}">
                   {$_(view.status === 'newer' ? 'ink.newer'
                     : view.status === 'tooDetailed' ? 'ink.tooDetailed'
                     : view.status === 'missing' ? 'ink.notSynced'
                     : 'editor.errors.loadingAttachment')}
                 </p>
               {/if}
-              {#if view.picture}
-                <img src={view.picture} alt={currentPage ? nameOf(currentPage, current, pageLabel) : ''} class="min-h-0 max-w-full flex-shrink object-contain" />
+              {#if picture}
+                <img src={picture} alt={currentPage ? nameOf(currentPage, current, pageLabel) : ''} class="min-h-0 max-w-full flex-shrink object-contain" />
               {/if}
             </div>
           {/if}
@@ -601,6 +774,7 @@
     </div>
   </div>
 </div>
+</div>
 
 <!-- Its keys are its own, too -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -608,7 +782,7 @@
   <ConfirmModal
     show={pageToDelete !== null}
     title={$_('drawingNote.deletePageTitle')}
-    message={$_('drawingNote.deletePageMessage')}
+    message={$_('drawingNote.deletePageMessage') + (deleteLoses ? `\n\n${$_('drawingNote.unsavedLost')}` : '')}
     confirmText={$_('drawingNote.deletePage')}
     cancelText={$_('common.cancel')}
     onConfirm={deletePage}

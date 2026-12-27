@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { isLocked, isLocking, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
+  import { isLocked, isLocking, coveredBy, notes, settings, searchQuery, filteredNotes, selectNote, isContentOnlyUpdate, archiveMode, toggleArchiveMode, isSyncing } from './lib/stores/appStore';
   import { addNoteToStoreAndSearch, clearDecryptedState } from './lib/stores/storeHelpers';
   import { pendingSyncSetup } from './lib/services/cspService';
   import { initDB, noteService, settingsRepository, isLocked as checkLocked, searchService, initI18n, getInitialLocale, AVAILABLE_LOCALES, syncService, syncRepository, appUpdateService, versionRepository } from './lib/services';
@@ -17,7 +17,7 @@
   import { getCurrentNotebook } from './lib/utils/notebookPath';
   import { DRAWING_LANGUAGE } from './lib/utils/drawingNote';
   import { blankToReuse } from './lib/utils/newNote';
-  import { flushPendingSave } from './lib/utils/pendingSave';
+  import { saveOpenNote } from './lib/utils/saveOpenNote';
   import UnlockScreen from './lib/components/UnlockScreen.svelte';
   import Header from './lib/components/Header.svelte';
   import NoteList from './lib/components/NoteList.svelte';
@@ -97,12 +97,7 @@
     creatingNote = true;
     try {
       // What the open note holds has to be stored before it is judged blank
-      try {
-        await flushPendingSave();
-      } catch {
-        // A drawing couldn't be saved. Its canvas says so, and keeps it as long as it stays open.
-        return;
-      }
+      if (!(await saveOpenNote())) return;
       const existingBlank = await blankToReuse($notes, kind);
 
       if (existingBlank) {
@@ -678,6 +673,7 @@
   <!-- Skip link for keyboard accessibility -->
   <a
     href="#main-content"
+    inert={$coveredBy !== null}
     class="sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:px-4 focus:py-2 focus:bg-blue-600 focus:text-white focus:rounded-md focus:shadow-lg focus:outline-none"
   >
     {$_('a11y.skipToContent')}
@@ -685,6 +681,8 @@
 
   <div class="h-screen w-screen bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 overflow-hidden">
     <div class="flex h-full flex-col">
+      <!-- Out of reach under a drawing that fills the window -->
+      <div class="contents" inert={$coveredBy !== null}>
       <Header
         onOpenSettings={handleOpenSettings}
         onNewNote={handleNewNote}
@@ -696,6 +694,7 @@
         {loadingNotes}
         {loadingProgress}
       />
+      </div>
 
       <main id="main-content" class="flex-1 min-h-0 overflow-hidden flex" tabindex="-1" inert={$isLocking}>
         {#if useMobileLayout}
@@ -730,6 +729,7 @@
             <div
               class="h-full min-h-0 border-r border-gray-200 dark:border-gray-700 overflow-hidden flex-shrink-0"
               style="width: {sidebarWidth}px"
+              inert={$coveredBy !== null}
             >
               <NoteList onOpenInbox={handleOpenInbox} onNewNote={handleNewNote} onOpenSettings={handleOpenSettings} onOpenSearchHelp={handleOpenSearchHelp} {loadingNotes} {loadingProgress} />
             </div>

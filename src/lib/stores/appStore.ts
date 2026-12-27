@@ -9,6 +9,8 @@ import { DEFAULT_SETTINGS } from '../types';
 // Lock state
 export const isLocked = writable<boolean>(true);
 export const isLocking = writable<boolean>(false);
+/** The drawing editor that covers the window, if one does. What is under it is out of reach. */
+export const coveredBy = writable<object | null>(null);
 export const isInitialized = writable<boolean>(false);
 
 // Notes

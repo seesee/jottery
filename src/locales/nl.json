@@ -1626,6 +1626,9 @@
     "name": "Naam",
     "pages": "Pagina's",
     "otherText": "Deze notitie heeft ook tekst die geen pagina is. Wijzig het type om die te zien.",
-    "empty": "Teken op de pagina om te beginnen"
+    "empty": "Teken op de pagina om te beginnen",
+    "noteDetails": "Notitiedetails",
+    "fullWindow": "Volledig venster",
+    "unsavedLost": "Wat je het laatst hebt getekend, kon niet worden opgeslagen en gaat verloren."
   }
 }
