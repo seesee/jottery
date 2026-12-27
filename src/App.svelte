@@ -16,7 +16,8 @@
   import { DEFAULT_SETTINGS } from './lib/types';
   import { getCurrentNotebook } from './lib/utils/notebookPath';
   import { DRAWING_LANGUAGE } from './lib/utils/drawingNote';
-  import { reusableBlank } from './lib/utils/newNote';
+  import { blankToReuse } from './lib/utils/newNote';
+  import { flushPendingSave } from './lib/utils/pendingSave';
   import UnlockScreen from './lib/components/UnlockScreen.svelte';
   import Header from './lib/components/Header.svelte';
   import NoteList from './lib/components/NoteList.svelte';
@@ -95,23 +96,23 @@
 
     creatingNote = true;
     try {
-      // Check for existing blank note first
-      const existingBlank = reusableBlank($notes, kind);
+      // What the open note holds has to be stored before it is judged blank
+      try {
+        await flushPendingSave();
+      } catch {
+        // A drawing couldn't be saved. Its canvas says so, and keeps it as long as it stays open.
+        return;
+      }
+      const existingBlank = await blankToReuse($notes, kind);
 
       if (existingBlank) {
-        // Reuse existing blank note: update timestamps and reorder
+        // Nothing to write: show it as if it were new
         const now = new Date().toISOString();
         const updatedNote: DecryptedNote = {
           ...existingBlank,
           createdAt: now,
           modifiedAt: now,
         };
-
-        // Update in database (this will update timestamps)
-        await noteService.updateNote(existingBlank.id, {
-          content: '',
-          tags: [],
-        });
 
         // Update in store and reorder
         notes.update(allNotes => {

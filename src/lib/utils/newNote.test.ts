@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { noteService } from '../services/noteService';
 import type { DecryptedNote } from '../types';
-import { reusableBlank } from './newNote';
+import { blankToReuse, reusableBlank } from './newNote';
 
 const note = (id: string, changes: Partial<DecryptedNote> = {}) => ({
   id, content: '', tags: [], attachments: [], deleted: false, locked: false, archived: false,
@@ -38,5 +39,44 @@ describe('reusableBlank', () => {
 
   it('leaves alone a drawing that could not be drawn on', () => {
     expect(reusableBlank([drawing('l', { locked: true }), drawing('a', { archived: true })], 'drawing')).toBeUndefined();
+  });
+});
+
+describe('blankToReuse', () => {
+  /** What is stored, whatever the list still says */
+  const store = (...stored: DecryptedNote[]) =>
+    vi.spyOn(noteService, 'getNote').mockImplementation(async id => stored.find(note => note.id === id) ?? null);
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('gives the note as stored, and writes nothing', async () => {
+    const updateNote = vi.spyOn(noteService, 'updateNote');
+    const stored = note('blank', { pinned: true });
+    store(stored);
+    expect(await blankToReuse([note('blank')], 'note')).toBe(stored);
+    expect(updateNote).not.toHaveBeenCalled();
+  });
+
+  it.each(['note', 'drawing'] as const)('a note that stopped being blank is not reused: %s', async kind => {
+    const syntaxLanguage = kind === 'drawing' ? 'drawing' : 'markdown';
+    const blank = note('blank', { syntaxLanguage });
+    for (const change of [{ content: 'typed elsewhere' }, { tags: ['work'] }, { deleted: true }]) {
+      store({ ...blank, ...change });
+      expect(await blankToReuse([blank], kind)).toBeUndefined();
+    }
+  });
+
+  it('a drawing that was locked, archived or made something else is not reused', async () => {
+    for (const change of [{ locked: true }, { archived: true }, { syntaxLanguage: 'markdown' }]) {
+      store(drawing('blank', change));
+      expect(await blankToReuse([drawing('blank')], 'drawing')).toBeUndefined();
+    }
+  });
+
+  it('a note that has gone is not reused, but the next blank one is', async () => {
+    store(note('second'));
+    expect((await blankToReuse([note('first'), note('second')], 'note'))?.id).toBe('second');
   });
 });
