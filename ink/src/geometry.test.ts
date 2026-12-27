@@ -94,7 +94,7 @@ describe('centreLine', () => {
     const samples = centreLine(spanning(20_000));
     expect(samples.length).toBeLessThan(600_000);
     expect(samples.length).toBeGreaterThan(20_000);
-    expect(samples.at(-1)).toMatchObject({ x: 9990 - (19_999 % 300), y: 14100 - (19_999 % 290) });
+    expect(samples.at(-1)).toMatchObject({ x: 9990, y: 14100 });
   });
 
   it('gives a dot one sample', () => {

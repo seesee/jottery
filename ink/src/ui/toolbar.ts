@@ -588,7 +588,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
         morePanel.replaceChildren(...(isTight ? [redoAlone] : []), papers, view, finger);
         bar.replaceChildren(styleButton, tools);
         // These have to stay in sight, whatever the row is scrolled to
-        end.prepend(history, moreButton);
+        end.prepend(moreButton);
+        end.prepend(history);
       } else {
         colours.append(openers[0]);
         history.append(redoButton);

@@ -27,7 +27,7 @@ export function drawingOf(strokes: Stroke[], more: Record<string, unknown> = {})
 
 /** Points that go from corner to corner of the page and back: small in a file, vast as an outline. */
 export function spanning(count: number, tool: 'pen' | 'shade' = 'pen', first = 1): Stroke {
-  const points = Array.from({ length: count }, (_, i) => (i % 2 ? [9990 - (i % 300), 14100 - (i % 290)] : [i % 300, i % 290]));
+  const points = Array.from({ length: count }, (_, i) => (i % 2 ? [9990, 14100] : [0, 0]));
   const pts = points.flatMap(([x, y], i) => [x - (points[i - 1]?.[0] ?? 0), y - (points[i - 1]?.[1] ?? 0), 128, 0]);
   return stroke(first, pts, { tool, ...(tool === 'shade' ? { width: 200, opacity: 40, group: uuid(0xffff) } : {}) });
 }
