@@ -72,7 +72,7 @@ Keep pushes to about 100 notes. The server holds the database write lock for the
 
 The size of `attachments[].data` plus note content must fit the account's upload limit, or the push fails with 413. Version content counts too on a server that enforces quotas (`ENFORCE_STORAGE_QUOTA`). A note over `MAX_NOTE_CONTENT_SIZE` also fails the whole push with 413.
 
-A 413 writes nothing and doesn't say what the limit is, so a client splits what it sends:
+A 413 writes nothing. Its message may mention the limit, but no field gives it in a machine-readable form, so a client splits what it sends:
 
 1. Send the note first. Leave out blobs that would make the push too large, but keep their references in the note's `attachments`.
 2. Send the blobs left out in later pushes of their own: `{ notes: [], attachments: [...], versions: [] }`.
