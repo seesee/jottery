@@ -398,10 +398,10 @@
   }
 
   /** Show a note as just stored in the list and search. Only from within `inOrder`. */
-  function publish(note: DecryptedNote) {
+  function publish(note: DecryptedNote, by: EditorSession | null) {
     updateNoteInStoreAndSearch(note);
-    if (note.id !== session?.noteId) {
-      // This editor has left it, but it may be open again, here or in another editor
+    if (!by || by !== session) {
+      // Who saved it has left it, but it may be open again, here or in another editor
       remoteNoteUpdate.set({ ids: [note.id] });
     }
   }
@@ -427,7 +427,7 @@
       const saved = refresh ? await saving.refresh() : await saving.save();
       if (saved) {
         if (saved.isNew) publishInPlaceOf(noteId, saved.note, saving === session);
-        else publish(saved.note);
+        else publish(saved.note, saving);
         triggerBackgroundSync();
       }
     } finally {
@@ -933,14 +933,14 @@
       flush: () => saveSession(editing, { refresh: true }),
       apply: note => {
         editing.follow(note);
-        publish(note);
+        publish(note, editing);
         triggerBackgroundSync();
         // A version is kept as for any edit
         if (session === editing) hasContentChanged = true;
       },
       created: note => {
         if ($notes.some(({ id }) => id === note.id)) {
-          publish(note);
+          publish(note, null);
         } else {
           addNoteToStoreAndSearch(note);
         }
