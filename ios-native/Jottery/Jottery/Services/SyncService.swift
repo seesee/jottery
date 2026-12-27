@@ -998,8 +998,9 @@ actor SyncService {
 
     // MARK: - Conflict Resolution
 
-    /// Resolve a conflict with the given strategy. `unsavedEdit` is for Keep
-    /// Server: an edit that can't go on the note any more, so goes into history.
+    /// Resolve a conflict with the given strategy. `unsavedEdit` is an edit the
+    /// editor can't save to the note any more. Keep Mine puts it on the note, as
+    /// it's part of the local side, and Keep Server puts it in history.
     /// Returns false, having done nothing, if there's no such conflict here.
     @discardableResult
     func resolveConflict(
@@ -1012,34 +1013,15 @@ actor SyncService {
 
         switch strategy {
         case .keepLocal:
-            // Keep local content, rebase hash chain onto server's so next push is a fast-forward
-            let record = try recreateRecordIfMissing(noteId: noteId, conflict: conflict)
-            var updated = record
-            updated.needsSync = true
-            updated.version = conflict.serverVersion.oneMoreOrMost
-            // Rebase: set parentHash to server's hash so server sees fast-forward
-            updated.parentHash = conflict.serverContentHash
-            updated.syncHash = conflict.serverContentHash
-            // Merge hash chains: local hash, server hash, then merged history
-            var localChain: [String] = []
-            if let chainStr = record.hashChain, let data = chainStr.data(using: .utf8) {
-                localChain = (try? JSONDecoder().decode([String].self, from: data)) ?? []
+            // The server keeps no version of a note it overwrites, so its side goes
+            // into history here. In one transaction, as for Keep Both.
+            let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
+            try noteRepo.rewrite(id: noteId) { stored, db in
+                var record = stored ?? fallback
+                try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
+                if let unsavedEdit { record = try applying(unsavedEdit, to: record) }
+                return [Self.rebasing(record, onto: conflict)]
             }
-            let serverChain = conflict.serverHashChain ?? []
-            var mergedChain: [String] = []
-            if let localHash = record.contentHash { mergedChain.append(localHash) }
-            if let serverHash = conflict.serverContentHash { mergedChain.append(serverHash) }
-            var seen = Set(mergedChain)
-            for hash in localChain + serverChain {
-                if seen.insert(hash).inserted {
-                    mergedChain.append(hash)
-                }
-            }
-            mergedChain = Array(mergedChain.prefix(CryptoService.maxHashChainLength))
-            updated.hashChain = String(data: (try? JSONEncoder().encode(mergedChain)) ?? Data("[]".utf8), encoding: .utf8)
-            // insertOrReplace (upsert) rather than updateRaw: the record may have
-            // just been recreated in-memory above and doesn't exist in the DB yet.
-            try noteRepo.insertOrReplace(updated)
 
         case .keepServer:
             // What's replaced goes into history first: the note as it stands, as
@@ -1072,6 +1054,39 @@ actor SyncService {
 
         pendingConflicts.remove(at: conflictIndex)
         return true
+    }
+
+    /// `record` set to go up over the server's side of `conflict`. With the
+    /// server's hash as its parent, the server takes it as the next state.
+    private static func rebasing(_ record: NoteRecord, onto conflict: ConflictInfo) -> NoteRecord {
+        var updated = record
+        updated.needsSync = true
+        updated.version = conflict.serverVersion.oneMoreOrMost
+        updated.parentHash = conflict.serverContentHash
+        updated.syncHash = conflict.serverContentHash
+        // The local hash, the server's, then both histories.
+        let hashes = [record.contentHash, conflict.serverContentHash].compactMap { $0 }
+            + decodeHashChain(record.hashChain) + (conflict.serverHashChain ?? [])
+        var seen = Set<String>()
+        let chain = hashes.filter { seen.insert($0).inserted }.prefix(CryptoService.maxHashChainLength)
+        updated.hashChain = String(data: (try? JSONEncoder().encode(Array(chain))) ?? Data("[]".utf8), encoding: .utf8)
+        return updated
+    }
+
+    /// Put the server's side into history, before Keep Mine is pushed over it.
+    /// It's a state the server has, so it goes under the server's number and up
+    /// with the note, for the other devices to have as well. If this device has
+    /// something else under that number, it's kept here alone. That's usual if a
+    /// pull found the conflict: a pulled note has the number its writer pushed it
+    /// with, which is that of the state before.
+    private func keepServerSideInHistory(
+        of conflict: ConflictInfo, over record: NoteRecord, syncedAt: String, in db: Database
+    ) throws {
+        // A version nobody can open would only stop `VaultReKeyService`.
+        guard !conflict.serverUnreadable else { return }
+        var server = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: syncedAt, key: key)
+        server.modifiedAt = SyncValidation.isTimestamp(conflict.serverModifiedAt) ? conflict.serverModifiedAt : syncedAt
+        try VersionRepository.createVersion(from: server, reason: "pre-overwrite", in: db)
     }
 
     /// `record` as the server has it. Later pulls skip a note whose hash matches,
@@ -1134,19 +1149,23 @@ actor SyncService {
         // `VaultReKeyService`, which needs to read them all.
 
         guard let unsavedEdit, unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
+        try VersionRepository.createVersion(
+            from: applying(unsavedEdit, to: record), reason: "pre-overwrite", in: db
+        )
+    }
+
+    /// `record` with an edit made to it, as saving it from the editor would.
+    private func applying(_ edit: NoteEditorFields, to record: NoteRecord) throws -> NoteRecord {
         var edited = record
-        edited.content = try CryptoService.serializeEncryptedJSON(
-            CryptoService.encryptText(unsavedEdit.content, key: key)
-        )
-        edited.tags = try CryptoService.serializeEncryptedJSON(
-            CryptoService.encryptStringArray(unsavedEdit.tags, key: key)
-        )
-        edited.syntaxLanguage = unsavedEdit.syntaxLanguage
-        edited.wordWrap = unsavedEdit.wordWrap
-        edited.showPreview = unsavedEdit.showPreview
-        edited.color = unsavedEdit.color
+        edited.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(edit.content, key: key))
+        edited.tags = try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(edit.tags, key: key))
+        edited.syntaxLanguage = edit.syntaxLanguage
+        edited.wordWrap = edit.wordWrap
+        edited.showPreview = edit.showPreview
+        edited.color = edit.color
+        if edited.showPreview { edited.fromInbox = false }
         try noteRepo.stampEdit(&edited, key: key)
-        try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", in: db)
+        return edited
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are
@@ -1176,16 +1195,8 @@ actor SyncService {
         return copy
     }
 
-    /// Fetch the note row backing a conflict, or recreate it from the conflict's
-    /// local snapshot if it has vanished (e.g. a remote deletion raced the
-    /// conflict). Every resolution strategy needs a starting record to mutate;
-    /// without this fallback a missing row silently discarded the user's choice
-    /// while still clearing the conflict.
-    private func recreateRecordIfMissing(noteId: String, conflict: ConflictInfo) throws -> NoteRecord {
-        try noteRepo.getRaw(id: noteId) ?? snapshotRecord(noteId: noteId, conflict: conflict)
-    }
-
-    /// The local side as it was when the conflict was found, as a note row.
+    /// The local side as it was when the conflict was found, as a note row, for
+    /// when the note itself has gone since: the user's choice still stands.
     private func snapshotRecord(noteId: String, conflict: ConflictInfo) throws -> NoteRecord {
         let encContent = try CryptoService.encryptText(conflict.localContent, key: key)
         let encTags = try CryptoService.encryptStringArray(conflict.localTags, key: key)

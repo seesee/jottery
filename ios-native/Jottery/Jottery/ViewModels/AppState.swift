@@ -157,6 +157,10 @@ final class AppState {
     /// Current unsaved editor state — NoteEditorView keeps this updated so
     /// `lock()` can flush pending changes before wiping the encryption key.
     @ObservationIgnored var pendingEditorNote: DecryptedNote?
+    /// Edits from a conflict resolution that failed, by note, if they couldn't be
+    /// saved then either. Not in `pendingEditorNote`, which the editor takes for
+    /// whatever is typed next. Saved with it at the next lock or unlock.
+    @ObservationIgnored private var waitingEdits: [String: DecryptedNote] = [:]
     /// Swept at launch, lock and wipe, so nothing decrypted outlives the session.
     @ObservationIgnored var temporaryFiles = TemporaryFiles.shared
     @ObservationIgnored var attachmentThumbnails = AttachmentThumbnails.shared
@@ -855,6 +859,12 @@ final class AppState {
     /// retry happens on the next successful unlock.
     @discardableResult
     internal func flushPendingEditorNote() -> Bool {
+        // First, so that a newer edit to the same note is the one that stands.
+        for id in waitingEdits.keys { saveWaitingEdit(toNote: id) }
+        return flushStagedEdit() && waitingEdits.isEmpty
+    }
+
+    private func flushStagedEdit() -> Bool {
         guard let pending = pendingEditorNote else { return true }
         guard !isReKeying, let noteRepo, let key = keyManager.masterKey else { return false }
         do {
@@ -1295,6 +1305,40 @@ final class AppState {
         }
     }
 
+    /// Returns whether it was saved. If not, it goes on waiting.
+    @discardableResult
+    private func saveWaitingEdit(toNote id: String) -> Bool {
+        guard let edit = waitingEdits[id] else { return true }
+        do {
+            try saveToStoredNote(edit)
+            waitingEdits[id] = nil
+            return true
+        } catch {
+            Log.debug("[Editor] an edit from a failed resolution is still waiting: \(error)")
+            return false
+        }
+    }
+
+    /// Save an edit the editor no longer has open, whatever has become of its note.
+    /// What it replaces goes into history. If the note has been deleted for good,
+    /// the text becomes a new one.
+    private func saveToStoredNote(_ edit: DecryptedNote) throws {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        guard let stored = try noteRepo.get(id: edit.id, key: key) else {
+            let note = try noteRepo.create(
+                content: edit.content, tags: edit.tags, syntaxLanguage: edit.syntaxLanguage, key: key
+            )
+            changeLists { notes.insert(note, at: 0) }
+            scheduleSearch()
+            scheduleAutoSync()
+            return
+        }
+        try keepCurrentVersion(ofNote: edit.id)
+        try noteRepo.update(NoteEditorFields(note: edit).applied(to: stored), key: key)
+        refreshNoteFromStore(id: edit.id)
+    }
+
     /// Put the note as stored into version history, before an edit overwrites it.
     func keepCurrentVersion(ofNote id: String) throws {
         guard let noteRepo, let versionRepo, let record = try noteRepo.getRaw(id: id) else { return }
@@ -1511,22 +1555,30 @@ final class AppState {
         // It locked, or sync ended, while that was being asked.
         guard syncService === service else { return }
 
+        // One left over from an earlier attempt is part of the local side too.
+        if waitingEdits[noteId] != nil, !saveWaitingEdit(toNote: noteId) {
+            throw ConflictResolutionError.unsavedEdit
+        }
+
         // The editor has closed by now, and saved. If that failed, its edit is only
-        // staged: it has to be in the copy or in history, not written over the
-        // server's version by the next lock.
-        let unsavedEdit = strategy == .keepServer ? editNoteCannotTake(id: noteId) : nil
-        if strategy != .keepLocal, unsavedEdit == nil, !saveEditorEdits(toNotes: [noteId]) {
+        // staged: it has to be in the note that's kept, the copy or history, not
+        // written over the outcome by the next lock.
+        let unsavedEdit = strategy == .keepBoth ? nil : editNoteCannotTake(id: noteId)
+        if unsavedEdit == nil, !saveEditorEdits(toNotes: [noteId]) {
             throw ConflictResolutionError.unsavedEdit
         }
         // Not left staged meanwhile, or a lock before this returns would save it
-        // over the server's version. It's staged again if it wasn't kept.
+        // over the outcome. It's saved after all if it wasn't kept.
         let handedOver = unsavedEdit == nil ? nil : pendingEditorNote
         if handedOver != nil { pendingEditorNote = nil }
         let vault = db
         var resolved = false
         defer {
-            // Unless the vault has been wiped, or there's a newer edit.
-            if !resolved, let handedOver, pendingEditorNote == nil, db === vault { pendingEditorNote = handedOver }
+            // Unless the vault has been wiped.
+            if !resolved, let handedOver, db === vault {
+                waitingEdits[noteId] = handedOver
+                saveWaitingEdit(toNote: noteId)
+            }
         }
         resolved = try await service.resolveConflict(noteId: noteId, strategy: strategy, unsavedEdit: unsavedEdit)
         let remaining = await service.pendingConflicts
@@ -2202,6 +2254,7 @@ final class AppState {
         attachmentRepo = nil
         savedSearchRepo = nil
         pendingEditorNote = nil
+        waitingEdits = [:]
         resetSessionState()
         showArchive = false
         searchQuery = ""
