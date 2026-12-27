@@ -56,6 +56,8 @@ struct ConflictInfo: Identifiable, Sendable {
 enum ConflictResolutionError: Error, Equatable {
     /// The choice depends on a side of the conflict that failed to decrypt.
     case unreadable
+    /// The editor holds an edit to the note that couldn't be saved.
+    case unsavedEdit
 }
 
 enum ConflictResolutionStrategy: Sendable {

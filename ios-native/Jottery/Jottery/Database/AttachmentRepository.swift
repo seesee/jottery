@@ -38,6 +38,16 @@ struct AttachmentRepository: Sendable {
         }
     }
 
+    /// Copy a blob under a new id, as one the server hasn't got. Copied inside the
+    /// database, so a large file never passes through memory. Does nothing if this
+    /// device doesn't hold it.
+    static func copyBlob(id: String, to newId: String, in db: Database) throws {
+        try db.execute(sql: """
+            INSERT INTO attachments (id, filename, mime_type, size, data, uploaded)
+            SELECT ?, '', mime_type, size, data, 0 FROM attachments WHERE id = ?
+        """, arguments: [newId, id])
+    }
+
     static func storeBlob(
         id: String, mimeType: String, size: Int, data: Data, uploaded: Bool, in db: Database
     ) throws {

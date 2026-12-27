@@ -672,10 +672,12 @@ struct NoteRepository: Sendable {
         }
     }
 
-    /// Write several notes as one change: all of them, or none.
-    func insertOrReplace(_ records: [NoteRecord]) throws {
+    /// Write the notes `changes` makes of the note as it's stored now, nil if it
+    /// isn't here. One transaction, so nothing can change the note in between, and
+    /// either all of it is written or none.
+    func rewrite(id: String, _ changes: (NoteRecord?, Database) throws -> [NoteRecord]) throws {
         try db.dbPool.write { db in
-            for record in records {
+            for record in try changes(NoteRecord.fetchOne(db, key: id), db) {
                 try record.save(db)
             }
         }
