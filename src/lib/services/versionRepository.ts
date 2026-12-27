@@ -6,41 +6,110 @@
 import type { Note, NoteVersion } from '../types';
 import { getDB, STORES } from './db';
 
+interface SnapshotMetadata {
+  syncedAt: string;
+  reason: 'sync' | 'manual-sync';
+}
+
+interface Snapshot {
+  /** What there is to store, or null if history already has it */
+  version: NoteVersion | null;
+  /** The number the note must be saved with, so that its next snapshot has one of its own */
+  noteVersion: number;
+}
+
+/** Whether a stored version already holds a note's text and its attachments, in order */
+function holdsSameContents(version: NoteVersion, note: Note): boolean {
+  const ids = (attachments: Note['attachments'] | undefined) => (attachments ?? []).map(a => a.id);
+  const [held, wanted] = [ids(version.attachments), ids(note.attachments)];
+  return version.content === note.content
+    && held.length === wanted.length
+    && held.every((id, index) => id === wanted[index]);
+}
+
+/** The first number from the note's own that none of its stored versions uses */
+function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
+  const used = new Set(existing.map(version => version.version));
+  let number = note.version;
+  while (used.has(number)) number++;
+  return number;
+}
+
+function versionOf(note: Note, number: number, metadata: SnapshotMetadata): NoteVersion {
+  return {
+    versionKey: `${note.id}:${number}`,
+    noteId: note.id,
+    version: number,
+    createdAt: new Date().toISOString(),
+    syncedAt: metadata.syncedAt,
+    content: note.content,
+    tags: note.tags,
+    attachments: note.attachments,
+    syntaxLanguage: note.syntaxLanguage,
+    wordWrap: note.wordWrap,
+    showPreview: note.showPreview,
+    color: note.color,
+    reason: metadata.reason,
+    contentHash: note.contentHash,
+    parentHash: note.parentHash,
+  };
+}
+
 class VersionRepository {
   /**
-   * Create a new version snapshot of a note
-   * Includes deduplication - skips if content unchanged from latest version
+   * Create a new version snapshot of a note, skipped if its content is unchanged from
+   * the latest version. A stored version is never replaced: if the note's number is
+   * taken, the snapshot goes under the next free one.
    */
-  async createVersion(
-    note: Note,
-    metadata: { syncedAt: string; reason: 'sync' | 'manual-sync' }
-  ): Promise<NoteVersion | null> {
-    // Deduplication check
-    const latestVersion = await this.getLatestVersion(note.id);
-    if (latestVersion && latestVersion.content === note.content) {
-      return null; // Skip duplicate
+  async createVersion(note: Note, metadata: SnapshotMetadata): Promise<NoteVersion | null> {
+    return this.store(note.id, existing => {
+      const latest = existing.reduce<NoteVersion | null>(
+        (newest, version) => (newest && newest.version > version.version ? newest : version), null
+      );
+      if (latest?.content === note.content) return null;
+
+      const atSameNumber = existing.find(version => version.version === note.version);
+      if (atSameNumber && holdsSameContents(atSameNumber, note)) return null;
+
+      return versionOf(note, firstFreeNumber(note, existing), metadata);
+    });
+  }
+
+  /**
+   * Keep a note as it is now, before something replaces its contents. The caller must
+   * save the note with `version` set to the returned `noteVersion`.
+   */
+  async snapshot(note: Note, metadata: SnapshotMetadata): Promise<Snapshot> {
+    let result: Snapshot = { version: null, noteVersion: note.version };
+    await this.store(note.id, existing => {
+      result = this.buildSnapshot(note, metadata, existing);
+      return result.version;
+    });
+    return result;
+  }
+
+  /**
+   * What `snapshot` would store, given all the note's stored versions. For a caller that
+   * writes it in a transaction of its own.
+   */
+  buildSnapshot(note: Note, metadata: SnapshotMetadata, existing: NoteVersion[]): Snapshot {
+    if (existing.some(version => holdsSameContents(version, note))) {
+      return { version: null, noteVersion: note.version };
     }
 
-    const versionKey = `${note.id}:${note.version}`;
-    const version: NoteVersion = {
-      versionKey,
-      noteId: note.id,
-      version: note.version,
-      createdAt: new Date().toISOString(),
-      syncedAt: metadata.syncedAt,
-      content: note.content,
-      tags: note.tags,
-      attachments: note.attachments,
-      syntaxLanguage: note.syntaxLanguage,
-      wordWrap: note.wordWrap,
-      showPreview: note.showPreview,
-      color: note.color,
-      reason: metadata.reason,
-      contentHash: note.contentHash,
-      parentHash: note.parentHash,
-    };
+    const number = firstFreeNumber(note, existing);
+    return { version: versionOf(note, number, metadata), noteVersion: number + 1 };
+  }
 
-    await getDB().put(STORES.NOTE_VERSIONS, version);
+  /** Read a note's versions and add one in the same transaction, so two writers can't pick the same number */
+  private async store(
+    noteId: string,
+    choose: (existing: NoteVersion[]) => NoteVersion | null
+  ): Promise<NoteVersion | null> {
+    const tx = getDB().transaction(STORES.NOTE_VERSIONS, 'readwrite');
+    const version = choose(await tx.store.index('noteId').getAll(noteId));
+    if (version) await tx.store.add(version);
+    await tx.done;
     return version;
   }
 

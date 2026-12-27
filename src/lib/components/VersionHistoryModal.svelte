@@ -127,13 +127,13 @@
         if (!currentNote) throw new Error(`Note ${noteId} not found`);
 
         // Snapshot current state before restoring
-        await versionRepository.createVersion(currentNote, {
+        const { noteVersion } = await versionRepository.snapshot(currentNote, {
           syncedAt: new Date().toISOString(),
           reason: 'manual-sync',
         });
 
         // Restore version data
-        await noteService.restoreVersion(noteId, version);
+        await noteService.restoreVersion(noteId, version, noteVersion);
       }
       versionToRestore = null;
       onClose();

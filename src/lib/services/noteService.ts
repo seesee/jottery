@@ -472,10 +472,13 @@ class NoteService {
    * Put a note back to an earlier version. This counts as a new change: without a new
    * hash, other devices would treat the note as identical and keep what they have,
    * and a later edit there would undo the restore.
+   * @param noteVersion - The number `versionRepository.snapshot` gave when it kept the
+   *   note's current state. Saved with the note, so its next snapshot has a free number.
    */
   async restoreVersion(
     id: string,
-    version: Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>
+    version: Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>,
+    noteVersion?: number
   ): Promise<Note> {
     const note = await noteRepository.getById(id);
     if (!note) {
@@ -497,6 +500,9 @@ class NoteService {
     note.attachments = version.attachments;
     note.syntaxLanguage = version.syntaxLanguage;
     note.wordWrap = version.wordWrap;
+    if (noteVersion !== undefined) {
+      note.version = noteVersion;
+    }
 
     await advanceContentHash(note);
     return await noteRepository.update(note);

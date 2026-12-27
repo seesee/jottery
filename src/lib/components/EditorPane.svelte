@@ -1405,13 +1405,13 @@
     }
 
     // Snapshot current state before restoring
-    await versionRepository.createVersion(currentNote, {
+    const { noteVersion } = await versionRepository.snapshot(currentNote, {
       syncedAt: new Date().toISOString(),
       reason: 'manual-sync',
     });
 
     // Restore version data to the note in database
-    await noteService.restoreVersion(currentNote.id, version);
+    await noteService.restoreVersion(currentNote.id, version, noteVersion);
 
     // Reload the note to get decrypted content for display
     const updatedNote = await noteService.getNote($selectedNote.id);

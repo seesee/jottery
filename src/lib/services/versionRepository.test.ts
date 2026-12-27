@@ -127,6 +127,83 @@ describe('VersionRepository', () => {
     });
   });
 
+  describe('never replacing a stored version', () => {
+    const METADATA = { syncedAt: '2026-01-01T10:00:00Z', reason: 'manual-sync' as const };
+
+    const attachment = (id: string) => ({ id, filename: '{}', mimeType: 'image/png', size: 4, data: id });
+
+    /** What is stored for a note, oldest first */
+    async function stored(noteId: string): Promise<[number, string][]> {
+      const versions = await versionRepository.getVersionsForNote(noteId);
+      return versions.map((v): [number, string] => [v.version, v.content]).reverse();
+    }
+
+    test('a second snapshot at the same version number keeps the first', async () => {
+      const note = createTestNote({ version: 3, content: 'a' });
+      await versionRepository.createVersion(note, METADATA);
+
+      const second = await versionRepository.createVersion({ ...note, content: 'b' }, METADATA);
+
+      expect(second?.versionKey).toBe(`${note.id}:4`);
+      expect(await stored(note.id)).toEqual([[3, 'a'], [4, 'b']]);
+    });
+
+    test('createVersion leaves a stored version alone when an older number comes round again', async () => {
+      const note = createTestNote({ version: 1, content: 'a', tags: ['first'] });
+      await versionRepository.createVersion(note, METADATA);
+      await versionRepository.createVersion({ ...note, version: 2, content: 'b' }, METADATA);
+
+      const again = await versionRepository.createVersion({ ...note, tags: ['second'] }, METADATA);
+
+      expect(again).toBeNull();
+      expect((await versionRepository.getVersion(note.id, 1))?.tags).toEqual(['first']);
+    });
+
+    test('snapshot reports the version number the note must move to', async () => {
+      const note = createTestNote({ version: 3 });
+
+      const { version, noteVersion } = await versionRepository.snapshot(note, METADATA);
+
+      expect(noteVersion).toBe(4);
+      expect(version?.versionKey).toBe(`${note.id}:3`);
+      expect(await stored(note.id)).toEqual([[3, note.content]]);
+    });
+
+    test('snapshot takes the first free number from the note\'s own', async () => {
+      const note = createTestNote({ version: 1, content: 'a' });
+      await versionRepository.createVersion(note, METADATA);
+      await versionRepository.createVersion({ ...note, version: 2, content: 'b' }, METADATA);
+
+      const { noteVersion } = await versionRepository.snapshot({ ...note, content: 'c' }, METADATA);
+
+      expect(noteVersion).toBe(4);
+      expect(await stored(note.id)).toEqual([[1, 'a'], [2, 'b'], [3, 'c']]);
+    });
+
+    test('snapshot skips content and attachments already in history, wherever they are', async () => {
+      const note = createTestNote({ version: 1, content: 'a' });
+      await versionRepository.createVersion(note, METADATA);
+      await versionRepository.createVersion({ ...note, version: 2, content: 'b' }, METADATA);
+
+      const result = await versionRepository.snapshot({ ...note, version: 3 }, METADATA);
+
+      expect(result).toEqual({ version: null, noteVersion: 3 });
+      expect(await stored(note.id)).toEqual([[1, 'a'], [2, 'b']]);
+    });
+
+    test('a changed attachment list alone is a new snapshot', async () => {
+      const note = createTestNote({ version: 1, content: 'a', attachments: [attachment('one'), attachment('two')] });
+      await versionRepository.snapshot(note, METADATA);
+
+      const swapped = { ...note, version: 2, attachments: [attachment('one'), attachment('three')] };
+      const reordered = { ...note, version: 3, attachments: [attachment('two'), attachment('one')] };
+
+      expect((await versionRepository.snapshot(swapped, METADATA)).version?.version).toBe(2);
+      expect((await versionRepository.snapshot(reordered, METADATA)).version?.version).toBe(3);
+      expect(await stored(note.id)).toHaveLength(3);
+    });
+  });
+
   describe('getVersionsForNote', () => {
     test('should return empty array when no versions exist', async () => {
       const versions = await versionRepository.getVersionsForNote('non-existent-id');

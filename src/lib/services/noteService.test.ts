@@ -7,6 +7,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { get } from 'svelte/store';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
+import { versionRepository } from './versionRepository';
 import { keyManager } from './keyManager';
 import { attachmentRepository } from './attachmentRepository';
 import { cryptoService, MAX_HASH_CHAIN_LENGTH } from './crypto';
@@ -285,6 +286,19 @@ describe('noteService', () => {
       const restored = await noteRepository.getById(created.id) as Note;
       expect(restored.tags).toHaveLength(1);
       expect((await noteService.getNote(created.id))?.tags).toEqual(expected);
+    });
+
+    it('saves the note with the number the snapshot gave, so its next snapshot can\'t collide', async () => {
+      const created = await noteService.createNote('now');
+      const current = await noteRepository.getById(created.id) as Note;
+      const { version, noteVersion } = await versionRepository.snapshot(current, { syncedAt: current.modifiedAt, reason: 'manual-sync' });
+
+      const restored = await noteService.restoreVersion(created.id, { ...current, content: JSON.stringify(await cryptoService.encryptText('old', masterKey)) }, noteVersion);
+
+      expect(restored.version).toBe(noteVersion);
+      expect((await noteRepository.getById(created.id))?.version).toBe(noteVersion);
+      expect(await versionRepository.getVersion(created.id, noteVersion)).toBeNull();
+      expect(await versionRepository.getVersionsForNote(created.id)).toEqual([version]);
     });
   });
 
