@@ -7,6 +7,7 @@
 
 import type { Attachment } from '../types';
 import { attachmentService, cryptoService, keyManager } from '../services';
+import { isDrawingAttachment, loadDrawing } from '../services/inkService';
 import { imageObjectUrl } from './safeObjectUrl';
 import { translate } from './translate';
 
@@ -19,6 +20,8 @@ export interface AttachmentResolverOptions {
   blobUrls: Set<string>;
   /** Callback when an attachment download link is clicked */
   onPreviewAttachment?: (attachment: Attachment) => void;
+  /** Called when a drawing's edit button is pressed. Leave it out for a read-only note. */
+  onEditDrawing?: (attachment: Attachment) => void;
   /** i18n function for error messages */
   getErrorMessage?: () => string;
 }
@@ -28,17 +31,93 @@ export interface AttachmentResolverOptions {
  * Processes images by ID, images by filename, and download links.
  */
 export async function resolveAttachmentPreviews(options: AttachmentResolverOptions): Promise<void> {
-  const { container, attachments, blobUrls, onPreviewAttachment, getErrorMessage } = options;
+  const { container, attachments, blobUrls, onPreviewAttachment, onEditDrawing, getErrorMessage } = options;
 
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) return;
 
   await Promise.all([
-    resolveImagesById(container, attachments, blobUrls),
-    resolveImagesByFilename(container, attachments, blobUrls, masterKey.key),
+    resolveImagesById(container, attachments, blobUrls, onEditDrawing),
+    resolveImagesByFilename(container, attachments, blobUrls, masterKey.key, onEditDrawing),
     resolveDownloadLinksById(container, attachments, onPreviewAttachment),
     resolveDownloadLinksByFilename(container, attachments, onPreviewAttachment, masterKey.key, getErrorMessage),
   ]);
+}
+
+/** What `loadDrawing` said of an image, so that its control can follow the note's state */
+const DRAWING_KIND = 'data-drawing';
+
+/**
+ * Show an attachment in an `<img>`. If it's a drawing, it also gets an edit button, or a
+ * line that says why it can't be edited. Can be called again and again: what is there
+ * already stays.
+ */
+export async function showAttachmentImage(
+  img: HTMLImageElement,
+  attachment: Attachment,
+  blobUrls: Set<string>,
+  onEditDrawing?: (attachment: Attachment) => void
+): Promise<void> {
+  if (img.getAttribute('data-loaded') !== 'true') {
+    const { kind } = await isDrawingAttachment(attachment) ? await loadDrawing(attachment) : { kind: 'plain' };
+    img.setAttribute(DRAWING_KIND, kind);
+
+    // A drawing that hasn't arrived is looked for again next time
+    if (kind !== 'missing') {
+      const blobUrl = await imageObjectUrl(await attachmentService.getAttachmentData(attachment));
+      blobUrls.add(blobUrl);
+      img.setAttribute('src', blobUrl);
+      img.setAttribute('data-loaded', 'true');
+    }
+  }
+  showDrawingControl(img, onEditDrawing && (() => onEditDrawing(attachment)));
+}
+
+/** The element around a drawing's image that its control is placed in */
+function figureAround(img: HTMLElement): HTMLElement | null {
+  const parent = img.parentElement;
+  if (!parent || parent.classList.contains('drawing-figure')) return parent;
+  // Svelte finds the preview's top level by its first and last nodes, so those must stay
+  if (parent.hasAttribute('data-preview-container')) return null;
+
+  const figure = document.createElement('span');
+  figure.className = 'drawing-figure';
+  img.replaceWith(figure);
+  figure.append(img);
+  return figure;
+}
+
+function showDrawingControl(img: HTMLElement, onEdit?: () => void): void {
+  const kind = img.getAttribute(DRAWING_KIND);
+  const control = kind === 'newer' || kind === 'missing' ? kind : kind === 'drawing' && onEdit ? 'edit' : null;
+  img.hidden = kind === 'missing';
+
+  const existing = img.parentElement?.querySelector<HTMLElement>(':scope > [data-drawing-control]');
+  if (existing?.dataset.drawingControl !== control) existing?.remove();
+  if (!control) return;
+
+  const figure = figureAround(img);
+  if (!figure) return;
+
+  let element = figure.querySelector<HTMLElement>(':scope > [data-drawing-control]');
+  if (!element) {
+    element = document.createElement(control === 'edit' ? 'button' : 'span');
+    element.dataset.drawingControl = control;
+    element.className = `drawing-${control}`;
+    if (element instanceof HTMLButtonElement) element.type = 'button';
+    figure.append(element);
+  }
+
+  const text = translate(control === 'missing' ? 'ink.notSynced' : `ink.${control}`);
+  if (element.textContent !== text) element.textContent = text;
+  if (onEdit && control === 'edit') {
+    element.onclick = event => {
+      // The image may be in a link
+      event.preventDefault();
+      event.stopPropagation();
+      onEdit();
+    };
+  }
 }
 
 /**
@@ -47,29 +126,23 @@ export async function resolveAttachmentPreviews(options: AttachmentResolverOptio
 async function resolveImagesById(
   container: Element,
   attachments: Attachment[],
-  blobUrls: Set<string>
+  blobUrls: Set<string>,
+  onEditDrawing?: (attachment: Attachment) => void
 ): Promise<void> {
-  const images = container.querySelectorAll('img[data-attachment-id]');
+  const images = container.querySelectorAll<HTMLImageElement>('img[data-attachment-id]');
 
   for (const img of images) {
     const attachmentId = img.getAttribute('data-attachment-id');
     if (!attachmentId) continue;
 
-    // Skip if already loaded
-    if (img.getAttribute('data-loaded') === 'true') continue;
+    // Skip if already loaded, unless its control may have to change
+    if (img.getAttribute('data-loaded') === 'true' && !img.hasAttribute(DRAWING_KIND)) continue;
 
     try {
       // Find the attachment object to get decrypted data
       const attachment = attachments.find(a => a.data === attachmentId);
       if (attachment) {
-        // Load and decrypt the blob using attachmentService
-        const blob = await attachmentService.getAttachmentData(attachment);
-        const blobUrl = await imageObjectUrl(blob);
-        img.setAttribute('src', blobUrl);
-        img.setAttribute('data-loaded', 'true');
-
-        // Track blob URL for cleanup
-        blobUrls.add(blobUrl);
+        await showAttachmentImage(img, attachment, blobUrls, onEditDrawing);
       } else {
         console.error(`Failed to find attachment with data: ${attachmentId}`);
         img.setAttribute('alt', '[Attachment not found]');
@@ -90,30 +163,24 @@ async function resolveImagesByFilename(
   container: Element,
   attachments: Attachment[],
   blobUrls: Set<string>,
-  cryptoKey: CryptoKey
+  cryptoKey: CryptoKey,
+  onEditDrawing?: (attachment: Attachment) => void
 ): Promise<void> {
-  const images = container.querySelectorAll('img[data-attachment-filename]');
+  const images = container.querySelectorAll<HTMLImageElement>('img[data-attachment-filename]');
 
   for (const img of images) {
     const filename = img.getAttribute('data-attachment-filename');
     if (!filename) continue;
 
-    // Skip if already loaded
-    if (img.getAttribute('data-loaded') === 'true') continue;
+    // Skip if already loaded, unless its control may have to change
+    if (img.getAttribute('data-loaded') === 'true' && !img.hasAttribute(DRAWING_KIND)) continue;
 
     try {
       // Find attachment by decrypted filename
       const foundAttachment = await findAttachmentByFilename(attachments, filename, cryptoKey);
 
       if (foundAttachment) {
-        // Load and decrypt the blob using attachmentService
-        const blob = await attachmentService.getAttachmentData(foundAttachment);
-        const blobUrl = await imageObjectUrl(blob);
-        img.setAttribute('src', blobUrl);
-        img.setAttribute('data-loaded', 'true');
-
-        // Track blob URL for cleanup
-        blobUrls.add(blobUrl);
+        await showAttachmentImage(img, foundAttachment, blobUrls, onEditDrawing);
       } else {
         console.error(`[Preview] No attachment found with filename: ${filename}`);
         img.setAttribute('alt', `[Attachment not found: ${filename}]`);

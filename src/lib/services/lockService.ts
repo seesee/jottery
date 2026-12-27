@@ -67,12 +67,16 @@ export async function lockApplication({ announce = true } = {}): Promise<void> {
     channel?.close?.();
   }
 
+  // The lock matters more than either of these
   try {
     await flushPendingSave();
+  } catch (error) {
+    console.error('[Lock] Error during pre-lock save:', error);
+  }
+  try {
     await finalSync();
   } catch (error) {
-    // The lock matters more than either of these
-    console.error('[Lock] Error during pre-lock save or sync:', error);
+    console.error('[Lock] Error during pre-lock sync:', error);
   }
 
   lock();

@@ -6,7 +6,7 @@
   import WysiwygToolbar from './WysiwygToolbar.svelte';
   import TagInput from '../TagInput.svelte';
   import { buildSandboxedPreview } from '../../utils/markdownPreview';
-  import type { CodeEditorRef, WysiwygEditorRef } from '../../types';
+  import type { Attachment, CodeEditorRef, WysiwygEditorRef } from '../../types';
 
   // State props
   export let showPreview: boolean;
@@ -37,6 +37,8 @@
   export let onTagsChange: (newTags: string[]) => void;
   export let onTagClick: ((tag: string) => void) | undefined = undefined;
   export let onImagePaste: ((file: File) => Promise<string | null>) | undefined = undefined;
+  /** Called to edit a drawing. Undefined in a read-only note. */
+  export let onEditDrawing: ((attachment: Attachment) => void) | undefined = undefined;
   export let onNoteLinkClick: ((noteId: string) => void) | undefined = undefined;
 
   // Attachments for resolving attachment: URLs in WYSIWYG mode
@@ -60,6 +62,15 @@
   function handleTagsChange(newTags: string[]) {
     tags = newTags;
     onTagsChange(newTags);
+  }
+
+  /** Put an image's Markdown at the cursor. Returns false if no editor that can is on screen. */
+  export function insertImageReference(markdown: string): boolean {
+    if (showPreview) return false;
+    if (wysiwygEditor) wysiwygEditor.insertAttachmentImage(markdown);
+    else if (codeEditor) codeEditor.insertAtCursor(markdown);
+    else return false;
+    return true;
   }
 
   // Reference to the preview scroll container
@@ -173,6 +184,7 @@
           {isDark}
           {attachments}
           {onImagePaste}
+          {onEditDrawing}
           readonly={readOnly}
         />
       </div>

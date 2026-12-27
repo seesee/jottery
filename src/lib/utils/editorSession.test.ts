@@ -1,0 +1,278 @@
+/**
+ * What the editor saves, and what it does when the stored note is no longer the one it
+ * was loaded from. The notes, history and encryption are real.
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { attachmentRepository } from '../services/attachmentRepository';
+import { attachmentService } from '../services/attachmentService';
+import { conflictService } from '../services/conflictService';
+import { keyManager } from '../services/keyManager';
+import { noteService } from '../services/noteService';
+import { syncRepository } from '../services/syncRepository';
+import { versionRepository } from '../services/versionRepository';
+import { settings } from '../stores/appStore';
+import { cryptoService } from '../services/crypto';
+import { initTestDB, cleanupTestDB } from '../../test/db-utils';
+import type { DecryptedNote } from '../types';
+import { createSaveQueue, EditorSession } from './editorSession';
+import type { EditorState } from './editorSession';
+
+const file = (text: string) => new File([text], `${text}.bin`, { type: 'application/octet-stream' });
+
+describe('EditorSession', () => {
+  let key: CryptoKey;
+  /** What the editor component would hold */
+  let editor: EditorState;
+  let noteId: string;
+  let session: EditorSession;
+
+  const view = {
+    read: () => ({ ...editor }),
+    write: (state: EditorState) => { editor = { ...state }; },
+  };
+  const stored = async () => await noteService.getNote(noteId) as DecryptedNote;
+  const ids = (holder: { attachments: { id: string }[] }) => holder.attachments.map(a => a.id);
+
+  async function open(content = 'text', tags: string[] = ['tag'], attachments = [] as DecryptedNote['attachments']) {
+    noteId = (await noteService.createNote(content, tags, { attachments })).id;
+    const note = await stored();
+    editor = {
+      content, tags, attachments,
+      syntaxLanguage: 'markdown', wordWrap: true, showPreview: false,
+    };
+    session = new EditorSession(note, view);
+  }
+
+  beforeEach(async () => {
+    key = (await initTestDB()).masterKey;
+    keyManager.setMasterKey({ key, keyBytes: new Uint8Array(32), derivedAt: Date.now() });
+    settings.update(s => ({ ...s, syncEnabled: true }));
+    await open();
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    settings.update(s => ({ ...s, syncEnabled: false }));
+    keyManager.clearMasterKey();
+    await cleanupTestDB();
+  });
+
+  it('writes nothing when nothing was changed', async () => {
+    const updateNote = vi.spyOn(noteService, 'updateNote');
+    expect(session.hasUnsaved).toBe(false);
+    expect(await session.save()).toBeNull();
+    expect(updateNote).not.toHaveBeenCalled();
+  });
+
+  it('saves again and again from what it saved last', async () => {
+    editor.content = 'one';
+    expect((await session.save())?.note).toMatchObject({ id: noteId, content: 'one', tags: ['tag'] });
+    editor.content = 'two';
+    expect(await session.save()).toMatchObject({ conflict: false });
+
+    expect((await stored()).content).toBe('two');
+    expect(session.hasUnsaved).toBe(false);
+  });
+
+  it('text typed while a save is under way is still unsaved after it', async () => {
+    editor.content = 'one';
+    const saving = session.save();
+    editor.content = 'one two';
+    await saving;
+    expect(session.hasUnsaved).toBe(true);
+    await session.save();
+    expect((await stored()).content).toBe('one two');
+  });
+
+  it.each([
+    ['pinned', () => noteService.togglePin(noteId)],
+    ['coloured', () => noteService.updateNote(noteId, { color: 'red' })],
+    ['locked and unlocked', async () => { await noteService.lockNote(noteId); await noteService.unlockNote(noteId); }],
+    ['kept in history', () => noteService.keepClosingVersion(noteId)],
+  ])('a note %s meanwhile is no conflict', async (_name, change) => {
+    await change();
+    editor.content = 'typed';
+    expect(await session.save()).toMatchObject({ conflict: false });
+    expect((await stored()).content).toBe('typed');
+    expect(await syncRepository.getConflictCount()).toBe(0);
+  });
+
+  it('tags changed from the note list come into the editor instead of being undone', async () => {
+    await noteService.updateNote(noteId, { tags: ['tag', 'bulk'] });
+    editor.content = 'typed';
+    await session.save();
+    expect(editor.tags).toEqual(['tag', 'bulk']);
+    expect(await stored()).toMatchObject({ content: 'typed', tags: ['tag', 'bulk'] });
+  });
+
+  describe('text changed elsewhere', () => {
+    beforeEach(() => noteService.updateNote(noteId, { content: 'theirs' }));
+
+    it('is taken if no text was typed here', async () => {
+      editor.tags = ['tag', 'mine'];
+      expect(await session.save()).toMatchObject({ conflict: false });
+      expect(editor.content).toBe('theirs');
+      expect(await stored()).toMatchObject({ content: 'theirs', tags: ['tag', 'mine'] });
+    });
+
+    it('never replaces what was typed, and is offered as a conflict and kept in history', async () => {
+      editor.content = 'mine';
+      expect(await session.save()).toMatchObject({ conflict: true });
+
+      expect(editor.content).toBe('mine');
+      expect((await stored()).content).toBe('mine');
+      expect((await conflictService.getConflictInfo(noteId))?.serverContent).toBe('theirs');
+      const versions = await versionRepository.getVersionsForNote(noteId);
+      const texts = await Promise.all(versions.map(v => cryptoService.decryptText(JSON.parse(v.content), key)));
+      expect(texts).toContain('theirs');
+
+      // And from then on it saves as usual
+      editor.content = 'mine too';
+      expect(await session.save()).toMatchObject({ conflict: false });
+    });
+
+    it('raises no conflict where there is no sync to resolve it, but keeps history', async () => {
+      settings.update(s => ({ ...s, syncEnabled: false }));
+      editor.content = 'mine';
+      await session.save();
+      expect(await syncRepository.getConflictCount()).toBe(0);
+      expect((await versionRepository.getVersionsForNote(noteId)).length).toBeGreaterThan(1);
+    });
+  });
+
+  describe('an attachment swapped elsewhere', () => {
+    it('is not undone by a save from before it', async () => {
+      const old = await attachmentService.addAttachment(file('old'));
+      await open(`![d](attachment:${old.id})`, [], [old]);
+      const { attachment } = await noteService.replaceAttachment(noteId, old.id, file('new'));
+
+      editor.wordWrap = false;
+      await session.save();
+
+      expect(ids(await stored())).toEqual([attachment.id]);
+      expect(editor.content).toBe(`![d](attachment:${attachment.id})`);
+      expect(ids(editor)).toEqual([attachment.id]);
+      expect(await attachmentRepository.getBlob(attachment.data)).toBeTruthy();
+    });
+
+    it('keeps both files when text was typed about the old one', async () => {
+      const old = await attachmentService.addAttachment(file('old'));
+      await open(`![d](attachment:${old.id})`, [], [old]);
+      const { attachment } = await noteService.replaceAttachment(noteId, old.id, file('new'));
+
+      editor.content += ' typed';
+      expect(await session.save()).toMatchObject({ conflict: true });
+
+      expect((await stored()).content).toBe(`![d](attachment:${old.id}) typed`);
+      expect(ids(await stored())).toEqual([old.id, attachment.id]);
+    });
+  });
+
+  it('a file removed here stays removed when the note changed elsewhere', async () => {
+    const [a, b] = [await attachmentService.addAttachment(file('a')), await attachmentService.addAttachment(file('b'))];
+    await open('x', [], [a, b]);
+    await noteService.updateNote(noteId, { tags: ['new'] });
+    editor.attachments = [b];
+    await session.save();
+    expect(ids(await stored())).toEqual([b.id]);
+  });
+
+  it('what was typed stays unsaved, and in the editor, if the note was locked', async () => {
+    await noteService.lockNote(noteId);
+    editor.content = 'typed';
+    await expect(session.save()).rejects.toThrow('locked');
+    expect(editor.content).toBe('typed');
+    expect(session.hasUnsaved).toBe(true);
+  });
+
+  it('once detached it holds what the editor held, whatever the editor shows next', async () => {
+    editor.content = 'typed';
+    session.detach();
+    editor = { ...editor, content: 'another note' };
+    await session.save();
+    expect((await stored()).content).toBe('typed');
+    expect(editor.content).toBe('another note');
+  });
+
+  it('follow brings in a stored note, keeping what was typed', async () => {
+    editor.tags = ['typed'];
+    await noteService.updateNote(noteId, { content: 'theirs' });
+    session.follow(await stored());
+    expect(editor).toMatchObject({ content: 'theirs', tags: ['typed'] });
+  });
+
+  it('replaceWith drops what was typed, for a version the user chose', async () => {
+    editor.content = 'typed';
+    await noteService.updateNote(noteId, { content: 'chosen' });
+    session.replaceWith(await stored());
+    expect(editor.content).toBe('chosen');
+    expect(session.hasUnsaved).toBe(false);
+  });
+
+  describe('refresh', () => {
+    it('brings in a note stored while a save was ending', async () => {
+      editor.content = 'mine';
+      const saving = session.save();
+      // The save has been written, but the session has yet to hear of it
+      const refreshing = saving.then(async () => {
+        await noteService.updateNote(noteId, { content: 'pulled' });
+        return session.refresh();
+      });
+      expect(await refreshing).toBeNull();
+      expect(editor.content).toBe('pulled');
+      expect(session.hasUnsaved).toBe(false);
+    });
+
+    it('saves what is typed while it reads, rather than let it hide the stored text', async () => {
+      await noteService.updateNote(noteId, { content: 'pulled' });
+      const getNote = noteService.getNote.bind(noteService);
+      vi.spyOn(noteService, 'getNote').mockImplementationOnce(async id => {
+        const note = await getNote(id);
+        editor.content = 'typed';
+        return note;
+      });
+
+      expect(await session.refresh()).toMatchObject({ conflict: true, note: { content: 'typed' } });
+      expect((await stored()).content).toBe('typed');
+      expect((await conflictService.getConflictInfo(noteId))?.serverContent).toBe('pulled');
+    });
+
+    it('leaves the editor alone if the note is gone', async () => {
+      vi.spyOn(noteService, 'getNote').mockResolvedValue(null as never);
+      expect(await session.refresh()).toBeNull();
+      expect(editor.content).toBe('text');
+    });
+  });
+
+  it('whether the preview is showing is this editor’s own business', async () => {
+    await noteService.updateNote(noteId, { showPreview: true });
+    session.follow(await stored());
+    expect(editor.showPreview).toBe(false);
+    expect(session.hasUnsaved).toBe(false);
+
+    editor.showPreview = true;
+    expect(await session.save()).not.toBeNull();
+  });
+});
+
+describe('createSaveQueue', () => {
+  it('starts a task only when the one before has ended, also if that failed', async () => {
+    const inOrder = createSaveQueue();
+    const log: string[] = [];
+    let release = () => {};
+    const first = inOrder(async () => {
+      log.push('first');
+      await new Promise<void>(resolve => { release = resolve; });
+      log.push('first ends');
+      throw new Error('no');
+    });
+    const second = inOrder(async () => { log.push('second'); return 2; });
+    await Promise.resolve();
+    expect(log).toEqual(['first']);
+
+    release();
+    await expect(first).rejects.toThrow('no');
+    expect(await second).toBe(2);
+    expect(log).toEqual(['first', 'first ends', 'second']);
+  });
+});

@@ -8,8 +8,9 @@
   } from '../utils/wysiwygMarkdown';
   import { settings } from '../stores/appStore';
   import { getFontSize } from '../utils/fontSize';
-  import { attachmentService } from '../services';
   import { imageObjectUrl } from '../utils/safeObjectUrl';
+  import { showAttachmentImage } from '../utils/attachmentPreviewResolver';
+  import type { Attachment } from '../types';
 
   export let value: string = '';
   export let onChange: (value: string) => void = () => {};
@@ -17,6 +18,8 @@
   export let isDark: boolean = false;
   export let attachments: Array<{ id: string; filename: string; mimeType: string; size: number; data?: string }> = [];
   export let onImagePaste: ((file: File) => Promise<string | null>) | undefined = undefined;
+  /** Called to edit a drawing. Undefined in a read-only note. */
+  export let onEditDrawing: ((attachment: Attachment) => void) | undefined = undefined;
 
   let editorElement: HTMLDivElement;
   let editor: Editor | null = null;
@@ -37,7 +40,7 @@
   }
 
   // Track blob URLs for cleanup
-  let blobUrls: string[] = [];
+  const blobUrls = new Set<string>();
 
   // Resolve attachment images in the editor after content is set.
   // The markdown parser leaves src empty and keeps the reference in
@@ -47,27 +50,22 @@
   async function resolveAttachmentImages(): Promise<void> {
     if (!editorElement) return;
 
-    const images = editorElement.querySelectorAll('img[data-attachment-url]');
+    const images = editorElement.querySelectorAll<HTMLImageElement>('img[data-attachment-url]');
     for (const img of images) {
-      // Skip if already loaded
-      if (img.getAttribute('data-loaded') === 'true') continue;
+      // Skip if already loaded, unless a drawing's button may have to change
+      if (img.getAttribute('data-loaded') === 'true' && !img.hasAttribute('data-drawing')) continue;
 
       const attachmentUrl = img.getAttribute('data-attachment-url');
       if (!attachmentUrl?.startsWith('attachment:')) continue;
 
-      img.classList.add('attachment-placeholder');
+      if (img.getAttribute('data-loaded') !== 'true') img.classList.add('attachment-placeholder');
       const attachmentRef = attachmentUrl.substring('attachment:'.length);
       const attachment = findAttachment(attachmentRef);
 
       if (attachment && attachment.mimeType.startsWith('image/') && attachment.data) {
         try {
-          // Load and decrypt the blob using attachmentService
           // Cast to Attachment type since we've verified data exists
-          const blob = await attachmentService.getAttachmentData(attachment as import('../types').Attachment);
-          const blobUrl = await imageObjectUrl(blob);
-          blobUrls.push(blobUrl);
-          img.setAttribute('src', blobUrl);
-          img.setAttribute('data-loaded', 'true');
+          await showAttachmentImage(img, attachment as Attachment, blobUrls, onEditDrawing);
           img.classList.remove('attachment-placeholder');
         } catch (error) {
           console.error('Failed to load attachment:', error);
@@ -127,24 +125,10 @@
             try {
               // Create a temporary blob URL for immediate display
               const tempBlobUrl = await imageObjectUrl(file);
-              blobUrls.push(tempBlobUrl);
+              blobUrls.add(tempBlobUrl);
 
               const markdownRef = await onImagePaste(file);
-              if (markdownRef && editor) {
-                // Parse the markdown reference to extract attachment URL
-                // Format: ![alt](attachment:uuid) or ![](attachment:uuid)
-                const match = markdownRef.match(/^!\[(.*?)\]\((attachment:[^)]+)\)$/);
-                if (match) {
-                  const alt = match[1] || 'image';
-                  const attachmentUrl = match[2];
-                  // Insert as image node with blob URL for display and attachment URL for markdown
-                  editor.chain().focus().setImage({
-                    src: tempBlobUrl,
-                    alt,
-                    'data-attachment-url': attachmentUrl,
-                  } as any).run();
-                }
-              }
+              if (markdownRef) insertAttachmentImage(markdownRef, tempBlobUrl);
             } catch (error) {
               console.error('Failed to handle image paste:', error);
             }
@@ -182,24 +166,36 @@
 
   // Re-render content when attachments change (so images can be resolved)
   // Track previous attachments length to detect changes
-  let prevAttachmentsLength = 0;
-  $: if (editor && attachments.length !== prevAttachmentsLength) {
-    prevAttachmentsLength = attachments.length;
+  // (by their ids: a saved drawing takes the place of the one before)
+  let prevAttachments = '';
+  $: attachmentIds = attachments.map(attachment => attachment.id).join();
+  $: if (editor && attachmentIds !== prevAttachments) {
+    prevAttachments = attachmentIds;
     // Only re-render if we have content that might contain attachment references
     if (value && value.includes('attachment:')) {
       // Clear old blob URLs before re-rendering
-      blobUrls.forEach(url => URL.revokeObjectURL(url));
-      blobUrls = [];
+      revokeBlobUrls();
       setMarkdown(value);
     }
+  }
+
+  // A note that is locked or unlocked keeps its images, and only the buttons change.
+  // Attachments change after a sync too, which may have brought a missing drawing.
+  $: if (editor && attachments) {
+    void onEditDrawing;
+    resolveAttachmentImages();
+  }
+
+  function revokeBlobUrls() {
+    blobUrls.forEach(url => URL.revokeObjectURL(url));
+    blobUrls.clear();
   }
 
   // Cleanup
   onDestroy(() => {
     editor?.destroy();
     // Revoke blob URLs to free memory
-    blobUrls.forEach(url => URL.revokeObjectURL(url));
-    blobUrls = [];
+    revokeBlobUrls();
   });
 
   // Export methods for toolbar
@@ -253,6 +249,17 @@
 
   export function insertImage(src: string, alt: string = '') {
     editor?.chain().focus().setImage({ src, alt }).run();
+  }
+
+  export function insertAttachmentImage(markdown: string, src: string = '') {
+    // Format: ![alt](attachment:uuid) or ![](attachment:uuid)
+    const match = markdown.match(/^!\[(.*?)\]\((attachment:[^)]+)\)$/);
+    if (!match) return;
+    editor?.chain().focus().setImage({
+      src,
+      alt: match[1] || 'image',
+      'data-attachment-url': match[2],
+    } as any).run();
   }
 
   export function insertTable(rows: number = 3, cols: number = 3) {

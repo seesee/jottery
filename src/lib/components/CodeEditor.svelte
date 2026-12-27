@@ -293,12 +293,7 @@
             try {
               const markdownRef = await onImagePaste(file);
               if (markdownRef) {
-                // Insert the markdown reference at cursor position
-                const pos = view.state.selection.main.head;
-                view.dispatch({
-                  changes: { from: pos, insert: markdownRef },
-                  selection: { anchor: pos + markdownRef.length },
-                });
+                insertAt(view, markdownRef);
               }
             } catch (error) {
               console.error('Failed to handle image paste:', error);
@@ -417,6 +412,18 @@
     editorView.dispatch({
       effects: editableCompartment.reconfigure(EditorView.editable.of(!readonly)),
     });
+  }
+
+  function insertAt(view: EditorView, text: string) {
+    const pos = view.state.selection.main.head;
+    view.dispatch({
+      changes: { from: pos, insert: text },
+      selection: { anchor: pos + text.length },
+    });
+  }
+
+  export function insertAtCursor(text: string) {
+    if (editorView) insertAt(editorView, text);
   }
 </script>
 

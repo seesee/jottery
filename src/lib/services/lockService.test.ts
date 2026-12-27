@@ -142,12 +142,14 @@ describe('lockApplication', () => {
     expect(get(isLocked)).toBe(true);
   });
 
-  it('locks even if saving or syncing fails', async () => {
+  it('locks even if saving or syncing fails, and syncs what else was saved', async () => {
     const stop = registerPendingSave(async () => { throw new Error('no'); });
+    vi.mocked(syncService.syncNow).mockClear().mockRejectedValue(new Error('no'));
 
     await lockApplication();
     stop();
 
+    expect(syncService.syncNow).toHaveBeenCalled();
     expect(lock).toHaveBeenCalled();
   });
 

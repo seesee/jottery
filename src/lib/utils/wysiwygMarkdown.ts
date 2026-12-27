@@ -19,6 +19,7 @@
  *   with escaping only where the character would otherwise change meaning.
  */
 
+import { mergeAttributes } from '@tiptap/core';
 import type { Editor, JSONContent } from '@tiptap/core';
 import { Markdown } from '@tiptap/markdown';
 import { Image } from '@tiptap/extension-image';
@@ -59,6 +60,25 @@ export const AttachmentImage = Image.extend({
           return { 'data-attachment-url': attributes['data-attachment-url'] };
         },
       },
+    };
+  },
+
+  // The image in an element of its own, where a drawing's button can be placed without the
+  // editor taking it for something typed
+  addNodeView() {
+    return ({ HTMLAttributes }) => {
+      const dom = document.createElement('span');
+      dom.className = 'drawing-figure';
+      const img = document.createElement('img');
+      for (const [name, value] of Object.entries(mergeAttributes(this.options.HTMLAttributes, HTMLAttributes))) {
+        if (value !== null && value !== undefined) img.setAttribute(name, String(value));
+      }
+      dom.append(img);
+      return {
+        dom,
+        ignoreMutation: () => true,
+        stopEvent: event => !!(event.target as Element | null)?.closest?.('button'),
+      };
     };
   },
 

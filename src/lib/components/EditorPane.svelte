@@ -1,19 +1,26 @@
 <script lang="ts">
-  import { onMount, onDestroy, afterUpdate } from 'svelte';
+  import { onMount, onDestroy, afterUpdate, tick } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { selectedNote, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
-  import { isApplicationLockedError } from '../errors';
+  import { isApplicationLockedError, NoteChangedError } from '../errors';
   import { EDITOR_AUTOSAVE_DELAY_MS } from '../constants';
   import { formatDateTime } from '../utils/dateFormat';
-  import { formatShortcutForTooltip } from '../utils/keyboardShortcuts';
+  import { formatShortcutForTooltip, matchesShortcut } from '../utils/keyboardShortcuts';
   import type { RemoteNoteUpdate } from '../stores/appStore';
-  import { conflictService } from '../services/conflictService';
-  import type { Attachment, KeyboardShortcut, CodeEditorRef, HighlightJsInstance, DecryptedNote } from '../types';
+    import type { Attachment, CodeEditorRef, HighlightJsInstance, DecryptedNote } from '../types';
   import VersionHistoryModal from './VersionHistoryModal.svelte';
-  import { registerPendingSave } from '../utils/pendingSave';
+  import { registerPendingSave, tellOnceUnlocked } from '../utils/pendingSave';
+  import { createSaveQueue, EditorSession } from '../utils/editorSession';
+  import type { EditorState } from '../utils/editorSession';
+  import { insertNewDrawing, saveOpenDrawing } from '../utils/drawingFlow';
+  import type { EditorHooks } from '../utils/drawingFlow';
+  import { loadDrawing } from '../services/inkService';
+  import { translate } from '../utils/translate';
+  import type { Drawing } from '../../../ink/src';
+  import InkCanvasModal from './InkCanvasModal.svelte';
   import AttachmentPreviewModal from './AttachmentPreviewModal.svelte';
   import ConflictResolutionModal from './ConflictResolutionModal.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
@@ -51,15 +58,14 @@
       exitDraftMode();
     }
 
-    // Determine if we need to save, and capture state BEFORE any navigation
-    const shouldSave = previousNoteId && hasContentChanged && !$isDraftMode;
-    const saveData = shouldSave && previousNoteId ? captureNoteState(previousNoteId) : null;
-
     // Set content-only update flag so NoteList doesn't trigger full search
     // Only do this on mobile where we're navigating back to the list
-    if (saveData && onBackToList) {
+    if (session && hasContentChanged && onBackToList) {
       isContentOnlyUpdate.set(true);
     }
+
+    // Before the selection goes, and with it what the editor holds
+    leaveNote();
 
     // Clear selection state
     clearSelection();
@@ -67,12 +73,6 @@
     // NAVIGATE IMMEDIATELY - this gives instant visual feedback
     if (onBackToList) {
       onBackToList();
-    }
-
-    // Fire off save operations in background (don't await)
-    // saveData was captured BEFORE navigation, so it contains correct values
-    if (saveData) {
-      saveNoteInBackground(saveData);
     }
   }
 
@@ -83,21 +83,15 @@
 
   // Handle clicking on a note link to navigate to that note
   function handleNoteLinkClick(noteId: string) {
-    // Save current note before navigating (trigger immediate save)
-    if (previousNoteId && hasContentChanged) {
-      if (saveTimeout) {
-        clearTimeout(saveTimeout);
-        saveTimeout = null;
-      }
-      handleSave();
-    }
-
-    // Navigate to the linked note
+    // Leaving a note saves it
     selectNote(noteId);
   }
 
   let saveTimeout: number | null = null;
-  let saveInFlight = false;
+  /** The open note and what it was loaded from. Null in draft mode. */
+  let session: EditorSession | null = null;
+  /** Every write the editor makes to a note, one after the other */
+  const inOrder = createSaveQueue();
   let language: string = 'plain';
   let wordWrap: boolean = true;
   let showPreview: boolean = false;
@@ -262,10 +256,7 @@
   async function handleResolveConflict() {
     if ($selectedNote?.id) {
       // The modal shows what's stored, so that has to include what was just typed
-      if (saveTimeout) {
-        clearTimeout(saveTimeout);
-        await handleSave();
-      }
+      await handleSave();
       showConflictModal = true;
     }
   }
@@ -279,53 +270,35 @@
     }
   }
 
-  // Text waiting to be saved. hasContentChanged can't answer this: it stays set after
-  // an autosave, so that switching notes still creates a version.
-  function hasUnsavedEdit(): boolean {
-    return saveTimeout !== null || saveInFlight;
-  }
+  /** What the session of the open note reads and writes: the editor itself */
+  const liveView = {
+    read: (): EditorState => ({ content, tags, attachments, syntaxLanguage: language, wordWrap, showPreview }),
+    write: (state: EditorState) => {
+      content = state.content;
+      tags = [...state.tags];
+      attachments = [...state.attachments];
+      language = state.syntaxLanguage;
+      wordWrap = state.wordWrap;
+    },
+  };
 
-  function loadNoteIntoEditor(note: DecryptedNote) {
-    content = note.content;
-    tags = [...note.tags];
-    attachments = [...note.attachments];
-    language = note.syntaxLanguage || 'plain';
-    wordWrap = note.wordWrap ?? true;
-  }
-
-  /**
-   * A pull landed on the open note while text was unsaved. Neither copy can be dropped,
-   * so the typed text stays and saves as normal, and the pulled copy is kept as the
-   * conflict's other side. New attachments are taken regardless: the save would
-   * otherwise see them as removed.
-   */
-  async function keepEditsAndRaiseConflict(note: DecryptedNote) {
+  function cancelAutosave() {
     if (saveTimeout) {
       clearTimeout(saveTimeout);
       saveTimeout = null;
     }
-
-    const known = new Set(attachments.map(attachment => attachment.id));
-    attachments = [...attachments, ...note.attachments.filter(attachment => !known.has(attachment.id))];
-
-    await conflictService.raiseConflictWithStoredNote(note.id);
-    await checkForConflict(note.id);
-    handleInput();
   }
 
   function applyRemoteNoteUpdate(update: RemoteNoteUpdate) {
     const note = $selectedNote;
-    if (!note || $isDraftMode || !update.ids.includes(note.id)) return;
+    if (!session || !note || session.noteId !== note.id || !update.ids.includes(note.id)) return;
 
-    if (update.resolved && saveTimeout) {
-      clearTimeout(saveTimeout);
-      saveTimeout = null;
-    }
-
-    if (hasUnsavedEdit()) {
-      void keepEditsAndRaiseConflict(note);
+    if (update.resolved) {
+      cancelAutosave();
+      session.replaceWith(note);
     } else {
-      loadNoteIntoEditor(note);
+      // A save may be under way, so what is unsaved can only be told once it has ended
+      void handleSave({ refresh: true });
     }
   }
 
@@ -352,26 +325,8 @@
         exitDraftMode();
       }
 
-      // Save and create version for the previous note before switching
-      if (previousNoteId && !$isDraftMode) {
-        // Save immediately (don't wait for debounce)
-        if (saveTimeout) {
-          clearTimeout(saveTimeout);
-          saveTimeout = null;
-        }
-
-        // Only save and create version if content was actually modified
-        if (hasContentChanged) {
-          // Capture state BEFORE switching notes (prevents async closure bugs)
-          const saveData = captureNoteState(previousNoteId);
-          // Save in background (no sync trigger - will sync after switch)
-          saveNoteInBackground(saveData, { triggerSync: false });
-        }
-      } else if (saveTimeout) {
-        // Just clear the timeout if in draft mode
-        clearTimeout(saveTimeout);
-        saveTimeout = null;
-      }
+      // Keep what the previous note holds. No sync, as that follows below.
+      leaveNote({ triggerSync: false });
 
       content = $selectedNote.content;
       tags = [...$selectedNote.tags];
@@ -379,6 +334,7 @@
       language = $selectedNote.syntaxLanguage || 'plain';
       wordWrap = $selectedNote.wordWrap ?? true;
       showPreview = $selectedNote.showPreview ?? false;
+      session = new EditorSession($selectedNote, liveView);
       isEditing = true;
       hasContentChanged = false; // Reset change tracking for new note
 
@@ -401,26 +357,8 @@
       previousNoteId = $selectedNote.id;
     }
   } else if (!$isDraftMode) {
-    // Closing editor - flush pending save, create version, and trigger sync
-    if (previousNoteId) {
-
-      // Save immediately (don't wait for debounce)
-      if (saveTimeout) {
-        clearTimeout(saveTimeout);
-        saveTimeout = null;
-      }
-
-      // Only save and create version if content was actually modified
-      if (hasContentChanged) {
-        // Capture ALL state before it gets reset (prevents async closure bugs)
-        const saveData = captureNoteState(previousNoteId);
-        // Save in background with sync trigger (flush since navigating away)
-        saveNoteInBackground(saveData, { createVersion: true, triggerSync: true, flushSync: true });
-      } else {
-        // Still trigger sync even if we didn't save (flush since navigating away)
-        triggerBackgroundSync(true);
-      }
-    }
+    // Closing the editor. Whatever closed it may have left the note already.
+    leaveNote();
     previousNoteId = null;
 
     content = '';
@@ -433,16 +371,14 @@
     hasContentChanged = false; // Reset change tracking
   }
 
-  // Watch for external tag updates (e.g., title edited from note list)
-  // This refreshes the local tags when the signal is triggered
-  $: if ($refreshEditorTagsSignal && $selectedNote && previousNoteId === $selectedNote.id) {
-    // Only refresh if we're viewing the same note (not switching notes)
-    // and not in draft mode
-    if (!$isDraftMode) {
-      tags = [...$selectedNote.tags];
+  // The title was edited from the note list, which changes the tags. Once for each time.
+  let tagsRefreshed = $refreshEditorTagsSignal;
+  $: if ($refreshEditorTagsSignal !== tagsRefreshed) {
+    tagsRefreshed = $refreshEditorTagsSignal;
+    if (session && $selectedNote?.id === session.noteId) {
+      session.follow($selectedNote);
     }
   }
-
 
   /**
    * Trigger background sync without blocking UI
@@ -452,155 +388,77 @@
     syncService.triggerBackgroundSync(flush);
   }
 
-  /**
-   * Data structure for saving a note in the background.
-   * All values must be captured BEFORE calling saveNoteInBackground() to avoid
-   * async closure bugs where component state changes between capture and execution.
-   */
-  interface NoteSaveData {
-    noteId: string;
-    content: string;
-    tags: string[];
-    attachments: Attachment[];
-    syntaxLanguage: string;
-    wordWrap: boolean;
-    showPreview: boolean;
+  /** Show a note as just stored in the list and search. Only from within `inOrder`. */
+  function publish(note: DecryptedNote) {
+    updateNoteInStoreAndSearch(note);
+    if (note.id !== session?.noteId) {
+      // This editor has left it, but it may be open again, here or in another editor
+      remoteNoteUpdate.set({ ids: [note.id] });
+    }
   }
 
-  /**
-   * Save a note in the background without blocking the UI.
-   *
-   * IMPORTANT: This function uses explicit parameters to avoid async closure bugs.
-   * All values are passed in rather than captured from component scope, ensuring
-   * the save uses the exact state at the time of the call, not when the async
-   * operation eventually executes.
-   *
-   * @param data - All note data captured at call time (not from component scope)
-   * @param options - Additional options for the save operation
-   */
-  function saveNoteInBackground(
-    data: NoteSaveData,
-    options: { createVersion?: boolean; triggerSync?: boolean; flushSync?: boolean } = {}
-  ): void {
-    const { createVersion = true, triggerSync = true, flushSync = false } = options;
-
-    // Fire-and-forget async operation
-    (async () => {
-      try {
-        // Save note to IndexedDB
-        await noteService.updateNote(data.noteId, {
-          content: data.content,
-          tags: data.tags,
-          attachments: data.attachments,
-          syntaxLanguage: data.syntaxLanguage,
-          wordWrap: data.wordWrap,
-          showPreview: data.showPreview,
-        });
-
-        // Update the global notes store
-        const updatedNote = await noteService.getNote(data.noteId);
-        if (updatedNote) {
-          updateNoteInStore(updatedNote);
-        }
-
-        // Create version snapshot if requested
-        if (createVersion) {
-          await createVersionSnapshot(data.noteId);
-          // Re-fetch note to get the updated version number and update store
-          const noteWithVersion = await noteService.getNote(data.noteId);
-          if (noteWithVersion) {
-            updateNoteInStore(noteWithVersion);
-          }
-        }
-
-        // Trigger sync if requested (flush for navigation, debounce for content changes)
-        if (triggerSync) {
-          triggerBackgroundSync(flushSync);
-        }
-      } catch (error) {
-        console.error('[EditorPane] Error during background save:', error);
+  /** Save what a session holds, if any of it is unsaved. Only from within `inOrder`. */
+  async function saveSession(saving: EditorSession, { refresh = false } = {}): Promise<void> {
+    if (saving === session) cancelAutosave();
+    try {
+      const saved = refresh ? await saving.refresh() : await saving.save();
+      if (saved) {
+        publish(saved.note);
+        triggerBackgroundSync();
       }
-    })();
+    } finally {
+      // Also after a failure, which can follow a conflict
+      if (saving === session) void checkForConflict(saving.noteId);
+    }
   }
 
   /**
-   * Capture current editor state for background save.
-   * Call this BEFORE any state changes to ensure correct values are saved.
-   *
-   * @param noteId - The ID of the note to save
-   * @returns Captured note data ready for saveNoteInBackground()
+   * The editor is about to show something else, or to go. What it holds is saved in the
+   * background, and kept as a version if it was edited.
    */
-  function captureNoteState(noteId: string): NoteSaveData {
-    return {
-      noteId,
-      content,
-      tags: [...tags],
-      attachments: [...attachments],
-      syntaxLanguage: language,
-      wordWrap,
-      showPreview,
-    };
-  }
+  function leaveNote({ triggerSync = true } = {}): void {
+    cancelAutosave();
+    const leaving = session;
+    if (!leaving) return;
 
-  /**
-   * Create a version snapshot for a specific note
-   * Only called when navigating away or closing editor
-   */
-  async function createVersionSnapshot(noteId?: string) {
-    // Use provided noteId or fall back to current selected note
-    const targetNoteId = noteId || $selectedNote?.id;
-    if (!targetNoteId) {
+    leaving.detach();
+    session = null;
+    const isDrawing = openDrawing?.session === leaving;
+    if (isDrawing) {
+      drawingModal?.saveNow().then(closeDrawing, () => {
+        // The canvas stays open and says why
+      });
+    }
+
+    if (!hasContentChanged && !leaving.hasUnsaved && !isDrawing) {
+      if (triggerSync) triggerBackgroundSync(true);
       return;
     }
 
-    try {
-      await noteService.keepClosingVersion(targetNoteId);
-    } catch (error) {
-      console.error('[EditorPane] Failed to create version for note:', targetNoteId, error);
-    }
+    hasContentChanged = false;
+    void inOrder(async () => {
+      try {
+        await saveSession(leaving);
+        await noteService.keepClosingVersion(leaving.noteId);
+        // That may have given it a new version number
+        const note = await noteService.getNote(leaving.noteId);
+        if (note) updateNoteInStore(note);
+        if (triggerSync) triggerBackgroundSync(true);
+      } catch (error) {
+        console.error('[EditorPane] Error during background save:', error);
+        if (leaving.hasUnsaved) tellOnceUnlocked(translate('editor.saveFailed'));
+      }
+    });
   }
 
-  async function handleSave() {
-    saveTimeout = null;
-    if (!$selectedNote) return;
-
-    // What's being saved, as the editor can hold another note once the save finishes
-    const saving = { content, tags };
-
-    saveInFlight = true;
+  /** Save what is unsaved, and wait for any save already under way */
+  async function handleSave(options: { refresh?: boolean } = {}): Promise<void> {
+    cancelAutosave();
+    const saving = session;
     try {
-      // Save note and get the updated encrypted note with correct version
-      const savedNote = await noteService.updateNote($selectedNote.id, {
-        ...saving,
-        attachments: attachments,
-        syntaxLanguage: language,
-        wordWrap,
-        showPreview,
+      await inOrder(async () => {
+        if (saving) await saveSession(saving, options);
       });
-
-      // Construct decrypted note using local values and saved note metadata
-      // This ensures we have the correct version without re-reading from DB
-      const updatedNote: DecryptedNote = {
-        ...savedNote,
-        ...saving,
-        decryptedAt: Date.now(),
-      };
-
-      // Update note in store and search index (incremental update)
-      updateNoteInStoreAndSearch(updatedNote);
-
-      // Trigger background sync after saving
-      triggerBackgroundSync();
-
-      // NOTE: Do NOT reset hasContentChanged here!
-      // It should only be reset when:
-      // 1. A new note is loaded (line 230)
-      // 2. The editor is closed (line 312)
-      // 3. After a version snapshot is created when switching notes
-      // Resetting here after auto-save would prevent version creation
-      // when the user later switches notes.
-
-      // selectedNote will automatically update from the derived store
     } catch (error) {
       console.error('Failed to save note:', error);
       // If the master key was cleared between edit and save (e.g. the
@@ -610,10 +468,26 @@
       if (isApplicationLockedError(error)) {
         lock();
         isLocked.set(true);
+      } else {
+        tellOnceUnlocked(translate('editor.saveFailed'));
       }
-    } finally {
-      saveInFlight = false;
     }
+  }
+
+  /**
+   * Change a note other than through the editor: what was typed is saved first, and no
+   * save runs meanwhile
+   */
+  async function changeNote(noteId: string, change: () => Promise<unknown>): Promise<void> {
+    await inOrder(async () => {
+      if (session?.noteId === noteId) await saveSession(session);
+      await change();
+      const updatedNote = await noteService.getNote(noteId);
+      if (updatedNote) {
+        updateNoteInStoreAndSearch(updatedNote);
+        if (session?.noteId === noteId) session.follow(updatedNote);
+      }
+    });
   }
 
   async function handleInput() {
@@ -621,7 +495,7 @@
 
     // Auto-save after 1 second of no typing
     if ($selectedNote) {
-      if (saveTimeout) clearTimeout(saveTimeout);
+      cancelAutosave();
       saveTimeout = window.setTimeout(handleSave, EDITOR_AUTOSAVE_DELAY_MS);
     }
   }
@@ -629,13 +503,8 @@
   async function handleTogglePin() {
     if (!$selectedNote) return;
     try {
-      await noteService.togglePin($selectedNote.id);
-
-      // Get just the updated note (incremental update)
-      const updatedNote = await noteService.getNote($selectedNote.id);
-      if (updatedNote) {
-        updateNoteInStoreAndSearch(updatedNote);
-      }
+      const noteId = $selectedNote.id;
+      await changeNote(noteId, () => noteService.togglePin(noteId));
 
       // Trigger background sync so pin state syncs to other devices
       triggerBackgroundSync();
@@ -654,23 +523,13 @@
 
       if (isArchived) {
         // Unarchive
-        await noteService.unarchiveNote(noteId);
+        await changeNote(noteId, () => noteService.unarchiveNote(noteId));
         toast.success($_('archive.unarchived'));
+        selectNote(noteId);
       } else {
         // Archive
-        await noteService.archiveNote(noteId);
+        await changeNote(noteId, () => noteService.archiveNote(noteId));
         handleClose(); // Close editor and return to list
-      }
-
-      // Get updated note
-      const updatedNote = await noteService.getNote(noteId);
-      if (updatedNote) {
-        updateNoteInStoreAndSearch(updatedNote);
-
-        if (isArchived) {
-          // Unarchived: select the note
-          selectNote(updatedNote.id);
-        }
       }
 
       // Trigger background sync
@@ -689,18 +548,12 @@
 
       if (isLocked) {
         // Unlock
-        await noteService.unlockNote(noteId);
+        await changeNote(noteId, () => noteService.unlockNote(noteId));
         toast.success($_('editor.lock.unlocked'));
       } else {
         // Lock
-        await noteService.lockNote(noteId);
+        await changeNote(noteId, () => noteService.lockNote(noteId));
         toast.success($_('editor.lock.locked'));
-      }
-
-      // Get updated note
-      const updatedNote = await noteService.getNote(noteId);
-      if (updatedNote) {
-        updateNoteInStoreAndSearch(updatedNote);
       }
 
       // Trigger background sync
@@ -772,8 +625,7 @@
   function handlePreviewToggle() {
     showPreview = !showPreview;
     // Save immediately for preview toggle (no debounce)
-    if (saveTimeout) clearTimeout(saveTimeout);
-    handleSave();
+    void handleSave();
   }
 
   function handleEditorModeChange(mode: 'raw' | 'wysiwyg') {
@@ -958,16 +810,8 @@
     if (!$selectedNote || $isDraftMode) return;
 
     try {
-      await noteService.updateNote($selectedNote.id, { color });
-
-      // Update the global notes store
-      const updatedNote = await noteService.getNote($selectedNote.id);
-      if (updatedNote) {
-        updateNoteInStoreAndSearch(updatedNote);
-
-        // Also update selectedNote in the store
-        selectNote($selectedNote.id);
-      }
+      const noteId = $selectedNote.id;
+      await changeNote(noteId, () => noteService.updateNote(noteId, { color }));
 
       // Trigger background sync
       triggerBackgroundSync();
@@ -1014,6 +858,94 @@
     }
   }
 
+  /** The drawing on the canvas, and the note it belongs to, which may no longer be the open one */
+  let openDrawing: { drawing: Drawing; session: EditorSession; save: (drawing: Drawing) => Promise<void> } | null = null;
+  let drawingModal: InkCanvasModal | null = null;
+  let isInsertingDrawing = false;
+  let editorContent: EditorContent | null = null;
+
+  /** A session as a drawing sees it. Used from within `inOrder`. */
+  function drawingHooks(of: () => EditorSession | null): EditorHooks {
+    const editing = () => {
+      const current = of();
+      if (!current) throw new NoteChangedError(previousNoteId ?? '');
+      return current;
+    };
+    return {
+      flush: () => saveSession(editing()),
+      current: () => {
+        const current = editing();
+        return { noteId: current.noteId, content: current.read().content, attachments: current.read().attachments };
+      },
+      attach: attachment => {
+        attachments = [...attachments, attachment];
+      },
+      insertReference: markdown => {
+        if (!editorContent?.insertImageReference(markdown)) {
+          // No cursor in the preview
+          content = content.trim() ? `${content}\n\n${markdown}` : markdown;
+        }
+      },
+      apply: note => {
+        editing().follow(note);
+        publish(note);
+        triggerBackgroundSync();
+      },
+    };
+  }
+
+  async function handleInsertDrawing() {
+    if (!session || isReadOnly || isInsertingDrawing || openDrawing) return;
+
+    isInsertingDrawing = true;
+    try {
+      const attachment = await inOrder(() => insertNewDrawing(drawingHooks(() => session), new Date()));
+      hasContentChanged = true;
+      await handleEditDrawing(attachment);
+    } catch (error) {
+      console.error('[EditorPane] Failed to insert a drawing:', error);
+      toast.error($_('ink.insertFailed'));
+    } finally {
+      isInsertingDrawing = false;
+    }
+  }
+
+  async function handleEditDrawing(attachment: Attachment) {
+    const editing = session;
+    if (!editing || isReadOnly || openDrawing) return;
+
+    try {
+      const loaded = await loadDrawing(attachment);
+      // Loading takes a moment, in which the note may have been left or locked
+      if (session !== editing || isReadOnly || openDrawing) return;
+
+      if (loaded.kind === 'drawing') {
+        let current = attachment;
+        const hooks = drawingHooks(() => editing);
+        openDrawing = {
+          drawing: loaded.drawing,
+          session: editing,
+          save: async drawing => {
+            current = await inOrder(() => saveOpenDrawing(hooks, current, drawing));
+            // A version is kept as for any edit
+            if (session === editing) hasContentChanged = true;
+          },
+        };
+      } else if (loaded.kind === 'missing') {
+        toast.info($_('ink.notSynced'));
+      } else if (loaded.kind === 'newer') {
+        toast.info($_('ink.newer'));
+      }
+    } catch (error) {
+      console.error('[EditorPane] Failed to open a drawing:', error);
+      toast.error($_('editor.errors.loadingAttachment'));
+    }
+  }
+
+  function closeDrawing() {
+    openDrawing = null;
+  }
+
   // Handle drag state change for file drop zone
   function handleDragStateChange(isDragging: boolean) {
     isDraggingFile = isDragging;
@@ -1021,25 +953,6 @@
 
   function toggleAttachments() {
     isAttachmentsExpanded = !isAttachmentsExpanded;
-  }
-
-  // Keyboard shortcut handler
-  function matchesShortcut(event: KeyboardEvent, shortcut: KeyboardShortcut | undefined): boolean {
-    if (!shortcut || !shortcut.key) return false;
-
-    const hasCtrl = event.metaKey || event.ctrlKey;
-    const hasAlt = event.altKey;
-    const hasShift = event.shiftKey;
-
-    const ctrlMatches = (shortcut.ctrl === true) === hasCtrl;
-    const altMatches = (shortcut.alt === true) === hasAlt;
-    const shiftMatches = (shortcut.shift === true) === hasShift;
-
-    if (!ctrlMatches || !altMatches || !shiftMatches) {
-      return false;
-    }
-
-    return event.key.toLowerCase() === shortcut.key.toLowerCase();
   }
 
   // Palette commands that act on the open note. The palette only offers them while a
@@ -1135,25 +1048,33 @@
 
   let themeObserver: MutationObserver | null = null;
 
-  /** Save now if a debounced save is waiting. Closing the page won't wait for it. */
-  async function saveNowIfPending() {
-    if (saveTimeout) {
-      clearTimeout(saveTimeout);
+  /**
+   * Save the open drawing and then the text, before a lock or a reload, or while the page
+   * is hidden. Rejects if the drawing couldn't be saved, which the canvas has said by then.
+   */
+  async function saveEverything(): Promise<void> {
+    try {
+      await drawingModal?.saveNow();
+    } finally {
       await handleSave();
     }
   }
 
+  function saveBeforeLeaving() {
+    saveEverything().catch(() => {});
+  }
+
   function handlePageHidden() {
     if (document.visibilityState === 'hidden') {
-      void saveNowIfPending();
+      saveBeforeLeaving();
     }
   }
 
   let stopFlushing: (() => void) | undefined;
 
   onMount(() => {
-    stopFlushing = registerPendingSave(saveNowIfPending);
-    window.addEventListener('pagehide', saveNowIfPending);
+    stopFlushing = registerPendingSave(saveEverything);
+    window.addEventListener('pagehide', saveBeforeLeaving);
     document.addEventListener('visibilitychange', handlePageHidden);
     window.addEventListener('keydown', handleEditorKeydown);
     window.addEventListener('command-palette-action', handleCommandPaletteAction);
@@ -1182,14 +1103,14 @@
   });
 
   onDestroy(() => {
-    // Clear any pending save timeout
-    if (saveTimeout) {
-      clearTimeout(saveTimeout);
-      saveTimeout = null;
+    // After a lock everything is saved. When only the layout changes, it may not be.
+    if (session?.hasUnsaved || openDrawing) {
+      leaveNote();
     }
+    cancelAutosave();
 
     stopFlushing?.();
-    window.removeEventListener('pagehide', saveNowIfPending);
+    window.removeEventListener('pagehide', saveBeforeLeaving);
     document.removeEventListener('visibilitychange', handlePageHidden);
     window.removeEventListener('keydown', handleEditorKeydown);
     window.removeEventListener('command-palette-action', handleCommandPaletteAction);
@@ -1214,6 +1135,7 @@
       attachments,
       blobUrls,
       onPreviewAttachment: handlePreviewAttachment,
+      onEditDrawing: isReadOnly ? undefined : handleEditDrawing,
       getErrorMessage: () => $_('editor.errors.loadingAttachment'),
     });
     return true;
@@ -1221,6 +1143,9 @@
 
   afterUpdate(async () => {
     if (!showPreview) return;
+
+    // This can run before EditorContent has put the new HTML on the page
+    await tick();
 
     // Try to resolve immediately; if container isn't ready, retry on next frame
     const resolved = await resolvePreviewAttachments();
@@ -1257,6 +1182,7 @@
       onPin={handleTogglePin}
       onArchive={handleArchive}
       onLock={handleLock}
+      onInsertDrawing={language === 'markdown' && $selectedNote ? handleInsertDrawing : undefined}
       onLanguageChange={handleLanguageChange}
       onTogglePreview={handlePreviewToggle}
       onShowAttachments={handleShowAttachments}
@@ -1280,6 +1206,7 @@
 
     <!-- Tags Input + Content Editor/Preview -->
     <EditorContent
+      bind:this={editorContent}
       noteId={$selectedNote?.id}
       {showPreview}
       {canPreview}
@@ -1300,6 +1227,7 @@
       onTagClick={handleTagClick}
       onNoteLinkClick={handleNoteLinkClick}
       onImagePaste={handleImagePaste}
+      onEditDrawing={isReadOnly ? undefined : handleEditDrawing}
       {previewHtml}
       {useIframePreview}
       rawContent={content}
@@ -1371,19 +1299,27 @@
     if (!updatedNote) return;
 
     // Another note may have been opened while attachments were being fetched
-    if ($selectedNote?.id === restoredId) {
-      content = updatedNote.content;
-      tags = updatedNote.tags;
-      attachments = updatedNote.attachments;
-      language = updatedNote.syntaxLanguage || 'plain';
-      wordWrap = updatedNote.wordWrap ?? true;
+    if (session?.noteId === restoredId) {
+      cancelAutosave();
       showPreview = updatedNote.showPreview ?? false;
+      session.replaceWith(updatedNote);
     }
 
     // Update note in store and search index
     updateNoteInStoreAndSearch(updatedNote);
   }}
 />
+
+<!-- Drawing Canvas -->
+{#if openDrawing}
+  <InkCanvasModal
+    bind:this={drawingModal}
+    drawing={openDrawing.drawing}
+    onSave={openDrawing.save}
+    onClose={closeDrawing}
+    {forceMobileLayout}
+  />
+{/if}
 
 <!-- Attachment Preview Modal -->
 <AttachmentPreviewModal
