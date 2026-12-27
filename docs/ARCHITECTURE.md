@@ -146,6 +146,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | HTML/XML preview | ✓ | partial: as Markdown | ✗ source only | By design |
 | Calc notes | ✓ math.js | ✓ shared bundle | partial: `evalexpr` | By design |
 | Outliner | ✓ | ✓ | partial: tree view, edited as text | By design |
+| Drawing notes, drawings in Markdown notes | ✓ | partial: PNG attachments, not editable | partial: PNG attachments, not editable | A Drawing note is text with an image line for each page. Editing on iOS is planned. No print or single-file export of a Drawing note on web yet |
 | **Tags and organisation** | | | | |
 | Add, remove, autocomplete | ✓ | ✓ | ✓ | Case kept; duplicates compared ignoring case |
 | Filter by a tag | ✓ | ✓ | ✓ | |
