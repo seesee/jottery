@@ -74,6 +74,23 @@ enum NoteCombining {
 
     // MARK: - Attachment references
 
+    /// Whether any of these ids is somewhere in `content`, with its hyphens or
+    /// without. If not, `content(_:followingCopies:)` would change nothing. A plain
+    /// search of the bytes, much quicker than looking for references, but once
+    /// per id: for the few ids of an editing session.
+    static func mayName(_ ids: some Sequence<String>, in content: String) -> Bool {
+        var content = content
+        return content.withUTF8 { text in
+            guard let start = text.baseAddress, !text.isEmpty else { return false }
+            return ids.contains { id in
+                [id, id.replacingOccurrences(of: "-", with: "")].contains { form in
+                    let bytes = Array(form.utf8)
+                    return memmem(start, text.count, bytes, bytes.count) != nil
+                }
+            }
+        }
+    }
+
     /// A UUID's length without its hyphens.
     private static let unhyphenatedLength = 32
     private static let scheme = Array("attachment:".unicodeScalars)

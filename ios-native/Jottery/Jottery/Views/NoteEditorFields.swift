@@ -36,9 +36,16 @@ struct NoteEditorFields: Equatable {
     /// With references to replaced attachments, given by old id, moved to the new
     /// ones. It goes for the editor and its baseline alike, so that a replace
     /// isn't taken for an edit, nor for a change from elsewhere.
-    func following(_ replaced: [String: String]) -> Self {
+    ///
+    /// The editor asks this at every key press for as long as the app is unlocked
+    /// after a replace, so text that holds no old id isn't gone through.
+    func following(
+        _ replaced: [String: String],
+        rewriting rewrite: (String, [String: String]) -> String = { NoteCombining.content($0, followingCopies: $1) }
+    ) -> Self {
+        guard NoteCombining.mayName(replaced.keys, in: content) else { return self }
         var followed = self
-        followed.content = NoteCombining.content(content, followingCopies: replaced)
+        followed.content = rewrite(content, replaced)
         return followed
     }
 
