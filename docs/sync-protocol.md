@@ -88,7 +88,7 @@ A 413 writes nothing. Its message may mention the limit, but no field gives it i
 | `errors` | string[] | Items skipped without failing the push, such as a blob with invalid base64. For logging: don't parse these |
 | `attachmentWarnings` | `{ noteId, attachmentIds }`[] | Only present when non-empty. Accepted notes referencing attachments the server has no blob for. That includes blobs you left out of this push on purpose. Send any you hold in a later push |
 | `rejectedDeletions` | string[] | Always present. Note ids whose deletion was refused (see [Deletions](#deletions)) |
-| `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. If the edit is still unsent, [keep the note, date it now and push it again](#what-a-client-does-with-a-deletion). Otherwise remove it. An older server doesn't send it, so treat it as empty |
+| `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. If the edit is still unsent, [keep the note, give it a later date and push it again](#what-a-client-does-with-a-deletion). Otherwise remove it. An older server doesn't send it, so treat it as empty |
 
 ### How a note is accepted
 
@@ -293,17 +293,27 @@ A deletion for a note the server doesn't have is ignored. No tombstone is record
 
 **On a device, an unsent change wins, whichever came first.** A client doesn't remove a note named in `deletions` or `skippedDeleted` while it has something the server hasn't accepted:
 
-- a change since its last accepted push,
-- a note that was never pushed, which includes every note the TUI marks for its first sync with an account, or
+- a change since its last accepted push, including one to a flag only, such as the preview toggle,
+- a note that no server has ever accepted, or
 - the local side of a conflict.
+
+A note this device sends although nothing in it is unsent, as in a full sync or the first sync after linking again, doesn't count. The TUI's first sync with an account sends the whole vault, but marks as unsent only the notes with no `synced_at`, which a sync sets and linking again leaves alone. It doesn't send the notes in its bin that were deleted elsewhere.
 
 It keeps the note with its versions and attachments, and pushes it, so that it returns to the other devices. The check and the removal happen together, so a change made while the pull was out counts.
 
-The server takes the note back only if its `modifiedAt` is later than the deletion. If it isn't, the client sets `modifiedAt` to the time it keeps the note, and **that becomes the note's modified time everywhere**. Nothing else changes: no version is stored, and the hashes stay as they are, because the server has no copy to compare them with. The note goes with the next push and is then an ordinary note. If it's deleted again, later still, the same happens again. `skippedDeleted` doesn't say when the note was deleted, but it wasn't before the `modifiedAt` that was sent. A note in conflict is kept as it is, for the user to resolve.
+The server takes the note back only if its `modifiedAt` is later than the deletion. If it isn't, the client sets `modifiedAt` to the time it keeps the note, or to just after the deletion if its own clock is behind that, and **that becomes the note's modified time everywhere**. A `deletedAt` more than 24 hours ahead of the server's clock (`syncedAt` in the pull) is the exception: any edit beats it, and the server refuses a note dated that far ahead, so the client goes by the server's time instead. Nothing else changes: no version is stored, and the hashes stay as they are, because the server has no copy to compare them with. The note goes with the next push and is then an ordinary note. If it's deleted again, later still, the same happens again. `skippedDeleted` doesn't say when the note was deleted, only that it wasn't before the `modifiedAt` that was sent. So if that is all a client hears, and its clock is behind the deletion, the note is refused until the clock passes it. A note in conflict is kept as it is, for the user to resolve. The client remembers the deletion with the conflict, and whichever side the user keeps is dated and pushed in the same way, unless the note is in the bin.
 
 A note with nothing unsent is removed. Putting a note in the bin isn't a change that outranks a deletion, so a binned note is removed too if that is all that's unsent. One with another unsent change is kept as above, in the bin.
 
 **Removing** differs by client. Web deletes the note, or holds it in the bin if a sync would delete a large part of the vault. iOS and the TUI only ever move it to the bin, and leave it there if that's where it is, no longer to be pushed. Nothing authenticates the deletions list, so a compromised server could otherwise make every device delete every note. The note goes from the bin after 30 days by the device's own clock.
+
+The clients also differ in these:
+
+| | Web | iOS | TUI |
+|---|---|---|---|
+| Many deletions at once | Past 10 live notes or a quarter of the vault, whichever is more, holds them in the bin and says so | Moves them to the bin | Asks first if 10 or more notes would go, counting the last 24 hours. If the user says no, they are dated and pushed like a note with an unsent change |
+| History sent with a note that comes back (the server drops it with the note) | All of it, as with every push | All of it, as with every push, except versions that only exist on that device | All of it, if the device heard of the deletion. If its edit was already later, the push brings the note back without the device hearing, and only versions not sent before go |
+| What counts as unsent after restoring a backup | What was unsent when the backup was made | Every restored note | Notes modified since the device's last sync, or every note if it has never synced |
 
 ## Other endpoints
 
