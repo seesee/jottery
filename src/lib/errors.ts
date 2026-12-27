@@ -207,8 +207,8 @@ export class AttachmentNotOnNoteError extends AppError {
 }
 
 /**
- * A version can't be restored, as some of its attachments aren't on this device and
- * couldn't be fetched. The note is as it was.
+ * A version can't be restored, as some of its attachments aren't on this device, couldn't
+ * be fetched and aren't on the note now. The note is as it was.
  */
 export class VersionAttachmentsMissingError extends AppError {
   /** How many attachments the reason applies to */

@@ -186,8 +186,9 @@ describe('VersionRepository', () => {
       await versionRepository.createVersion(note, METADATA);
       await versionRepository.createVersion({ ...note, version: 2, content: 'b' }, METADATA);
 
-      const result = await versionRepository.snapshot({ ...note, version: 3 }, METADATA);
+      const result = await versionRepository.snapshot(note, METADATA);
 
+      // The note is about to change, so it can't stay at the number of what it was
       expect(result).toEqual({ version: null, noteVersion: 3 });
       expect(await stored(note.id)).toEqual([[1, 'a'], [2, 'b']]);
     });

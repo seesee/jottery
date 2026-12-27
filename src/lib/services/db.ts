@@ -2,7 +2,7 @@
  * IndexedDB database initialization and management
  */
 
-import { openDB, type IDBPDatabase } from 'idb';
+import { openDB, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
 import type { Note, UserSettings, EncryptionMetadata, NoteVersion, SavedSearch, SyncMetadata, NoteSyncMetadata } from '../types';
 
 let DB_NAME = 'jottery'; // Default, can be changed before initialization
@@ -356,6 +356,33 @@ export function getDB(): IDBPDatabase<JotteryDB> {
     throw new Error('Database not initialized. Call initDB() first.');
   }
   return dbInstance;
+}
+
+/**
+ * Write to several stores in one transaction, so that it all happens or none does.
+ * `write` must wait for nothing but the transaction's own requests, or IndexedDB closes it.
+ */
+export async function writeTogether<Store extends StoreNames<JotteryDB>, Result>(
+  stores: Store[],
+  write: (tx: IDBPTransaction<JotteryDB, Store[], 'readwrite'>) => Promise<Result>
+): Promise<Result> {
+  const tx = getDB().transaction(stores, 'readwrite');
+  // Handled here too, as an abort rejects it while a request is what's being waited for
+  tx.done.catch(() => {});
+
+  try {
+    const result = await write(tx);
+    await tx.done;
+    return result;
+  } catch (error) {
+    try {
+      tx.abort();
+    } catch {
+      // It had already aborted
+    }
+    await tx.done.catch(() => {});
+    throw error;
+  }
 }
 
 /**

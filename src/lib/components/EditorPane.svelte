@@ -3,7 +3,7 @@
   import { _ } from 'svelte-i18n';
   import { selectedNote, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
-  import { noteService, tagService, attachmentService, syncService, versionRepository, noteRepository, syncRepository } from '../services';
+  import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
   import { isApplicationLockedError } from '../errors';
   import { EDITOR_AUTOSAVE_DELAY_MS } from '../constants';
@@ -554,29 +554,7 @@
     }
 
     try {
-      // Get the encrypted note from repository (not decrypted from service)
-      const currentNote = await noteRepository.getById(targetNoteId);
-      if (!currentNote) {
-        return;
-      }
-
-      // Check for duplicate BEFORE incrementing version
-      const latestVersion = await versionRepository.getLatestVersion(targetNoteId);
-      if (latestVersion && latestVersion.content === currentNote.content) {
-        return; // Skip if content unchanged
-      }
-
-      // Increment version only if we're actually creating a snapshot
-      currentNote.version = (currentNote.version || 0) + 1;
-
-      // Save the note with incremented version (update() will set modifiedAt)
-      await noteRepository.update(currentNote);
-
-      // Create version snapshot with the new version number
-      await versionRepository.createVersion(currentNote, {
-        syncedAt: new Date().toISOString(),
-        reason: 'manual-sync',
-      });
+      await noteService.keepClosingVersion(targetNoteId);
     } catch (error) {
       console.error('[EditorPane] Failed to create version for note:', targetNoteId, error);
     }

@@ -399,6 +399,54 @@ describe('noteService', () => {
       expect((await historyOf(before.id))[1].content).toBe(before.content);
     });
 
+    it('can be undone, for a note already in history under its own number', async () => {
+      await attachmentRepository.storeBlob('drawing', new ArrayBuffer(4));
+      const { id } = await noteWithHistory();
+      await noteService.keepClosingVersion(id);
+      const { version: savedAs } = await noteRepository.getById(id) as Note;
+      expect((await historyOf(id)).map(v => v.version)).toEqual([1, savedAs]);
+
+      const restored = await noteService.restoreNoteVersion(id, 1);
+
+      expect((await historyOf(id)).map(v => v.version)).toEqual([1, savedAs]);
+      expect([1, savedAs]).not.toContain(restored.version);
+      await noteService.restoreNoteVersion(id, savedAs);
+      expect(await textOf(id)).toBe('now');
+    });
+
+    describe('when an attachment is nowhere to be had', () => {
+      const lost = { ...attachment, id: 'lost', data: 'lost' };
+
+      it('restores anyway if the note lists it too, as that makes the note no worse', async () => {
+        vi.mocked(repairAttachment).mockResolvedValue('not-on-server');
+        const { id } = await noteWithHistory();
+        await noteRepository.update({ ...await noteRepository.getById(id) as Note, attachments: [attachment] }, false, true);
+
+        await noteService.restoreNoteVersion(id, 1);
+
+        expect(await textOf(id)).toBe('then');
+        expect((await noteRepository.getById(id))?.attachments).toEqual([attachment]);
+        // A download can take half a minute to fail, so once is enough
+        expect(vi.mocked(repairAttachment).mock.calls).toEqual([['drawing']]);
+      });
+
+      it.each(['not-on-server', 'unreachable'] as const)('refuses for the ones the note does not list, and counts only those (%s)', async reason => {
+        const other = reason === 'unreachable' ? 'not-on-server' : 'failed';
+        const own = reason === 'unreachable' ? 'failed' : 'not-on-server';
+        vi.mocked(repairAttachment).mockImplementation(async id => (id === 'lost' ? own : other));
+        const { id } = await noteWithHistory();
+        const note = { ...await noteRepository.getById(id) as Note, attachments: [attachment] };
+        await noteRepository.update(note, false, true);
+        await versionRepository.createVersion({ ...note, version: 5, content: 'x', attachments: [attachment, lost] }, METADATA);
+        const history = await historyOf(id);
+
+        await expect(noteService.restoreNoteVersion(id, 5)).rejects.toMatchObject({ count: 1, reason });
+
+        expect(await noteRepository.getById(id)).toEqual(note);
+        expect(await historyOf(id)).toEqual(history);
+      });
+    });
+
     it('keeps an edit saved while the attachments were being fetched', async () => {
       const { id } = await noteWithHistory();
       vi.mocked(repairAttachment).mockImplementation(async () => {
@@ -456,6 +504,51 @@ describe('noteService', () => {
       it('there is no such version', async () => {
         await expectRefused((await noteWithHistory()).id, 9, NotFoundError);
       });
+    });
+  });
+
+  describe('keepClosingVersion', () => {
+    const historyOf = async (id: string) => (await versionRepository.getVersionsForNote(id)).reverse();
+
+    async function editedNote(): Promise<Note> {
+      const { id } = await noteService.createNote('first');
+      await noteService.updateNote(id, { content: 'second' });
+      return await noteRepository.getById(id) as Note;
+    }
+
+    it('stores the note and moves it to the same number', async () => {
+      const before = await editedNote();
+      await noteRepository.update({ ...before, needsSync: false }, false, true);
+
+      await noteService.keepClosingVersion(before.id);
+
+      const note = await noteRepository.getById(before.id) as Note;
+      expect(note).toMatchObject({ version: 2, needsSync: true, content: before.content });
+      expect((await historyOf(note.id)).map(v => [v.version, v.content === note.content])).toEqual([[0, false], [2, true]]);
+    });
+
+    it('moves the note past a number another version has', async () => {
+      const before = await editedNote();
+      const pulled = (await versionRepository.getVersion(before.id, 0))!;
+      await versionRepository.storeRemoteVersion({ ...pulled, version: 2 });
+
+      await noteService.keepClosingVersion(before.id);
+
+      expect((await noteRepository.getById(before.id))?.version).toBe(3);
+      expect((await versionRepository.getVersion(before.id, 3))?.content).toBe(before.content);
+      expect((await versionRepository.getVersion(before.id, 2))?.content).toBe(pulled.content);
+    });
+
+    it('does nothing when the latest version has the same text, or the note is gone', async () => {
+      const { id } = await editedNote();
+      await noteService.keepClosingVersion(id);
+      const [note, history] = [await noteRepository.getById(id), await historyOf(id)];
+
+      await noteService.keepClosingVersion(id);
+      await noteService.keepClosingVersion('missing');
+
+      expect(await noteRepository.getById(id)).toEqual(note);
+      expect(await historyOf(id)).toEqual(history);
     });
   });
 

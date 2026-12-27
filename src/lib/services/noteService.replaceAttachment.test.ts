@@ -136,6 +136,20 @@ describe('replaceAttachment', () => {
     expect(note.version).toBe(noteVersion);
   });
 
+  it('leaves the number of a note saved on closing to the drawing it was', async () => {
+    const a = await add('A');
+    const { id } = await noteShowing(a);
+    await noteService.keepClosingVersion(id);
+    const closed = await stored(id);
+    expect((await history(id)).map(v => v.version)).toEqual([closed.version]);
+
+    const { note } = await noteService.replaceAttachment(id, a.id, file('B'));
+
+    const versions = await history(id);
+    expect(versions.map(ids)).toEqual([[a.id]]);
+    expect(versions.map(v => v.version)).not.toContain(note.version);
+  });
+
   it('keeps what a sync recorded while the new file was being encrypted', async () => {
     const a = await add('A');
     const before = await noteShowing(a);

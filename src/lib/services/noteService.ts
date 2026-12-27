@@ -5,7 +5,7 @@
 
 import type { Note, DecryptedNote, SortOrder, Attachment } from '../types';
 import { DEFAULT_NOTE } from '../types';
-import { getDB, STORES } from './db';
+import { STORES, writeTogether } from './db';
 import { noteRepository, stampChange } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
@@ -30,6 +30,12 @@ import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { getNoteTitle } from '../utils/noteTitle';
 import { localeIncludes, localeSort } from '../utils/stringUtils';
 import { asTimestampString, compareTimestamps } from '../utils/timestamps';
+
+/** Attachments that couldn't be had, by id: the server lacks them too, or couldn't be asked */
+type MissingAttachments = Map<string, VersionAttachmentsMissingError['reason']>;
+
+/** What restoring a version puts back */
+type RestorableContents = Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>;
 
 /**
  * Note service class
@@ -514,15 +520,8 @@ class NoteService {
     };
     const contentHash = await cryptoService.computeContentHash({ ...read, ...swapped });
 
-    const tx = getDB().transaction(
-      [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.ATTACHMENTS, STORES.THUMBNAILS],
-      'readwrite'
-    );
-    // Handled here too, as an abort rejects it while a request is what's being waited for
-    tx.done.catch(() => {});
-
-    let note: Note;
-    try {
+    const stores = [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.ATTACHMENTS, STORES.THUMBNAILS];
+    const note = await writeTogether(stores, async tx => {
       const current = await tx.objectStore(STORES.NOTES).get(noteId);
       // The text as well, for a note from before there were hashes. The bin isn't hashed.
       if (!current || current.deleted || current.contentHash !== read.contentHash || current.content !== read.content) {
@@ -545,20 +544,12 @@ class NoteService {
       }
 
       // From the note as it is now: a sync may have recorded something since it was read
-      note = { ...current, ...swapped, version: noteVersion };
-      applyContentHash(note, contentHash);
-      stampChange(note);
-      await tx.objectStore(STORES.NOTES).put(note);
-      await tx.done;
-    } catch (error) {
-      try {
-        tx.abort();
-      } catch {
-        // It had already aborted
-      }
-      await tx.done.catch(() => {});
-      throw error;
-    }
+      const updated: Note = { ...current, ...swapped, version: noteVersion };
+      applyContentHash(updated, contentHash);
+      stampChange(updated);
+      await tx.objectStore(STORES.NOTES).put(updated);
+      return updated;
+    });
 
     // Notify backup scheduler of note update (fire and forget)
     backupSchedulerService.onNoteUpdated().catch(() => {});
@@ -567,30 +558,57 @@ class NoteService {
   }
 
   /**
-   * Make sure this device has every attachment of a version, fetching what it lacks from
-   * the server. Throws `VersionAttachmentsMissingError` if any can't be had.
+   * Keep a note in history as the editor leaves it, unless the latest version already has
+   * its text. The note takes the number its version was stored under.
    */
-  private async fetchVersionAttachments(version: Pick<Note, 'attachments'>): Promise<void> {
-    let nowhere = 0;
-    let unreachable = 0;
+  async keepClosingVersion(noteId: string): Promise<void> {
+    await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(noteId);
+      if (!note) return;
+
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      const version = versionRepository.buildClosingVersion(
+        note,
+        { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
+        await versions.index('noteId').getAll(noteId)
+      );
+      if (!version) return;
+
+      await versions.add(version);
+      note.version = version.version;
+      stampChange(note);
+      await tx.objectStore(STORES.NOTES).put(note);
+    });
+  }
+
+  /**
+   * Fetch the attachments of a version that this device lacks.
+   * @returns Those that couldn't be had, by id, with the reason
+   */
+  private async fetchVersionAttachments(version: Pick<Note, 'attachments'>): Promise<MissingAttachments> {
+    const missing: MissingAttachments = new Map();
     for (const attachment of version.attachments ?? []) {
       if (await attachmentRepository.getBlob(attachment.data)) continue;
 
       const result = await repairAttachment(attachment.id);
       if (await attachmentRepository.getBlob(attachment.data)) continue;
-      if (result === 'failed') {
-        unreachable++;
-      } else {
-        nowhere++;
-      }
+      missing.set(attachment.id, result === 'failed' ? 'unreachable' : 'not-on-server');
     }
+    return missing;
+  }
 
-    if (nowhere > 0) {
-      throw new VersionAttachmentsMissingError(nowhere, 'not-on-server');
-    }
-    if (unreachable > 0) {
-      throw new VersionAttachmentsMissingError(unreachable, 'unreachable');
-    }
+  /**
+   * Throw `VersionAttachmentsMissingError` if a restore would add a missing attachment to
+   * the note. One the note lists already is no reason to refuse: a file lost for good
+   * would otherwise keep every earlier text out of reach.
+   */
+  private refuseNewlyMissing(note: Note, missing: MissingAttachments): void {
+    const listed = new Set(note.attachments.map(attachment => attachment.id));
+    const reasons = [...missing].filter(([id]) => !listed.has(id)).map(([, reason]) => reason);
+    if (reasons.length === 0) return;
+
+    const reason = reasons.includes('not-on-server') ? 'not-on-server' : 'unreachable';
+    throw new VersionAttachmentsMissingError(reasons.filter(r => r === reason).length, reason);
   }
 
   /** A note whose contents may be replaced: not in the bin, locked or archived */
@@ -620,40 +638,46 @@ class NoteService {
     }
 
     await this.getEditableNote(noteId);
-    await this.fetchVersionAttachments(stored);
+    const missing = await this.fetchVersionAttachments(stored);
 
     // Read again, as the note may have been edited or locked while they were fetched
-    const { noteVersion } = await versionRepository.snapshot(await this.getEditableNote(noteId), {
+    const note = await this.getEditableNote(noteId);
+    this.refuseNewlyMissing(note, missing);
+    const { noteVersion } = await versionRepository.snapshot(note, {
       syncedAt: new Date().toISOString(),
       reason: 'manual-sync',
     });
-    return await this.restoreVersion(noteId, stored, noteVersion);
+    return await this.writeVersion(noteId, stored, noteVersion);
   }
 
   /**
-   * Replace a note's contents with a version's. This counts as a new change: without a new
-   * hash, other devices would treat the note as identical and keep what they have,
-   * and a later edit there would undo the restore.
-   *
-   * A version whose attachments can't be had isn't restored. This keeps nothing of the
-   * note as it was: `restoreNoteVersion` does.
+   * Replace a note's contents with a version's, unless that would add an attachment that
+   * can't be had. This keeps nothing of the note as it was: `restoreNoteVersion` does.
    * @param noteVersion - The number `versionRepository.snapshot` gave when it kept the
    *   note's current state. Saved with the note, so its next snapshot has a free number.
    */
-  async restoreVersion(
-    id: string,
-    version: Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>,
-    noteVersion?: number
-  ): Promise<Note> {
+  async restoreVersion(id: string, version: RestorableContents, noteVersion?: number): Promise<Note> {
+    if (!keyManager.getMasterKey()) {
+      throw new ApplicationLockedError();
+    }
+
+    const missing = await this.fetchVersionAttachments(version);
+    this.refuseNewlyMissing(await this.getEditableNote(id), missing);
+    return await this.writeVersion(id, version, noteVersion);
+  }
+
+  /**
+   * The write of a restore. It counts as a new change: without a new hash, other devices
+   * would treat the note as identical and keep what they have, and a later edit there
+   * would undo the restore.
+   */
+  private async writeVersion(id: string, version: RestorableContents, noteVersion?: number): Promise<Note> {
     const masterKey = keyManager.getMasterKey();
     if (!masterKey) {
       throw new ApplicationLockedError();
     }
 
-    // Before the note is read, as an edit could be saved while they are fetched
-    await this.fetchVersionAttachments(version);
     const note = await this.getEditableNote(id);
-
     note.content = version.content;
     // Versions pulled by older clients can hold the sync format
     note.tags = await syncToStorage(version.tags, masterKey.key);

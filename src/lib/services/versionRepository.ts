@@ -32,6 +32,12 @@ function holdsSameContents(version: NoteVersion, note: Note): boolean {
     && same(ids(version.attachments), ids(note.attachments));
 }
 
+function latestOf(versions: NoteVersion[]): NoteVersion | null {
+  return versions.reduce<NoteVersion | null>(
+    (latest, version) => (latest && latest.version > version.version ? latest : version), null
+  );
+}
+
 /** The first number from the note's own that none of its stored versions uses */
 function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
   const used = new Set(existing.map(version => version.version));
@@ -68,10 +74,7 @@ class VersionRepository {
    */
   async createVersion(note: Note, metadata: SnapshotMetadata): Promise<NoteVersion | null> {
     return this.store(note.id, existing => {
-      const latest = existing.reduce<NoteVersion | null>(
-        (newest, version) => (newest && newest.version > version.version ? newest : version), null
-      );
-      if (latest?.content === note.content) return null;
+      if (latestOf(existing)?.content === note.content) return null;
 
       const atSameNumber = existing.find(version => version.version === note.version);
       if (atSameNumber && holdsSameContents(atSameNumber, note)) return null;
@@ -98,12 +101,26 @@ class VersionRepository {
    * writes it in a transaction of its own.
    */
   buildSnapshot(note: Note, metadata: SnapshotMetadata, existing: NoteVersion[]): Snapshot {
+    const number = firstFreeNumber(note, existing);
     if (existing.some(version => holdsSameContents(version, note))) {
-      return { version: null, noteVersion: note.version };
+      // Often under the note's own number, which it has to leave behind: its contents are
+      // about to change, and history marks the version with its number as the current one
+      return { version: null, noteVersion: number };
     }
 
-    const number = firstFreeNumber(note, existing);
     return { version: versionOf(note, number, metadata), noteVersion: number + 1 };
+  }
+
+  /**
+   * What to store when the editor leaves a note, or null if the latest version already has
+   * its text. The caller must save the note with the version's number. That is always a
+   * new one, so the note never shares it with a version that holds something else.
+   */
+  buildClosingVersion(note: Note, metadata: SnapshotMetadata, existing: NoteVersion[]): NoteVersion | null {
+    if (latestOf(existing)?.content === note.content) return null;
+
+    const moved = { ...note, version: (note.version || 0) + 1 };
+    return versionOf(moved, firstFreeNumber(moved, existing), metadata);
   }
 
   /** Read a note's versions and add one in the same transaction, so two writers can't pick the same number */
