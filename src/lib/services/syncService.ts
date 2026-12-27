@@ -16,7 +16,7 @@ import type {
 } from '../types';
 import type { Attachment, AttachmentWarning, InboxItem, SyncPushResponse } from '../types';
 import { syncRepository } from './syncRepository';
-import { noteRepository } from './noteRepository';
+import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { settingsRepository } from './settingsRepository';
@@ -24,6 +24,7 @@ import { keyManager } from './keyManager';
 import { versionRepository } from './versionRepository';
 import { savedSearchRepository } from './savedSearchRepository';
 import { cryptoService, findCommonAncestor } from './crypto';
+import { compareTimestamps } from '../utils/timestamps';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
 import { storeConflict } from './conflictService';
@@ -766,9 +767,7 @@ class SyncService {
    * in flight isn't on the server, so it must stay marked for the next sync.
    */
   private isUnchangedSincePush(note: Note, pushed: Note | undefined): boolean {
-    return pushed !== undefined
-      && note.modifiedAt === pushed.modifiedAt
-      && note.contentHash === pushed.contentHash;
+    return pushed !== undefined && isSameSave(note, pushed);
   }
 
   /** Process notes accepted by server during push */
@@ -810,14 +809,28 @@ class SyncService {
         pendingAttachmentIds,
       });
 
-      const note = await noteRepository.getById(item.id);
-      if (note) {
+      await noteRepository.amend(item.id, note => {
         note.syncedAt = syncedAt;
-        if (this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
+        const pushed = pushedNotes.get(item.id);
+        if (this.isUnchangedSincePush(note, pushed)) {
           note.needsSync = false;
+        } else if (pushed?.contentHash) {
+          // What the server now holds, which has to stay in the chain until the next push
+          note.serverHash = pushed.contentHash;
         }
-        await noteRepository.update(note, false, true);
-      }
+      });
+    }
+  }
+
+  /**
+   * Store a conflict, unless its note has been permanently deleted. Without the note
+   * nobody could resolve it, and every sync would announce it. Checked afterwards, as
+   * the deletion can happen while it is being stored.
+   */
+  private async storeConflictForNote(noteId: string, conflict: Parameters<typeof storeConflict>[1]): Promise<void> {
+    await storeConflict(noteId, conflict);
+    if (!(await noteRepository.getById(noteId))) {
+      await syncRepository.deleteNoteSyncMetadata(noteId);
     }
   }
 
@@ -833,7 +846,7 @@ class SyncService {
 
       const item = validated.value;
       console.warn(`[SyncService] Note ${item.id} rejected by the server`);
-      await storeConflict(item.id, {
+      await this.storeConflictForNote(item.id, {
         serverContent: item.serverContent,
         serverTags: item.serverTags,
         serverModifiedAt: item.serverModifiedAt,
@@ -853,11 +866,11 @@ class SyncService {
       });
 
       // Clear needsSync flag to prevent infinite retry loop
-      const note = await noteRepository.getById(item.id);
-      if (note && this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
-        note.needsSync = false;
-        await noteRepository.update(note, false, true);
-      }
+      await noteRepository.amend(item.id, note => {
+        if (this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
+          note.needsSync = false;
+        }
+      });
     }
   }
 
@@ -1316,11 +1329,16 @@ class SyncService {
     return attachmentRepository.listAllIds();
   }
 
-  /** Process a single remote note during pull (handles conflicts) */
+  /**
+   * Process a single remote note during pull (handles conflicts)
+   * @param firstRead - The local note as first read, when it changed before the pulled
+   *   note could be written and is being judged again
+   */
   private async processRemoteNote(
     candidate: SyncNote,
     masterKey: CryptoKey,
-    syncedAt: string
+    syncedAt: string,
+    firstRead?: Note
   ): Promise<boolean> {
     const validated = validateRemoteNote(candidate);
     if (!validated.ok) {
@@ -1363,7 +1381,9 @@ class SyncService {
 
     if (!localNote) {
       // New note from server
-      await noteRepository.create(noteForStorage);
+      if (!(await noteRepository.createUnlessDeleted(noteForStorage))) {
+        return false;
+      }
       await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
         noteId: remoteNote.id,
         syncedAt,
@@ -1431,7 +1451,7 @@ class SyncService {
         ancestorHash = findCommonAncestor(localNote.hashChain, remoteNote.hashChain);
       }
 
-      await storeConflict(remoteNote.id, {
+      await this.storeConflictForNote(remoteNote.id, {
         serverContent: remoteNote.content,
         serverTags: remoteNote.tags,
         serverModifiedAt: remoteNote.modifiedAt,
@@ -1450,9 +1470,27 @@ class SyncService {
       return false;
     }
 
+    if (isFastForward && firstRead && this.binStateChanged(firstRead, localNote)) {
+      // Binned or restored during this pull. The hash doesn't cover that, so the pulled
+      // note seems to include it. Take the rest, and send this device's bin state.
+      noteForStorage.deleted = localNote.deleted;
+      noteForStorage.deletedAt = localNote.deletedAt;
+      noteForStorage.needsSync = true;
+      noteForStorage.serverHash = remoteNote.contentHash;
+      if (compareTimestamps(localNote.modifiedAt, remoteNote.modifiedAt) > 0) {
+        noteForStorage.modifiedAt = localNote.modifiedAt;
+      }
+    }
+
     if (isFastForward) {
       // Server is newer (fast-forward), safe to update
-      await noteRepository.update(noteForStorage, false, true);
+      if (!(await noteRepository.replaceIfUnchanged(localNote, noteForStorage))) {
+        // Changed here since it was read. Judged again, that change is an unsent edit,
+        // which conflicts with this copy unless one includes the other. If the note has
+        // been permanently deleted, that is still to be sent, and mustn't be undone.
+        const stillHere = await noteRepository.getById(remoteNote.id);
+        return stillHere ? this.processRemoteNote(candidate, masterKey, syncedAt, firstRead ?? localNote) : false;
+      }
       await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
         noteId: remoteNote.id,
         syncedAt,
@@ -1464,6 +1502,12 @@ class SyncService {
     }
 
     return false; // Local is newer or equal
+  }
+
+  /** Whether a note went into or came out of the bin between two reads, with its hash the same */
+  private binStateChanged(before: Note, now: Note): boolean {
+    return before.contentHash === now.contentHash
+      && (!!before.deleted !== !!now.deleted || (before.deletedAt ?? null) !== (now.deletedAt ?? null));
   }
 
   /**
@@ -1515,6 +1559,9 @@ class SyncService {
 
   /** Merge note versions from server */
   private async mergeVersionsFromServer(versions: SyncNoteVersion[], masterKey: CryptoKey): Promise<void> {
+    // The history of a note permanently deleted here went with it
+    const deletedHere = new Set((await noteRepository.getPendingDeletions()).map(deletion => deletion.id));
+
     for (const candidate of versions) {
       const validated = validateRemoteVersion(candidate);
       if (!validated.ok) {
@@ -1523,6 +1570,8 @@ class SyncService {
       }
 
       const serverVersion = validated.value;
+      if (deletedHere.has(serverVersion.noteId)) continue;
+
       const existingVersion = await versionRepository.getVersion(
         serverVersion.noteId,
         serverVersion.version
@@ -1659,11 +1708,9 @@ class SyncService {
     for (const note of live) {
       if (held.has(note.id)) {
         const now = new Date().toISOString();
-        await noteRepository.update(
-          { ...note, deleted: true, deletedAt: now, deletionHeld: true, needsSync: false, syncedAt: note.syncedAt ?? now },
-          false,
-          true
-        );
+        await noteRepository.amend(note.id, current => {
+          Object.assign(current, { deleted: true, deletedAt: now, deletionHeld: true, needsSync: false, syncedAt: current.syncedAt ?? now });
+        });
       }
     }
 

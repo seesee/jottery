@@ -56,7 +56,7 @@ Any compression level will do. The chunk's CRC, as for every PNG chunk, covers i
 }
 ```
 
-Every field shown is required, and every number in them is a whole number. Lengths are in abstract page units: the page is 1000 units wide. The origin is the top left corner of the page, with x to the right and y down.
+Every field shown is required, one more is optional, and every number in them is a whole number. Lengths are in abstract page units: the page is 1000 units wide. The origin is the top left corner of the page, with x to the right and y down.
 
 | Field | Value |
 |---|---|
@@ -76,8 +76,9 @@ Each stroke:
 | `width` | The stroke's nominal width in tenths of a unit, 1 to 2000. What pressure and tilt do to it is for the renderer, and is defined with the engine |
 | `opacity` | A percentage, 1 to 100 |
 | `pts` | The points: one flat list, four numbers a point, at least one point |
+| `group` | Optional. A UUID of any version, shared by strokes that were drawn as one. Leave it out for a stroke that stands alone; `null` is invalid |
 
-Shapes and straightened lines are strokes like any other. The eraser removes or splits strokes and leaves no record of its own. A client that splits a stroke gives each piece a new id.
+Shapes and straightened lines are strokes like any other. The eraser removes or splits strokes and leaves no record of its own. A client that splits a stroke gives each piece a new id, and all of them the original's `group`, or one new `group` if it had none. That holds for the pieces an eraser leaves and for the parts of a stroke with too many points to store as one. What `group` does is under [Rendering](#rendering). It is a known field, so it stays when `pts` changes. Copies of strokes get new groups, shared as the originals shared theirs.
 
 ### Ids
 
@@ -177,6 +178,43 @@ Nothing from the payload may be evaluated or put into HTML.
 This writer throws a `TypeError` if the drawing is invalid or the picture isn't a whole PNG, and a `RangeError` if the JSON is over the byte limit.
 
 A client must not write to a file whose result was `newer`.
+
+## Rendering
+
+How a drawing looks, so that every client draws it alike. This changes no file: a reader accepts the same drawings whatever it makes of this section, and nothing here is checked. The code is `ink/src/geometry.ts` and `ink/src/render.ts`.
+
+**Width.** The width at a point depends on the tool, with pressure `p` (0 to 255) and `tilt` (0 to 90):
+
+| Tool | Width at a point |
+|---|---|
+| `pen` | `width × (0.35 + 0.65 × p / 255)` |
+| `pencil` | `width × 0.6 × (1 + tilt / 90)` |
+| `shade` | `width × (1 + tilt / 90)` |
+
+**Curve.** The points are as the device reported them, so they are joined by a curve, not by straight lines: a centripetal Catmull-Rom spline through every point. Beyond each end, the spline uses the second point mirrored in the first, and the last but one mirrored in the last. The width changes evenly along the spline's parameter from one point to the next. Points in the same place as the one before count as one point, with the greatest of their widths. Ends and joins are round, and a stroke of one point is a disc.
+
+What is drawn stays within a tenth of a unit of the spline. Choose the number of straight pieces by how far each segment can bend, not by its length: a valid drawing can hold thousands of segments as long as the page, and pieces of a fixed length would exhaust memory. `centreLine` cuts a segment into `⌈√(1.5 × leg)⌉` pieces, equal in the spline's parameter, where `leg` is the longest side of the segment's Bézier control polygon in tenths of a unit.
+
+The format has no mark for a corner. A client that draws a shape with straight sides stores extra points on them, close to each corner, so that the curve keeps to the sides.
+
+**Opacity.** Each stroke is one filled shape at `opacity / 100`, so it is even where it crosses itself, and a second stroke over it darkens it. A pencil stroke is filled at `opacity / 100 × (0.55 + 0.45 × mean / 255)`, where `mean` is the mean pressure of its points or, if it has a `group`, of the points of every `pencil` stroke in that group. There is no random texture.
+
+**Groups.** `shade` strokes with the same `group`, `colour` and `opacity` are filled together as one shape: one path with every member's outline in it, filled once by the non-zero rule, in the place of the first member in drawing order. So shading that was cut by an eraser is as even as before, however its pieces overlap. The outlines must all wind the same way, or they would cancel out where they overlap. `pen` and `pencil` strokes are always filled one by one.
+
+**Order.** Paper, then every `shade` stroke, then every `pen` and `pencil` stroke. Within each group, strokes are in drawing order.
+
+**Paper.** Opaque `#ffffff`, with any marks in `#c9d4e3`:
+
+| Paper | Marks |
+|---|---|
+| `plain` | None |
+| `ruled` | Horizontal lines, 1 unit wide, every 40 units from y = 80 |
+| `grid` | Horizontal and vertical lines, 1 unit wide, every 40 units |
+| `dots` | Dots of radius 1.2 units, every 40 units both ways |
+
+Grid lines and dots start 40 units in from the left and top. There are none on the edges of the page.
+
+**The picture in the file.** It shows the ink and a margin of 24 units on every side, as far as the page goes. An empty drawing shows the top 300 units of the page. It is made at 2 pixels a unit. If the whole file would be over 2,500,000 bytes, it is made again at 0.8 times the scale until it fits, but never below 0.5 pixels a unit. A drawing that doesn't fit even then isn't saved. The ink chunk is the same at every scale.
 
 ## Fixtures
 

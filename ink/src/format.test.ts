@@ -54,6 +54,7 @@ describe('validateDrawing', () => {
     ['the far corner of the page', withStroke({ pts: [0, 0, 0, 0, 10000, 14140, 255, 90] })],
     ['the narrowest and faintest stroke', withStroke({ width: 1, opacity: 1 })],
     ['the widest stroke', withStroke({ width: 2000 })],
+    ['a stroke in a group, by an id of any version', withStroke({ group: '33333333-3333-7333-0333-333333333333' })],
     ['a stroke at the point limit', withStroke({ pts: zeros(LIMITS.pointsPerStroke) })],
     ['as many strokes as allowed', drawing({ strokes: manyStrokes(LIMITS.strokes) })],
     [
@@ -69,6 +70,9 @@ describe('validateDrawing', () => {
   });
 
   const invalid: Array<[string, unknown]> = [
+    ['a group that is not an id', withStroke({ group: 'one' })],
+    ['a group that is null', withStroke({ group: null })],
+    ['a group that is a number', withStroke({ group: 1 })],
     ['null', null],
     ['an array', []],
     ['a string', 'drawing'],
@@ -218,18 +222,41 @@ describe('isInkFilename', () => {
   );
 });
 
+describe('a group', () => {
+  it('is read in lower case', () => {
+    const read = validateDrawing(withStroke({ group: LETTERS_ID.toUpperCase() }));
+    expect(read).toMatchObject({ kind: 'drawing', drawing: { strokes: [{ group: LETTERS_ID }] } });
+  });
+
+  it('is not added to a stroke that has none', () => {
+    const read = validateDrawing(drawing());
+    expect(read.kind === 'drawing' && 'group' in read.drawing.strokes[0]).toBe(false);
+  });
+});
+
 describe('the directory', () => {
+  const library = fs
+    .readdirSync(__dirname)
+    .filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts') && !/^test[A-Z]/.test(name));
+
   // webview-bundles builds from here with only its own node_modules installed
   it('imports nothing from outside itself', () => {
-    const library = fs
-      .readdirSync(__dirname)
-      .filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts') && name !== 'testPng.ts');
-
     expect(library).toContain('png.ts');
     for (const name of library) {
       const source = fs.readFileSync(path.join(__dirname, name), 'utf-8');
       const imported = [...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]([^'"]+)['"]/g)].map(m => m[1]);
       for (const from of imported) expect(from).toMatch(/^\.\/[\w]+$/);
+    }
+  });
+
+  it('uses no page, clock or chance: those are passed in', () => {
+    for (const name of library) {
+      const code = fs
+        .readFileSync(path.join(__dirname, name), 'utf-8')
+        .replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+      expect(code, name).not.toMatch(
+        /\b(document|window|HTMLCanvasElement|performance|crypto|Date|setTimeout|Intl)\b|Math\.random|toLocale/
+      );
     }
   });
 });

@@ -29,15 +29,15 @@ export const LIMITS = {
 const MAX_DEPTH = 64;
 
 /** Numbers per point in `pts`: x, y, pressure, tilt. */
-const POINT_SIZE = 4;
+export const POINT_SIZE = 4;
 /** Coordinates are in tenths of a unit. */
-const MAX_X = PAGE_WIDTH * 10;
-const MAX_Y = PAGE_HEIGHT * 10;
-const MAX_PRESSURE = 255;
-const MAX_TILT = 90;
-const MAX_WIDTH = 2000;
+export const MAX_X = PAGE_WIDTH * 10;
+export const MAX_Y = PAGE_HEIGHT * 10;
+export const MAX_PRESSURE = 255;
+export const MAX_TILT = 90;
+export const MAX_WIDTH = 2000;
 
-const PAPERS = ['plain', 'ruled', 'grid', 'dots'] as const;
+export const PAPERS = ['plain', 'ruled', 'grid', 'dots'] as const;
 const TOOLS = ['pen', 'pencil', 'shade'] as const;
 
 export type Paper = (typeof PAPERS)[number];
@@ -60,6 +60,12 @@ export interface Stroke {
    * the point before.
    */
   pts: number[];
+  /**
+   * A UUID, in lower case, shared by strokes that were drawn as one: the pieces
+   * the eraser left, or the parts of one too long to store whole. See
+   * "Rendering" in docs/ink-format.md. A stroke without it stands alone.
+   */
+  group?: string;
   /**
    * Fields this version doesn't know are kept on save, unless `pts` changes:
    * then drop them, as one may describe the old points.
@@ -96,7 +102,7 @@ export type InkRead =
   | { kind: 'none' };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const COLOUR = /^#[0-9a-f]{6}$/;
 
 /** Names that could reach a prototype if the drawing were merged or assigned. */
@@ -141,7 +147,7 @@ function arePoints(value: unknown): value is number[] {
   return true;
 }
 
-function isStroke(value: unknown): value is Stroke {
+export function isStroke(value: unknown): value is Stroke {
   return (
     isObject(value) &&
     matches(value.id, UUID_V4) &&
@@ -149,7 +155,8 @@ function isStroke(value: unknown): value is Stroke {
     matches(value.colour, COLOUR) &&
     isIntegerIn(value.width, 1, MAX_WIDTH) &&
     isIntegerIn(value.opacity, 1, 100) &&
-    arePoints(value.pts)
+    arePoints(value.pts) &&
+    (value.group === undefined || matches(value.group, UUID))
   );
 }
 
@@ -196,7 +203,10 @@ export function validateDrawing(value: unknown): InkRead {
     return { kind: 'none' };
   }
   drawing.parent = drawing.parent?.toLowerCase() ?? null;
-  for (const stroke of drawing.strokes) stroke.id = stroke.id.toLowerCase();
+  for (const stroke of drawing.strokes) {
+    stroke.id = stroke.id.toLowerCase();
+    if (stroke.group !== undefined) stroke.group = stroke.group.toLowerCase();
+  }
   return { kind: 'drawing', drawing };
 }
 

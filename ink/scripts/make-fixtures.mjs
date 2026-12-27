@@ -63,6 +63,7 @@ const VALID = drawing(
   ],
   { page: { w: 1000, h: 1414, paper: 'ruled' }, parent: id(100) }
 );
+const SHADE = { tool: 'shade', colour: '#ffcc00', width: 200, opacity: 40 };
 const validInk = ink(JSON.stringify(VALID));
 
 const badCrc = Buffer.from(validInk);
@@ -143,6 +144,20 @@ const cases = [
     'two strokes whose ids are the same but for case',
     withInk(drawing([stroke(1, { id: LETTERS_ID }), stroke(2, { id: LETTERS_ID.toUpperCase() })])),
   ],
+  [
+    'grouped-shade.ink.png',
+    'drawing',
+    'two pieces of one shade stroke, whose group is the same but for case, and one with none',
+    withInk(
+      drawing([
+        stroke(1, { ...SHADE, group: LETTERS_ID }),
+        stroke(2, { ...SHADE, group: LETTERS_ID.toUpperCase() }),
+        stroke(3, SHADE),
+      ])
+    ),
+    { strokes: 3, points: 9 },
+  ],
+  ['bad-group.ink.png', 'none', 'a group that is not a UUID', withInk(drawing([stroke(1, { ...SHADE, group: 'one' })]))],
   ['truncated.ink.png', 'none', 'the file ends half-way through the ink chunk', validPng.subarray(0, cut)],
 ];
 

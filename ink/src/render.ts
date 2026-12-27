@@ -1,0 +1,224 @@
+/**
+ * Drawing a drawing. The rules are in docs/ink-format.md, under "Rendering":
+ * change them there too, as every client's pictures must look the same.
+ *
+ * Paths are in units, and the view's transform makes them device pixels.
+ */
+import { MAX_PRESSURE, PAGE_HEIGHT, PAGE_WIDTH, POINT_SIZE } from './format';
+import type { Drawing, Paper, Stroke } from './format';
+import { centreLine, outline } from './geometry';
+import { strokeBounds } from './hit';
+
+/** The part of CanvasRenderingContext2D the engine uses. */
+export interface Context2D {
+  save(): void;
+  restore(): void;
+  setTransform(a: number, b: number, c: number, d: number, e: number, f: number): void;
+  beginPath(): void;
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  closePath(): void;
+  arc(x: number, y: number, r: number, a0: number, a1: number): void;
+  fill(): void;
+  stroke(): void;
+  fillRect(x: number, y: number, w: number, h: number): void;
+  fillStyle: string;
+  strokeStyle: string;
+  lineWidth: number;
+  globalAlpha: number;
+}
+
+/** Device pixels = units × scale + d. */
+export interface View {
+  scale: number;
+  dx: number;
+  dy: number;
+}
+
+/** In units. */
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const PAPER_COLOUR = '#ffffff';
+export const RULE_COLOUR = '#c9d4e3';
+
+/** Between lines, and between dots. */
+const RULE_GAP = 40;
+const FIRST_RULE = 80;
+const LINE_WIDTH = 1;
+const DOT_RADIUS = 1.2;
+/** Around the ink in an exported picture. */
+const MARGIN = 24;
+/** What an empty drawing shows: a strip across the top of the page. */
+const EMPTY_BOX: Box = { x: 0, y: 0, w: PAGE_WIDTH, h: 300 };
+/** Strokes are in tenths of a unit. */
+const TENTHS = 10;
+
+function useView(ctx: Context2D, view: View): void {
+  ctx.setTransform(view.scale, 0, 0, view.scale, view.dx, view.dy);
+}
+
+/** The multiples of the gap from `first` that are on the page. */
+function rules(first: number, end: number): number[] {
+  const at: number[] = [];
+  for (let value = first; value < end; value += RULE_GAP) at.push(value);
+  return at;
+}
+
+/** The paper of the part of the page inside `box`. */
+export function renderPaper(ctx: Context2D, paper: Paper, box: Box, view: View): void {
+  const left = Math.max(0, box.x);
+  const top = Math.max(0, box.y);
+  const right = Math.min(PAGE_WIDTH, box.x + box.w);
+  const bottom = Math.min(PAGE_HEIGHT, box.y + box.h);
+  if (left >= right || top >= bottom) return;
+
+  ctx.save();
+  useView(ctx, view);
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = PAPER_COLOUR;
+  ctx.fillRect(left, top, right - left, bottom - top);
+  ctx.fillStyle = RULE_COLOUR;
+
+  // Lines are filled, not stroked, so that they can be cut off at the box
+  const from = (at: number, start: number) => Math.max(start, at - LINE_WIDTH / 2);
+  const to = (at: number, end: number) => Math.min(end, at + LINE_WIDTH / 2);
+  if (paper === 'ruled' || paper === 'grid') {
+    for (const y of rules(paper === 'ruled' ? FIRST_RULE : RULE_GAP, PAGE_HEIGHT)) {
+      const height = to(y, bottom) - from(y, top);
+      if (height > 0) ctx.fillRect(left, from(y, top), right - left, height);
+    }
+  }
+  if (paper === 'grid') {
+    for (const x of rules(RULE_GAP, PAGE_WIDTH)) {
+      const width = to(x, right) - from(x, left);
+      if (width > 0) ctx.fillRect(from(x, left), top, width, bottom - top);
+    }
+  }
+  if (paper === 'dots') {
+    ctx.beginPath();
+    for (const y of rules(RULE_GAP, PAGE_HEIGHT)) {
+      if (y - DOT_RADIUS < top || y + DOT_RADIUS > bottom) continue;
+      for (const x of rules(RULE_GAP, PAGE_WIDTH)) {
+        if (x - DOT_RADIUS < left || x + DOT_RADIUS > right) continue;
+        // Or a line would join it to the dot before
+        ctx.moveTo(x + DOT_RADIUS, y);
+        ctx.arc(x, y, DOT_RADIUS, 0, 2 * Math.PI);
+      }
+    }
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * Strokes that are filled as one shape, in the place of the first: the shade
+ * strokes of a group, as long as they look alike. Every other stroke is alone.
+ */
+function fillsOf(strokes: Stroke[]): Stroke[][] {
+  const fills: Stroke[][] = [];
+  const shared = new Map<string, Stroke[]>();
+  for (const stroke of strokes) {
+    const { tool, group, colour, opacity } = stroke;
+    const key = tool === 'shade' && group !== undefined ? `${group} ${colour} ${opacity}` : null;
+    const fill = key === null ? undefined : shared.get(key);
+    if (fill) {
+      fill.push(stroke);
+      continue;
+    }
+    const first = [stroke];
+    fills.push(first);
+    if (key !== null) shared.set(key, first);
+  }
+  return fills;
+}
+
+/** The mean pressure of all the points of the pencil strokes in each group. */
+function groupPressures(strokes: Stroke[]): Map<string, number> {
+  const sums = new Map<string, { pressure: number; points: number }>();
+  for (const { tool, group, pts } of strokes) {
+    if (tool !== 'pencil' || group === undefined) continue;
+    const sum = sums.get(group) ?? { pressure: 0, points: 0 };
+    sum.pressure += totalPressure(pts);
+    sum.points += pts.length / POINT_SIZE;
+    sums.set(group, sum);
+  }
+  return new Map([...sums].map(([group, { pressure, points }]) => [group, pressure / points]));
+}
+
+function totalPressure(pts: number[]): number {
+  let pressure = 0;
+  for (let i = 2; i < pts.length; i += POINT_SIZE) pressure += pts[i];
+  return pressure;
+}
+
+/**
+ * Shade strokes, then pen and pencil, each in the order given. A stroke is one
+ * filled shape, so it is even where it crosses itself, and a second one over it
+ * darkens it. Shade strokes of one group count as one stroke here.
+ *
+ * Give it every stroke of a group at once: a group's shading is one fill, and its
+ * pencil strokes share a tone.
+ */
+export function renderStrokes(ctx: Context2D, strokes: Stroke[], view: View): void {
+  const pressures = groupPressures(strokes);
+  const alphaOf = ({ tool, group, opacity, pts }: Stroke): number => {
+    if (tool !== 'pencil') return opacity / 100;
+    const shared = group === undefined ? undefined : pressures.get(group);
+    const mean = shared ?? (totalPressure(pts) * POINT_SIZE) / pts.length;
+    return (opacity / 100) * (0.55 + (0.45 * mean) / MAX_PRESSURE);
+  };
+
+  ctx.save();
+  useView(ctx, view);
+  const isShade = (stroke: Stroke) => stroke.tool === 'shade';
+  for (const fill of [...fillsOf(strokes.filter(isShade)), ...fillsOf(strokes.filter(s => !isShade(s)))]) {
+    ctx.globalAlpha = alphaOf(fill[0]);
+    ctx.fillStyle = fill[0].colour;
+    ctx.beginPath();
+    for (const stroke of fill) {
+      const edge = outline(centreLine(stroke));
+      ctx.moveTo(edge[0] / TENTHS, edge[1] / TENTHS);
+      for (let i = 2; i < edge.length; i += 2) ctx.lineTo(edge[i] / TENTHS, edge[i + 1] / TENTHS);
+      ctx.closePath();
+    }
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+export function renderDrawing(ctx: Context2D, drawing: Drawing, box: Box, view: View): void {
+  renderPaper(ctx, drawing.page.paper, box, view);
+  renderStrokes(ctx, drawing.strokes, view);
+}
+
+/** The ink and a margin around it, as far as the page goes. Measures every stroke. */
+export function inkBox(drawing: Drawing): Box {
+  if (drawing.strokes.length === 0) return { ...EMPTY_BOX };
+
+  let [left, top, right, bottom] = [Infinity, Infinity, -Infinity, -Infinity];
+  const include = (x0: number, y0: number, x1: number, y1: number) => {
+    left = Math.min(left, x0);
+    top = Math.min(top, y0);
+    right = Math.max(right, x1);
+    bottom = Math.max(bottom, y1);
+  };
+  for (const stroke of drawing.strokes) {
+    const { x, y, w, h } = strokeBounds(stroke);
+    include(x, y, x + w, y + h);
+    // The curve can swing outside its points where they are far apart
+    for (const at of centreLine(stroke)) include(at.x - at.w / 2, at.y - at.w / 2, at.x + at.w / 2, at.y + at.w / 2);
+  }
+  const x = Math.max(0, left / TENTHS - MARGIN);
+  const y = Math.max(0, top / TENTHS - MARGIN);
+  return {
+    x,
+    y,
+    w: Math.min(PAGE_WIDTH, right / TENTHS + MARGIN) - x,
+    h: Math.min(PAGE_HEIGHT, bottom / TENTHS + MARGIN) - y,
+  };
+}

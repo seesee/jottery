@@ -137,9 +137,18 @@ function encodeDrawing(drawing: Drawing): Uint8Array {
  */
 export function writeInk(png: Uint8Array, drawing: Drawing, codec: InkCodec): Uint8Array {
   if (!hasSignature(png)) throw new TypeError('Not a PNG');
-  const payload = codec.deflate(encodeDrawing(drawing));
-  const ink = makeChunk(INK_CHUNK, concat([Uint8Array.of(drawing.v), payload]));
+  return insertInk(png, inkChunk(drawing, codec));
+}
 
+/** The whole chunk for a drawing. Throws as `writeInk` does. */
+export function inkChunk(drawing: Drawing, codec: InkCodec): Uint8Array {
+  const payload = codec.deflate(encodeDrawing(drawing));
+  return makeChunk(INK_CHUNK, concat([Uint8Array.of(drawing.v), payload]));
+}
+
+/** `writeInk` with a chunk already made, to put the same one in several pictures. */
+export function insertInk(png: Uint8Array, ink: Uint8Array): Uint8Array {
+  if (!hasSignature(png)) throw new TypeError('Not a PNG');
   const parts = [png.subarray(0, SIGNATURE.length)];
   let at = SIGNATURE.length;
   let type = '';
