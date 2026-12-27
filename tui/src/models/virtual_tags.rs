@@ -68,11 +68,17 @@ fn reference_label(line: &str) -> Option<String> {
     let bytes = line.as_bytes();
     let start = if is_image { 2 } else { 1 };
     let mut end = start;
-    while !bytes.get(end..)?.starts_with(b"](") {
-        if end == bytes.len() {
-            return None;
+    loop {
+        match *bytes.get(end)? {
+            b']' => break,
+            // A bracket in a label has to be escaped
+            b'[' => return None,
+            b'\\' => end += 2,
+            _ => end += 1,
         }
-        end += if bytes[end] == b'\\' { 2 } else { 1 };
+    }
+    if bytes.get(end + 1) != Some(&b'(') {
+        return None;
     }
 
     let target = end + 2;
