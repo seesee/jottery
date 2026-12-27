@@ -1,9 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { centreLine, outline, shapePoints, straighten, widthAt } from './index';
+import { centreLine, inkBox, outline, renderStrokes, shapePoints, straighten, widthAt } from './index';
 import type { Sample, ShapeKind, Stroke } from './index';
+import { fakeContext } from './fakeContext';
 import { sharpen } from './geometry';
 import { distanceToSegment, toPts } from './points';
-import { stroke } from './testSession';
+import { drawingOf, stroke } from './testSession';
 
 type XY = [number, number];
 
@@ -115,10 +116,6 @@ describe('centreLine', () => {
     const spline = pyramid(points, 2000);
     expect(samples[0]).toEqual(points[0]);
     expect(samples.at(-1)).toEqual(points.at(-1));
-    for (let i = 1; i < samples.length; i++) {
-      const gap = Math.hypot(samples[i][0] - samples[i - 1][0], samples[i][1] - samples[i - 1][1]);
-      expect(gap).toBeLessThanOrEqual(4 + 1e-9);
-    }
     // Each way: the line leaves out no part of the curve, and adds none
     for (let i = 0; i < spline.length; i += 20) expect(distanceToLine(spline[i], samples)).toBeLessThan(1);
     for (const sample of samples) expect(distanceToLine(sample, spline)).toBeLessThan(1);
@@ -136,6 +133,21 @@ describe('centreLine', () => {
       const off = Math.abs(Math.hypot(x - 5000, y - 5000) - 1000);
       expect(off).toBeLessThan(gap === 0 || gap === 11 ? 22 : 2);
     }
+  });
+
+  it('takes no more samples than the curve needs, however far apart its points are', () => {
+    const corners: XY[] = [[0, 0], [10000, 14140], [10000, 0], [0, 14140]];
+    const huge = through(Array.from({ length: 2000 }, (_, i) => corners[i % 4]));
+    const samples = centreLine(huge);
+    // About 90 for a straight segment as long as the page. No leg of a segment's
+    // Bézier is over three pages' diagonals, so 280 for the sharpest bends.
+    expect(samples.length).toBeLessThanOrEqual(2000 * 280);
+    expect(outline(samples).length).toBeLessThanOrEqual(samples.length * 2 * 6);
+
+    const ctx = fakeContext();
+    renderStrokes(ctx, [huge], { scale: 1, dx: 0, dy: 0 });
+    expect(ctx.painted).toHaveLength(1);
+    expect(inkBox(drawingOf([huge]))).toEqual({ x: 0, y: 0, w: 1000, h: 1414 });
   });
 
   it('passes over points in the same place', () => {
@@ -336,6 +348,40 @@ describe('straighten', () => {
     expect(straighten(flat(trace([[1000, 1000], [3000, 1000], [2000, 2800], [1000, 1000]], 15)))).toBeNull();
     // Only its corners lie on the box: the sides between them count too
     expect(straighten(flat([[1000, 0], [2000, 1000], [1000, 2000], [0, 1000], [1000, 0]]))).toBeNull();
+  });
+
+  /** Shading: `passes` strokes from side to side, working down the height. */
+  const scribble = (passes: number, height: number): XY[] =>
+    Array.from({ length: passes * 30 + 1 }, (_, i): XY => {
+      const along = (i % 30) / 30;
+      const pass = Math.floor(i / 30);
+      return [1000 + 3000 * (pass % 2 ? 1 - along : along), 1000 + (height * i) / (passes * 30)];
+    });
+
+  it.each([2, 3, 4, 6, 8, 9].flatMap(passes => [100, 300, 450].map(height => [passes, height])))(
+    'leaves shading alone: %i passes, %i high',
+    (passes, height) => {
+      expect(straighten(flat(scribble(passes, height)))).toBeNull();
+    }
+  );
+
+  it('leaves a circle drawn round twice alone', () => {
+    const round = (turns: number) =>
+      Array.from({ length: turns * 40 + 1 }, (_, i): XY => [
+        5000 + 1000 * Math.cos((i * Math.PI) / 20), 5000 + 1000 * Math.sin((i * Math.PI) / 20),
+      ]);
+    expect(straighten(flat(round(1)))?.kind).toBe('ellipse');
+    expect(straighten(flat(round(2)))).toBeNull();
+  });
+
+  it('leaves a zigzag along a line alone', () => {
+    const zigzag = Array.from({ length: 101 }, (_, i): XY => [1000 + i * 20, 1000 + (i % 2) * 70]);
+    expect(straighten(flat(zigzag))).toBeNull();
+  });
+
+  it('still snaps a flat rectangle', () => {
+    const rough = trace([[1000, 1000], [4000, 1000], [4000, 1300], [1000, 1300], [1000, 1040]], 15);
+    expect(straighten(flat(rough))?.kind).toBe('rectangle');
   });
 
   it('leaves a short tick and a dot alone', () => {

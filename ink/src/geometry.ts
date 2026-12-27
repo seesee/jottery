@@ -18,8 +18,6 @@ export interface Sample {
 
 export type ShapeKind = 'line' | 'arrow' | 'rectangle' | 'ellipse';
 
-/** The longest gap between samples. */
-const MAX_GAP = 4;
 /** How far an arc's corners may leave its sides from the true circle. */
 const ARC_TOLERANCE = 0.25;
 
@@ -38,8 +36,10 @@ function storedSamples(stroke: Stroke): Sample[] {
 
 /**
  * The curve a stroke is drawn along: a centripetal Catmull-Rom spline through
- * its points, as samples at most `MAX_GAP` apart whose straight joins stay
- * within a tenth of a unit of the curve. The width changes evenly between points.
+ * its points, as samples whose straight joins stay within a tenth of a unit of
+ * the curve. How many depends on the bend a segment could have, not its length: a
+ * valid drawing can hold thousands of segments as long as the page. The width
+ * changes evenly between points.
  *
  * The spline needs a point beyond each end: the second point mirrored in the
  * first, and likewise at the other end. That makes two points a straight line.
@@ -70,14 +70,14 @@ export function centreLine(stroke: Stroke): Sample[] {
     const [x1, x2] = control('x');
     const [y1, y2] = control('y');
 
-    // A Bézier moves at most three times its longest leg in all, and strays from
-    // `steps` equal chords by at most 1.5 times that leg over steps squared
+    // A Bézier strays from `steps` chords, equal in time, by at most 1.5 times
+    // its longest leg over steps squared
     const leg = Math.max(
       Math.hypot(x1 - p1.x, y1 - p1.y),
       Math.hypot(x2 - x1, y2 - y1),
       Math.hypot(p2.x - x2, p2.y - y2)
     );
-    const steps = Math.max(Math.ceil((3 * leg) / MAX_GAP), Math.ceil(Math.sqrt(1.5 * leg)));
+    const steps = Math.ceil(Math.sqrt(1.5 * leg));
     for (let n = 1; n < steps; n++) {
       const t = n / steps;
       const s = 1 - t;
@@ -265,14 +265,26 @@ const LINE_TOLERANCE = 0.04;
 const CLOSED_TOLERANCE = 0.15;
 /** How far from a closed shape's edge its points may be, as a part of the diagonal. */
 const SHAPE_TOLERANCE = 0.08;
+/**
+ * The same, as a part of the box's shorter side. In a flat box everything is near
+ * the edge, and one pass there and back would do for an ellipse.
+ */
+const FLAT_TOLERANCE = 0.25;
+/**
+ * The distance travelled, as a multiple of the clean shape's length. Shading goes
+ * back and forth over it, so it is far longer.
+ */
+const MIN_TRAVEL = 0.7;
+const MAX_TRAVEL = 1.5;
 
 /**
  * The clean shape a rough stroke was meant to be, or null. Flat points in and out.
  *
- * A line is judged by the length from end to end, so a tight spiral or a
- * scribble, which is long but goes nowhere, isn't one. A closed stroke is
+ * A line is judged by the length from end to end, so a tight spiral, which is
+ * long but goes nowhere, isn't one. A closed stroke is
  * compared with the rectangle and the ellipse that fill its box, by the furthest
- * it strays from each, along its sides as well as at its points.
+ * it strays from each, along its sides as well as at its points. Shading, which
+ * goes back and forth, is neither.
  *
  * The result has the mean pressure and tilt of the stroke, to look as heavy.
  */
@@ -310,13 +322,19 @@ export function straighten(
   for (let i = 0; i <= last; i += POINT_SIZE) {
     furthest = Math.max(furthest, distanceToSegment(points[i], points[i + 1], x0, y0, x1, y1));
   }
-  if (furthest <= LINE_TOLERANCE * chord) return make('line', x0, y0, x1, y1);
+  if (furthest <= LINE_TOLERANCE * chord && travelled <= MAX_TRAVEL * chord) return make('line', x0, y0, x1, y1);
 
   const diagonal = Math.hypot(maxX - minX, maxY - minY);
   if (chord > CLOSED_TOLERANCE * diagonal) return null;
 
+  /** How far the stroke strays from the shape, or Infinity if it isn't as long. */
   const strays = (kind: 'rectangle' | 'ellipse'): number => {
     const edge = shapePoints(kind, minX, minY, maxX, maxY);
+    let around = 0;
+    for (let k = POINT_SIZE; k < edge.length; k += POINT_SIZE) {
+      around += Math.hypot(edge[k] - edge[k - POINT_SIZE], edge[k + 1] - edge[k - POINT_SIZE + 1]);
+    }
+    if (travelled < MIN_TRAVEL * around || travelled > MAX_TRAVEL * around) return Infinity;
     let most = 0;
     for (let i = POINT_SIZE; i <= last; i += POINT_SIZE) {
       const [fromX, fromY] = [points[i - POINT_SIZE], points[i - POINT_SIZE + 1]];
@@ -340,6 +358,7 @@ export function straighten(
   };
   const rectangle = strays('rectangle');
   const ellipse = strays('ellipse');
-  if (Math.min(rectangle, ellipse) > SHAPE_TOLERANCE * diagonal) return null;
+  const allowed = Math.min(SHAPE_TOLERANCE * diagonal, FLAT_TOLERANCE * Math.min(maxX - minX, maxY - minY));
+  if (Math.min(rectangle, ellipse) > allowed) return null;
   return make(ellipse <= rectangle ? 'ellipse' : 'rectangle', minX, minY, maxX, maxY);
 }

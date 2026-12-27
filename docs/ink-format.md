@@ -192,6 +192,8 @@ How a drawing looks, so that every client draws it alike. This changes no file: 
 
 **Curve.** The points are as the device reported them, so they are joined by a curve, not by straight lines: a centripetal Catmull-Rom spline through every point. Beyond each end, the spline uses the second point mirrored in the first, and the last but one mirrored in the last. The width changes evenly along the spline's parameter from one point to the next. Points in the same place as the one before count as one point, with the greatest of their widths. Ends and joins are round, and a stroke of one point is a disc.
 
+What is drawn stays within a tenth of a unit of the spline. Choose the number of straight pieces by how far each segment can bend, not by its length: a valid drawing can hold thousands of segments as long as the page, and pieces of a fixed length would exhaust memory. `centreLine` cuts a segment into `⌈√(1.5 × leg)⌉` pieces, equal in the spline's parameter, where `leg` is the longest side of the segment's Bézier control polygon in tenths of a unit.
+
 The format has no mark for a corner. A client that draws a shape with straight sides stores extra points on them, close to each corner, so that the curve keeps to the sides.
 
 **Opacity.** Each stroke is one filled shape at `opacity / 100`, so it is even where it crosses itself, and a second stroke over it darkens it. A pencil stroke is filled at `opacity / 100 × (0.55 + 0.45 × mean / 255)`, where `mean` is the mean pressure of its points. There is no random texture.
