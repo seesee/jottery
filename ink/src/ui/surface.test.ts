@@ -637,7 +637,6 @@ describe('leaving', () => {
 describe('browserClock', () => {
   it('is the clock of the window it is given', () => {
     const view = {
-      performance: { now: () => 5 },
       requestAnimationFrame: vi.fn(() => 6),
       cancelAnimationFrame: vi.fn(),
       setTimeout: vi.fn(() => 7),
@@ -645,11 +644,23 @@ describe('browserClock', () => {
     };
     const clock = browserClock(view as unknown as Window);
     const run = vi.fn();
-    expect([clock.now(), clock.frame(run), clock.timeout(run, 9)]).toEqual([5, 6, 7]);
+    expect([clock.frame(run), clock.timeout(run, 9)]).toEqual([6, 7]);
     clock.cancelFrame(6);
     clock.cancelTimeout(7);
     expect(view.setTimeout).toHaveBeenCalledWith(run, 9);
     expect(view.cancelAnimationFrame).toHaveBeenCalledWith(6);
     expect(view.clearTimeout).toHaveBeenCalledWith(7);
+  });
+});
+
+describe('what a screen reader says of it', () => {
+  it('is the name the host gives, for a picture', () => {
+    const { element } = setUpSurface({ label: 'Drawing canvas' }).surface;
+    expect([element.getAttribute('role'), element.getAttribute('aria-label')]).toEqual(['img', 'Drawing canvas']);
+  });
+
+  it('is nothing without one', () => {
+    const { element } = setUpSurface().surface;
+    expect([element.hasAttribute('role'), element.hasAttribute('aria-label')]).toEqual([false, false]);
   });
 });

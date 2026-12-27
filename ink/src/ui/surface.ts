@@ -22,6 +22,8 @@ export interface SurfaceOptions {
   pixelRatio?: number;
   /** Any pointer pans and zooms, and nothing can change the drawing, through `session` and `input` either. */
   readOnly?: boolean;
+  /** What a screen reader calls the canvas, translated. Without one it is passed over. */
+  label?: string;
   /**
    * The drawing, what can be undone, the tool, its style, the selection, the size,
    * or whether something is going on has changed, or something was refused. Not called while a stroke grows or
@@ -103,6 +105,10 @@ export function mountSurface(host: HTMLElement, options: SurfaceOptions): Surfac
   element.className = readOnly ? 'ink-surface ink-read-only' : 'ink-surface';
   // So that shortcuts work after drawing, without being a stop for the Tab key
   element.tabIndex = -1;
+  if (options.label) {
+    element.setAttribute('role', 'img');
+    element.setAttribute('aria-label', options.label);
+  }
   const makeCanvas = (name: string) => {
     const canvas = doc.createElement('canvas');
     canvas.className = `ink-canvas ${name}`;

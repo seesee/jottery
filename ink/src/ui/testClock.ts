@@ -20,7 +20,6 @@ export function testClock(): TestClock {
   let frames = new Map<number, () => void>();
   const timeouts = new Map<number, { at: number; run: () => void }>();
   return {
-    now: () => time,
     frame(run) {
       frames.set(nextId, run);
       return nextId++;

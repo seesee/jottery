@@ -90,6 +90,9 @@ const SHAPES: ShapeKind[] = ['line', 'arrow', 'rectangle', 'ellipse'];
 const TOOL_KEYS: Record<string, ToolChoice> = { p: 'pen', n: 'pencil', h: 'shade', e: 'eraser', l: 'lasso' };
 /** Under this many CSS pixels the host is a small screen. */
 const NARROW = 640;
+/** A narrower one than this has hardly room for a tool beside all that has to stay in sight. */
+const TIGHT = 360;
+type Room = 'wide' | 'narrow' | 'tight';
 /** How long a refusal can be read. */
 const REFUSAL_MS = 4000;
 const PRESETS = [0, 1, 2];
@@ -153,7 +156,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   const readOnly = surface.readOnly || options.readOnly === true;
   const format = options.formatNumber ?? ((value, kind) => (kind === 'percent' ? `${value}%` : String(value)));
   /** Whether the host is a small screen. Null until it was first looked at. */
-  let isNarrow: boolean | null = null;
+  let room: Room | null = null;
 
   // --- What the controls are made of
 
@@ -378,7 +381,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     });
     // On a small screen it is always in sight beside the swatches
     updates.push(() => {
-      if (isNarrow && doc.activeElement !== field) show();
+      if (room !== 'wide' && doc.activeElement !== field) show();
     });
 
     const isCustom = (value: string | null) => value !== null && !(INK_PALETTE as readonly string[]).includes(value);
@@ -481,7 +484,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     });
     const paperPanel = panel();
     popover(opener, paperPanel, focusFirst(paperPanel));
-    return { paper: opener, papers: group(labels.paper, ...papers), paperPanel, history: group(null, undoButton, redoButton) };
+    return { paper: opener, papers: group(labels.paper, ...papers), paperPanel, history: group(null, undoButton, redoButton), redoButton };
   }
 
   const viewControls = () =>
@@ -543,12 +546,13 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   }
 
   /** Puts together all that changes the drawing, and returns what lays it out for a small screen or not. */
-  function build(): (narrow: boolean) => void {
+  function build(): (room: Room) => void {
     const { tools, shapePanel } = toolControls();
     const { colours, field, openers, customPanel } = colourControls();
     const { widthGroup, opacityGroup } = styleControls();
     const selection = selectionControls();
-    const { paper, papers, paperPanel, history } = pageControls();
+    const { paper, papers, paperPanel, history, redoButton } = pageControls();
+    const redoAlone = group(null);
     const view = viewControls();
     const finger = fingerControl();
 
@@ -568,7 +572,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     // inside looks for the last control there is
     root.append(bar, strip, shapePanel, paperPanel, customPanel, stylePanel, morePanel, end, liveRegion());
 
-    return narrow => {
+    return room => {
+      const narrow = room !== 'wide';
       open?.close();
       root.classList.toggle('ink-narrow', narrow);
       strip.hidden = narrow;
@@ -577,12 +582,17 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       if (narrow) {
         colours.append(openers[1], field);
         stylePanel.replaceChildren(colours, widthGroup, opacityGroup, selection);
-        morePanel.replaceChildren(papers, view, finger);
-        bar.replaceChildren(styleButton, tools, moreButton);
+        // With nothing to redo as a rule, it is the one to go where there's no room
+        const isTight = room === 'tight';
+        (isTight ? redoAlone : history).append(redoButton);
+        morePanel.replaceChildren(...(isTight ? [redoAlone] : []), papers, view, finger);
+        bar.replaceChildren(styleButton, tools);
         // These have to stay in sight, whatever the row is scrolled to
-        end.prepend(history);
+        end.prepend(history, moreButton);
       } else {
         colours.append(openers[0]);
+        history.append(redoButton);
+        moreButton.remove();
         customPanel.replaceChildren(field);
         strip.replaceChildren(colours, widthGroup, opacityGroup, selection);
         paperPanel.replaceChildren(papers);
@@ -596,10 +606,10 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     const hadFocus = focused !== null && root.contains(focused);
     const { clientWidth } = host;
     // A host that isn't shown yet has no width
-    const narrow = clientWidth > 0 && clientWidth < NARROW;
-    if (narrow !== isNarrow) {
-      isNarrow = narrow;
-      arrange(narrow);
+    const next = clientWidth === 0 || clientWidth >= NARROW ? 'wide' : clientWidth < TIGHT ? 'tight' : 'narrow';
+    if (next !== room) {
+      room = next;
+      arrange(room);
     }
     for (const update of updates) update();
     showEnds(bar);
@@ -613,11 +623,11 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
 
   // --- Putting it together
 
-  let arrange: (narrow: boolean) => void;
+  let arrange: (room: Room) => void;
   if (readOnly) {
     bar.append(viewControls());
     root.append(bar, endControls());
-    arrange = narrow => root.classList.toggle('ink-narrow', narrow);
+    arrange = room => root.classList.toggle('ink-narrow', room !== 'wide');
   } else {
     for (const tool of Object.keys(DEFAULT_STYLES) as Tool[]) input.setStyle(tool, DEFAULT_STYLES[tool]);
     if (options.touchOnly) input.setFingerDraws(true);

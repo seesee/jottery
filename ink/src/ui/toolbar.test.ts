@@ -298,7 +298,7 @@ describe('the rows', () => {
   it('have it behind two buttons where there is not', () => {
     const { get, find, click, controls, nameOf, surface, toolbarHost, key } = setUp({ touchOnly: true }, {}, 639);
     expect(controls().map(nameOf)).toEqual([
-      L.style, L.pen, L.pencil, L.shade, L.eraser, L.areaEraser, L.lasso, L.shapes, L.more, L.undo, L.redo, L.done, L.cancel,
+      L.style, L.pen, L.pencil, L.shade, L.eraser, L.areaEraser, L.lasso, L.shapes, L.undo, L.redo, L.more, L.done, L.cancel,
     ]);
     click(L.shade);
     click(L.style);
@@ -334,13 +334,32 @@ describe('the rows', () => {
     expect(get(L.style).getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('keep undo and redo beside Done where the rest may scroll out of sight', () => {
-    const { get, toolbarHost, host, surface } = setUp({}, {}, 320);
-    for (const name of [L.undo, L.redo]) expect(get(name).closest('.ink-end')).not.toBeNull();
+  it('keep undo, redo and what opens the rest beside Done where the row may scroll out of sight', () => {
+    const { get, toolbarHost, host, surface } = setUp({}, {}, 360);
+    for (const name of [L.undo, L.redo, L.more]) expect(get(name).closest('.ink-end')).not.toBeNull();
     resizeTo(toolbarHost, 1000, 50);
     resizeTo(host, 1000, 400);
     surface.layout();
     for (const name of [L.undo, L.redo]) expect(get(name).closest('.ink-scroll')).not.toBeNull();
+  });
+
+  it('have redo with the rest where there is hardly room for the tools', () => {
+    const { get, find, click, toolbarHost, host, surface, strokes, controls, nameOf } = setUp({}, { drawing: drawingOf([line(1, 100)]) }, 359);
+    for (const name of [L.undo, L.more]) expect(get(name).closest('.ink-end')).not.toBeNull();
+    expect(find(L.redo)).toBeUndefined();
+    surface.session.eraseStrokes([uuid(1)]);
+    surface.refresh();
+    click(L.undo);
+    expect(strokes()).toHaveLength(1);
+    click(L.more);
+    click(L.redo);
+    expect(strokes()).toHaveLength(0);
+
+    // A phone that is turned gets it back, in its place
+    resizeTo(toolbarHost, 640 - 1, 50);
+    resizeTo(host, 640 - 1, 400);
+    surface.layout();
+    expect(controls().map(nameOf).slice(-5)).toEqual([L.undo, L.redo, L.more, L.done, L.cancel]);
   });
 
   it('fade at the ends where there is more to scroll to', () => {
@@ -384,7 +403,7 @@ describe('the rows', () => {
     const { style: _style, more: _more, ...rest } = L;
     const { controls, nameOf } = setUp({ labels: rest }, {}, 400);
     const names = controls().map(nameOf);
-    expect([names[0], names.at(-5)]).toEqual([L.colour, L.paper]);
+    expect([names[0], names.at(-3)]).toEqual([L.colour, L.paper]);
   });
 
   it('end with Cancel, so that a dialog can keep the focus inside', () => {

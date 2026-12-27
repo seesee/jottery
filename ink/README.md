@@ -54,8 +54,10 @@ canvas, onChange, onRefused)` changes it. A user interface has to:
   passed without an event. A pointer held still sends none, and the engine has no
   timer, so otherwise the shape snaps only when the pointer lifts;
 - call `resize()` when the canvas gets another size;
-- give each `renderStrokes` call whole groups, as `groupsOf` makes them, or simply
-  every stroke with a `clip` box, which passes over what can't be seen;
+- give each `renderStrokes` call every stroke, with a `clip` box: it passes over what
+  can't be seen, and needs every group whole;
+- refuse to open a drawing whose `renderCost` is over `MOST_RENDER_COST`, and show its
+  pixels. The session refuses changes that would pass it, as it does for the limits;
 - draw again by itself after `session.undo()`, `redo()` or `setPaper()`. `onChange`
   reports only what came through the input. While a pointer is down, `undo` and
   `redo` may do nothing;
@@ -84,7 +86,9 @@ Coordinates are in tenths of a unit, as in the file. Only `View`, `Box` and
   call `layout()` and then `input.fit()`: the toolbar has just taken some of the room;
 - calls the toolbar's `refresh()` from the surface's `onChange`, also so that it
   notices another width, and gives it every word in `labels`. The toolbar is two rows,
-  or one where its host is under 640 pixels wide, whatever the tool;
+  or one where its host is under 640 pixels wide, whatever the tool. Under 360, redo is
+  with paper and zoom behind the "more" button;
+- names the canvas for screen readers, with the surface's `label`;
 - may call `handleInkKey(event, surface, toolbar)` from a `keydown` listener on a
   dialog around both, for keys pressed while the focus is on neither;
 - calls `finish()` before it reads `session.drawing()` to save, and `destroy()` on both
