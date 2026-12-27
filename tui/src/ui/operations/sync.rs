@@ -99,6 +99,9 @@ pub struct SyncOutcome {
     /// Files over the account's upload limit by themselves, by name. Their notes went,
     /// and the files are still owed.
     pub refused_attachments: Vec<String>,
+    /// Why the files sent by themselves didn't all arrive, unless they were too large. The
+    /// rest of the sync went ahead, but it failed. The files are still owed.
+    pub blob_failure: Option<String>,
     /// The ids of those files
     pub(crate) refused_ids: BTreeSet<String>,
     /// Whether to tell the user about those notes and files, or they've heard lately
@@ -820,7 +823,7 @@ fn name_held_back_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> 
 ///
 /// A push refused as too large is tried again at half its size. A blob refused by itself
 /// is named in the outcome and stays owed, in case the limit is raised, but it's held back
-/// for a while.
+/// for a while. A push that fails some other way ends this, and the outcome says why.
 fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
     let mut queue: VecDeque<String> = run.attachment_repo().list_owed()?.into();
     queue.retain(|id| !run.link.refused_uploads().is_held_back(id, run.now));
@@ -874,9 +877,10 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
                     }
                 }
                 Some(_) => return Err(e),
-                // Not worth failing the sync for: they're still owed at the next one
+                // The rest of the sync can still go ahead, and these are owed at the next one
                 None => {
                     tracing::warn!("Could not send attachments by themselves: {e}");
+                    outcome.blob_failure = Some(e.to_string());
                     return Ok(());
                 }
             },
@@ -1979,13 +1983,19 @@ pub(crate) fn report_finished_sync(
     } else {
         summary
     };
-    app.notify(status_msg);
-    report_problems(app, outcome, [reload_failure, server_key_notice]);
+    let failure = outcome.blob_failure.as_ref().map(|error| failure_message(error, force));
+    app.notify(failure.clone().unwrap_or(status_msg));
+    report_problems(app, outcome, server_key_notice, failure, reload_failure);
 
     // A disabled account gets its stream back when it's turned on again
     if app.sse_gave_up {
         app.start_sse_if_enabled();
     }
+}
+
+fn failure_message(error: impl std::fmt::Display, force: bool) -> String {
+    let label = if force { "Force sync failed" } else { "Sync failed" };
+    format!("{label}: {error}")
 }
 
 /// Show why a sync failed, and hold off automatic syncs if the server asked for that.
@@ -2002,8 +2012,7 @@ fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
         Some(SyncRefused::QuotaExceeded(_) | SyncRefused::TooLarge(_)) | None => {}
     }
 
-    let label = if force { "Force sync failed" } else { "Sync failed" };
-    let message = format!("{label}: {error}");
+    let message = failure_message(error, force);
     app.error = Some(message.clone());
     app.notify(message);
 }
@@ -2013,17 +2022,23 @@ fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
 const ACCOUNT_DISABLED_PAUSE: Duration = Duration::from_secs(15 * 60);
 
 /// Tell the user about everything the sync had to leave behind, in one message. The status
-/// bar is one line, so what stops changes from syncing comes first, and what they may well
-/// have heard before comes last.
-fn report_problems(app: &mut App, outcome: &SyncOutcome, others: [Option<String>; 2]) {
-    let mut messages = Vec::new();
+/// bar is one line, so the notice that's only given once per unlock comes first, then what
+/// stops changes from syncing, and what they may well have heard before comes last.
+fn report_problems(
+    app: &mut App,
+    outcome: &SyncOutcome,
+    server_key_notice: Option<String>,
+    failure: Option<String>,
+    reload_failure: Option<String>,
+) {
+    let mut messages: Vec<String> = server_key_notice.into_iter().chain(failure).collect();
     if outcome.clock_ahead {
         messages.push(t!("sync.clock_ahead").to_string());
     }
     if outcome.quota_exceeded {
         messages.push(t!("sync.quota_exceeded").to_string());
     }
-    messages.extend(others.into_iter().flatten());
+    messages.extend(reload_failure);
     if outcome.skipped > 0 {
         messages.push(t!("sync.skipped_notes", count = outcome.skipped).to_string());
     }
@@ -2069,7 +2084,8 @@ fn reload_current_view(app: &mut App) {
     }
 }
 
-/// Perform bidirectional sync with server
+/// Perform bidirectional sync with server. If files sent by themselves didn't arrive, the
+/// rest still syncs and the outcome's `blob_failure` says so: the caller reports a failure.
 /// If force is true, pulls all notes from server regardless of last sync time
 pub fn perform_sync(app: &mut App, force: bool) -> Result<SyncOutcome> {
     perform_sync_at(app, force, Instant::now())
@@ -4597,13 +4613,43 @@ mod tests {
         let mut app = app_connected_to(&server.endpoint);
         add_note_with_blobs(&app, &[1_300_000; 3]);
         *server.fail_blob_pushes.lock().unwrap() = true;
-        perform_sync(&mut app, false).unwrap();
+        let failure = perform_sync(&mut app, false).unwrap().blob_failure.expect("the sync failed");
+        assert!(failure.contains("500"), "{failure}");
         assert_eq!(server.all_pushes().len(), 1);
         *server.fail_blob_pushes.lock().unwrap() = false;
-        perform_sync(&mut app, false).unwrap();
+        assert_eq!(perform_sync(&mut app, false).unwrap().blob_failure, None);
         let later = &server.all_pushes()[1..];
         assert!(later.iter().all(|p| p["notes"] == json!([])));
         assert_eq!(sent_blobs(later).len(), 2);
+    }
+
+    /// On either thread, and whether the note is new or the server lost its file.
+    #[test]
+    fn a_file_that_does_not_arrive_fails_the_sync_but_not_the_pull() {
+        for (in_background, is_repair) in [(true, false), (false, false), (true, true), (false, true)] {
+            let server = StubServer::start(remote_notes(1), vec![]);
+            let mut app = app_syncing_in_background(&server.endpoint);
+            app.sync_in_background = in_background;
+            let (note, ids) = add_note_with_blobs(&app, &[if is_repair { 16 } else { 3_000_000 }]);
+            if is_repair {
+                server.add_to_push_replies(json!({
+                    "attachmentWarnings": [{ "noteId": note.id, "attachmentIds": [ids[0]] }],
+                }));
+            }
+            *server.fail_blob_pushes.lock().unwrap() = true;
+
+            trigger_sync(&mut app);
+            if in_background {
+                finish_background_sync_now(&mut app);
+            }
+
+            let error = app.error.clone().expect("the user is told");
+            assert!(error.starts_with("Sync failed: ") && error.contains("500"), "{error}");
+            assert_eq!(app.sync_status, Some(error));
+            assert_eq!(app.notes.len(), 2, "what was pulled is on screen");
+            let connection = app.db.as_ref().unwrap().connection();
+            assert_eq!(AttachmentRepository::new(connection).list_owed().unwrap(), ids);
+        }
     }
 
     #[test]
@@ -4681,6 +4727,7 @@ mod tests {
 
         let owed = AttachmentRepository::new(app.db.as_ref().unwrap().connection()).list_owed().unwrap();
         assert_eq!(owed, ids[1..]);
+        assert!(app.error.take().is_some());
 
         let held = server.hold_next("/sync/push");
         trigger_sync(&mut app);
@@ -4845,6 +4892,7 @@ mod tests {
         let clock = t!("sync.clock_ahead").to_string();
         let quota = t!("sync.quota_exceeded").to_string();
         let skipped = t!("sync.skipped_notes", count = 2).to_string();
+        let failed = "Sync failed: no answer".to_string();
         let too_large = SyncOutcome {
             refused_attachments: vec!["big.png".to_string()],
             refusals_due: true,
@@ -4856,14 +4904,24 @@ mod tests {
             (SyncOutcome { quota_exceeded: true, ..too_large.clone() }, vec![&quota, &refused]),
             (SyncOutcome { skipped: 2, ..too_large.clone() }, vec![&skipped, &refused]),
             (
-                SyncOutcome { clock_ahead: true, quota_exceeded: true, skipped: 2, ..too_large },
-                vec![&clock, &quota, &skipped, &refused],
+                SyncOutcome {
+                    blob_failure: Some("no answer".to_string()),
+                    clock_ahead: true,
+                    quota_exceeded: true,
+                    skipped: 2,
+                    ..too_large
+                },
+                vec![&failed, &clock, &quota, &skipped, &refused],
             ),
         ] {
             let mut app = app_connected_to("http://127.0.0.1");
+            let expected = expected.into_iter().map(String::as_str).collect::<Vec<_>>().join(" ");
             report_finished_sync(&mut app, &outcome, false, None);
-            let expected: Vec<&str> = expected.into_iter().map(String::as_str).collect();
-            assert_eq!(app.error, Some(expected.join(" ")));
+            assert_eq!(app.error, Some(expected.clone()));
+
+            // Said once per unlock, so it can't be what's cut off
+            report_finished_sync(&mut app, &outcome, false, Some("The key differs.".to_string()));
+            assert_eq!(app.error, Some(format!("The key differs. {expected}")));
         }
     }
 
