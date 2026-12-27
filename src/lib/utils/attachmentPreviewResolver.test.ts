@@ -128,4 +128,21 @@ describe('drawings in the preview', () => {
     expect(buttons()).toEqual([button]);
     expect(container.innerHTML).toBe(html);
   });
+
+  it('lets go of the file of a drawing that was replaced, and keeps the others', async () => {
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    const blobUrls = new Set<string>();
+    const [old, other, edited] = [await add(DRAWING), await add(PNG), await add(DRAWING)];
+    show(old, other);
+    await resolveAttachmentPreviews({ container, attachments: [old, other], blobUrls });
+    const [oldUrl] = blobUrls;
+    expect(blobUrls.size).toBe(2);
+
+    show(edited, other);
+    await resolveAttachmentPreviews({ container, attachments: [edited, other], blobUrls });
+
+    expect(revoke).toHaveBeenCalledWith(oldUrl);
+    const shown = [...container.querySelectorAll('img')].map(img => img.src);
+    expect([...blobUrls].sort()).toEqual(shown.sort());
+  });
 });

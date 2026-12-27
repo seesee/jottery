@@ -204,7 +204,8 @@
       "tooSlow": "由于耗时过长已停止。下方各行没有结果。"
     },
     "noteCopied": "笔记已复制到剪贴板",
-    "saveFailed": "无法保存您对此笔记的更改。"
+    "saveFailed": "无法保存您对此笔记的更改。",
+    "otherVersionKept": "此笔记在其他地方也发生了更改。您的文本已保存，另一个版本已保留在版本历史中。"
   },
   "noteList": {
     "deleteNote": "删除笔记",
@@ -1571,15 +1572,15 @@
     "notSynced": "此绘图尚未同步到此设备",
     "discardTitle": "放弃对此绘图的更改？",
     "discardMessage": "打开后绘制的内容将会丢失。",
+    "discardSinceSave": "自上次保存以来绘制的内容将会丢失。",
     "discardConfirm": "放弃",
     "keepDrawing": "继续绘制",
     "saving": "正在保存绘图…",
     "tooLarge": "此绘图太大，无法保存。请擦除一部分后重试。",
     "noteChanged": "绘制时此笔记发生了更改。您的绘图仍在这里：请再次尝试保存。",
-    "readOnly": "此笔记已无法编辑，因此无法保存绘图。",
-    "gone": "此绘图在打开期间已被替换或从笔记中移除，因此无法将更改保存到其中。",
     "saveFailed": "无法保存绘图。它仍在这里：请重试。",
-    "insertFailed": "无法将绘图添加到笔记。",
+    "keptSeparate": "此绘图已在另一台设备上更改，因此您的绘图已保留为单独的绘图。",
+    "keptInNewNote": "此笔记已无法更改，因此您的绘图已保存到新笔记中。",
     "lostOnLock": "无法保存您对绘图的最后更改。",
     "close": "关闭",
     "colourNames": {

@@ -42,6 +42,17 @@ export async function resolveAttachmentPreviews(options: AttachmentResolverOptio
     resolveDownloadLinksById(container, attachments, onPreviewAttachment),
     resolveDownloadLinksByFilename(container, attachments, onPreviewAttachment, masterKey.key, getErrorMessage),
   ]);
+  revokeUnused(container, blobUrls);
+}
+
+/** Let go of files that were shown and no longer are, such as a drawing that was edited */
+export function revokeUnused(container: Element, blobUrls: Set<string>): void {
+  const used = new Set([...container.querySelectorAll('img')].map(img => img.getAttribute('src')));
+  for (const url of blobUrls) {
+    if (used.has(url)) continue;
+    URL.revokeObjectURL(url);
+    blobUrls.delete(url);
+  }
 }
 
 /** What `loadDrawing` said of an image, so that its control can follow the note's state */
@@ -70,7 +81,7 @@ export async function showAttachmentImage(
       img.setAttribute('data-loaded', 'true');
     }
   }
-  showDrawingControl(img, onEditDrawing && (() => onEditDrawing(attachment)));
+  showDrawingControl(img, attachment.id, onEditDrawing && (() => onEditDrawing(attachment)));
 }
 
 /** The element around a drawing's image that its control is placed in */
@@ -87,7 +98,7 @@ function figureAround(img: HTMLElement): HTMLElement | null {
   return figure;
 }
 
-function showDrawingControl(img: HTMLElement, onEdit?: () => void): void {
+function showDrawingControl(img: HTMLElement, attachmentId: string, onEdit?: () => void): void {
   const kind = img.getAttribute(DRAWING_KIND);
   const control = kind === 'newer' || kind === 'missing' ? kind : kind === 'drawing' && onEdit ? 'edit' : null;
   img.hidden = kind === 'missing';
@@ -111,6 +122,7 @@ function showDrawingControl(img: HTMLElement, onEdit?: () => void): void {
   const text = translate(control === 'missing' ? 'ink.notSynced' : `ink.${control}`);
   if (element.textContent !== text) element.textContent = text;
   if (onEdit && control === 'edit') {
+    element.dataset.drawingId = attachmentId;
     element.onclick = event => {
       // The image may be in a link
       event.preventDefault();

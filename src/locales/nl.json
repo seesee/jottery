@@ -204,7 +204,8 @@
       "tooSlow": "Gestopt omdat dit te lang duurde. De regels hieronder hebben geen resultaat."
     },
     "noteCopied": "Notitie gekopieerd naar klembord",
-    "saveFailed": "Uw wijzigingen in deze notitie konden niet worden opgeslagen."
+    "saveFailed": "Uw wijzigingen in deze notitie konden niet worden opgeslagen.",
+    "otherVersionKept": "Deze notitie is ook elders gewijzigd. Uw tekst is opgeslagen en de andere versie is bewaard in de versiegeschiedenis."
   },
   "noteList": {
     "deleteNote": "Notitie verwijderen",
@@ -1571,15 +1572,15 @@
     "notSynced": "Deze tekening is nog niet naar dit apparaat gesynchroniseerd",
     "discardTitle": "Wijzigingen in deze tekening verwerpen?",
     "discardMessage": "Wat u sinds het openen hebt getekend, gaat verloren.",
+    "discardSinceSave": "Wat u sinds de laatste keer opslaan hebt getekend, gaat verloren.",
     "discardConfirm": "Verwerpen",
     "keepDrawing": "Verder tekenen",
     "saving": "Tekening opslaan…",
     "tooLarge": "Deze tekening is te groot om op te slaan. Gum een deel weg en probeer het opnieuw.",
     "noteChanged": "Deze notitie is gewijzigd terwijl u tekende. Uw tekening is er nog: probeer opnieuw op te slaan.",
-    "readOnly": "Deze notitie kan niet meer worden bewerkt, dus de tekening kan niet worden opgeslagen.",
-    "gone": "Deze tekening is vervangen of uit de notitie verwijderd terwijl ze open was, dus uw wijzigingen kunnen er niet in worden opgeslagen.",
     "saveFailed": "De tekening kon niet worden opgeslagen. Ze is er nog: probeer het opnieuw.",
-    "insertFailed": "De tekening kon niet aan de notitie worden toegevoegd.",
+    "keptSeparate": "Deze tekening is op een ander apparaat gewijzigd, dus de uwe is als aparte tekening bewaard.",
+    "keptInNewNote": "Deze notitie kan niet meer worden gewijzigd, dus uw tekening is in een nieuwe notitie opgeslagen.",
     "lostOnLock": "Uw laatste wijzigingen in een tekening konden niet worden opgeslagen.",
     "close": "Sluiten",
     "colourNames": {

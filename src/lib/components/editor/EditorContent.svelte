@@ -64,13 +64,17 @@
     onTagsChange(newTags);
   }
 
-  /** Put an image's Markdown at the cursor. Returns false if no editor that can is on screen. */
-  export function insertImageReference(markdown: string): boolean {
-    if (showPreview) return false;
-    if (wysiwygEditor) wysiwygEditor.insertAttachmentImage(markdown);
-    else if (codeEditor) codeEditor.insertAtCursor(markdown);
-    else return false;
-    return true;
+  /** The text as it would be with an image's Markdown at the cursor, or as it is if there is none */
+  export function textWith(markdown: string): string {
+    // An editor may still be bound for a moment after it has gone
+    const shown = showPreview ? null : wysiwygEditor ?? codeEditor;
+    return shown?.textWith(markdown) ?? content;
+  }
+
+  /** Put the cursor back in the editor, or the focus on the preview */
+  export function focusText() {
+    const shown = showPreview ? previewContainer : wysiwygEditor ?? codeEditor;
+    shown?.focus();
   }
 
   // Reference to the preview scroll container
@@ -233,7 +237,7 @@
     {:else}
       <!-- Standard markdown preview -->
       <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_static_element_interactions -->
-      <div bind:this={previewContainer} class="h-full overflow-auto p-8 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100" on:click={handlePreviewClick}>
+      <div bind:this={previewContainer} tabindex="-1" class="focus:outline-none h-full overflow-auto p-8 bg-white dark:bg-gray-900 text-gray-900 dark:text-gray-100" on:click={handlePreviewClick}>
         <div class="prose dark:prose-invert max-w-none" data-preview-container>
           {@html previewHtml}
         </div>

@@ -4,7 +4,7 @@
   import {
     createWysiwygExtensions,
     installMarkdownEscaping,
-    getMarkdownFromEditor,
+    getMarkdownFromEditor, getMarkdownWithImage,
   } from '../utils/wysiwygMarkdown';
   import { settings } from '../stores/appStore';
   import { getFontSize } from '../utils/fontSize';
@@ -80,7 +80,9 @@
   function setMarkdown(markdown: string): void {
     if (!editor) return;
     isUpdatingFromProp = true;
-    editor.commands.setContent(markdown, { contentType: 'markdown' });
+    // Not the user's edit, so not something undo should reverse: that would bring back the
+    // reference to a drawing that has been replaced
+    editor.chain().setMeta('addToHistory', false).setContent(markdown, { contentType: 'markdown' }).run();
     isUpdatingFromProp = false;
     resolveAttachmentImages();
   }
@@ -251,15 +253,20 @@
     editor?.chain().focus().setImage({ src, alt }).run();
   }
 
-  export function insertAttachmentImage(markdown: string, src: string = '') {
-    // Format: ![alt](attachment:uuid) or ![](attachment:uuid)
+  /** The attributes of the image that Markdown such as ![alt](attachment:uuid) stands for */
+  function attachmentImage(markdown: string, src: string) {
     const match = markdown.match(/^!\[(.*?)\]\((attachment:[^)]+)\)$/);
-    if (!match) return;
-    editor?.chain().focus().setImage({
-      src,
-      alt: match[1] || 'image',
-      'data-attachment-url': match[2],
-    } as any).run();
+    return match && { src, alt: match[1] || 'image', 'data-attachment-url': match[2] };
+  }
+
+  function insertAttachmentImage(markdown: string, src: string) {
+    const image = attachmentImage(markdown, src);
+    if (image) editor?.chain().focus().setImage(image).run();
+  }
+
+  export function textWith(markdown: string): string {
+    const image = attachmentImage(markdown, '');
+    return editor && image ? getMarkdownWithImage(editor, image) : value;
   }
 
   export function insertTable(rows: number = 3, cols: number = 3) {

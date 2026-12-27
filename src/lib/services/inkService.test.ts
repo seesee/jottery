@@ -8,7 +8,7 @@ import type { Drawing, Rasterise, Stroke } from '../../../ink/src';
 import { nodeCodec, pngChunk, testPng } from '../../../ink/src/testPng';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
-import { blankDrawingFile, isDrawingAttachment, loadDrawing, saveDrawing } from './inkService';
+import { newDrawingFile, isDrawingAttachment, loadDrawing, saveDrawing } from './inkService';
 import { keyManager } from './keyManager';
 import { noteService } from './noteService';
 import { versionRepository } from './versionRepository';
@@ -50,17 +50,17 @@ describe('inkService', () => {
     (await noteService.createNote(`a ![d](attachment:${attachment.id}) b`, [], { attachments: [attachment] })).id;
   const read = async (id: string) => await noteService.getNote(id) as DecryptedNote;
   const withStrokes = (): Drawing => ({ ...newDrawing('grid', null), strokes: [STROKE] });
-  const blank = async () => attachmentService.addAttachment(await blankDrawingFile('ruled', NOW, rasterise));
+  const blank = async () => attachmentService.addAttachment(await newDrawingFile(newDrawing('ruled', null), NOW, rasterise));
 
-  describe('blankDrawingFile', () => {
+  describe('newDrawingFile', () => {
     it('is a PNG named after the local day', async () => {
-      const file = await blankDrawingFile('plain', NOW, rasterise);
+      const file = await newDrawingFile(newDrawing('plain', null), NOW, rasterise);
       expect(file.name).toBe('Drawing 2026-12-27.ink.png');
       expect(file.type).toBe('image/png');
     });
 
     it('reads back as an empty drawing on that paper', async () => {
-      const file = await blankDrawingFile('dots', NOW, rasterise);
+      const file = await newDrawingFile(newDrawing('dots', null), NOW, rasterise);
       expect(readInk(new Uint8Array(await file.arrayBuffer()), inkCodec)).toEqual({
         kind: 'drawing', drawing: newDrawing('dots', null),
       });

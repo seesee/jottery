@@ -20,6 +20,8 @@
   /** Rejects if the drawing couldn't be saved */
   export let onSave: (drawing: Drawing) => Promise<void>;
   export let onClose: () => void;
+  /** Whether the note doesn't have it yet. It then isn't saved while there is nothing on it. */
+  export let isNew: boolean = false;
   export let forceMobileLayout: boolean = false;
 
   const TEXT_LABELS = [
@@ -41,6 +43,8 @@
   let isSaving = false;
   let isAskingToDiscard = false;
   let isDiscarded = false;
+  /** Whether part of it is safe, as the page was hidden meanwhile */
+  let hasSaved = false;
   let error: string | null = null;
 
   function labels(): ToolbarLabels {
@@ -71,6 +75,8 @@
       console.error('[InkCanvasModal] Failed to save the drawing:', reason);
       error = $_(drawingErrorKey(reason));
       throw reason;
+    } finally {
+      guardLeaving();
     }
   }
 
@@ -92,6 +98,7 @@
   function handleCancel() {
     if (isSaving) return;
     if (saver?.isDirty()) {
+      hasSaved = saver.hasSaved();
       isAskingToDiscard = true;
     } else {
       onClose();
@@ -124,6 +131,24 @@
     event.stopPropagation();
   }
 
+  /**
+   * Have the browser ask before the page is reloaded or closed. A save begun then may not
+   * end, so this is the only way to keep the strokes. Listened for only when there are
+   * changes, as a page with such a listener isn't kept for the Back button.
+   */
+  function askBeforeLeaving(event: BeforeUnloadEvent) {
+    if (!saver?.isDirty()) return;
+    event.preventDefault();
+    // Older browsers go by this
+    event.returnValue = true;
+  }
+
+  function guardLeaving() {
+    const isUnsaved = !isDiscarded && (saver?.hasChanges() || surface?.input.state.active);
+    if (isUnsaved) window.addEventListener('beforeunload', askBeforeLeaving);
+    else window.removeEventListener('beforeunload', askBeforeLeaving);
+  }
+
   /** The window went to a screen with other pixels, or the page was zoomed */
   function watchPixelRatio(onChange: () => void): () => void {
     let query: MediaQueryList;
@@ -145,7 +170,10 @@
       drawing,
       newId: () => crypto.randomUUID(),
       clock: browserClock(window),
-      onChange: () => toolbar?.refresh(),
+      onChange: () => {
+        toolbar?.refresh();
+        guardLeaving();
+      },
     });
     const controls = mountToolbar(toolbarHost, canvas, {
       labels: labels(),
@@ -154,7 +182,7 @@
       onDone: handleDone,
       onCancel: handleCancel,
     });
-    const saving = createDrawingSaver(canvas, onSave);
+    const saving = createDrawingSaver(canvas, onSave, isNew);
     [surface, toolbar, saver] = [canvas, controls, saving];
     canvas.layout();
     // The toolbar has just taken some of the height
@@ -167,6 +195,7 @@
 
     return () => {
       document.removeEventListener('keydown', handleDocumentKeydown);
+      window.removeEventListener('beforeunload', askBeforeLeaving);
       stopWatching();
       resizing.disconnect();
       // Taken off the screen by something else, such as a lock whose save failed
@@ -185,7 +214,7 @@
   class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 focus:outline-none {forceMobileLayout ? '' : 'p-4'}"
   role="dialog"
   aria-modal="true"
-  aria-label={$_('ink.edit')}
+  aria-label={$_(isNew ? 'ink.insert' : 'ink.edit')}
   aria-busy={isSaving}
   tabindex="-1"
   data-testid="ink-modal"
@@ -234,7 +263,7 @@
 <ConfirmModal
   show={isAskingToDiscard}
   title={$_('ink.discardTitle')}
-  message={$_('ink.discardMessage')}
+  message={$_(hasSaved ? 'ink.discardSinceSave' : 'ink.discardMessage')}
   confirmText={$_('ink.discardConfirm')}
   cancelText={$_('ink.keepDrawing')}
   onConfirm={handleDiscard}

@@ -204,7 +204,8 @@
       "tooSlow": "Parado porque estava a demorar demasiado. As linhas seguintes não têm resultado."
     },
     "noteCopied": "Nota copiada para a área de transferência",
-    "saveFailed": "Não foi possível salvar suas alterações nesta nota."
+    "saveFailed": "Não foi possível salvar suas alterações nesta nota.",
+    "otherVersionKept": "Esta nota também foi alterada em outro lugar. Seu texto foi salvo e a outra versão foi mantida no histórico de versões."
   },
   "noteList": {
     "deleteNote": "Excluir nota",
@@ -1571,15 +1572,15 @@
     "notSynced": "Este desenho ainda não foi sincronizado com este dispositivo",
     "discardTitle": "Descartar as alterações neste desenho?",
     "discardMessage": "O que você desenhou desde que o abriu será perdido.",
+    "discardSinceSave": "O que você desenhou desde a última vez que foi salvo será perdido.",
     "discardConfirm": "Descartar",
     "keepDrawing": "Continuar desenhando",
     "saving": "Salvando desenho…",
     "tooLarge": "Este desenho é grande demais para ser salvo. Apague uma parte e tente novamente.",
     "noteChanged": "Esta nota mudou enquanto você desenhava. Seu desenho continua aqui: tente salvar novamente.",
-    "readOnly": "Esta nota não pode mais ser editada, por isso não é possível salvar o desenho.",
-    "gone": "Este desenho foi substituído ou removido da nota enquanto estava aberto, por isso não é possível salvar suas alterações nele.",
     "saveFailed": "Não foi possível salvar o desenho. Ele continua aqui: tente novamente.",
-    "insertFailed": "Não foi possível adicionar o desenho à nota.",
+    "keptSeparate": "Este desenho foi alterado em outro dispositivo, por isso o seu foi mantido como um desenho separado.",
+    "keptInNewNote": "Esta nota não pode mais ser alterada, por isso seu desenho foi salvo em uma nova nota.",
     "lostOnLock": "Não foi possível salvar suas últimas alterações em um desenho.",
     "close": "Fechar",
     "colourNames": {

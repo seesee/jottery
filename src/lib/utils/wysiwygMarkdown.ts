@@ -22,6 +22,7 @@
 import { mergeAttributes } from '@tiptap/core';
 import type { Editor, JSONContent } from '@tiptap/core';
 import { Markdown } from '@tiptap/markdown';
+import type { MarkdownManager } from '@tiptap/markdown';
 import { Image } from '@tiptap/extension-image';
 import { Link } from '@tiptap/extension-link';
 import { HardBreak } from '@tiptap/extension-hard-break';
@@ -370,6 +371,13 @@ function collapseBlankLines(markdown: string): string {
 /** Serialise the editor document to markdown. Use instead of `editor.getMarkdown()`. */
 export function getMarkdownFromEditor(editor: Editor): string {
   return postProcessMarkdown(editor.getMarkdown());
+}
+
+/** The Markdown as it would be with an image after the cursor. Leaves the editor as it is. */
+export function getMarkdownWithImage(editor: Editor, attributes: Record<string, string>): string {
+  const { schema, selection, tr } = editor.state;
+  tr.replaceRangeWith(selection.to, selection.to, schema.nodes.image.create(attributes));
+  return postProcessMarkdown((editor as unknown as { markdown: MarkdownManager }).markdown.serialize(tr.doc.toJSON()));
 }
 
 export interface WysiwygExtensionOptions {

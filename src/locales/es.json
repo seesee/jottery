@@ -204,7 +204,8 @@
       "tooSlow": "Detenido porque tardaba demasiado. Las líneas siguientes no tienen resultado."
     },
     "noteCopied": "Nota copiada al portapapeles",
-    "saveFailed": "No se pudieron guardar tus cambios en esta nota."
+    "saveFailed": "No se pudieron guardar tus cambios en esta nota.",
+    "otherVersionKept": "Esta nota también se modificó en otro lugar. Tu texto se guardó y la otra versión se conservó en el historial de versiones."
   },
   "noteList": {
     "deleteNote": "Eliminar nota",
@@ -1571,15 +1572,15 @@
     "notSynced": "Este dibujo aún no se ha sincronizado con este dispositivo",
     "discardTitle": "¿Descartar los cambios de este dibujo?",
     "discardMessage": "Se perderá lo que hayas dibujado desde que lo abriste.",
+    "discardSinceSave": "Se perderá lo que hayas dibujado desde la última vez que se guardó.",
     "discardConfirm": "Descartar",
     "keepDrawing": "Seguir dibujando",
     "saving": "Guardando dibujo…",
     "tooLarge": "Este dibujo es demasiado grande para guardarlo. Borra una parte e inténtalo de nuevo.",
     "noteChanged": "Esta nota cambió mientras dibujabas. Tu dibujo sigue aquí: intenta guardarlo de nuevo.",
-    "readOnly": "Esta nota ya no se puede editar, por lo que no se puede guardar el dibujo.",
-    "gone": "Este dibujo se sustituyó o se quitó de la nota mientras estaba abierto, por lo que tus cambios no se pueden guardar en él.",
     "saveFailed": "No se pudo guardar el dibujo. Sigue aquí: inténtalo de nuevo.",
-    "insertFailed": "No se pudo añadir el dibujo a la nota.",
+    "keptSeparate": "Este dibujo se modificó en otro dispositivo, así que el tuyo se conservó como un dibujo aparte.",
+    "keptInNewNote": "Esta nota ya no se puede modificar, así que tu dibujo se guardó en una nota nueva.",
     "lostOnLock": "No se pudieron guardar tus últimos cambios en un dibujo.",
     "close": "Cerrar",
     "colourNames": {

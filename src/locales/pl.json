@@ -204,7 +204,8 @@
       "tooSlow": "Zatrzymano, ponieważ trwało to zbyt długo. Wiersze poniżej nie mają wyników."
     },
     "noteCopied": "Notatka skopiowana do schowka",
-    "saveFailed": "Nie udało się zapisać zmian w tej notatce."
+    "saveFailed": "Nie udało się zapisać zmian w tej notatce.",
+    "otherVersionKept": "Tę notatkę zmieniono także gdzie indziej. Twój tekst zapisano, a drugą wersję zachowano w historii wersji."
   },
   "noteList": {
     "deleteNote": "Usuń notatkę",
@@ -1571,15 +1572,15 @@
     "notSynced": "Ten rysunek nie został jeszcze zsynchronizowany z tym urządzeniem",
     "discardTitle": "Odrzucić zmiany w tym rysunku?",
     "discardMessage": "To, co narysowano od jego otwarcia, zostanie utracone.",
+    "discardSinceSave": "To, co narysowano od ostatniego zapisu, zostanie utracone.",
     "discardConfirm": "Odrzuć",
     "keepDrawing": "Rysuj dalej",
     "saving": "Zapisywanie rysunku…",
     "tooLarge": "Ten rysunek jest zbyt duży, aby go zapisać. Wymaż jego część i spróbuj ponownie.",
     "noteChanged": "Ta notatka zmieniła się podczas rysowania. Rysunek nadal tu jest: spróbuj zapisać ponownie.",
-    "readOnly": "Tej notatki nie można już edytować, więc nie można zapisać rysunku.",
-    "gone": "Ten rysunek został zastąpiony lub usunięty z notatki, gdy był otwarty, więc nie można zapisać w nim zmian.",
     "saveFailed": "Nie udało się zapisać rysunku. Nadal tu jest: spróbuj ponownie.",
-    "insertFailed": "Nie udało się dodać rysunku do notatki.",
+    "keptSeparate": "Ten rysunek zmieniono na innym urządzeniu, więc Twój zachowano jako osobny rysunek.",
+    "keptInNewNote": "Tej notatki nie można już zmienić, więc rysunek zapisano w nowej notatce.",
     "lostOnLock": "Nie udało się zapisać ostatnich zmian w rysunku.",
     "close": "Zamknij",
     "colourNames": {

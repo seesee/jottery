@@ -204,7 +204,8 @@
       "tooSlow": "Angehalten, weil es zu lange gedauert hat. Die Zeilen darunter haben kein Ergebnis."
     },
     "noteCopied": "Notiz in die Zwischenablage kopiert",
-    "saveFailed": "Ihre Änderungen an dieser Notiz konnten nicht gespeichert werden."
+    "saveFailed": "Ihre Änderungen an dieser Notiz konnten nicht gespeichert werden.",
+    "otherVersionKept": "Diese Notiz wurde auch anderswo geändert. Ihr Text wurde gespeichert, und die andere Version steht im Versionsverlauf."
   },
   "noteList": {
     "deleteNote": "Notiz löschen",
@@ -1571,15 +1572,15 @@
     "notSynced": "Diese Zeichnung wurde noch nicht mit diesem Gerät synchronisiert",
     "discardTitle": "Änderungen an dieser Zeichnung verwerfen?",
     "discardMessage": "Was Sie seit dem Öffnen gezeichnet haben, geht verloren.",
+    "discardSinceSave": "Was Sie seit dem letzten Speichern gezeichnet haben, geht verloren.",
     "discardConfirm": "Verwerfen",
     "keepDrawing": "Weiterzeichnen",
     "saving": "Zeichnung wird gespeichert…",
     "tooLarge": "Diese Zeichnung ist zu groß zum Speichern. Radieren Sie einen Teil weg und versuchen Sie es erneut.",
     "noteChanged": "Diese Notiz hat sich geändert, während Sie gezeichnet haben. Ihre Zeichnung ist noch da: Versuchen Sie erneut zu speichern.",
-    "readOnly": "Diese Notiz kann nicht mehr bearbeitet werden, daher kann die Zeichnung nicht gespeichert werden.",
-    "gone": "Diese Zeichnung wurde ersetzt oder aus der Notiz entfernt, während sie geöffnet war. Ihre Änderungen können nicht darin gespeichert werden.",
     "saveFailed": "Die Zeichnung konnte nicht gespeichert werden. Sie ist noch da: Versuchen Sie es erneut.",
-    "insertFailed": "Die Zeichnung konnte der Notiz nicht hinzugefügt werden.",
+    "keptSeparate": "Diese Zeichnung wurde auf einem anderen Gerät geändert. Ihre wurde als separate Zeichnung behalten.",
+    "keptInNewNote": "Diese Notiz kann nicht mehr geändert werden. Ihre Zeichnung wurde in einer neuen Notiz gespeichert.",
     "lostOnLock": "Ihre letzten Änderungen an einer Zeichnung konnten nicht gespeichert werden.",
     "close": "Schließen",
     "colourNames": {

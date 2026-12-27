@@ -8,35 +8,42 @@ import { DrawingTooLargeError, newDrawing } from '../../../ink/src';
 import { nodeCodec, testPng } from '../../../ink/src/testPng';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { attachmentService } from '../services/attachmentService';
-import { loadDrawing } from '../services/inkService';
+import { newDrawingFile, loadDrawing, saveDrawing } from '../services/inkService';
 import { keyManager } from '../services/keyManager';
+import { noteRepository } from '../services/noteRepository';
 import { noteService } from '../services/noteService';
 import { versionRepository } from '../services/versionRepository';
-import { AttachmentNotOnNoteError, NoteChangedError, NoteReadOnlyError, NotFoundError } from '../errors';
+import { NoteChangedError } from '../errors';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 import type { Attachment, DecryptedNote } from '../types';
-import { createDrawingSaver, drawingErrorKey, insertNewDrawing, saveOpenDrawing } from './drawingFlow';
+import { createDrawingSaver, drawingErrorKey, insertAtPlace, OpenDrawing, PLACE } from './drawingFlow';
 import type { EditorHooks } from './drawingFlow';
 
 vi.mock('./inkRaster', () => ({ rasteriseInBrowser: async () => testPng(nodeCodec) }));
 
-const NOW = new Date(2026, 11, 27, 12);
+const NOW = () => new Date(2026, 11, 27, 12);
 const REFERENCE = /attachment:[0-9a-f-]{36}/g;
+const [FIRST, SECOND] = ['3f0c8b52-6f5e-4c55-9d5e-0a1b2c3d4e5f', '4f0c8b52-6f5e-4c55-9d5e-0a1b2c3d4e5f'];
 
-const drawn = (id = '3f0c8b52-6f5e-4c55-9d5e-0a1b2c3d4e5f'): Drawing => {
+const drawn = (id = FIRST): Drawing => {
   const stroke: Stroke = { id, tool: 'pen', colour: '#1f2937', width: 24, opacity: 100, pts: [1000, 1000, 128, 0] };
   return { ...newDrawing('plain', null), strokes: [stroke] };
 };
 
-describe('drawing in a note', () => {
+describe('saving a drawing', () => {
   let noteId: string;
+  /** What the editor holds */
   let content: string;
-  let attachments: Attachment[];
-  let applied: { content: string; attachments: Attachment[] }[];
   let hooks: EditorHooks;
 
-  const stored = async () => await noteService.getNote(noteId) as DecryptedNote;
+  const stored = async (id = noteId) => await noteService.getNote(id) as DecryptedNote;
   const ids = (list: Attachment[]) => list.map(a => a.id);
+  const strokesOf = async (attachment: Attachment) => {
+    const loaded = await loadDrawing(attachment);
+    return loaded.kind === 'drawing' ? loaded.drawing.strokes.map(({ id }) => id) : loaded.kind;
+  };
+  const reference = (id: string) => `![Drawing 2026-12-27.ink.png](attachment:${id})`;
+  const otherNotes = async () => (await noteService.getAllNotes()).filter(({ id }) => id !== noteId);
 
   beforeEach(async () => {
     const { masterKey } = await initTestDB();
@@ -46,19 +53,12 @@ describe('drawing in a note', () => {
       set src(_: string) { queueMicrotask(() => this.onerror?.()); }
     });
 
-    noteId = (await noteService.createNote('before')).id;
-    content = 'before';
-    attachments = [];
-    applied = [];
+    content = 'before after';
+    noteId = (await noteService.createNote(content, ['garden'])).id;
     hooks = {
-      flush: vi.fn(async () => { await noteService.updateNote(noteId, { content, attachments }); }),
-      current: () => ({ noteId, content, attachments }),
-      attach: attachment => { attachments = [...attachments, attachment]; },
-      insertReference: vi.fn((markdown: string) => { content += markdown; }),
-      apply: vi.fn((note: DecryptedNote) => {
-        ({ content, attachments } = note);
-        applied.push({ content, attachments });
-      }),
+      flush: vi.fn(async () => { await noteService.updateNote(noteId, { content }); }),
+      apply: vi.fn((note: DecryptedNote) => { ({ content } = note); }),
+      created: vi.fn(),
     };
   });
 
@@ -69,91 +69,211 @@ describe('drawing in a note', () => {
     await cleanupTestDB();
   });
 
-  describe('insertNewDrawing', () => {
-    it('attaches a blank drawing and refers to it once', async () => {
-      const attachment = await insertNewDrawing(hooks, NOW);
+  describe('for the first time', () => {
+    const open = () => new OpenDrawing(hooks, noteId, { place: { text: content, marked: `before ${PLACE}after` } }, NOW);
 
-      expect(hooks.insertReference).toHaveBeenCalledTimes(1);
+    it('puts it where the cursor was', async () => {
+      expect(await open().save(drawn())).toBe('same');
+
       const note = await stored();
-      expect(note.content).toBe(`before![Drawing 2026-12-27.ink.png](attachment:${attachment.id})`);
-      expect(note.attachments).toEqual([attachment]);
-      expect(await loadDrawing(attachment)).toEqual({ kind: 'drawing', drawing: newDrawing('plain', null) });
+      const [attachment] = note.attachments;
+      expect(note.content).toBe(`before ${reference(attachment.id)}after`);
+      expect(await strokesOf(attachment)).toEqual([FIRST]);
+      expect(hooks.apply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: note.content }));
     });
 
-    it('leaves alone a note opened while the file was being made', async () => {
-      const add = attachmentService.addAttachment.bind(attachmentService);
-      let made: Attachment | undefined;
-      vi.spyOn(attachmentService, 'addAttachment').mockImplementation(async file => {
-        made = await add(file);
-        noteId = (await noteService.createNote('another')).id;
-        return made;
-      });
+    it('replaces it from then on', async () => {
+      const drawing = open();
+      await drawing.save(drawn());
+      const [first] = (await stored()).attachments;
+      await drawing.save(drawn(SECOND));
 
-      await expect(insertNewDrawing(hooks, NOW)).rejects.toBeInstanceOf(NoteChangedError);
+      const note = await stored();
+      expect(note.attachments).toHaveLength(1);
+      expect(note.attachments[0].id).not.toBe(first.id);
+      expect(drawing.attachment).toEqual(note.attachments[0]);
+      expect(note.content.match(REFERENCE)).toEqual([`attachment:${note.attachments[0].id}`]);
+    });
 
-      expect(attachments).toEqual([]);
-      expect(hooks.insertReference).not.toHaveBeenCalled();
-      expect(await attachmentRepository.getBlob(made!.data)).toBeFalsy();
+    it('leaves neither a file nor a reference behind if the note cannot be saved', async () => {
+      const before = await stored();
+      vi.spyOn(noteService, 'updateNote')
+        .mockImplementationOnce(async () => before) // The flush
+        .mockRejectedValueOnce(new Error('no room'));
+
+      await expect(open().save(drawn())).rejects.toThrow('no room');
+
+      expect(await stored()).toMatchObject({ content: before.content, attachments: [] });
+      expect(await attachmentRepository.listAllIds()).toEqual([]);
+      expect(content).toBe(before.content);
+    });
+
+    it('tries again if the note changes under it, leaving one file', async () => {
+      vi.mocked(hooks.flush).mockResolvedValue();
+      const updateNote = noteService.updateNote.bind(noteService);
+      vi.spyOn(noteService, 'updateNote')
+        .mockImplementationOnce(async (id, updates, basis) => {
+          await updateNote(id, { content: 'pulled, before after' });
+          return updateNote(id, updates, basis);
+        });
+
+      expect(await open().save(drawn())).toBe('same');
+
+      const note = await stored();
+      expect(note.content).toBe(`pulled, before ${reference(note.attachments[0].id)}after`);
+      expect(await attachmentRepository.listAllIds()).toEqual(ids(note.attachments));
     });
   });
 
-  describe('saveOpenDrawing', () => {
-    it('gives the editor the new text and attachments together', async () => {
-      const old = await insertNewDrawing(hooks, NOW);
+  describe('that was opened from the note', () => {
+    let old: Attachment;
 
-      const saved = await saveOpenDrawing(hooks, old, drawn());
+    beforeEach(async () => {
+      old = await attachmentService.addAttachment(await newDrawingFile(newDrawing('plain', null), NOW()));
+      content = `before\n${reference(old.id)}\nafter`;
+      await noteService.updateNote(noteId, { content, attachments: [old] });
+    });
+    const open = async () => new OpenDrawing(hooks, noteId, { attachment: old, listed: (await stored()).attachments }, NOW);
 
-      expect(saved.id).not.toBe(old.id);
-      expect(applied).toHaveLength(1);
-      expect(applied[0].content).toContain(`attachment:${saved.id}`);
-      expect(applied[0].content).not.toContain(old.id);
-      expect(ids(applied[0].attachments)).toEqual([saved.id]);
-      expect(await stored()).toMatchObject(applied[0]);
-      const versions = await versionRepository.getVersionsForNote(noteId);
-      expect(versions.flatMap(v => ids(v.attachments))).toContain(old.id);
+    it('takes its place, and keeps it in history', async () => {
+      expect(await (await open()).save(drawn())).toBe('same');
+
+      const note = await stored();
+      expect(note.content).toBe(`before\n${reference(note.attachments[0].id)}\nafter`);
+      expect(hooks.apply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ content: note.content, attachments: note.attachments })
+      );
+      expect((await versionRepository.getVersionsForNote(noteId)).flatMap(v => ids(v.attachments))).toContain(old.id);
     });
 
     it('saves what was being typed first, so it survives', async () => {
-      const old = await insertNewDrawing(hooks, NOW);
       content += ' typed';
-
-      await saveOpenDrawing(hooks, old, drawn());
-
+      await (await open()).save(drawn());
       expect((await stored()).content).toMatch(/ typed$/);
       expect(content).toMatch(/ typed$/);
     });
 
     it('stops if that fails, with the note as it was', async () => {
-      const old = await insertNewDrawing(hooks, NOW);
       const before = await stored();
       vi.mocked(hooks.flush).mockRejectedValueOnce(new Error('no room'));
-
-      await expect(saveOpenDrawing(hooks, old, drawn())).rejects.toThrow('no room');
-
+      await expect((await open()).save(drawn())).rejects.toThrow('no room');
       expect(await stored()).toEqual({ ...before, decryptedAt: expect.any(Number) });
-      expect(applied).toEqual([]);
+      expect(hooks.apply).not.toHaveBeenCalled();
     });
 
-    it('changes only the drawing it was given', async () => {
-      const first = await insertNewDrawing(hooks, NOW);
-      const second = await insertNewDrawing(hooks, NOW);
+    it('changes only the drawing it was given, wherever the text shows it', async () => {
+      const second = await attachmentService.addAttachment(await newDrawingFile(newDrawing('plain', null), NOW()));
+      content += `\n![b](attachment:${second.id}) ![again](attachment:${old.id})`;
+      await noteService.updateNote(noteId, { content, attachments: [old, second] });
 
-      const saved = await saveOpenDrawing(hooks, first, drawn());
+      const drawing = await open();
+      await drawing.save(drawn());
 
+      const saved = drawing.attachment!;
       const note = await stored();
       expect(ids(note.attachments)).toEqual([saved.id, second.id]);
-      expect(note.content.match(REFERENCE)).toEqual([`attachment:${saved.id}`, `attachment:${second.id}`]);
-      expect(await loadDrawing(second)).toEqual({ kind: 'drawing', drawing: newDrawing('plain', null) });
+      expect(note.content.match(REFERENCE)).toEqual([saved.id, second.id, saved.id].map(id => `attachment:${id}`));
+      expect(await strokesOf(second)).toEqual([]);
     });
 
-    it('moves every reference to a drawing shown twice', async () => {
-      const old = await insertNewDrawing(hooks, NOW);
-      content += ` again ![x](attachment:${old.id})`;
+    it('is kept beside the one that took its place elsewhere', async () => {
+      const drawing = await open();
+      const { attachment: theirs } = await saveDrawing(noteId, old, drawn(SECOND));
+      content = (await stored()).content;
 
-      const saved = await saveOpenDrawing(hooks, old, drawn());
+      expect(await drawing.save(drawn())).toBe('separate');
 
-      expect(content.match(REFERENCE)).toEqual([`attachment:${saved.id}`, `attachment:${saved.id}`]);
+      const note = await stored();
+      const mine = note.attachments[1];
+      expect(ids(note.attachments)).toEqual([theirs.id, mine.id]);
+      expect(note.content).toBe(`before\n${reference(theirs.id)}\n${reference(mine.id)}\nafter`);
+      expect([await strokesOf(theirs), await strokesOf(mine)]).toEqual([[SECOND], [FIRST]]);
+
+      // From then on it is an ordinary drawing of the note's
+      expect(await drawing.save(drawn(SECOND))).toBe('same');
+      expect((await stored()).attachments).toHaveLength(2);
     });
+
+    it('goes at the end if it was removed elsewhere', async () => {
+      const drawing = await open();
+      content = 'before\nafter';
+      await noteService.updateNote(noteId, { content, attachments: [] });
+
+      expect(await drawing.save(drawn())).toBe('separate');
+
+      const note = await stored();
+      expect(note.content).toBe(`before\nafter\n${reference(note.attachments[0].id)}`);
+    });
+
+    it.each([
+      ['locked', () => noteService.lockNote(noteId), ['garden']],
+      ['archived', () => noteService.archiveNote(noteId), ['garden']],
+      ['in the bin', () => noteService.deleteNote(noteId), ['garden']],
+      ['gone', () => noteRepository.permanentDelete(noteId), []],
+    ])('goes into a note of its own if this one is %s', async (_name, change, tags) => {
+      const drawing = await open();
+      await change();
+      const before = await stored();
+
+      expect(await drawing.save(drawn())).toBe('newNote');
+
+      const [made, ...more] = await otherNotes();
+      expect(more).toEqual([]);
+      expect(made).toMatchObject({ tags, syntaxLanguage: 'markdown', content: reference(made.attachments[0].id) });
+      expect(await strokesOf(made.attachments[0])).toEqual([FIRST]);
+      expect(hooks.created).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: made.id }));
+      expect(hooks.apply).not.toHaveBeenCalled();
+      expect(await stored()).toEqual(before && { ...before, decryptedAt: expect.any(Number) });
+
+      // And stays there
+      expect(await drawing.save(drawn(SECOND))).toBe('same');
+      const [again, ...others] = await otherNotes();
+      expect(others).toEqual([]);
+      expect(await strokesOf(again.attachments[0])).toEqual([SECOND]);
+    });
+
+    it('goes into a note of its own if unsaved text was refused because the note is locked', async () => {
+      const drawing = await open();
+      content += ' typed';
+      await noteService.lockNote(noteId);
+      expect(await drawing.save(drawn())).toBe('newNote');
+    });
+
+    it('leaves no file behind if that note cannot be made', async () => {
+      const drawing = await open();
+      await noteService.lockNote(noteId);
+      const files = await attachmentRepository.listAllIds();
+      vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('no room'));
+      await expect(drawing.save(drawn())).rejects.toThrow('no room');
+      expect(await attachmentRepository.listAllIds()).toEqual(files);
+    });
+
+    it('gives up when the note never stops changing', async () => {
+      const drawing = await open();
+      vi.spyOn(noteService, 'replaceAttachment').mockRejectedValue(new NoteChangedError(noteId));
+      await expect(drawing.save(drawn())).rejects.toBeInstanceOf(NoteChangedError);
+    });
+  });
+});
+
+describe('insertAtPlace', () => {
+  const place = { text: 'one two', marked: `one ${PLACE}two` };
+  it.each([
+    ['the text as it was', 'one two', 'one Xtwo'],
+    ['more after it', 'one two three', 'one Xtwo three'],
+    ['more before it', 'zero one two', 'zero one Xtwo'],
+    ['another text', 'something else', 'something else\n\nX'],
+    ['none', '', 'X'],
+  ])('%s', (_name, text, expected) => {
+    expect(insertAtPlace(place, text, 'X')).toBe(expected);
+  });
+
+  it('takes what the editor makes of the text around it', () => {
+    expect(insertAtPlace({ text: '* a', marked: `- a\n\n${PLACE}` }, '* a', 'X')).toBe('- a\n\nX');
+  });
+
+  it('puts it at the end where the editor has no cursor, or did not take it', () => {
+    expect(insertAtPlace({ text: 'one', marked: 'one' }, 'one', 'X')).toBe('one\n\nX');
   });
 });
 
@@ -168,7 +288,7 @@ describe('createDrawingSaver', () => {
     finish = vi.fn();
     save = vi.fn(async () => {});
   });
-  const saver = () => createDrawingSaver({ finish: () => finish(), session: { drawing: () => drawing } }, save);
+  const saver = (isNew = false) => createDrawingSaver({ finish: () => finish(), session: { drawing: () => drawing } }, save, isNew);
 
   it('writes nothing if nothing was drawn', async () => {
     const { save: saveNow, isDirty } = saver();
@@ -213,6 +333,35 @@ describe('createDrawingSaver', () => {
     expect(save).toHaveBeenLastCalledWith(opened);
   });
 
+  it('says whether anything was saved, for the question that Cancel asks', async () => {
+    const it = saver();
+    drawing = first;
+    expect(it.hasSaved()).toBe(false);
+    await it.save();
+    expect(it.hasSaved()).toBe(true);
+  });
+
+  it('tells that there are changes without ending the stroke', () => {
+    const { hasChanges } = saver();
+    expect(hasChanges()).toBe(false);
+    drawing = first;
+    expect(hasChanges()).toBe(true);
+    expect(finish).not.toHaveBeenCalled();
+  });
+
+  it('a new drawing with nothing on it is none, until it was saved', async () => {
+    const { save: saveNow, isDirty } = saver(true);
+    drawing = { ...opened, page: { ...opened.page, paper: 'grid' } };
+    expect(isDirty()).toBe(false);
+    await saveNow();
+    expect(save).not.toHaveBeenCalled();
+
+    drawing = first;
+    await saveNow();
+    drawing = { ...opened };
+    expect(isDirty()).toBe(true);
+  });
+
   it('a failed save is reported, and can be tried again', async () => {
     const { save: saveNow, isDirty } = saver();
     drawing = first;
@@ -228,9 +377,6 @@ describe('drawingErrorKey', () => {
   it.each([
     [new DrawingTooLargeError('x'), 'ink.tooLarge'],
     [new NoteChangedError('n'), 'ink.noteChanged'],
-    [new NoteReadOnlyError('n'), 'ink.readOnly'],
-    [new AttachmentNotOnNoteError('n', 'a'), 'ink.gone'],
-    [new NotFoundError('Note', 'n'), 'ink.gone'],
     [new Error('disk'), 'ink.saveFailed'],
   ])('%s', (error, key) => {
     expect(drawingErrorKey(error)).toBe(key);

@@ -2,8 +2,8 @@
  * Drawings as a note's attachments: a PNG that carries its strokes. What a drawing is,
  * and how it is written, is in `ink/`.
  */
-import { exportDrawing, isInkFilename, newDrawing, readInk } from '../../../ink/src';
-import type { Drawing, Paper, Rasterise } from '../../../ink/src';
+import { exportDrawing, isInkFilename, readInk } from '../../../ink/src';
+import type { Drawing, Rasterise } from '../../../ink/src';
 import { attachmentService } from './attachmentService';
 import { noteService } from './noteService';
 import { NotFoundError } from '../errors';
@@ -58,12 +58,13 @@ export async function loadDrawing(attachment: Attachment): Promise<LoadedDrawing
   }
 }
 
-export async function blankDrawingFile(
-  paper: Paper,
+/** The file of a drawing that is added to a note */
+export async function newDrawingFile(
+  drawing: Drawing,
   now: Date,
   rasterise: Rasterise = rasteriseInBrowser
 ): Promise<File> {
-  return drawingFile(newDrawing(paper, null), `Drawing ${localDate(now)}.ink.png`, rasterise);
+  return drawingFile(drawing, `Drawing ${localDate(now)}.ink.png`, rasterise);
 }
 
 /**

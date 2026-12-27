@@ -393,7 +393,7 @@ export class JotteryPage {
       .first();
   }
 
-  /** Insert a drawing in the open Markdown note, which opens the canvas */
+  /** Open an empty canvas for the open Markdown note, which gets the drawing when it is saved */
   async insertDrawing() {
     await this.page.getByTestId('btn-insert-drawing').click();
     await expect(this.drawingModal).toBeVisible();

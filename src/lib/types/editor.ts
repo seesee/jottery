@@ -16,8 +16,8 @@ export interface CodeEditorRef {
   undo(): void;
   /** Redo the last undone change */
   redo(): void;
-  /** Put text at the cursor, as an edit the user can undo */
-  insertAtCursor(text: string): void;
+  /** The text as it would be with this put at the cursor. Changes nothing. */
+  textWith(text: string): string;
 }
 
 /**
@@ -57,8 +57,8 @@ export interface WysiwygEditorRef {
   setLink(url: string): void;
   /** Insert an image */
   insertImage(src: string, alt?: string): void;
-  /** Insert an image given as Markdown that refers to an attachment. Does nothing with any other text. */
-  insertAttachmentImage(markdown: string, src?: string): void;
+  /** The text as it would be with an image, given as Markdown that refers to an attachment, put at the cursor. Changes nothing. */
+  textWith(markdown: string): string;
   /** Insert a table */
   insertTable(rows?: number, cols?: number): void;
   /** Insert a horizontal rule */

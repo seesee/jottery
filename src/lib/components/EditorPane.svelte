@@ -5,7 +5,7 @@
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
-  import { isApplicationLockedError, NoteChangedError } from '../errors';
+  import { isApplicationLockedError } from '../errors';
   import { EDITOR_AUTOSAVE_DELAY_MS } from '../constants';
   import { formatDateTime } from '../utils/dateFormat';
   import { formatShortcutForTooltip, matchesShortcut } from '../utils/keyboardShortcuts';
@@ -15,7 +15,9 @@
   import { registerPendingSave, tellOnceUnlocked } from '../utils/pendingSave';
   import { createSaveQueue, EditorSession } from '../utils/editorSession';
   import type { EditorState } from '../utils/editorSession';
-  import { insertNewDrawing, saveOpenDrawing } from '../utils/drawingFlow';
+  import { OpenDrawing, PLACE } from '../utils/drawingFlow';
+  import { focusDrawing } from '../utils/focusDrawing';
+  import { newDrawing } from '../../../ink/src';
   import type { EditorHooks } from '../utils/drawingFlow';
   import { loadDrawing } from '../services/inkService';
   import { translate } from '../utils/translate';
@@ -858,56 +860,44 @@
     }
   }
 
-  /** The drawing on the canvas, and the note it belongs to, which may no longer be the open one */
-  let openDrawing: { drawing: Drawing; session: EditorSession; save: (drawing: Drawing) => Promise<void> } | null = null;
+  /** The drawing on the canvas, and the note it was opened from, which may no longer be the open one */
+  let openDrawing: { drawing: Drawing; target: OpenDrawing; session: EditorSession; isNew: boolean } | null = null;
   let drawingModal: InkCanvasModal | null = null;
-  let isInsertingDrawing = false;
   let editorContent: EditorContent | null = null;
 
-  /** A session as a drawing sees it. Used from within `inOrder`. */
-  function drawingHooks(of: () => EditorSession | null): EditorHooks {
-    const editing = () => {
-      const current = of();
-      if (!current) throw new NoteChangedError(previousNoteId ?? '');
-      return current;
-    };
+  /** A note's editor as a drawing sees it, also after it was left. Used from within `inOrder`. */
+  function drawingHooks(editing: EditorSession): EditorHooks {
     return {
-      flush: () => saveSession(editing()),
-      current: () => {
-        const current = editing();
-        return { noteId: current.noteId, content: current.read().content, attachments: current.read().attachments };
-      },
-      attach: attachment => {
-        attachments = [...attachments, attachment];
-      },
-      insertReference: markdown => {
-        if (!editorContent?.insertImageReference(markdown)) {
-          // No cursor in the preview
-          content = content.trim() ? `${content}\n\n${markdown}` : markdown;
-        }
-      },
+      flush: () => saveSession(editing, { refresh: true }),
       apply: note => {
-        editing().follow(note);
+        editing.follow(note);
         publish(note);
+        triggerBackgroundSync();
+        // A version is kept as for any edit
+        if (session === editing) hasContentChanged = true;
+      },
+      created: note => {
+        if ($notes.some(({ id }) => id === note.id)) {
+          publish(note);
+        } else {
+          addNoteToStoreAndSearch(note);
+        }
         triggerBackgroundSync();
       },
     };
   }
 
-  async function handleInsertDrawing() {
-    if (!session || isReadOnly || isInsertingDrawing || openDrawing) return;
+  /** Opens an empty canvas. The note gets a drawing once something is drawn and saved. */
+  function handleInsertDrawing() {
+    if (!session || isReadOnly || openDrawing) return;
 
-    isInsertingDrawing = true;
-    try {
-      const attachment = await inOrder(() => insertNewDrawing(drawingHooks(() => session), new Date()));
-      hasContentChanged = true;
-      await handleEditDrawing(attachment);
-    } catch (error) {
-      console.error('[EditorPane] Failed to insert a drawing:', error);
-      toast.error($_('ink.insertFailed'));
-    } finally {
-      isInsertingDrawing = false;
-    }
+    const place = { text: content, marked: editorContent?.textWith(PLACE) ?? content };
+    openDrawing = {
+      drawing: newDrawing('plain', null),
+      target: new OpenDrawing(drawingHooks(session), session.noteId, { place }),
+      session,
+      isNew: true,
+    };
   }
 
   async function handleEditDrawing(attachment: Attachment) {
@@ -920,16 +910,11 @@
       if (session !== editing || isReadOnly || openDrawing) return;
 
       if (loaded.kind === 'drawing') {
-        let current = attachment;
-        const hooks = drawingHooks(() => editing);
         openDrawing = {
           drawing: loaded.drawing,
+          target: new OpenDrawing(drawingHooks(editing), editing.noteId, { attachment, listed: attachments }),
           session: editing,
-          save: async drawing => {
-            current = await inOrder(() => saveOpenDrawing(hooks, current, drawing));
-            // A version is kept as for any edit
-            if (session === editing) hasContentChanged = true;
-          },
+          isNew: false,
         };
       } else if (loaded.kind === 'missing') {
         toast.info($_('ink.notSynced'));
@@ -942,8 +927,30 @@
     }
   }
 
-  function closeDrawing() {
+  async function saveDrawing({ target }: NonNullable<typeof openDrawing>, drawing: Drawing): Promise<void> {
+    const savedAs = await inOrder(() => target.save(drawing));
+    if (savedAs === 'separate') {
+      tellOnceUnlocked(translate('ink.keptSeparate'), 'info');
+    } else if (savedAs === 'newNote') {
+      tellOnceUnlocked(translate('ink.keptInNewNote'), 'info');
+    }
+  }
+
+  async function closeDrawing() {
+    const closed = openDrawing;
     openDrawing = null;
+    // After the canvas has gone, which gives the focus to whatever had it before
+    await tick();
+    if (!closed || closed.session !== session) return;
+
+    const focusText = () => editorContent?.focusText();
+    const { attachment } = closed.target;
+    const isShown = showPreview || editorMode === 'wysiwyg';
+    if (attachment && isShown && attachments.some(({ id }) => id === attachment.id)) {
+      focusDrawing(attachment.id, focusText);
+    } else {
+      focusText();
+    }
   }
 
   // Handle drag state change for file drop zone
@@ -1312,10 +1319,12 @@
 
 <!-- Drawing Canvas -->
 {#if openDrawing}
+  {@const open = openDrawing}
   <InkCanvasModal
     bind:this={drawingModal}
-    drawing={openDrawing.drawing}
-    onSave={openDrawing.save}
+    drawing={open.drawing}
+    onSave={drawing => saveDrawing(open, drawing)}
+    isNew={open.isNew}
     onClose={closeDrawing}
     {forceMobileLayout}
   />

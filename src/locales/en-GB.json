@@ -230,7 +230,8 @@
       "tooSlow": "Stopped because this was taking too long. Lines below here have no results."
     },
     "noteCopied": "Note copied to clipboard",
-    "saveFailed": "Your changes to this note couldn't be saved."
+    "saveFailed": "Your changes to this note couldn't be saved.",
+    "otherVersionKept": "This note was also changed elsewhere. Your text was saved, and the other version was kept in version history."
   },
   "noteList": {
     "deleteNote": "Delete note",
@@ -1557,15 +1558,15 @@
     "notSynced": "This drawing hasn't synced to this device yet",
     "discardTitle": "Discard changes to this drawing?",
     "discardMessage": "What you have drawn since you opened it will be lost.",
+    "discardSinceSave": "What you have drawn since it was last saved will be lost.",
     "discardConfirm": "Discard",
     "keepDrawing": "Keep drawing",
     "saving": "Saving drawing…",
     "tooLarge": "This drawing is too large to save. Erase some of it, then try again.",
     "noteChanged": "This note changed while you were drawing. Your drawing is still here: try saving again.",
-    "readOnly": "This note can no longer be edited, so the drawing can't be saved.",
-    "gone": "This drawing was replaced or removed from the note while it was open, so your changes can't be saved to it.",
     "saveFailed": "The drawing couldn't be saved. It is still here: try again.",
-    "insertFailed": "The drawing couldn't be added to the note.",
+    "keptSeparate": "This drawing was changed on another device, so yours was kept as a separate drawing.",
+    "keptInNewNote": "This note can no longer be changed, so your drawing was saved in a new note.",
     "lostOnLock": "Your last changes to a drawing couldn't be saved.",
     "close": "Close",
     "colourNames": {

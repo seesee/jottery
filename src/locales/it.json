@@ -204,7 +204,8 @@
       "tooSlow": "Interrotto perché richiedeva troppo tempo. Le righe seguenti non hanno risultati."
     },
     "noteCopied": "Nota copiata negli appunti",
-    "saveFailed": "Impossibile salvare le modifiche a questa nota."
+    "saveFailed": "Impossibile salvare le modifiche a questa nota.",
+    "otherVersionKept": "Questa nota è stata modificata anche altrove. Il tuo testo è stato salvato e l'altra versione è stata conservata nella cronologia versioni."
   },
   "noteList": {
     "deleteNote": "Elimina nota",
@@ -1571,15 +1572,15 @@
     "notSynced": "Questo disegno non è ancora stato sincronizzato su questo dispositivo",
     "discardTitle": "Scartare le modifiche a questo disegno?",
     "discardMessage": "Quello che hai disegnato da quando l'hai aperto andrà perso.",
+    "discardSinceSave": "Quello che hai disegnato dall'ultimo salvataggio andrà perso.",
     "discardConfirm": "Scarta",
     "keepDrawing": "Continua a disegnare",
     "saving": "Salvataggio del disegno…",
     "tooLarge": "Questo disegno è troppo grande per essere salvato. Cancellane una parte e riprova.",
     "noteChanged": "Questa nota è cambiata mentre disegnavi. Il disegno è ancora qui: prova a salvarlo di nuovo.",
-    "readOnly": "Questa nota non può più essere modificata, quindi il disegno non può essere salvato.",
-    "gone": "Questo disegno è stato sostituito o rimosso dalla nota mentre era aperto, quindi le modifiche non possono esservi salvate.",
     "saveFailed": "Impossibile salvare il disegno. È ancora qui: riprova.",
-    "insertFailed": "Impossibile aggiungere il disegno alla nota.",
+    "keptSeparate": "Questo disegno è stato modificato su un altro dispositivo, quindi il tuo è stato conservato come disegno separato.",
+    "keptInNewNote": "Questa nota non può più essere modificata, quindi il tuo disegno è stato salvato in una nuova nota.",
     "lostOnLock": "Impossibile salvare le ultime modifiche a un disegno.",
     "close": "Chiudi",
     "colourNames": {

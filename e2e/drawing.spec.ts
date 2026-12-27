@@ -198,6 +198,53 @@ test.describe('Drawing in a note', () => {
     expect(await storedNote(page, 'Sketches')).toEqual(before);
   });
 
+  test('a canvas with nothing on it leaves the note as it was', async ({ page }) => {
+    const before = await storedNote(page, 'Sketches');
+    for (const button of ['Done', 'Cancel']) {
+      await app.insertDrawing();
+      await app.drawingButton(button).click();
+      await expect(app.drawingModal).toBeHidden();
+    }
+    // Drawn and undone, too
+    await app.insertDrawing();
+    await app.drawStroke(LINE);
+    await app.drawingButton('Undo').click();
+    await app.finishDrawing();
+
+    expect(await storedNote(page, 'Sketches')).toEqual(before);
+    expect(await page.evaluate(async () => {
+      const { attachmentRepository } = await import('/src/lib/services/attachmentRepository.ts' as string);
+      return attachmentRepository.listAllIds();
+    })).toEqual([]);
+  });
+
+  test('a new drawing goes where the cursor was, and can be undone past without harm', async ({ page }) => {
+    await page.keyboard.insertText('Below');
+    await page.keyboard.press('Home');
+    await app.insertDrawing();
+    await app.drawStroke(LINE);
+    await app.finishDrawing();
+    const { text, references: [id] } = await storedNote(page, 'Sketches');
+    expect(text).toMatch(new RegExp(`\\n!\\[[^\\]]+\\]\\(attachment:${id}\\)Below$`));
+
+    // The focus is back in the editor
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.type('typed');
+    await expect(async () => expect((await storedNote(page, 'typed')).references).toEqual([id])).toPass();
+  });
+
+  test('the focus goes to the button of the drawing, also after it was replaced', async ({ page }) => {
+    await withOneDrawing(page);
+    await editButtons(page).click();
+    await app.drawingButton('Cancel').click();
+    await expect(editButtons(page)).toBeFocused();
+
+    await editButtons(page).click();
+    await app.drawStroke(ANOTHER_LINE);
+    await app.finishDrawing();
+    await expect(editButtons(page)).toBeFocused();
+  });
+
   test('cancelling asks before it discards anything', async ({ page }) => {
     const before = await withOneDrawing(page);
     await editButtons(page).click();
@@ -246,6 +293,91 @@ test.describe('Drawing in a note', () => {
     expect(after.id).toBe(before.id);
     expect(after.deleted).toBe(false);
     expect(after.drawings).toMatchObject([{ strokes: 1 }]);
+  });
+
+  test('a drawing replaced elsewhere is kept beside the other', async ({ page }) => {
+    const before = await withOneDrawing(page);
+    await editButtons(page).click();
+    await app.drawStroke(ANOTHER_LINE);
+    const theirs = await page.evaluate(async id => {
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { loadDrawing, saveDrawing } = await import('/src/lib/services/inkService.ts' as string);
+      const { attachments: [attachment] } = await noteService.getNote(id);
+      const { drawing } = await loadDrawing(attachment);
+      return (await saveDrawing(id, attachment, { ...drawing, strokes: [] })).attachment.id;
+    }, before.id);
+    await app.finishDrawing();
+
+    await expect(page.getByText('This drawing was changed on another device')).toBeVisible();
+    const after = await storedNote(page, 'Sketches');
+    expect(after.references).toHaveLength(2);
+    expect(after.references[0]).toBe(theirs);
+    expect(after.drawings).toMatchObject([{ id: theirs, strokes: 0 }, { id: after.references[1], strokes: 2 }]);
+    await expect(editButtons(page)).toHaveCount(2);
+    await expect(editButtons(page).nth(1)).toBeFocused();
+  });
+
+  test('the browser asks before a page with unsaved strokes is left', async ({ page }) => {
+    const before = await withOneDrawing(page);
+    await editButtons(page).click();
+    await expect(app.drawingModal).toBeVisible();
+
+    const asked: string[] = [];
+    let stay = true;
+    page.on('dialog', dialog => {
+      asked.push(dialog.type());
+      return stay ? dialog.dismiss() : dialog.accept();
+    });
+    const reload = () => page.evaluate(() => { setTimeout(() => location.reload()); });
+
+    // In the middle of a stroke
+    await app.drawStroke(ANOTHER_LINE, { release: false });
+    await reload();
+    await expect.poll(() => asked).toEqual(['beforeunload']);
+    await page.mouse.up();
+    await expect(app.drawingModal).toBeVisible();
+    await expect(app.drawingButton('Undo')).toBeEnabled();
+    expect(await storedNote(page, 'Sketches')).toEqual(before);
+
+    // Leaving all the same may lose them, but nothing else
+    stay = false;
+    await reload();
+    await unlock(page, app);
+    expect(asked).toHaveLength(2);
+    expect((await storedNote(page, 'Sketches')).references).toHaveLength(1);
+
+    // With nothing to lose it doesn't ask
+    await page.reload();
+    await unlock(page, app);
+    expect(asked).toHaveLength(2);
+  });
+
+  test('cancelling after a save asks only about what came later', async ({ page }) => {
+    await withOneDrawing(page);
+    const hide = () => page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      document.dispatchEvent(new Event('visibilitychange'));
+      Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    });
+    const strokes = async () => (await storedNote(page, 'Sketches')).drawings.map(drawing => drawing.strokes);
+
+    await editButtons(page).click();
+    await app.drawStroke(ANOTHER_LINE);
+    await hide();
+    await expect.poll(strokes).toEqual([2]);
+    await app.drawingButton('Cancel').click();
+    await expect(app.drawingModal).toBeHidden();
+
+    await editButtons(page).click();
+    await app.drawStroke(ANOTHER_LINE);
+    await hide();
+    await expect.poll(strokes).toEqual([3]);
+    await app.drawStroke(LINE);
+    await app.drawingButton('Cancel').click();
+    await expect(discardQuestion(page)).toContainText('since it was last saved');
+    await discardQuestion(page).getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(app.drawingModal).toBeHidden();
+    expect(await strokes()).toEqual([3]);
   });
 
   test.describe('strokes that are not saved yet', () => {
@@ -347,7 +479,7 @@ test.describe('Drawing in a note', () => {
     expect((await storedNote(page, 'Sketches')).drawings).toMatchObject([{ strokes: 2 }]);
   });
 
-  test('a note that became read only refuses the drawing, and says why', async ({ page }) => {
+  test('a drawing whose note became read only goes into a new note', async ({ page }) => {
     const before = await withOneDrawing(page);
     await editButtons(page).click();
     await app.drawStroke(ANOTHER_LINE);
@@ -355,11 +487,18 @@ test.describe('Drawing in a note', () => {
       const { noteService } = await import('/src/lib/services/noteService.ts' as string);
       await noteService.lockNote(id);
     }, before.id);
-    await app.drawingButton('Done').click();
+    await app.finishDrawing();
 
-    await expect(app.drawingModal.getByRole('alert')).toContainText('This note can no longer be edited');
-    await expect(app.drawingButton('Undo')).toBeEnabled();
+    await expect(page.getByText('your drawing was saved in a new note')).toBeVisible();
+    await expect(app.noteListItems).toHaveCount(2);
     expect(await storedNote(page, 'Sketches')).toEqual(before);
+    const [made] = await page.evaluate(async id => {
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { loadDrawing } = await import('/src/lib/services/inkService.ts' as string);
+      const notes = (await noteService.getAllNotes()).filter((note: { id: string }) => note.id !== id);
+      return Promise.all(notes.map(async (note: { attachments: unknown[] }) => (await loadDrawing(note.attachments[0])).drawing.strokes.length));
+    }, before.id);
+    expect(made).toBe(2);
   });
 
   test('text typed just before a drawing is edited stays, in the Visual editor', async ({ page }) => {
@@ -382,12 +521,17 @@ test.describe('Drawing in a note', () => {
     await expect(visual).toContainText('and roof');
     await expect(visual.locator(`img[data-attachment-url="attachment:${after.references[0]}"]`)).toBeVisible();
 
-    // Typing on doesn't bring the old drawing back
+    // Nor does undo bring the old drawing back
+    await expect(editButtons(page)).toBeFocused();
+    await visual.getByText('Sketches of the shed').click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.press('ControlOrMeta+z');
     await visual.getByText('Sketches of the shed').click();
     await page.keyboard.press('End');
     await page.keyboard.type(' again');
-    await expect.poll(async () => (await storedNote(page, 'Sketches')).text).toContain('again');
-    expect((await storedNote(page, 'Sketches')).drawings).toEqual(after.drawings);
+    await expect(() => storedNote(page, 'again')).toPass();
+    const { references, drawings } = await storedNote(page, 'again');
+    expect({ references, drawings }).toEqual({ references: after.references, drawings: after.drawings });
   });
 
   test('can be inserted in the Visual editor', async ({ page }) => {
@@ -400,6 +544,11 @@ test.describe('Drawing in a note', () => {
     expect(note.references).toHaveLength(1);
     expect(note.drawings).toMatchObject([{ id: note.references[0], strokes: 1 }]);
     await expect(editButtons(page)).toHaveCount(1);
+
+    await page.locator('.ProseMirror').getByText('Sketches').click();
+    await page.keyboard.press('ControlOrMeta+z');
+    await page.keyboard.type('X');
+    await expect(async () => expect((await storedNote(page, 'X')).references).toEqual(note.references)).toPass();
   });
 
   test('of two drawings, only the one edited changes, wherever the text shows it', async ({ page }) => {
