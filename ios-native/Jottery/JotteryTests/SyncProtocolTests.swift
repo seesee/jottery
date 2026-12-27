@@ -1684,7 +1684,7 @@ struct SyncProtocolTests {
         #expect(copy.content == "not saved yet")
         #expect(copy.tags == ["staged"])
         #expect(!copy.locked)
-        try expectServerVersion(repo.getRaw(id: note.id), content: server)
+        try expectServerVersion(repo.getRaw(id: note.id), content: server, returning: now == .deletedForGood)
         #expect(try onlyVersion(saying: "as pushed", of: note.id, in: versionRepo).isDeviceLocal, "what the edit replaced")
     }
 
@@ -1702,8 +1702,9 @@ struct SyncProtocolTests {
         return try #require(matching.first)
     }
 
-    /// The note is the server's version and nothing else, with nothing to push.
-    private func expectServerVersion(_ record: NoteRecord?, content: String) throws {
+    /// The note is the server's version and nothing else, with nothing to push
+    /// unless it's `returning` from having been deleted for good.
+    private func expectServerVersion(_ record: NoteRecord?, content: String, returning: Bool = false) throws {
         let record = try #require(record)
         #expect(record.content == content)
         #expect(record.contentHash == "server-hash")
@@ -1711,7 +1712,7 @@ struct SyncProtocolTests {
         #expect(record.hashChain == #"["server-hash"]"#)
         #expect(record.syncHash == "server-hash")
         #expect(record.version == 9)
-        #expect(!record.needsSync)
+        #expect(record.needsSync == returning)
     }
 
     @Test func keepServerPutsTheLocalSideInHistory() async throws {
@@ -1853,7 +1854,7 @@ struct SyncProtocolTests {
 
         try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepServer)
 
-        try expectServerVersion(fixture.repo.getRaw(id: note.id), content: server)
+        try expectServerVersion(fixture.repo.getRaw(id: note.id), content: server, returning: true)
         let kept = try onlyVersion(saying: "as pushed", of: note.id, in: fixture.versionRepo)
         #expect(kept.isDeviceLocal)
     }
@@ -1933,7 +1934,7 @@ struct SyncProtocolTests {
 
         #expect(state.pendingEditorNote == nil)
         state.lock()
-        try expectServerVersion(repo.getRaw(id: note.id), content: server)
+        try expectServerVersion(repo.getRaw(id: note.id), content: server, returning: now == .deletedForGood)
         _ = try onlyVersion(saying: "as pushed", of: note.id, in: versionRepo)
         let kept = try onlyVersion(saying: "not saved yet", of: note.id, in: versionRepo)
         #expect(kept.isDeviceLocal)
@@ -2380,6 +2381,132 @@ struct SyncProtocolTests {
         #expect(after.content == record.content)
         #expect(after.parentHash == record.parentHash)
         #expect(try fixture.versionRepo.getVersions(noteId: note.id).isEmpty)
+        #expect(await fixture.service.pendingConflicts.count == 1)
+    }
+
+    // MARK: - A note deleted for good after the conflict was found (jottery-5q0x)
+
+    /// What a real server does with the note `id`, by "How a note is accepted" and
+    /// "An edit beats an older deletion" in docs/sync-protocol.md.
+    private final class ServerNote: @unchecked Sendable {
+        let id: String
+        var note: SyncNote?
+        var tombstone: String?
+        /// Each time the note or its deletion is sent, in order.
+        var log: [String] = []
+
+        init(_ note: SyncNote) {
+            id = note.id
+            self.note = note
+        }
+
+        func answer(_ request: SyncPushRequest) -> ScriptedServerProtocol.Reply {
+            var accepted = request.notes.filter { $0.id != id }
+            var rejected: [SyncRejected] = []
+            var skipped: [String] = []
+            for pushed in request.notes where pushed.id == id {
+                log.append("note")
+                if let deletedAt = tombstone, !Date.isLater(pushed.modifiedAt, than: deletedAt) {
+                    skipped.append(id)
+                    continue
+                }
+                if let held = note {
+                    let builds = if let hash = held.contentHash, pushed.contentHash != nil, pushed.parentHash != nil {
+                        [pushed.parentHash, pushed.contentHash].contains(hash) || pushed.hashChain?.contains(hash) == true
+                    } else {
+                        !Date.isLater(held.modifiedAt, than: pushed.modifiedAt)
+                    }
+                    guard builds else {
+                        rejected.append(SyncRejected(
+                            id: id, reason: "conflict", serverModifiedAt: held.modifiedAt,
+                            serverContent: held.content, serverTags: held.tags, serverVersion: held.version,
+                            serverAttachments: [], serverPinned: false,
+                            serverContentHash: held.contentHash, serverHashChain: held.hashChain
+                        ))
+                        continue
+                    }
+                }
+                tombstone = nil
+                note = pushed
+                accepted.append(pushed)
+            }
+            for deletion in request.deletions ?? [] where deletion.id == id {
+                log.append("deletion")
+                guard let held = note, !Date.isLater(held.modifiedAt, than: deletion.deletedAt) else { continue }
+                note = nil
+                tombstone = deletion.deletedAt
+            }
+            var response = SyncPushResponse(
+                accepted: accepted.map { SyncAccepted(id: $0.id, serverVersion: $0.version, syncedAt: nil) },
+                rejected: rejected
+            )
+            response.skippedDeleted = skipped
+            return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
+        }
+    }
+
+    /// Whether the deletion was still queued when the user chose, or the server
+    /// had already carried it out.
+    enum DeletionState: CaseIterable { case queued, sent }
+
+    /// The choice comes after the deletion, and all three are to keep the note.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth], DeletionState.allCases)
+    func resolvingAConflictKeepsANoteDeletedForGood(
+        strategy: ConflictResolutionStrategy, deletion: DeletionState
+    ) async throws {
+        let fixture = try makeFixture()
+        var record = try #require(try fixture.repo.getRaw(id: fixture.repo.create(content: "mine", key: key).id))
+        record.modifiedAt = "2026-11-05T08:00:00Z"
+        try fixture.repo.updateRaw(record)
+        let server = ServerNote(try remoteNote(
+            id: record.id, content: "theirs", contentHash: "server-hash", hashChain: ["server-hash"]
+        ))
+        ScriptedServerProtocol.pushHandler = { server.answer($0) }
+        try await fixture.service.sync()
+        #expect(await fixture.service.pendingConflicts.count == 1)
+        try fixture.repo.permanentlyDelete(id: record.id, deletedAt: "2026-11-05T10:00:00Z")
+        if deletion == .sent {
+            try await fixture.service.sync()
+            #expect(server.note == nil)
+        }
+        server.log = []
+
+        try await fixture.service.resolveConflict(noteId: record.id, strategy: strategy)
+        try await fixture.service.sync()
+        try await fixture.service.sync()
+
+        #expect(server.log == ["note"], "once, and no deletion after it")
+        let expected = strategy == .keepLocal ? "mine" : "theirs"
+        let kept = try #require(try fixture.repo.getRaw(id: record.id))
+        #expect(!kept.deleted)
+        #expect(!kept.needsSync)
+        #expect(try fixture.repo.decrypt(kept, key: key).content == expected)
+        #expect(await fixture.service.pendingConflicts.isEmpty)
+        let queued = try await fixture.db.dbPool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM note_deletions") }
+        #expect(queued == 0)
+        let sent = try #require(server.note)
+        #expect(!sent.deleted)
+        #expect(sent.contentHash != nil)
+        #expect(try CryptoService.decryptText(CryptoService.parseEncryptedJSON(sent.content), key: key) == expected)
+    }
+
+    /// All or nothing: a resolution that fails leaves the deletion queued.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    func aFailedResolutionLeavesTheDeletionQueued(strategy: ConflictResolutionStrategy) async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "mine", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        try fixture.repo.permanentlyDelete(id: note.id)
+        try await fixture.db.dbPool.write { db in
+            try db.execute(sql: "CREATE TRIGGER no_new_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+
+        await #expect(throws: (any Error).self) {
+            try await fixture.service.resolveConflict(noteId: note.id, strategy: strategy)
+        }
+
+        #expect(try fixture.syncRepo.getPendingDeletions().map(\.id) == [note.id])
         #expect(await fixture.service.pendingConflicts.count == 1)
     }
 

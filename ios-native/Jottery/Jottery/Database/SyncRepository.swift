@@ -195,6 +195,12 @@ struct SyncRepository: Sendable {
         """, arguments: [id, deletedAt])
     }
 
+    /// Take a deletion off the queue, as part of `db`'s transaction, because its
+    /// note is coming back.
+    static func cancelDeletion(id: String, in db: Database) throws {
+        try db.execute(sql: "DELETE FROM note_deletions WHERE id = ?", arguments: [id])
+    }
+
     /// Deletions to send. A permanent deletion removes the note, so one whose note
     /// exists again is stale: the note came back from a backup or an import, and
     /// sending it would delete the note again, on every device.

@@ -1019,7 +1019,8 @@ actor SyncService {
             try noteRepo.rewrite(id: noteId) { stored, db in
                 let record = stored ?? fallback
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
-                let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+                var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+                if stored == nil { local = try bringingBack(local, at: now, in: db) }
                 return [Self.rebasing(local, onto: conflict)]
             }
 
@@ -1033,7 +1034,7 @@ actor SyncService {
                 try keepInHistory(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
                 try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", in: db)
-                return [updated]
+                return [stored == nil ? try bringingBack(updated, at: now, in: db) : updated]
             }
 
         case .keepBoth:
@@ -1046,8 +1047,9 @@ actor SyncService {
             try noteRepo.rewrite(id: noteId) { stored, db in
                 let record = stored ?? fallback
                 let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
                 return [
-                    try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key),
+                    stored == nil ? try bringingBack(updated, at: now, in: db) : updated,
                     try Self.copyOfLocalSide(local, key: key, in: db),
                 ]
             }
@@ -1055,6 +1057,22 @@ actor SyncService {
 
         pendingConflicts.remove(at: conflictIndex)
         return true
+    }
+
+    /// `record` set to outlast its own deletion: the note had been deleted for good
+    /// here, and choosing a side of its conflict since then brings it back. The
+    /// deletion is taken off the queue. The server may have carried it out already,
+    /// though, and only an edit later than that brings the note back there, so it
+    /// goes up dated now, whichever side it is.
+    private func bringingBack(_ record: NoteRecord, at now: String, in db: Database) throws -> NoteRecord {
+        try SyncRepository.cancelDeletion(id: record.id, in: db)
+        var updated = record
+        // The conflict's snapshot has no hash, and without one the server could
+        // only compare times.
+        if updated.contentHash == nil { try noteRepo.stampEdit(&updated, key: key) }
+        updated.modifiedAt = now
+        updated.needsSync = true
+        return updated
     }
 
     /// `record` set to go up over the server's side of `conflict`. With the

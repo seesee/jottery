@@ -112,7 +112,7 @@ struct ConflictResolutionSafetyTests {
 
         let restoredRaw = try #require(try noteRepo.getRaw(id: noteId))
         #expect(restoredRaw.content == conflict.serverEncryptedContent)
-        #expect(restoredRaw.needsSync == false)
+        #expect(restoredRaw.needsSync, "or a server that has deleted it would never get it back")
         #expect(restoredRaw.syncedAt != nil)
 
         let restored = try #require(try noteRepo.get(id: noteId, key: key))
@@ -140,7 +140,7 @@ struct ConflictResolutionSafetyTests {
         // Original id now holds the server content.
         let serverNote = try #require(try noteRepo.get(id: noteId, key: key))
         #expect(serverNote.content == "server content kept under the original id")
-        #expect(serverNote.needsSync == false)
+        #expect(serverNote.needsSync, "or a server that has deleted it would never get it back")
 
         // A duplicate note exists with the local content under a new id.
         let allNotes = try noteRepo.listActive(key: key)
