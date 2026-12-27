@@ -404,7 +404,8 @@
     <!-- Brand wordmark: letters colour-cycle while syncing; hover/focus shows
          sync status and app version (replaces the old inline sync indicator,
          which pushed toolbar items sideways) -->
-    <div class="relative">
+    <!-- Beside a Back button there is no room for it on the narrowest screens -->
+    <div class="relative {onBackToList ? 'max-[359px]:hidden' : ''}">
       <button
         type="button"
         class="jottery-wordmark bg-transparent border-0 p-0 cursor-default text-lg {forceMobileLayout ? '' : 'tablet:text-xl'} font-bold text-gray-900 dark:text-white"
