@@ -126,7 +126,7 @@ The ranges for x and y apply to the position of every point, after the changes a
 
 All of them apply at once. The byte limit can be reached before the others, for example by a drawing with many short strokes or large unknown fields.
 
-For nesting, the drawing object is level 1, `strokes` is level 2, a stroke is level 3 and its `pts` is level 4. A number, string, `true`, `false` or `null` adds no level.
+For nesting, the drawing object is level 1, `strokes` is level 2, a stroke is level 3 and its `pts` is level 4. A number, string, `true`, `false` or `null` adds no level. The limit isn't applied inside fields named `__proto__`, `constructor` or `prototype`, because those are dropped before their contents are checked.
 
 A reader must stop decompressing at the limit, not check the size afterwards: a small chunk can hold gigabytes.
 
