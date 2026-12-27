@@ -1898,6 +1898,100 @@ struct SyncProtocolTests {
         #expect(try repo.get(id: note.id, key: key)?.tags == ["staged"])
     }
 
+    /// After disconnecting and connecting again, or a change of key, the list can
+    /// show a conflict the new service has never heard of.
+    @Test(arguments: [false, true], [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    @MainActor func aConflictTheServiceDoesntHoldChangesNothing(
+        locked: Bool, strategy: ConflictResolutionStrategy
+    ) async throws {
+        let (state, note, _) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        state.pendingConflicts = try #require(await state.syncService?.pendingConflicts)
+        state.syncService = try scriptedService(for: state)
+        if locked {
+            try repo.toggleLock(id: note.id)
+            try await state.loadNotes()
+        }
+        var staged = note
+        staged.content = "not saved yet"
+        state.pendingEditorNote = staged
+        let before = try #require(try repo.getRaw(id: note.id))
+        ScriptedServerProtocol.reset()
+
+        try await state.resolveConflict(noteId: note.id, strategy: strategy)
+
+        let after = try #require(try repo.getRaw(id: note.id))
+        #expect(after.content == before.content)
+        #expect(after.modifiedAt == before.modifiedAt)
+        #expect(try repo.listActive(key: key).count == 1)
+        #expect(try versionRepo.getVersions(noteId: note.id).isEmpty)
+        #expect(state.pendingEditorNote?.content == "not saved yet")
+        #expect(state.pendingConflicts.isEmpty)
+
+        #expect(state.flushPendingEditorNote())
+        #expect(try repo.get(id: note.id, key: key)?.content == "not saved yet")
+    }
+
+    /// The lock saves whatever is still staged, so nothing may be by then.
+    @Test @MainActor func lockingWhileKeepServerResolvesDoesntUndoIt() async throws {
+        let (state, note, server) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        let versionRepo = try #require(state.versionRepo)
+        state.pendingConflicts = try #require(await state.syncService?.pendingConflicts)
+        try repo.toggleLock(id: note.id)
+        try await state.loadNotes()
+        var staged = note
+        staged.content = "not saved yet"
+        state.pendingEditorNote = staged
+        // Queued on the main thread as the resolution commits, so it runs ahead of
+        // what `resolveConflict` does once the service has answered.
+        try await state.db?.dbPool.writeWithoutTransaction { db in
+            db.afterNextTransaction { _ in
+                DispatchQueue.main.async { MainActor.assumeIsolated { state.lock() } }
+            }
+        }
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepServer)
+
+        #expect(state.isLocked)
+        try expectServerVersion(repo.getRaw(id: note.id), content: server)
+        _ = try onlyVersion(saying: "not saved yet", of: note.id, in: versionRepo)
+        #expect(state.pendingEditorNote == nil)
+        #expect(state.pendingConflicts.isEmpty, "nothing decrypted comes back after the lock")
+    }
+
+    @Test @MainActor func anEditHandedToAFailedKeepServerIsStagedAgain() async throws {
+        let (state, note, _) = try await stateWithAConflict()
+        let repo = try #require(state.noteRepo)
+        try repo.toggleLock(id: note.id)
+        try await state.loadNotes()
+        var staged = note
+        staged.content = "not saved yet"
+        state.pendingEditorNote = staged
+        try await state.db?.dbPool.write { db in
+            try db.execute(sql: "CREATE TRIGGER no_writes BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+
+        await #expect(throws: (any Error).self) {
+            try await state.resolveConflict(noteId: note.id, strategy: .keepServer)
+        }
+
+        #expect(state.pendingEditorNote?.content == "not saved yet")
+        #expect(await state.syncService?.pendingConflicts.count == 1)
+    }
+
+    /// The service that could resolve them has gone.
+    @Test @MainActor func endingSyncForgetsItsConflicts() async throws {
+        let (state, _, _) = try await stateWithAConflict()
+        state.pendingConflicts = try #require(await state.syncService?.pendingConflicts)
+        #expect(!state.pendingConflicts.isEmpty)
+
+        state.teardownSync()
+
+        #expect(state.pendingConflicts.isEmpty)
+    }
+
     /// An unlocked app holding a note, "as pushed", that the server has refused.
     @MainActor private func stateWithAConflict() async throws -> (AppState, DecryptedNote, server: String) {
         ScriptedServerProtocol.reset()

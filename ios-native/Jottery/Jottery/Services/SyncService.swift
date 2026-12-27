@@ -1000,10 +1000,12 @@ actor SyncService {
 
     /// Resolve a conflict with the given strategy. `unsavedEdit` is for Keep
     /// Server: an edit that can't go on the note any more, so goes into history.
+    /// Returns false, having done nothing, if there's no such conflict here.
+    @discardableResult
     func resolveConflict(
         noteId: String, strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields? = nil
-    ) throws {
-        guard let conflictIndex = pendingConflicts.firstIndex(where: { $0.id == noteId }) else { return }
+    ) throws -> Bool {
+        guard let conflictIndex = pendingConflicts.firstIndex(where: { $0.id == noteId }) else { return false }
         let conflict = pendingConflicts[conflictIndex]
         guard conflict.allows(strategy) else { throw ConflictResolutionError.unreadable }
         let now = Date().iso8601
@@ -1069,6 +1071,7 @@ actor SyncService {
         }
 
         pendingConflicts.remove(at: conflictIndex)
+        return true
     }
 
     /// `record` as the server has it. Later pulls skip a note whose hash matches,
