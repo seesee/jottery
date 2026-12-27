@@ -65,6 +65,12 @@ export interface Input {
   move(p: InkPointer): void;
   up(p: InkPointer): void;
   cancel(p: InkPointer): void;
+  /**
+   * Ends whatever is going on, keeping a stroke being drawn, and forgets every
+   * pointer. Call it before saving when the app is locked or goes to the
+   * background, as the pointers' lifting may never be seen.
+   */
+  reset(): void;
   /** At x, y in device pixels. Zooms about there, or pans by the deltas. */
   wheel(x: number, y: number, deltaX: number, deltaY: number, zoom: boolean): void;
   /** In tenths of a unit. These five return false if nothing changed. */
@@ -89,6 +95,8 @@ export const ERASER_RADIUS = 100;
  */
 const HOLD_SHARE = 0.004;
 const HOLD_LEAST = 3;
+/** How many times that far a pointer has to go for a shape to turn back into what was drawn. */
+const LEAVE_FACTOR = 3;
 /** How long after a pen lifts a touch is still taken for a palm. */
 const PALM_MS = 500;
 /** The zoom, as a multiple of the scale at which the page fills the canvas's width. */
@@ -241,11 +249,13 @@ export function openInput(
   function store(inkTool: Tool, style: ToolStyle, points: number[]): boolean {
     const kept = storablePoints(points);
     const most = LIMITS.pointsPerStroke * POINT_SIZE;
+    // So that shading has no darker spot at the joins
+    const part = kept.length > most ? { ...style, group: session.newGroup() } : style;
     session.begin();
     for (let from = 0; from < kept.length; from += most - POINT_SIZE) {
       // What is left is only the point that the last piece ended with
       if (from > 0 && from === kept.length - POINT_SIZE) break;
-      if (session.addStroke({ tool: inkTool, ...style, points: kept.slice(from, from + most) }) === null) {
+      if (session.addStroke({ tool: inkTool, ...part, points: kept.slice(from, from + most) }) === null) {
         const refused = session.refusedByLimit;
         session.rollback();
         return refused;
@@ -304,12 +314,14 @@ export function openInput(
       pointer: p.id,
       type: p.type,
       move(at, lifting) {
-        // Once it has snapped, it stays as it is until the pointer lifts
-        if (clean) return;
+        // Also while it has snapped: the pointer may only have rested at a corner
         add(at, lifting);
-        preview.changed();
         const still = Math.max(HOLD_LEAST, HOLD_SHARE * canvas.width);
-        if (Math.hypot(at.x - pause.x, at.y - pause.y) > still) {
+        const strayed = Math.hypot(at.x - pause.x, at.y - pause.y);
+        if (clean && strayed <= LEAVE_FACTOR * still) return;
+        clean = null;
+        preview.changed();
+        if (strayed > still) {
           pause = { x: at.x, y: at.y, since: at.time, length: points.length, tried: false };
         } else if (!pause.tried && at.time - pause.since >= HOLD_TO_STRAIGHTEN_MS) {
           pause.tried = true;
@@ -553,6 +565,12 @@ export function openInput(
     move(p) {
       if (!isPlaced(p)) return;
       if (gesture?.pointer === p.id) {
+        if (p.type !== 'touch' && p.buttons === 0) {
+          // It lifted unseen, and now only hovers: here is not where it lifted
+          gone(p);
+          finish();
+          return;
+        }
         if (touches.has(p.id)) touches.set(p.id, { x: p.x, y: p.y });
         gesture.move(p, false);
         onChange();
@@ -573,6 +591,11 @@ export function openInput(
       if (gesture?.pointer !== p.id) return;
       drop();
       onChange();
+    },
+
+    reset() {
+      touches.clear();
+      if (gesture) finish();
     },
 
     wheel(x, y, deltaX, deltaY, isZoom) {

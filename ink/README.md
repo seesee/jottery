@@ -34,7 +34,9 @@ and `hit.ts` and `session.ts` remember what they measured of each. Treat whateve
 **If you change a stroke's `pts`, drop its unknown fields.** Splitting, moving,
 resizing and straightening all count. A later client may keep a list with an entry
 for each point, which would no longer match. Give every piece of a split stroke a
-new id. Unknown fields on the drawing, the page and untouched strokes are kept.
+new id, and all of them one `group`: the original's, or a new one if it had none.
+Shading with the same group is filled as one shape, so give `renderStrokes` every
+stroke of a group at once. Unknown fields on the drawing, the page and untouched strokes are kept.
 See [docs/ink-format.md](../docs/ink-format.md#compatibility).
 
 ## Using the engine
@@ -57,6 +59,8 @@ canvas, onChange, onRefused)` changes it. A user interface has to:
 - tell the user that the drawing is full when `onRefused` is called: what they
   just did had no effect. After calling the session itself, look at
   `session.refusedByLimit`;
+- call `reset()` before saving when the app is locked or goes to the background, or
+  when the pointers may have been lost: it keeps the stroke being drawn;
 - set `parent` on the drawing it passes to `exportDrawing`, and catch
   `DrawingTooLargeError`.
 

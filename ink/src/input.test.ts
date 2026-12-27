@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, LIMITS, absolutePoints, openInput, validateDrawing } from './index';
+import { ERASER_RADIUS, HOLD_TO_STRAIGHTEN_MS, LIMITS, absolutePoints, openInput, renderStrokes, validateDrawing } from './index';
 import type { Drawing, InkPointer, Stroke, ToolChoice } from './index';
+import { fakeContext } from './fakeContext';
 import { checkedSession, drawingOf, idsFrom, stroke, uuid } from './testSession';
 
 /** One pixel is one unit, so a pointer at 10 is at 100 in the drawing. */
@@ -151,6 +152,22 @@ describe('drawing', () => {
     }
   );
 
+  it.each([['pen', pen], ['mouse', mouse]] as const)(
+    'ends a stroke when the %s turns out to have lifted, without going to where it hovers',
+    (_, as) => {
+      const { input, strokes, drag } = setUp();
+      input.down(as({ x: 10, y: 10 }));
+      input.move(as({ x: 20, y: 10 }));
+      input.move(as({ x: 90, y: 90, buttons: 0, time: 1000 }));
+      input.move(as({ x: 95, y: 90, buttons: 0, time: 1010 }));
+      expect(strokes().map(at)).toEqual([[[100, 100], [200, 100]]]);
+      expect(input.state.preview).toBeNull();
+      input.up(as({ x: 95, y: 90, buttons: 0, time: 1020 }));
+      drag(as, [[50, 50]], {}, 2000);
+      expect(strokes()).toHaveLength(2);
+    }
+  );
+
   it('throws away what a mouse was drawing when a pen comes down', () => {
     const { input, strokes } = setUp();
     input.down(mouse({ x: 10, y: 10 }));
@@ -237,6 +254,17 @@ describe('a very long stroke', () => {
     session.undo();
     expect(strokes()).toHaveLength(0);
     expect(session.canUndo).toBe(false);
+  });
+
+  it('of shade is one even fill', () => {
+    const { input, strokes } = setUp(drawingOf([]), 'shade');
+    scrawl(input, 45_000);
+    scrawl(input, 10);
+    expect(new Set(strokes().slice(0, 3).map(s => s.group)).size).toBe(1);
+    expect('group' in strokes()[3]).toBe(false);
+    const ctx = fakeContext();
+    renderStrokes(ctx, strokes(), VIEW);
+    expect(ctx.painted.map(p => p.shapes.length)).toEqual([3, 1]);
   });
 
   it('is refused whole when only part of it would fit', () => {
@@ -444,6 +472,55 @@ describe('a palm on the screen (Review Focus 3)', () => {
   });
 });
 
+describe('reset', () => {
+  it('keeps the stroke being drawn, as when the app is locked', () => {
+    const { input, strokes, onChange } = setUp();
+    input.down(pen({ x: 10, y: 10 }));
+    input.move(pen({ x: 20, y: 10 }));
+    onChange.mockClear();
+    input.reset();
+    expect(strokes().map(at)).toEqual([[[100, 100], [200, 100]]]);
+    expect(input.state.preview).toBeNull();
+    expect(onChange).toHaveBeenCalledTimes(1);
+    input.move(pen({ x: 30, y: 10 }));
+    input.up(pen({ x: 30, y: 10 }));
+    expect(strokes()).toHaveLength(1);
+  });
+
+  it('keeps what an eraser or a drag has done so far, as one step', () => {
+    const { input, strokes, session } = setUp(drawingOf([line(1, 100)]), 'eraser');
+    input.down(pen({ x: 200, y: 100 }));
+    input.reset();
+    expect(strokes()).toHaveLength(0);
+    expect(session.undo()).toBe(true);
+    expect(strokes()).toHaveLength(1);
+  });
+
+  it('lets a finger draw again after one whose lifting was lost', () => {
+    const { input, drag, strokes } = setUp();
+    input.setFingerDraws(true);
+    input.down(finger({ x: 10, y: 10 }));
+    input.down(thumb({ x: 50, y: 10 }));
+    input.up(finger({ x: 10, y: 10 }));
+    const third = pointer('touch', 12, 1);
+    drag(third, [[10, 10], [20, 10]]);
+    expect(strokes()).toHaveLength(0);
+    input.reset();
+    drag(third, [[10, 10], [20, 10]]);
+    expect(strokes()).toHaveLength(1);
+  });
+
+  it('stops a pan, and does nothing when nothing is going on', () => {
+    const { input, onChange } = setUp();
+    input.reset();
+    expect(onChange).not.toHaveBeenCalled();
+    input.down(finger({ x: 10, y: 10 }));
+    input.reset();
+    input.move(finger({ x: 90, y: 90 }));
+    expect(input.state.view).toEqual(VIEW);
+  });
+});
+
 describe('erasing', () => {
   const three = () => drawingOf([line(1, 100), line(2, 200), line(3, 600)]);
 
@@ -619,6 +696,52 @@ describe('hold to straighten', () => {
       for (let i = 0; i <= 60; i++) input.move(pen({ x: 300 + (i % 2) * 5, y: 100, time: 210 + i * 10 }));
       expect(at(input.state.preview!).length === 2).toBe(snaps);
     }
+  });
+
+  /** Goes from corner to corner in steps of 10 px, resting 480 ms at each on the way. */
+  const withPauses = (input: ReturnType<typeof setUp>['input'], corners: [number, number][]) => {
+    let time = 0;
+    input.down(pen({ x: corners[0][0], y: corners[0][1], time }));
+    corners.slice(1).forEach(([x1, y1], side) => {
+      const [x0, y0] = corners[side];
+      const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0)) / 10;
+      for (let i = 1; i <= steps; i++) {
+        time += 10;
+        input.move(pen({ x: x0 + ((x1 - x0) * i) / steps, y: y0 + ((y1 - y0) * i) / steps, time }));
+      }
+      if (side === corners.length - 2) return;
+      time += 480;
+      input.move(pen({ x: x1 + 1, y: y1, time }));
+    });
+    const [x, y] = corners.at(-1)!;
+    input.up(pen({ x, y, time: time + 10 }));
+  };
+
+  it.each([
+    ['an L', [[100, 100], [300, 100], [300, 300]]],
+    ['a rectangle', [[100, 100], [300, 100], [300, 250], [100, 250], [100, 110]]],
+  ] as [string, [number, number][]][])('keeps all the ink of %s with a rest at each corner', (_, corners) => {
+    const { input, strokes } = setUp();
+    withPauses(input, corners);
+    expect(strokes()).toHaveLength(1);
+    const places = at(strokes()[0]).map(String);
+    for (const [x, y] of corners) expect(places).toContain(String([x * 10, y * 10]));
+    // With what was drawn between them, and while it had snapped
+    expect(places.length).toBeGreaterThan(35);
+  });
+
+  it('goes back to the raw stroke once the pointer leaves, and not before', () => {
+    const { input } = setUp();
+    rough(input);
+    input.move(pen({ x: 300, y: 100, time: 700 }));
+    const isSnapped = () => at(input.state.preview!).length === 2;
+    expect(isSnapped()).toBe(true);
+    // Three times the 4 px allowed for a pause
+    input.move(pen({ x: 312, y: 100, time: 710 }));
+    expect(isSnapped()).toBe(true);
+    input.move(pen({ x: 313, y: 100, time: 720 }));
+    expect(isSnapped()).toBe(false);
+    expect(at(input.state.preview!).slice(-2)).toEqual([[3120, 1000], [3130, 1000]]);
   });
 
   it('leaves a stroke that is no shape', () => {
