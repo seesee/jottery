@@ -26,7 +26,7 @@ import '../../../ink/src/ui/ink.css';
 import { inkCodec } from '../../../src/lib/utils/inkCodec';
 import { rasteriseInBrowser } from '../../../src/lib/utils/inkRaster';
 import { postToSwift } from '../bridge';
-import type { DrawingKind, OpenDrawingRequest, SaveRequest } from '../bridge';
+import type { DrawingKind, OpenDrawingRequest, SaveRequest, StoredAnswer } from '../bridge';
 import './draw.css';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -48,6 +48,8 @@ interface Canvas {
   readonly surface: Surface;
   readonly toolbar: Toolbar;
   save(reason: SaveRequest['reason']): void;
+  stored(parentId: unknown): void;
+  storeFailed(): void;
   destroy(): void;
 }
 
@@ -108,6 +110,11 @@ function toolbarLabels(text: (key: string) => string): ToolbarLabels {
   };
 }
 
+/** In lower case, or null. A drawing with a `parent` that isn't an id can't be saved. */
+function idOf(value: unknown): string | null {
+  return typeof value === 'string' && UUID.test(value) ? value.toLowerCase() : null;
+}
+
 /** Swift also has names such as en_GB, which Intl refuses */
 function languageOf(locale: unknown): string | undefined {
   try {
@@ -132,8 +139,7 @@ function applyTheme(dark: boolean): void {
 function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
   const { token, readOnly } = request;
   const isNew = request.bytes === null;
-  // One that isn't an id would make every save fail, once something was drawn
-  const parent = typeof request.parentId === 'string' && UUID.test(request.parentId) ? request.parentId.toLowerCase() : null;
+  let parent = idOf(request.parentId);
   const text = reader(request.labels);
   const language = languageOf(request.locale);
   if (language) document.documentElement.lang = language;
@@ -154,14 +160,20 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
   });
 
   // The session replaces a drawing and never changes it, so another object is another drawing
-  let saved = surface.session.drawing();
-  let hasSaved = false;
+  /** What Swift has stored, as far as is known. Null if that isn't known. */
+  let stored: Drawing | null = surface.session.drawing();
+  let hasStored = false;
+  /** What the last `saved` carried */
+  let sent: Drawing | null = null;
+  /** Whether Swift has yet to say what became of that */
+  let isWaiting = false;
   let last: Promise<void> = Promise.resolve();
 
   function hasChanges(): boolean {
     const now = surface.session.drawing();
-    const isNothing = isNew && !hasSaved && now.strokes.length === 0;
-    return now !== saved && !isNothing;
+    const isNothing = isNew && !hasStored && now.strokes.length === 0;
+    // Even if it is as it was before: Swift may be storing what it was in between
+    return isWaiting || (now !== stored && !isNothing);
   }
 
   function tellDirty(): void {
@@ -182,9 +194,8 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     try {
       const png = await exportDrawing({ ...now, parent }, rasteriseInBrowser, inkCodec);
       postToSwift({ type: 'saved', token, reason, bytes: toBase64(png), strokes: now.strokes.length });
-      // What was drawn meanwhile is still unsaved
-      saved = now;
-      hasSaved = true;
+      sent = now;
+      isWaiting = true;
       tellDirty();
     } catch (error) {
       console.error('Failed to save the drawing:', error);
@@ -218,10 +229,26 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     surface,
     toolbar,
     destroy,
-    // One at a time, so that a second request is answered `unchanged` and not with the same file
+    // One at a time, so that the answers come in the order of the requests
     save(reason) {
       surface.finish();
       last = last.then(() => saveNow(reason));
+    },
+    stored(parentId) {
+      if (!sent) return;
+      // What was drawn since it was sent is still unsaved
+      stored = sent;
+      hasStored = true;
+      isWaiting = false;
+      parent = idOf(parentId) ?? parent;
+      tellDirty();
+    },
+    storeFailed() {
+      if (!sent) return;
+      // An answer to the save before may have been taken for one to this
+      if (stored === sent) stored = null;
+      isWaiting = false;
+      tellDirty();
     },
   };
 }
@@ -253,6 +280,9 @@ function requestSave({ token, reason }: SaveRequest): void {
   else postToSwift({ type: 'unchanged', token, reason });
 }
 
+/** What is open, if it is what Swift means */
+const canvasOf = (token: string) => (current && token === current.token ? current.canvas : null);
+
 /** Whatever Swift passes, evaluateJavaScript must not fail */
 function guarded<T>(run: (value: T) => void): (value: T) => void {
   return value => {
@@ -267,6 +297,8 @@ function guarded<T>(run: (value: T) => void): (value: T) => void {
 window.bridge = {
   open: guarded(open),
   requestSave: guarded(requestSave),
+  stored: guarded(({ token, parentId }: StoredAnswer) => canvasOf(token)?.stored(parentId)),
+  storeFailed: guarded(({ token }: { token: string }) => canvasOf(token)?.storeFailed()),
   setTheme: guarded(applyTheme),
 };
 

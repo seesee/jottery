@@ -23,7 +23,7 @@ export type DrawToSwift =
   | { type: 'opened'; token: string; kind: DrawingKind }
   /** Sent only when it changes. It is false when a drawing opens. */
   | { type: 'dirty'; token: string; dirty: boolean }
-  /** The PNG in base64. From here on the page counts it as saved, so Swift must not lose it. */
+  /** The PNG in base64. Unsaved to the page until Swift answers with `stored`. */
   | { type: 'saved'; token: string; reason: SaveReason; bytes: string; strokes: number }
   | { type: 'unchanged'; token: string; reason: SaveReason }
   /** The strokes are still on the canvas, and still unsaved. */
@@ -37,6 +37,12 @@ export type SaveReason = 'done' | 'background' | 'lock';
 export interface SaveRequest {
   token: string;
   reason: SaveReason;
+}
+
+export interface StoredAnswer {
+  token: string;
+  /** The id of the attachment that holds the drawing now, for the `parent` of later saves */
+  parentId: string;
 }
 
 export interface OpenDrawingRequest {
@@ -60,6 +66,12 @@ export interface DrawBridge {
   /** In place of what was open. Answered with `opened`. */
   open(request: OpenDrawingRequest): void;
   requestSave(request: SaveRequest): void;
+  /**
+   * The answers to `saved`: the file of the last one was stored, or wasn't. Until one comes
+   * the drawing counts as unsaved, and `requestSave` always gets the file.
+   */
+  stored(answer: StoredAnswer): void;
+  storeFailed(answer: { token: string }): void;
   setTheme(isDark: boolean): void;
 }
 
