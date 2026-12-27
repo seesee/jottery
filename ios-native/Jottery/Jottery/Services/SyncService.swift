@@ -29,11 +29,6 @@ actor SyncService {
     /// They stay owed, but sending one again would only waste the upload, so
     /// that waits for a full sync, or the next service: the next unlock or launch.
     private var refusedBlobs = Set<String>()
-    /// Edits the server refused because the note was deleted for good after them,
-    /// as the note's id and the `modifiedAt` sent. The note stays, still waiting to
-    /// go up, but the same edit would only be refused again. So it waits for a later
-    /// one, for a full sync, or for the next service.
-    private var outrankedEdits: [String: String] = [:]
     /// What the last push left behind for being too large, if anything. Not an
     /// error: that push, and the sync it was part of, can still have finished.
     private(set) var tooLarge: TooLargeToSync?
@@ -406,7 +401,7 @@ actor SyncService {
     func push() async throws -> SyncChanges {
         var changes = SyncChanges()
         unansweredTimes = []
-        let records = try noteRepo.listNeedingSync().filter { outrankedEdits[$0.id] != $0.modifiedAt }
+        let records = try noteRepo.listNeedingSync()
         let deletions = try syncRepo.getPendingDeletions()
         let savedSearchRecords = try savedSearchRepo.listNeedingSync()
         Log.debug("[Sync] push: \(records.count) notes, \(deletions.count) deletions, \(savedSearchRecords.count) saved searches")
@@ -590,7 +585,7 @@ actor SyncService {
             ))
         }
 
-        try applySkippedNotes(in: response, batch: batch, pushed: pushed)
+        try applySkippedNotes(in: response, batch: batch, changes: &changes)
     }
 
     /// Act on the notes the server left out of `accepted` and `rejected`. Only
@@ -598,7 +593,7 @@ actor SyncService {
     private func applySkippedNotes(
         in response: SyncPushResponse,
         batch: [NoteRecord],
-        pushed: [String: NoteRecord]
+        changes: inout SyncChanges
     ) throws {
         let answered = Set(response.accepted.map(\.id)).union(response.rejected.map(\.id))
         let deletedElsewhere = Set(response.skippedDeleted ?? []).subtracting(answered)
@@ -610,17 +605,35 @@ actor SyncService {
                 ].compactMap { $0 }
                 continue
             }
-            // A conflict is an edit the user hasn't decided about yet.
-            if let waiting = pendingConflicts.firstIndex(where: { $0.id == record.id }) {
-                pendingConflicts[waiting].serverDeletedForGood = true
-                continue
+            // When it was deleted isn't given, but what was sent wasn't later.
+            try applyDeletion(of: record.id, at: record.modifiedAt, changes: &changes)
+        }
+    }
+
+    /// Act on the server saying a note was deleted for good, at `deletedAt` or
+    /// later. One with unsent changes stays, and goes up again.
+    private func applyDeletion(of id: String, at deletedAt: String, changes: inout SyncChanges) throws {
+        // A conflict is an edit the user hasn't decided about yet. The deletion may
+        // not be listed again, so it's noted, and resolving the conflict dates the note.
+        if let waiting = pendingConflicts.firstIndex(where: { $0.id == id }) {
+            pendingConflicts[waiting].serverDeletedForGood = true
+        }
+        switch try noteRepo.applyServerDeletion(id: id) {
+        case .movedToBin:
+            changes.deletedIds.insert(id)
+            changes.removedByServerIds.insert(id)
+        case .keptLocalEdit:
+            Log.debug("[Sync] kept note \(id): its unsent change outranks a deletion elsewhere")
+            guard !pendingConflicts.contains(where: { $0.id == id }) else { return }
+            let now = Date().iso8601
+            try noteRepo.rewrite(id: id) { stored, db in
+                // Only an edit later than the deletion brings the note back.
+                guard let stored, !Date.isLater(stored.modifiedAt, than: deletedAt) else { return [] }
+                changes.updatedIds.insert(id)
+                return [try bringingBack(stored, at: now, in: db)]
             }
-            // Unsent changes outrank the deletion, so a note in use stays as it is.
-            guard let sentModifiedAt = pushed[record.id]?.modifiedAt else { continue }
-            if try !noteRepo.stopSendingBinnedNote(id: record.id, sentModifiedAt: sentModifiedAt) {
-                Log.debug("[Sync] push: kept note \(record.id): its unsent edit outranks a deletion elsewhere")
-                outrankedEdits[record.id] = sentModifiedAt
-            }
+        case .nothingToDo:
+            break
         }
     }
 
@@ -793,8 +806,6 @@ actor SyncService {
             // Deleted here and not pushed yet: the server decides that one, and
             // if it refuses, the note comes back on a later pull.
             guard !pendingDeletions.contains(syncNote.id) else { continue }
-            // The server has the note again, so what it refused can go.
-            outrankedEdits[syncNote.id] = nil
             do {
                 try processNote(syncNote, syncedAt: now, changes: &changes)
                 // Index attachment refs by their blob ID (ref.data)
@@ -826,20 +837,7 @@ actor SyncService {
 
         // Process deletions
         for deletion in page.deletions ?? [] {
-            // The deletion may not be listed again, so a waiting conflict notes it.
-            if let waiting = pendingConflicts.firstIndex(where: { $0.id == deletion.id }) {
-                pendingConflicts[waiting].serverDeletedForGood = true
-            }
-            switch try noteRepo.applyServerDeletion(id: deletion.id) {
-            case .movedToBin:
-                changes.deletedIds.insert(deletion.id)
-                changes.removedByServerIds.insert(deletion.id)
-            case .keptLocalEdit:
-                // The in-memory row is still current, so it isn't reported.
-                Log.debug("[Sync] pull: kept note \(deletion.id) — local unsynced edit outranks remote deletion")
-            case .nothingToDo:
-                break
-            }
+            try applyDeletion(of: deletion.id, at: deletion.deletedAt, changes: &changes)
         }
 
         // Store pulled version snapshots
@@ -1174,8 +1172,8 @@ actor SyncService {
     }
 
     /// `record` set to outlast its own deletion: the note had been deleted for good
-    /// here or on another device, and choosing a side of its conflict since then
-    /// brings it back. A deletion still queued here is taken off the queue. The
+    /// here or on another device, and choosing a side of its conflict since then,
+    /// or an unsent change to it, brings it back. A deletion still queued here is taken off the queue. The
     /// server may have carried it out already, though, and only an edit later than
     /// that brings the note back there, so it goes up dated now, whichever side it is.
     private func bringingBack(_ record: NoteRecord, at now: String, in db: Database) throws -> NoteRecord {
@@ -1498,7 +1496,6 @@ actor SyncService {
         isSyncing = true
         lastError = nil
         refusedBlobs = []
-        outrankedEdits = [:]
         defer { isSyncing = false }
 
         do {
