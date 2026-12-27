@@ -23,10 +23,12 @@ private final class ScriptedServerProtocol: URLProtocol, @unchecked Sendable {
     /// The files the server has, by attachment id, and those it's been asked for.
     nonisolated(unsafe) static var attachments: [String: SyncAttachment] = [:]
     nonisolated(unsafe) static var attachmentRequests: [String] = []
+    nonisolated(unsafe) static var inbox: [InboxItem] = []
 
     static func reset() {
         attachments = [:]
         attachmentRequests = []
+        inbox = []
         pullRequests = []
         pushRequests = []
         pullReplies = []
@@ -58,6 +60,8 @@ private final class ScriptedServerProtocol: URLProtocol, @unchecked Sendable {
             Self.attachmentRequests.append(id)
             let held = Self.attachments[id].flatMap { try? JSONEncoder().encode($0) }
             reply = held.map { Reply(body: $0) } ?? Reply(status: 404)
+        } else if path.hasSuffix("/inbox") {
+            reply = Reply(body: (try? JSONEncoder().encode(Self.inbox)) ?? Data())
         } else {
             reply = Reply(status: 404)
         }
@@ -139,6 +143,35 @@ struct SyncProtocolTests {
                 attachmentRepo: attachmentRepo, savedSearchRepo: SavedSearchRepository(db: db), key: key
             )
         )
+    }
+
+    /// An unlocked app that syncs with the scripted server, and its parts.
+    @MainActor private func makeSyncingState() throws -> (state: AppState, fixture: Fixture) {
+        ScriptedServerProtocol.reset()
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ScriptedServerProtocol.self]
+        let client = SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration)
+        let fixture = Fixture(
+            db: try #require(state.db), repo: try #require(state.noteRepo),
+            syncRepo: try #require(state.syncRepo), attachmentRepo: try #require(state.attachmentRepo),
+            versionRepo: try #require(state.versionRepo),
+            service: SyncService(
+                syncClient: client,
+                noteRepo: try #require(state.noteRepo),
+                syncRepo: try #require(state.syncRepo),
+                versionRepo: try #require(state.versionRepo),
+                attachmentRepo: try #require(state.attachmentRepo),
+                savedSearchRepo: try #require(state.savedSearchRepo),
+                key: try #require(state.keyManager.masterKey)
+            )
+        )
+        state.syncClient = client
+        state.syncService = fixture.service
+        state.syncEnabled = true
+        return (state, fixture)
     }
 
     private func remoteNote(
@@ -675,9 +708,9 @@ struct SyncProtocolTests {
                 : ScriptedServerProtocol.acceptEverything(request)
         }
 
-        await #expect(throws: SyncServiceError.notesTooLarge(count: 1)) {
-            try await fixture.service.push()
-        }
+        try await fixture.service.push()
+
+        #expect(await fixture.service.tooLarge == TooLargeToSync(notes: 1))
 
         #expect(try fixture.repo.getRaw(id: fine.id)?.needsSync == false)
         #expect(try fixture.repo.getRaw(id: tooBig.id)?.needsSync == true)
@@ -769,11 +802,18 @@ struct SyncProtocolTests {
 
     @Test func blobPushesAreHalvedForALowerLimit() async throws {
         let fixture = try makeFixture()
-        let (note, _) = try noteWithBlobs(fixture, sizes: [500_000, 500_000, 500_000])
-        limitPushes(to: 1024 * 1024)
+        let (note, blobs) = try noteWithBlobs(fixture, sizes: [500_000, 500_000, 500_000])
+        let limit = 1024 * 1024
+        limitPushes(to: limit)
 
         try await fixture.service.push()
 
+        let sent = ScriptedServerProtocol.pushRequests
+        #expect(sent.prefix(2).map(\.notes.count) == [1, 1])
+        #expect(sent.prefix(2).map(\.attachments.count) == [3, 0], "refused with its blobs, then sent without them")
+        #expect(sent.dropFirst(2).allSatisfy { $0.notes.isEmpty })
+        let accepted = sent.filter { $0.attachments.reduce(0) { $0 + $1.data.utf8.count } <= limit }
+        #expect(accepted.flatMap(\.attachments).map(\.id) == blobs, "each once, in pushes under the limit")
         #expect(try fixture.attachmentRepo.owedSizes().isEmpty)
         #expect(try fixture.repo.getRaw(id: note)?.needsSync == false)
     }
@@ -898,14 +938,13 @@ struct SyncProtocolTests {
         ScriptedServerProtocol.pullReplies = [page(notes: [incoming])]
         limitPushes(to: 1024 * 1024)
 
-        await #expect(throws: SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 0)) {
-            try await fixture.service.sync()
-        }
+        try await fixture.service.sync()
 
+        #expect(await fixture.service.tooLarge == TooLargeToSync(attachments: ["plan.png"]))
         #expect(try fixture.repo.getRaw(id: note)?.needsSync == false)
         #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == [blobs[0]])
         #expect(try fixture.repo.getRaw(id: incoming.id) != nil)
-        #expect(SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 0).localizedDescription.contains("plan.png"))
+        #expect(TooLargeToSync(attachments: ["plan.png"]).message.contains("plan.png"))
     }
 
     /// Neither by itself nor with an edit to its note, but it's still named.
@@ -913,18 +952,21 @@ struct SyncProtocolTests {
         let fixture = try makeFixture()
         let (note, blobs) = try noteWithBlobs(fixture, sizes: [2_000_000])
         limitPushes(to: 1024 * 1024)
-        let refusal = SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 0)
-        await #expect(throws: refusal) { try await fixture.service.push() }
+        let refusal = TooLargeToSync(attachments: ["plan.png"])
+        try await fixture.service.push()
+        #expect(await fixture.service.tooLarge == refusal)
         ScriptedServerProtocol.pushRequests = []
 
-        await #expect(throws: refusal) { try await fixture.service.push() }
+        try await fixture.service.push()
+        #expect(await fixture.service.tooLarge == refusal)
         #expect(ScriptedServerProtocol.pushRequests.isEmpty)
 
         var edited = try #require(try fixture.repo.get(id: note, key: key))
         edited.content = "edited"
         try fixture.repo.update(edited, key: key)
-        await #expect(throws: refusal) { try await fixture.service.push() }
+        try await fixture.service.push()
 
+        #expect(await fixture.service.tooLarge == refusal)
         #expect(ScriptedServerProtocol.pushRequests.map(\.notes.count) == [1])
         #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).isEmpty)
         #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == blobs)
@@ -940,14 +982,151 @@ struct SyncProtocolTests {
                 : ScriptedServerProtocol.acceptEverything(request)
         }
 
-        await #expect(throws: SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 1)) {
-            try await fixture.service.push()
-        }
+        try await fixture.service.push()
 
+        #expect(await fixture.service.tooLarge == TooLargeToSync(attachments: ["plan.png"], notes: 1))
         #expect(
-            SyncServiceError.attachmentsTooLarge(names: ["a.png", "b.png"], notes: 1).localizedDescription
+            TooLargeToSync(attachments: ["a.png", "b.png"], notes: 1).message
                 == L.syncAttachmentsTooLarge("a.png, b.png") + "\n" + L.syncNotesTooLarge(1)
         )
+    }
+
+    /// The outcome of a sync that left something behind: it finished.
+    @Test(arguments: [true, false])
+    func somethingTooLargeDoesntReloadTheWholeVault(isAttachment: Bool) async throws {
+        let fixture = try makeFixture()
+        let fine = try fixture.repo.create(content: "fine", key: key)
+        let tooLarge = try leaveSomethingBehind(fixture, isAttachment: isAttachment)
+
+        let changes = try await fixture.service.sync()
+
+        #expect(!changes.fullReloadRequired)
+        #expect(changes.updatedIds == (isAttachment ? [fine.id, tooLarge] : [fine.id]))
+    }
+
+    @Test(arguments: [true, false])
+    @MainActor func aFailingPullWinsOverSomethingTooLarge(isAttachment: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        _ = try leaveSomethingBehind(fixture, isAttachment: isAttachment)
+        ScriptedServerProtocol.pullReplies = [.init(status: 503, headers: ["Retry-After": "90"])]
+        let pauses = PauseLog()
+        state.autoSyncPause = { await pauses.record($0) }
+
+        await state.triggerSync()
+
+        let error = try #require(state.syncError)
+        try #require(error.hasPrefix(try #require(SyncClientError.serverBusy(retryAfter: 90).errorDescription)))
+        await waitUntil { await !pauses.pauses.isEmpty }
+        #expect(await pauses.pauses.first == .seconds(90))
+        #expect(try await fixture.service.sync().wasSkipped, "the server said to wait")
+        state.teardownSync()
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    @MainActor func somethingTooLargeDoesntHideConflictsOrTheInbox(isAttachment: Bool, full: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        _ = try leaveSomethingBehind(fixture, isAttachment: isAttachment)
+        let disputed = try fixture.repo.create(content: "disputed", key: key)
+        rejectAsConflict(disputed.id)
+        ScriptedServerProtocol.inbox = [
+            InboxItem(id: UUID().uuidString, content: "new", tags: [], createdAt: "2026-11-05T09:00:00Z"),
+        ]
+
+        if full { await state.forceFullSync() } else { await state.triggerSync() }
+
+        try #require(state.pendingConflicts.map(\.id) == [disputed.id])
+        await waitUntil { !state.inboxItems.isEmpty }
+        #expect(state.inboxItems.count == 1)
+        #expect(state.syncError == (isAttachment ? L.syncAttachmentsTooLarge("plan.png") : L.syncNotesTooLarge(1)))
+        #expect(state.syncStatusMessage == nil, "or it would hide the message")
+        #expect(state.lastSyncAt != nil)
+        state.teardownSync()
+    }
+
+    /// Everything else gets the answer it would have had. Like the other
+    /// handlers, not made on the main actor, as the server isn't on it.
+    private func rejectAsConflict(_ id: String) {
+        let underLimit = ScriptedServerProtocol.pushHandler
+        ScriptedServerProtocol.pushHandler = { request in
+            let reply = underLimit(request)
+            guard reply.status == 200, let note = request.notes.first(where: { $0.id == id }) else { return reply }
+            let response = SyncPushResponse(
+                accepted: request.notes.filter { $0.id != note.id }.map { SyncAccepted(id: $0.id) },
+                rejected: [SyncRejected(
+                    id: note.id, reason: "conflict", serverModifiedAt: "2026-11-05T09:00:00Z",
+                    serverContent: note.content, serverTags: [], serverVersion: 9, serverAttachments: [],
+                    serverPinned: false
+                )]
+            )
+            return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
+        }
+    }
+
+    /// A note with an attachment the server won't take, or a note it won't.
+    /// Returns the note's id.
+    private func leaveSomethingBehind(_ fixture: Fixture, isAttachment: Bool) throws -> String {
+        if isAttachment {
+            let note = try noteWithBlobs(fixture, sizes: [2_000_000]).note
+            limitPushes(to: 1024 * 1024)
+            return note
+        }
+        let note = try fixture.repo.create(content: "far too big", key: key)
+        ScriptedServerProtocol.pushHandler = { request in
+            request.notes.contains { $0.id == note.id }
+                ? .init(status: 413) : ScriptedServerProtocol.acceptEverything(request)
+        }
+        return note.id
+    }
+
+    @Test func aFullSyncTriesARefusedAttachmentAgain() async throws {
+        let fixture = try makeFixture()
+        _ = try noteWithBlobs(fixture, sizes: [2_000_000])
+        limitPushes(to: 1024 * 1024)
+        try await fixture.service.push()
+        try #require(try fixture.attachmentRepo.owedSizes().count == 1)
+        limitPushes(to: 5 * 1024 * 1024)
+
+        try await fixture.service.forceFullSync()
+
+        #expect(try fixture.attachmentRepo.owedSizes().isEmpty)
+        #expect(await fixture.service.tooLarge == nil)
+    }
+
+    /// Its blob is over the budget by itself, so the first try goes without it.
+    @Test func aNoteRefusedWithoutBlobsIsNotSentTwice() async throws {
+        let fixture = try makeFixture()
+        let (note, _) = try noteWithBlobs(fixture, sizes: [3_200_000])
+        ScriptedServerProtocol.pushHandler = { _ in .init(status: 413) }
+
+        try await fixture.service.push()
+
+        #expect(ScriptedServerProtocol.pushRequests.map(\.attachments.count) == [0])
+        #expect(try fixture.repo.getRaw(id: note)?.needsSync == true)
+    }
+
+    private func refuseLargeAttachmentsAndFailTheRest(status: Int) {
+        ScriptedServerProtocol.pushHandler = { request in
+            if request.attachments.map(\.data.utf8.count).contains(where: { $0 > 1024 }) { return .init(status: 413) }
+            return request.attachments.isEmpty
+                ? ScriptedServerProtocol.acceptEverything(request)
+                : .init(status: status, body: Data(#"{"error":"x","code":"storage_quota_exceeded"}"#.utf8))
+        }
+    }
+
+    /// Too large, then a failure or the quota on the push after it.
+    @Test(arguments: [500, 507])
+    @MainActor func anAttachmentRefusedBeforeAFailureIsStillNamed(status: Int) async throws {
+        let (state, fixture) = try makeSyncingState()
+        _ = try noteWithBlobs(fixture, sizes: [2_000_000, 16])
+        refuseLargeAttachmentsAndFailTheRest(status: status)
+
+        await state.triggerSync()
+
+        let error = try #require(state.syncError)
+        #expect(error.hasSuffix(L.syncAttachmentsTooLarge("plan.png")))
+        #expect(!error.hasPrefix(L.syncAttachmentsTooLarge("plan.png")), "what went wrong comes first")
+        #expect(try fixture.attachmentRepo.owedSizes().count == 2)
+        state.teardownSync()
     }
 
     @Test func aPulledBlobIsNotSentBack() async throws {
@@ -1263,23 +1442,8 @@ struct SyncProtocolTests {
 
     /// With nothing scheduled, the device would stay quiet until the next edit.
     @Test @MainActor func aBusyServerIsAskedAgainAfterTheWaitItNamed() async throws {
-        ScriptedServerProtocol.reset()
-        let state = try TestVaults.makeState()
-        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
-        state.isLocked = false
+        let (state, _) = try makeSyncingState()
         _ = try state.createNote(content: "waiting to go up")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ScriptedServerProtocol.self]
-        state.syncService = SyncService(
-            syncClient: SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration),
-            noteRepo: try #require(state.noteRepo),
-            syncRepo: try #require(state.syncRepo),
-            versionRepo: try #require(state.versionRepo),
-            attachmentRepo: try #require(state.attachmentRepo),
-            savedSearchRepo: try #require(state.savedSearchRepo),
-            key: try #require(state.keyManager.masterKey)
-        )
-        state.syncEnabled = true
         let pauses = PauseLog()
         state.autoSyncPause = { await pauses.record($0) }
         ScriptedServerProtocol.pushHandler = { _ in .init(status: 503, headers: ["Retry-After": "90"]) }

@@ -50004,91 +50004,91 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zu groß, um vom Server akzeptiert zu werden: %@. Die Datei ist auf diesem Gerät sicher, und alles andere wurde synchronisiert."
+            "value": "Zu groß für das Upload-Limit Ihres Kontos und daher nicht synchronisiert: %@. Es geht nichts verloren: Alles bleibt auf diesem Gerät."
           }
         },
         "el": {
           "stringUnit": {
             "state": "translated",
-            "value": "Πολύ μεγάλο για να το δεχτεί ο διακομιστής: %@. Το αρχείο είναι ασφαλές σε αυτή τη συσκευή και όλα τα υπόλοιπα έχουν συγχρονιστεί."
+            "value": "Δεν συγχρονίστηκαν λόγω υπέρβασης του ορίου μεταφόρτωσης του λογαριασμού σας: %@. Τίποτα δεν χάθηκε: παραμένουν σε αυτή τη συσκευή."
           }
         },
         "en-GB": {
           "stringUnit": {
             "state": "translated",
-            "value": "Too large for the server to accept: %@. The file is safe on this device, and everything else has synced."
+            "value": "Too large for your account's upload limit, so not synced: %@. Nothing is lost: it stays on this device."
           }
         },
         "en-US": {
           "stringUnit": {
             "state": "translated",
-            "value": "Too large for the server to accept: %@. The file is safe on this device, and everything else has synced."
+            "value": "Too large for your account's upload limit, so not synced: %@. Nothing is lost: it stays on this device."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Demasiado grande para que el servidor lo acepte: %@. El archivo está a salvo en este dispositivo y todo lo demás se ha sincronizado."
+            "value": "No se ha sincronizado por superar el límite de subida de tu cuenta: %@. No se pierde nada: todo sigue en este dispositivo."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Trop volumineux pour être accepté par le serveur : %@. Le fichier est en sécurité sur cet appareil et tout le reste a été synchronisé."
+            "value": "Non synchronisé, car trop volumineux pour la limite d'envoi de votre compte : %@. Rien n'est perdu : tout reste sur cet appareil."
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Troppo grande per essere accettato dal server: %@. Il file è al sicuro su questo dispositivo e tutto il resto è stato sincronizzato."
+            "value": "Non sincronizzato perché supera il limite di caricamento del tuo account: %@. Non si perde nulla: tutto resta su questo dispositivo."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "サイズが大きすぎてサーバーが受け付けません: %@。ファイルはこのデバイスに安全に保存されており、それ以外はすべて同期済みです。"
+            "value": "アカウントのアップロード上限を超えているため同期されませんでした: %@。データは失われておらず、このデバイスに残っています。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "너무 커서 서버가 받지 않습니다: %@. 파일은 이 기기에 안전하게 있으며, 나머지는 모두 동기화되었습니다."
+            "value": "계정의 업로드 제한을 초과하여 동기화되지 않았습니다: %@. 손실된 데이터는 없으며 이 기기에 그대로 남아 있습니다."
           }
         },
         "nl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Te groot om door de server te worden geaccepteerd: %@. Het bestand staat veilig op dit apparaat en al het andere is gesynchroniseerd."
+            "value": "Niet gesynchroniseerd omdat de uploadlimiet van je account wordt overschreden: %@. Er gaat niets verloren: alles blijft op dit apparaat staan."
           }
         },
         "pl": {
           "stringUnit": {
             "state": "translated",
-            "value": "Zbyt duże, by serwer to przyjął: %@. Plik jest bezpieczny na tym urządzeniu, a wszystko inne zostało zsynchronizowane."
+            "value": "Nie zsynchronizowano z powodu przekroczenia limitu przesyłania Twojego konta: %@. Nic nie zginęło: wszystko pozostaje na tym urządzeniu."
           }
         },
         "pt": {
           "stringUnit": {
             "state": "translated",
-            "value": "Demasiado grande para o servidor aceitar: %@. O ficheiro está seguro neste dispositivo e tudo o resto foi sincronizado."
+            "value": "Não sincronizado por exceder o limite de envio da sua conta: %@. Nada se perde: tudo permanece neste dispositivo."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Слишком большой размер, сервер не принимает: %@. Файл в безопасности на этом устройстве, всё остальное синхронизировано."
+            "value": "Не синхронизировано из-за превышения лимита загрузки вашей учётной записи: %@. Ничего не потеряно: всё остаётся на этом устройстве."
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sunucunun kabul edemeyeceği kadar büyük: %@. Dosya bu cihazda güvende ve geri kalan her şey senkronize edildi."
+            "value": "Hesabınızın yükleme sınırını aştığı için eşitlenmedi: %@. Hiçbir şey kaybolmadı: hepsi bu cihazda duruyor."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "过大，服务器无法接收：%@。文件在此设备上是安全的，其他内容均已同步。"
+            "value": "超出您账户的上传限制，未能同步：%@。数据没有丢失，仍保留在此设备上。"
           }
         }
       }

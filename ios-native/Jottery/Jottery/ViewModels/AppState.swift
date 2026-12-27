@@ -2077,6 +2077,7 @@ final class AppState {
             } else {
                 syncStatusMessage = L.syncStatusUpToDate
             }
+            await reportTooLarge(from: syncService)
 
             // Refresh inbox items in the background (don't block sync completion)
             Task { [weak self] in try? await self?.loadInboxItems() }
@@ -2091,7 +2092,8 @@ final class AppState {
             }
         } catch {
             Log.debug("[Sync] triggerSync: ERROR — \(error)")
-            syncError = SyncEndpoint.describeSyncFailure(error)
+            syncError = [SyncEndpoint.describeSyncFailure(error), await syncService.tooLarge?.attachmentsMessage]
+                .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
             if let delay = SyncRetry.delay(after: error, attempt: syncRetryAttempts) {
@@ -2125,6 +2127,7 @@ final class AppState {
             lastSyncAt = Date()
             pendingConflicts = await syncService.pendingConflicts
             syncStatusMessage = L.syncStatusFullSyncDone
+            await reportTooLarge(from: syncService)
 
             Task { [weak self] in try? await self?.loadInboxItems() }
 
@@ -2134,10 +2137,19 @@ final class AppState {
                 if self?.syncStatusMessage == msg { self?.syncStatusMessage = nil }
             }
         } catch {
-            syncError = SyncEndpoint.describeSyncFailure(error)
+            syncError = [SyncEndpoint.describeSyncFailure(error), await syncService.tooLarge?.attachmentsMessage]
+                .compactMap { $0 }.joined(separator: "\n")
             syncStatusMessage = nil
             isSyncing = false
         }
+    }
+
+    /// The sync finished, but left something behind for being too large. Shown
+    /// where an error is, and at once: a status message would hide it.
+    private func reportTooLarge(from syncService: SyncService) async {
+        guard let tooLarge = await syncService.tooLarge else { return }
+        syncError = [syncError, tooLarge.message].compactMap { $0 }.joined(separator: "\n")
+        syncStatusMessage = nil
     }
 
     // MARK: - Network Monitoring
