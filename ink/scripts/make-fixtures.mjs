@@ -79,6 +79,11 @@ bomb.write(JSON.stringify(VALID));
 const newerBomb = Buffer.alloc(bomb.length, ' ');
 newerBomb.write(JSON.stringify({ v: 2, layers: [] }));
 
+// The dictionary holds the whole payload, so the stream is little but references
+// into it: a reader that skips the dictionary's id can't get the JSON by luck
+const validJson = Buffer.from(JSON.stringify(VALID));
+const withDictionary = deflateSync(validJson, { level: 9, dictionary: validJson });
+
 const cases = [
   ['valid.ink.png', 'drawing', 'three strokes, one with each tool', validPng, { strokes: 3, points: 6 }],
   [
@@ -159,6 +164,26 @@ const cases = [
   ],
   ['bad-group.ink.png', 'none', 'a group that is not a UUID', withInk(drawing([stroke(1, { ...SHADE, group: 'one' })]))],
   ['truncated.ink.png', 'none', 'the file ends half-way through the ink chunk', validPng.subarray(0, cut)],
+  [
+    'trailing-stream.ink.png',
+    'drawing',
+    'a second zlib stream, of another drawing, follows the first in the chunk: only the first is read',
+    png([versioned(1, Buffer.concat([deflate(validJson), deflate(JSON.stringify(drawing([stroke(4)])))]))]),
+    { strokes: 3, points: 6 },
+  ],
+  [
+    'preset-dictionary.ink.png',
+    'none',
+    'the zlib stream asks for a preset dictionary, which the format does not allow',
+    png([versioned(1, withDictionary)]),
+  ],
+  [
+    'byte-order-mark.ink.png',
+    'drawing',
+    'the JSON starts with a UTF-8 byte order mark, which is ignored',
+    png([ink(`\uFEFF${JSON.stringify(VALID)}`)]),
+    { strokes: 3, points: 6 },
+  ],
 ];
 
 mkdirSync(OUT, { recursive: true });

@@ -115,6 +115,10 @@ The ranges for x and y apply to the position of every point, after the changes a
 | Put nothing in the chunk after the end of the zlib stream | May reject it. This reader ignores it |
 | In fields of their own, use only numbers that an IEEE 754 double holds, and put larger or more precise values in strings | May lose the precision of any other number when they save it |
 
+A stream that asks for a preset dictionary is not one this format allows, so it counts as corrupt and gives `none`.
+
+Where a reader may choose, the fixtures hold it to this reader's choice for a byte order mark and for bytes after the zlib stream: both files are drawings. Jottery's clients must agree on which files can be edited.
+
 ## Limits
 
 | What | At most |

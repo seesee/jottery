@@ -108,6 +108,25 @@
       "file": "truncated.ink.png",
       "expect": "none",
       "why": "the file ends half-way through the ink chunk"
+    },
+    {
+      "file": "trailing-stream.ink.png",
+      "expect": "drawing",
+      "strokes": 3,
+      "points": 6,
+      "why": "a second zlib stream, of another drawing, follows the first in the chunk: only the first is read"
+    },
+    {
+      "file": "preset-dictionary.ink.png",
+      "expect": "none",
+      "why": "the zlib stream asks for a preset dictionary, which the format does not allow"
+    },
+    {
+      "file": "byte-order-mark.ink.png",
+      "expect": "drawing",
+      "strokes": 3,
+      "points": 6,
+      "why": "the JSON starts with a UTF-8 byte order mark, which is ignored"
     }
   ]
 }
