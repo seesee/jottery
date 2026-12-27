@@ -50,6 +50,12 @@ async function storedNote(page: Page, containing: string): Promise<StoredNote> {
   return found;
 }
 
+/** The stored note, once the blank lines that `openMarkdownNote` typed are in it */
+async function savedNote(page: Page): Promise<StoredNote> {
+  await expect(async () => expect((await storedNote(page, 'Sketches')).text).toMatch(/\n\n$/)).toPass();
+  return storedNote(page, 'Sketches');
+}
+
 /** Add files to the open note, with a reference to each, as if they had come with a sync */
 async function addToNote(page: Page, noteId: string, files: { name: string; make: 'picture' | 'malformed' | 'newer' | 'missing' }[]) {
   await page.evaluate(async ({ noteId, files }) => {
@@ -308,7 +314,7 @@ test.describe('Drawing in a note', () => {
     }, before.id);
     await app.finishDrawing();
 
-    await expect(page.getByText('This drawing was changed on another device')).toBeVisible();
+    await expect(page.getByText('This drawing was changed elsewhere')).toBeVisible();
     const after = await storedNote(page, 'Sketches');
     expect(after.references).toHaveLength(2);
     expect(after.references[0]).toBe(theirs);
@@ -352,32 +358,124 @@ test.describe('Drawing in a note', () => {
     expect(asked).toHaveLength(2);
   });
 
-  test('cancelling after a save asks only about what came later', async ({ page }) => {
-    await withOneDrawing(page);
-    const hide = () => page.evaluate(() => {
+  test.describe('Cancel after the page was hidden, which saves', () => {
+    const hide = (page: Page) => page.evaluate(() => {
       Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
       document.dispatchEvent(new Event('visibilitychange'));
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     });
-    const strokes = async () => (await storedNote(page, 'Sketches')).drawings.map(drawing => drawing.strokes);
+    const strokes = async (page: Page) => (await storedNote(page, 'Sketches')).drawings.map(drawing => drawing.strokes);
+    const answer = (page: Page, title: string, button: string) =>
+      page.getByRole('dialog').filter({ hasText: title }).last().getByRole('button', { name: button, exact: true }).click();
 
-    await editButtons(page).click();
-    await app.drawStroke(ANOTHER_LINE);
-    await hide();
-    await expect.poll(strokes).toEqual([2]);
-    await app.drawingButton('Cancel').click();
-    await expect(app.drawingModal).toBeHidden();
+    test('asks whether to remove a new drawing', async ({ page }) => {
+      const before = await savedNote(page);
+      await app.insertDrawing();
+      await app.drawStroke(LINE);
+      await hide(page);
+      await expect.poll(() => strokes(page)).toEqual([1]);
+      await app.drawingButton('Cancel').click();
+      await answer(page, 'Remove this drawing?', 'Remove');
+      await expect(app.drawingModal).toBeHidden();
+      expect(await storedNote(page, 'Sketches')).toEqual(before);
 
+      await app.insertDrawing();
+      await app.drawStroke(LINE);
+      await hide(page);
+      await expect.poll(() => strokes(page)).toEqual([1]);
+      // What came after that is kept with the rest
+      await app.drawStroke(ANOTHER_LINE);
+      await app.drawingButton('Cancel').click();
+      await answer(page, 'Remove this drawing?', 'Keep it');
+      await expect(app.drawingModal).toBeHidden();
+      expect(await strokes(page)).toEqual([2]);
+    });
+
+    test('asks whether to go back to the drawing as it was', async ({ page }) => {
+      await withOneDrawing(page);
+      await editButtons(page).click();
+      await app.drawStroke(ANOTHER_LINE);
+      await hide(page);
+      await expect.poll(() => strokes(page)).toEqual([2]);
+      await app.drawingButton('Cancel').click();
+      await answer(page, 'Go back to the drawing as it was?', 'Keep it');
+      await expect(app.drawingModal).toBeHidden();
+      expect(await strokes(page)).toEqual([2]);
+
+      await editButtons(page).click();
+      await app.drawStroke(LINE);
+      await hide(page);
+      await expect.poll(() => strokes(page)).toEqual([3]);
+      await app.drawingButton('Cancel').click();
+      await answer(page, 'Go back to the drawing as it was?', 'Go back');
+      await expect(app.drawingModal).toBeHidden();
+      expect(await strokes(page)).toEqual([2]);
+      await expect(editButtons(page)).toBeFocused();
+    });
+
+    test('says so if the note could not be put back, and keeps the canvas', async ({ page }) => {
+      const { id } = await withOneDrawing(page);
+      await editButtons(page).click();
+      await app.drawStroke(ANOTHER_LINE);
+      await hide(page);
+      await expect.poll(() => strokes(page)).toEqual([2]);
+      await page.evaluate(async noteId => {
+        const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+        await noteService.lockNote(noteId);
+      }, id);
+      await app.drawingButton('Cancel').click();
+      await answer(page, 'Go back to the drawing as it was?', 'Go back');
+      await expect(app.drawingModal.getByRole('alert')).toContainText("couldn't be put back");
+      expect(await strokes(page)).toEqual([2]);
+      await app.drawingButton('Cancel').click();
+      await answer(page, 'Go back to the drawing as it was?', 'Keep it');
+      await expect(app.drawingModal).toBeHidden();
+    });
+  });
+
+  test('a drawing too detailed to edit is shown, and its canvas never opened', async ({ page }) => {
+    const { id } = await savedNote(page);
+    const cost = await page.evaluate(async noteId => {
+      const { writeInk, newDrawing, renderCost } = await import('/ink/src/index.ts' as string);
+      const { inkCodec } = await import('/src/lib/utils/inkCodec.ts' as string);
+      const { attachmentService } = await import('/src/lib/services/attachmentService.ts' as string);
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { attachmentMarkdown } = await import('/src/lib/utils/attachmentMarkdown.ts' as string);
+      const { updateNoteInStoreAndSearch } = await import('/src/lib/stores/storeHelpers.ts' as string);
+      const { remoteNoteUpdate } = await import('/src/lib/stores/appStore.ts' as string);
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 40;
+      const picture = await new Promise<Blob>(resolve => canvas.toBlob(blob => resolve(blob as Blob)));
+      const pts = Array.from({ length: 20_000 }, (_, i) => (i === 0 ? [0, 0, 128, 0] : i % 2 ? [9990, 14100, 128, 0] : [-9990, -14100, 128, 0])).flat();
+      const drawing = {
+        ...newDrawing('plain', null),
+        strokes: [{ id: crypto.randomUUID(), tool: 'pen', colour: '#000000', width: 20, opacity: 100, pts }],
+      };
+      const png = writeInk(new Uint8Array(await picture.arrayBuffer()), drawing, inkCodec);
+      const attachment = await attachmentService.addAttachment(new File([png], 'big.ink.png', { type: 'image/png' }));
+      const note = await noteService.getNote(noteId);
+      await noteService.updateNote(noteId, {
+        content: `${note.content}${attachmentMarkdown(attachment, 'big.ink.png', '')}`,
+        attachments: [attachment],
+      });
+      updateNoteInStoreAndSearch(await noteService.getNote(noteId));
+      remoteNoteUpdate.set({ ids: [noteId] });
+      return renderCost(drawing);
+    }, id);
+    expect(cost).toBeGreaterThan(3_000_000);
+
+    await app.previewButton.click();
+    await expect(preview(page).getByText('This drawing is too detailed to edit here')).toBeVisible();
+    await expect(preview(page).locator('img')).toBeVisible();
+    await expect(editButtons(page)).toHaveCount(0);
+    await expect(app.drawingModal).toHaveCount(0);
+  });
+
+  test('the canvas and the edit buttons say what they are', async ({ page }) => {
+    await withOneDrawing(page);
+    await expect(editButtons(page)).toHaveAccessibleDescription(/Drawing \d{4}-\d\d-\d\d/);
     await editButtons(page).click();
-    await app.drawStroke(ANOTHER_LINE);
-    await hide();
-    await expect.poll(strokes).toEqual([3]);
-    await app.drawStroke(LINE);
-    await app.drawingButton('Cancel').click();
-    await expect(discardQuestion(page)).toContainText('since it was last saved');
-    await discardQuestion(page).getByRole('button', { name: 'Discard', exact: true }).click();
-    await expect(app.drawingModal).toBeHidden();
-    expect(await strokes()).toEqual([3]);
+    await expect(page.getByRole('img', { name: 'Drawing canvas' })).toBeVisible();
   });
 
   for (const mode of ['preview', 'Visual editor']) {

@@ -9,7 +9,7 @@
   import { lockApplication } from '../services/lockService';
   import { settings } from '../stores/appStore';
   import { createDrawingSaver, drawingErrorKey } from '../utils/drawingFlow';
-  import type { DrawingSaver } from '../utils/drawingFlow';
+  import type { CancelQuestion, DrawingSaver } from '../utils/drawingFlow';
   import { matchesShortcut } from '../utils/keyboardShortcuts';
   import { tellOnceUnlocked } from '../utils/pendingSave';
   import { translate } from '../utils/translate';
@@ -41,10 +41,8 @@
   let saver: DrawingSaver | undefined;
 
   let isSaving = false;
-  let isAskingToDiscard = false;
+  let question: CancelQuestion | null = null;
   let isDiscarded = false;
-  /** Whether part of it is safe, as the page was hidden meanwhile */
-  let hasSaved = false;
   let error: string | null = null;
 
   function labels(): ToolbarLabels {
@@ -97,21 +95,43 @@
 
   function handleCancel() {
     if (isSaving) return;
-    if (saver?.isDirty()) {
-      hasSaved = saver.hasSaved();
-      isAskingToDiscard = true;
-    } else {
+    question = saver?.cancelQuestion() ?? null;
+    if (!question) onClose();
+  }
+
+  /** Leave everything as it was before the canvas opened */
+  async function handleDiscard() {
+    const isSaved = question !== 'discard';
+    question = null;
+    if (!isSaved) {
+      isDiscarded = true;
       onClose();
+      return;
+    }
+
+    isSaving = true;
+    dialog.focus();
+    try {
+      await saver?.revert();
+      onClose();
+    } catch (reason) {
+      console.error('[InkCanvasModal] Failed to take the drawing back:', reason);
+      error = $_('ink.revertFailed');
+    } finally {
+      isSaving = false;
+      guardLeaving();
     }
   }
 
-  function handleDiscard() {
-    isDiscarded = true;
-    onClose();
+  /** Go on drawing, or if the note has it already, leave it there with all that was drawn */
+  function handleKeep() {
+    const isSaved = question !== 'discard';
+    question = null;
+    if (isSaved) void handleDone();
   }
 
   function handleKeydown(event: KeyboardEvent) {
-    if (surface && toolbar && !isSaving && !isAskingToDiscard) {
+    if (surface && toolbar && !isSaving && !question) {
       handleInkKey(event, surface, toolbar);
     }
   }
@@ -170,6 +190,7 @@
       drawing,
       newId: () => crypto.randomUUID(),
       clock: browserClock(window),
+      label: $_('ink.canvasLabel'),
       onChange: () => {
         toolbar?.refresh();
         guardLeaving();
@@ -261,11 +282,11 @@
 
 <!-- After the canvas, so it sits on top -->
 <ConfirmModal
-  show={isAskingToDiscard}
-  title={$_('ink.discardTitle')}
-  message={$_(hasSaved ? 'ink.discardSinceSave' : 'ink.discardMessage')}
-  confirmText={$_('ink.discardConfirm')}
-  cancelText={$_('ink.keepDrawing')}
+  show={question !== null}
+  title={$_(`ink.${question ?? 'discard'}Title`)}
+  message={$_(`ink.${question ?? 'discard'}Message`)}
+  confirmText={$_(`ink.${question ?? 'discard'}Confirm`)}
+  cancelText={$_(question === 'discard' ? 'ink.keepDrawing' : 'ink.keepSaved')}
   onConfirm={handleDiscard}
-  onCancel={() => (isAskingToDiscard = false)}
+  onCancel={handleKeep}
 />

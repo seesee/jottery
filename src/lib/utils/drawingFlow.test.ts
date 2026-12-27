@@ -3,6 +3,7 @@
  * has no canvas.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { get } from 'svelte/store';
 import type { Drawing, Stroke } from '../../../ink/src';
 import { DrawingTooLargeError, newDrawing } from '../../../ink/src';
 import { nodeCodec, testPng } from '../../../ink/src/testPng';
@@ -15,8 +16,9 @@ import { noteService } from '../services/noteService';
 import { versionRepository } from '../services/versionRepository';
 import { NoteChangedError } from '../errors';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
+import { notes } from '../stores/appStore';
 import type { Attachment, DecryptedNote } from '../types';
-import { createDrawingSaver, drawingErrorKey, insertAtPlace, OpenDrawing, PLACE } from './drawingFlow';
+import { asOpened, createDrawingSaver, drawingErrorKey, insertAtPlace, OpenDrawing, PLACE } from './drawingFlow';
 import type { EditorHooks } from './drawingFlow';
 
 vi.mock('./inkRaster', () => ({ rasteriseInBrowser: async () => testPng(nodeCodec) }));
@@ -254,6 +256,110 @@ describe('saving a drawing', () => {
       await expect(drawing.save(drawn())).rejects.toBeInstanceOf(NoteChangedError);
     });
   });
+
+  describe('taking back what was saved while the page was hidden', () => {
+    const opened = newDrawing('plain', null);
+    const openNew = (marked = `before ${PLACE}after`) =>
+      new OpenDrawing(hooks, noteId, { place: { text: content, marked } }, NOW);
+    async function openExisting() {
+      const attachment = await attachmentService.addAttachment(await newDrawingFile(drawn(), NOW()));
+      content = `a ${reference(attachment.id)} b`;
+      await noteService.updateNote(noteId, { content, attachments: [attachment] });
+      return { attachment, drawing: new OpenDrawing(hooks, noteId, { attachment, listed: [attachment] }, NOW) };
+    }
+
+    it.each([
+      ['in a line', 'before after', `before ${PLACE}after`],
+      ['on a line of its own', 'before\n\n', `before\n\n${PLACE}`],
+      ['at the end, as it had no place', 'before', 'before'],
+      ['in an empty note', '', PLACE],
+    ])('removes a new drawing, with the text as it was: %s', async (_name, text, marked) => {
+      content = text;
+      const drawing = openNew(marked);
+      await drawing.save(drawn());
+      await drawing.save(drawn(SECOND));
+
+      await drawing.save(asOpened(opened));
+
+      expect(await stored()).toMatchObject({ content: text, attachments: [] });
+      expect(content).toBe(text);
+      expect(drawing.attachment).toBeNull();
+      // What was drawn can still be had from there
+      const versions = await versionRepository.getVersionsForNote(noteId);
+      expect(versions.some(version => version.attachments.length > 0)).toBe(true);
+    });
+
+    it('leaves alone what was typed elsewhere since', async () => {
+      const drawing = openNew(`before after\n${PLACE}`);
+      await drawing.save(drawn());
+      content = `new ${content}\nmore`;
+      await drawing.save(asOpened(opened));
+      expect(await stored()).toMatchObject({ content: 'new before after\nmore', attachments: [] });
+    });
+
+    it('restores an edited one as another swap', async () => {
+      const { attachment, drawing } = await openExisting();
+      await drawing.save(drawn(SECOND));
+      const between = drawing.attachment!;
+
+      await drawing.save(asOpened(drawn()));
+
+      const note = await stored();
+      expect(note.attachments).toHaveLength(1);
+      expect([attachment.id, between.id]).not.toContain(note.attachments[0].id);
+      expect(await strokesOf(note.attachments[0])).toEqual([FIRST]);
+      expect(note.content).toBe(`a ${reference(note.attachments[0].id)} b`);
+      expect(await strokesOf(between)).toEqual([SECOND]);
+    });
+
+    it('removes a copy that was kept beside another, and leaves that one', async () => {
+      const { attachment, drawing } = await openExisting();
+      const theirs = await saveDrawing(noteId, attachment, drawn(SECOND));
+      ({ content } = await stored());
+      expect(await drawing.save(drawn())).toBe('separate');
+
+      await drawing.save(asOpened(drawn()));
+
+      expect(await stored()).toMatchObject({ content: `a ${reference(theirs.attachment.id)} b` });
+      expect(ids((await stored()).attachments)).toEqual([theirs.attachment.id]);
+    });
+
+    it('bins the note that was made for it', async () => {
+      const { drawing } = await openExisting();
+      await noteService.lockNote(noteId);
+      expect(await drawing.save(drawn(SECOND))).toBe('newNote');
+      const [made] = await otherNotes();
+      notes.set([made]);
+
+      await drawing.save(asOpened(drawn()));
+
+      expect((await stored(made.id)).deleted).toBe(true);
+      expect(get(notes)).toEqual([]);
+      expect((await stored()).attachments).toHaveLength(1);
+    });
+
+    it('changes nothing in a note that can no longer be changed, and says so', async () => {
+      const drawing = openNew();
+      await drawing.save(drawn());
+      await noteService.lockNote(noteId);
+      await expect(drawing.save(asOpened(opened))).rejects.toThrow();
+      expect((await stored()).attachments).toHaveLength(1);
+      expect(await otherNotes()).toEqual([]);
+    });
+
+    it('has nothing to do once it was replaced or its note has gone', async () => {
+      const { drawing } = await openExisting();
+      await drawing.save(drawn(SECOND));
+      const theirs = await saveDrawing(noteId, drawing.attachment!, drawn());
+      ({ content } = await stored());
+      await drawing.save(asOpened(drawn()));
+      expect(ids((await stored()).attachments)).toEqual([theirs.attachment.id]);
+
+      await noteRepository.softDelete(noteId);
+      await drawing.save(asOpened(drawn()));
+      expect(await otherNotes()).toEqual([]);
+    });
+  });
 });
 
 describe('insertAtPlace', () => {
@@ -333,12 +439,42 @@ describe('createDrawingSaver', () => {
     expect(save).toHaveBeenLastCalledWith(opened);
   });
 
-  it('says whether anything was saved, for the question that Cancel asks', async () => {
+  it.each([
+    ['nothing was drawn', false, [], null],
+    ['something was drawn', false, ['draw'], 'discard'],
+    ['the drawing was saved while hidden', false, ['draw', 'save'], 'restore'],
+    ['a new one was', true, ['draw', 'save'], 'remove'],
+    ['a new one was, and more was drawn', true, ['draw', 'save', 'draw'], 'remove'],
+  ] as const)('what Cancel asks if %s', async (_name, isNew, steps, question) => {
+    const it = saver(isNew);
+    for (const step of steps) {
+      if (step === 'draw') drawing = drawing === first ? second : first;
+      else await it.save();
+    }
+    expect(it.cancelQuestion()).toBe(question);
+  });
+
+  it('takes back what it saved, after a save under way, and has no changes from then on', async () => {
     const it = saver();
     drawing = first;
-    expect(it.hasSaved()).toBe(false);
+    const saving = it.save();
+    const reverting = it.revert();
+    const late = it.save();
+    await Promise.all([saving, reverting, late]);
+    expect(save.mock.calls.map(([saved]) => saved)).toEqual([first, opened]);
+    drawing = second;
+    expect([it.isDirty(), it.hasChanges()]).toEqual([false, false]);
+  });
+
+  it('still has its changes if they could not be taken back', async () => {
+    const it = saver();
+    drawing = first;
     await it.save();
-    expect(it.hasSaved()).toBe(true);
+    drawing = second;
+    save.mockRejectedValueOnce(new Error('no room'));
+    await expect(it.revert()).rejects.toThrow('no room');
+    expect(it.isDirty()).toBe(true);
+    expect(it.cancelQuestion()).toBe('restore');
   });
 
   it('tells that there are changes without ending the stroke', () => {

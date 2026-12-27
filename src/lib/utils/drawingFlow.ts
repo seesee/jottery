@@ -11,6 +11,7 @@ import { noteService } from '../services/noteService';
 import type { Attachment, DecryptedNote } from '../types';
 import { attachmentMarkdown } from './attachmentMarkdown';
 import { findSwaps } from './attachmentSwaps';
+import { removeNoteFromStoreAndSearch } from '../stores/storeHelpers';
 
 /** The editor, as a drawing sees it. Used with no other write to the note under way. */
 export interface EditorHooks {
@@ -54,6 +55,28 @@ function insertBelow(text: string, attachmentId: string, markdown: string): stri
   return `${text.slice(0, at)}${text ? '\n' : ''}${markdown}${text.slice(at)}`;
 }
 
+/** A text without an attachment's image, nor its line if there was nothing else on it */
+function withoutImage(text: string, attachmentId: string): string {
+  const image = `!\\[(?:\\\\.|[^\\\\\\]])*\\]\\(attachment:${attachmentId}\\)`;
+  return text
+    .replace(new RegExp(`^[ \\t]*${image}[ \\t]*\\n|\\n[ \\t]*${image}[ \\t]*$`, 'gm'), '')
+    .replace(new RegExp(image, 'g'), '');
+}
+
+/** The drawings given to `asOpened` */
+const openings = new WeakSet<Drawing>();
+
+/**
+ * Give the result to `OpenDrawing.save` to have the note as if the canvas had never been
+ * opened: what it saved since is taken back, in whatever way it had been saved. It goes
+ * the way of any save, so that nothing comes between.
+ */
+export function asOpened(drawing: Drawing): Drawing {
+  const opening = { ...drawing };
+  openings.add(opening);
+  return opening;
+}
+
 /**
  * Where a drawing went: into its own place, beside the one that has taken that, or into a
  * note made for it, as its own can't be changed any more
@@ -67,6 +90,11 @@ type Opened =
   | { attachment: Attachment; listed: readonly Attachment[] };
 
 const ATTEMPTS = 5;
+
+const basisOf = (note: DecryptedNote) => ({
+  contentHash: note.contentHash,
+  attachmentIds: note.attachments.map(({ id }) => id),
+});
 
 /** The note isn't what it was a moment ago, so it is worth looking again */
 const isOutdated = (error: unknown) =>
@@ -86,6 +114,8 @@ export class OpenDrawing {
   private place: Place | null = null;
   /** Whether its note is one made for it, and not the one in the editor */
   private isElsewhere = false;
+  /** If the note got it from here, and not only another in its place: the text before and after */
+  private added: { before: string; after: string; id: string } | null = null;
 
   constructor(
     private hooks: EditorHooks,
@@ -106,14 +136,15 @@ export class OpenDrawing {
   async save(drawing: Drawing): Promise<SavedAs> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await this.trySave(drawing);
+        return await (openings.has(drawing) ? this.takeBack(drawing) : this.trySave(drawing));
       } catch (error) {
         if (!isOutdated(error) || attempt === ATTEMPTS) throw error;
       }
     }
   }
 
-  private async trySave(drawing: Drawing): Promise<SavedAs> {
+  /** The note as stored, with what the editor held */
+  private async currentNote(): Promise<DecryptedNote | null> {
     if (!this.isElsewhere) {
       try {
         await this.hooks.flush();
@@ -122,8 +153,38 @@ export class OpenDrawing {
         if (!isOutdated(error)) throw error;
       }
     }
+    return noteService.getNote(this.noteId);
+  }
 
-    const note = await noteService.getNote(this.noteId);
+  private async takeBack(opening: Drawing): Promise<SavedAs> {
+    const note = await this.currentNote();
+    const { attachment, added } = this;
+    // Someone else has removed or replaced it
+    if (!attachment || !note || note.deleted || !note.attachments.some(({ id }) => id === attachment.id)) return 'same';
+    if (note.locked || note.archived) throw new NoteReadOnlyError(note.id);
+
+    if (!added) {
+      const saved = await saveDrawing(note.id, attachment, opening);
+      await this.settle(saved.attachment);
+      return 'same';
+    }
+
+    const isAsLeft = note.content === added.after.replace(added.id, attachment.id);
+    const content = isAsLeft ? added.before : withoutImage(note.content, attachment.id);
+    const attachments = note.attachments.filter(({ id }) => id !== attachment.id);
+    if (this.isElsewhere && !content.trim() && attachments.length === 0) {
+      await noteService.deleteNote(note.id);
+      await this.settle(null);
+      removeNoteFromStoreAndSearch(note.id);
+      return 'same';
+    }
+    await noteService.updateNote(note.id, { content, attachments }, basisOf(note));
+    await this.settle(null);
+    return 'same';
+  }
+
+  private async trySave(drawing: Drawing): Promise<SavedAs> {
+    const note = await this.currentNote();
     if (!note || note.deleted || note.locked || note.archived) {
       return this.saveInNewNote(drawing, note?.tags ?? []);
     }
@@ -146,16 +207,14 @@ export class OpenDrawing {
   /** Add it to a note as another drawing. If that fails, its file goes again. */
   private async addTo(note: DecryptedNote, drawing: Drawing, textWith: (markdown: string) => string): Promise<void> {
     const { attachment, markdown } = await this.makeAttachment(drawing);
+    const content = textWith(markdown);
     try {
-      await noteService.updateNote(
-        note.id,
-        { content: textWith(markdown), attachments: [...note.attachments, attachment] },
-        { contentHash: note.contentHash, attachmentIds: note.attachments.map(({ id }) => id) }
-      );
+      await noteService.updateNote(note.id, { content, attachments: [...note.attachments, attachment] }, basisOf(note));
     } catch (error) {
       await attachmentService.deleteAttachment(attachment);
       throw error;
     }
+    this.added = { before: note.content, after: content, id: attachment.id };
     await this.settle(attachment);
   }
 
@@ -165,6 +224,7 @@ export class OpenDrawing {
       const made = await noteService.createNote(markdown, tags, { attachments: [attachment] });
       this.noteId = made.id;
       this.isElsewhere = true;
+      this.added = { before: '', after: markdown, id: attachment.id };
     } catch (error) {
       await attachmentService.deleteAttachment(attachment);
       throw error;
@@ -180,7 +240,7 @@ export class OpenDrawing {
   }
 
   /** It was saved: go on from there, and show it */
-  private async settle(attachment: Attachment): Promise<void> {
+  private async settle(attachment: Attachment | null): Promise<void> {
     this.attachment = attachment;
     const note = await noteService.getNote(this.noteId);
     if (!note) return;
@@ -203,13 +263,21 @@ interface DrawingSource {
   readonly session: { drawing(): Drawing };
 }
 
+export type CancelQuestion = 'discard' | 'remove' | 'restore';
+
 export interface DrawingSaver {
   /** Whether there is anything to save. Ends a stroke in progress, keeping it. */
   isDirty(): boolean;
   /** The same, but leaves a stroke in progress alone, and out of account */
   hasChanges(): boolean;
-  /** Whether anything was saved since the canvas opened */
-  hasSaved(): boolean;
+  /**
+   * What to ask before Cancel leaves everything as it was: whether to discard what was
+   * never saved, to remove a new drawing that the note got meanwhile, or to restore the
+   * one it had. Null if there is nothing to lose. Ends a stroke in progress.
+   */
+  cancelQuestion(): CancelQuestion | null;
+  /** Have the note as if the canvas had never been opened. There are no changes after that. */
+  revert(): Promise<void>;
   /** Save what is there now, unless that was saved already. */
   save(): Promise<void>;
 }
@@ -225,19 +293,33 @@ export function createDrawingSaver(
   isNew = false
 ): DrawingSaver {
   // The session replaces a drawing and never changes it, so another object is another drawing
-  let saved = source.session.drawing();
+  const opened = source.session.drawing();
+  let saved = opened;
+  let isReverted = false;
   let hasSaved = false;
   let last: Promise<void> = Promise.resolve();
 
   const hasChanges = () => {
     const drawing = source.session.drawing();
     const isNothing = isNew && !hasSaved && drawing.strokes.length === 0;
-    return drawing !== saved && !isNothing;
+    return !isReverted && drawing !== saved && !isNothing;
   };
 
   return {
     hasChanges,
-    hasSaved: () => hasSaved,
+    cancelQuestion() {
+      source.finish();
+      if (hasSaved) return isNew ? 'remove' : 'restore';
+      return hasChanges() ? 'discard' : null;
+    },
+    revert() {
+      const run = last.then(async () => {
+        await save(asOpened(opened));
+        isReverted = true;
+      });
+      last = run.catch(() => {});
+      return run;
+    },
     isDirty() {
       source.finish();
       return hasChanges();
