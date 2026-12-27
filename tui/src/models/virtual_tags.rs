@@ -56,6 +56,11 @@ fn is_title_space(c: char) -> bool {
     c == '\u{feff}' || (c.is_whitespace() && c != '\u{85}')
 }
 
+/// Trim a title, or a wiki link's reference to one.
+pub fn trim_title(text: &str) -> &str {
+    text.trim_matches(is_title_space)
+}
+
 /// The label of a line that is exactly one `![label](target)` or `[label](attachment:...)`,
 /// trimmed, or None for any other line. The grammar is in `docs/note-title-fixture.json`.
 fn reference_label(line: &str) -> Option<String> {
@@ -118,25 +123,27 @@ fn unescape_label(label: &str) -> String {
             None => text.push(c),
         }
     }
-    text.trim_matches(is_title_space).to_string()
+    trim_title(&text).to_string()
 }
 
-/// A note's title, by the rule every client shares (`docs/note-title-fixture.json`):
-/// the first `t:` or `title:` tag, trimmed, if it isn't empty; otherwise the first line
-/// of the content that isn't blank, with a leading run of `#`, and every `*`, `_` and
-/// backtick, removed, or the label of a picture or attachment reference that is all there
-/// is on that line. Empty when the note has none. Used for wiki links and sorting,
-/// and never shortened.
+/// A note's title, by the rule every client shares (`docs/note-title-fixture.json`).
+///
+/// The first `t:` or `title:` tag gives it, trimmed, if that isn't empty. Otherwise it is
+/// the first line of the content that isn't blank, without a leading run of `#` or any
+/// `*`, `_` or backtick. If that line is only a picture or attachment reference, the title
+/// is its label instead, and an empty label moves on to the next line.
+///
+/// Empty when the note has none. Used for wiki links and sorting, and never shortened.
 pub fn note_title(content: &str, tags: &[String]) -> String {
     if let Some(title) = tags.iter().find_map(|tag| get_title_from_tag(tag)) {
-        let title = title.trim_matches(is_title_space);
+        let title = trim_title(title);
         if !title.is_empty() {
             return title.to_string();
         }
     }
 
     for line in content.lines() {
-        let line = line.trim_matches(is_title_space);
+        let line = trim_title(line);
         if line.is_empty() {
             continue;
         }
@@ -146,12 +153,11 @@ pub fn note_title(content: &str, tags: &[String]) -> String {
             Some(label) => return label,
             None => {}
         }
-        return line.trim_start_matches('#')
+        let unmarked: String = line.trim_start_matches('#')
             .chars()
             .filter(|c| !matches!(c, '*' | '_' | '`'))
-            .collect::<String>()
-            .trim_matches(is_title_space)
-            .to_string();
+            .collect();
+        return trim_title(&unmarked).to_string();
     }
     String::new()
 }
