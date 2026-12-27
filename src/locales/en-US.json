@@ -1344,7 +1344,7 @@
     "syncing": "Syncing...",
     "syncProgress": "Syncing: {percentage}% complete",
     "notesRefused": "Some notes are too large for your account's upload limit and weren't synced. Everything else was.",
-    "attachmentsRefused": "Too large for your account's upload limit, so not synced: {names}. The file is safe on this device, and everything else was synced.",
+    "attachmentsRefused": "Too large for your account's upload limit, so not synced: {names}. Nothing is lost: it stays on this device.",
     "accountDisabled": "Your account is deactivated or waiting for approval, so sync has stopped. Your notes on this device are safe. Contact your administrator.",
     "storageQuotaExceeded": "Your account has reached its storage limit, so changes on this device can't be uploaded. Permanently delete some notes or attachments to make room.",
     "massDeletionHeld": "The server asked to delete {count} notes at once. They're in the recycle bin in case that wasn't you. Restore them there, or empty the bin if it was.",

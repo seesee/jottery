@@ -93,6 +93,10 @@ const MASS_DELETION_SHARE = 0.25;
 // How often to repeat that the account is full: this comes back on every sync
 const QUOTA_NOTICE_INTERVAL_MS = 60 * 60 * 1000;
 
+// How long a blob the server refused as too large waits before it is sent again, and
+// how often to say so. The limit rarely changes, and each try uploads all of it.
+const REFUSED_BLOB_INTERVAL_MS = QUOTA_NOTICE_INTERVAL_MS;
+
 // The server skips anything dated further ahead of its clock than this
 const CLOCK_TOLERANCE_MS = 24 * 60 * 60 * 1000;
 
@@ -157,6 +161,10 @@ class SyncService {
   private retryNotBefore = 0; // Set when the server asks for a wait: no sync before this time
   private retryTimer?: number;
   private quotaNoticeAt = 0;
+  /** Blobs refused even on their own, and when. Only in memory, so a restart tries again */
+  private refusedBlobs = new Map<string, number>();
+  /** When the user was last told about refused blobs, and which */
+  private refusedNotice = { at: 0, ids: '' };
   private clockNoticeAt = 0;
   /** Notes the last push found were deleted elsewhere, as they were sent */
   private skippedDeletedNotes = new Map<string, Note>();
@@ -673,13 +681,19 @@ class SyncService {
     return new Set(metadata?.uploadedAttachmentIds?.filter(id => !owed.has(id)));
   }
 
+  /** Whether a blob was refused so lately that sending it again would be a waste */
+  private isHeldBack(attachmentId: string): boolean {
+    const refusedAt = this.refusedBlobs.get(attachmentId);
+    return refusedAt !== undefined && Date.now() - refusedAt < REFUSED_BLOB_INTERVAL_MS;
+  }
+
   /**
    * Collect the blobs a batch of notes needs to send. Most edits don't touch an
    * attachment, and re-sending them on every save could by itself exceed the upload
    * limit. If the server has lost one, it says so in attachmentWarnings.
    *
-   * A blob that would take the push past `maxBytes` is deferred: the note goes without
-   * it, and `sendOwedBlobs` sends it afterwards.
+   * A blob that would take the push past `maxBytes`, or was lately refused, is deferred:
+   * the note goes without it, and `sendOwedBlobs` sends it when it can.
    */
   private async collectAttachmentsForBatch(
     batchNotes: Note[],
@@ -694,6 +708,10 @@ class SyncService {
       const onServer = await this.attachmentsOnServer(note, forceAll);
       for (const attachment of note.attachments) {
         if (!blobs.has(attachment.id) && !deferred.has(attachment.id) && !onServer.has(attachment.id)) {
+          if (!forceAll && this.isHeldBack(attachment.id)) {
+            deferred.add(attachment.id);
+            continue;
+          }
           const blob = await attachmentRepository.getBlob(attachment.data);
           if (blob) {
             const size = base64Length(blob.byteLength);
@@ -712,11 +730,6 @@ class SyncService {
       }
     }
     return { blobs, deferred };
-  }
-
-  private async hasUnsentBlobs(note: Note, forceAll: boolean): Promise<boolean> {
-    const onServer = await this.attachmentsOnServer(note, forceAll);
-    return note.attachments.some(attachment => !onServer.has(attachment.id));
   }
 
   /** About what a note adds to a push, counted the way the server counts it */
@@ -944,7 +957,18 @@ class SyncService {
     };
 
     // Send to server and process results
-    const result = validatePushResponse(await pushToServer(endpoint, apiKey, pushRequest));
+    let response: SyncPushResponse;
+    try {
+      response = await pushToServer(endpoint, apiKey, pushRequest);
+    } catch (error) {
+      // A single note too large with its blobs goes without them, and they follow later
+      const tooLarge = error instanceof SyncApiError && error.status === 413;
+      if (tooLarge && sendable.length === 1 && blobs.size > 0 && maxBytes > 0) {
+        return this.processPushBatch(batchNotes, endpoint, apiKey, masterKey, forceAll, 0);
+      }
+      throw error;
+    }
+    const result = validatePushResponse(response);
     const pushedNotes = new Map(sendable.map(note => [note.id, note]));
     await this.processAcceptedNotes(result.accepted, pushedNotes, new Set(blobs.keys()), deferred);
     await this.processRejectedNotes(result.rejected, pushedNotes);
@@ -960,20 +984,18 @@ class SyncService {
   /**
    * Push a batch, splitting it if the server refuses what it holds. A push over the
    * limit fails entirely, so one oversized note would otherwise hold back every note
-   * pushed with it, on every sync, for good. A single note that is too large with its
-   * blobs is sent without them, and they follow later. One that is still refused is set
-   * aside and stays marked for the next sync.
+   * pushed with it, on every sync, for good. A single note that is still refused is
+   * set aside and stays marked for the next sync.
    */
   private async pushNotes(
     batchNotes: Note[],
     endpoint: string,
     apiKey: string,
     masterKey: CryptoKey,
-    forceAll: boolean,
-    maxBytes = SYNC_PUSH_MAX_BYTES
+    forceAll: boolean
   ): Promise<PushOutcome> {
     try {
-      return await this.processPushBatch(batchNotes, endpoint, apiKey, masterKey, forceAll, maxBytes);
+      return await this.processPushBatch(batchNotes, endpoint, apiKey, masterKey, forceAll);
     } catch (error) {
       if (!(error instanceof SyncApiError)) {
         throw error;
@@ -986,10 +1008,6 @@ class SyncService {
       }
 
       if (batchNotes.length === 1) {
-        if (error.status === 413 && maxBytes > 0 && await this.hasUnsentBlobs(batchNotes[0], forceAll)) {
-          return this.pushNotes(batchNotes, endpoint, apiKey, masterKey, forceAll, 0);
-        }
-
         console.warn(`[SyncService] Server refused note ${batchNotes[0].id}:`, error.message);
         await syncRepository.updateNoteSyncMetadata(batchNotes[0].id, {
           noteId: batchNotes[0].id,
@@ -1000,8 +1018,8 @@ class SyncService {
       }
 
       const middle = Math.ceil(batchNotes.length / 2);
-      const first = await this.pushNotes(batchNotes.slice(0, middle), endpoint, apiKey, masterKey, forceAll, maxBytes);
-      const second = await this.pushNotes(batchNotes.slice(middle), endpoint, apiKey, masterKey, forceAll, maxBytes);
+      const first = await this.pushNotes(batchNotes.slice(0, middle), endpoint, apiKey, masterKey, forceAll);
+      const second = await this.pushNotes(batchNotes.slice(middle), endpoint, apiKey, masterKey, forceAll);
       return {
         accepted: first.accepted + second.accepted,
         rejected: first.rejected + second.rejected,
@@ -1067,7 +1085,7 @@ class SyncService {
       : await noteRepository.getNotesNeedingSync();
     const savedSearches = await this.collectSavedSearchesForPush();
     const deletions = await noteRepository.getPendingDeletions();
-    const owedBlobs = await this.sendableOwedIds();
+    const owedBlobs = (await this.owedIdsInUse()).filter(id => forceAll || !this.isHeldBack(id));
 
     if (modifiedNotes.length === 0 && savedSearches.length === 0 && deletions.length === 0 && owedBlobs.length === 0) {
       return 0;
@@ -1122,11 +1140,7 @@ class SyncService {
     await syncRepository.updateMetadata({ lastPushAt: new Date().toISOString() });
 
     // Last, so that every note they belong to is there, and a failure holds back no note
-    const refusedBlobs = await this.sendOwedBlobs(endpoint, apiKey);
-    if (refusedBlobs.length > 0) {
-      const names = await this.attachmentNames(refusedBlobs);
-      toast.error(get(_)('sync.attachmentsRefused', { values: { names: names.join(', ') } }));
-    }
+    await this.sendOwedBlobs(endpoint, apiKey, forceAll);
 
     return totalAccepted;
   }
@@ -1164,7 +1178,7 @@ class SyncService {
    * as a note can lose an attachment in more ways than a push: an edit, a pull or a
    * resolved conflict. A note in the bin still owes its blobs, for if it's restored.
    */
-  private async sendableOwedIds(): Promise<string[]> {
+  private async owedIdsInUse(): Promise<string[]> {
     const owed = await syncRepository.getOwedAttachmentIds();
     if (owed.length === 0) return [];
 
@@ -1181,15 +1195,54 @@ class SyncService {
   }
 
   /**
+   * Name the blobs the server won't take, at most once an interval for the same ones.
+   * That includes any held back now, so a new one doesn't seem to be the only one.
+   */
+  private async tellOfRefusedBlobs(now: number): Promise<void> {
+    const refused = (await this.owedIdsInUse()).filter(id => this.refusedBlobs.has(id)).sort();
+    const ids = refused.join();
+    if (ids === this.refusedNotice.ids && now - this.refusedNotice.at < REFUSED_BLOB_INTERVAL_MS) {
+      return;
+    }
+
+    this.refusedNotice = { at: now, ids };
+    const names = await this.attachmentNames(refused);
+    toast.error(get(_)('sync.attachmentsRefused', { values: { names: names.join(', ') } }));
+  }
+
+  /**
    * Send the blobs that didn't fit with their notes, or that the server has lost, in
    * pushes of their own. No client is told its account's limit, so a push refused as too
    * large is tried again at half the size.
    *
-   * @returns Blobs refused even alone. They stay owed, in case the limit is raised.
+   * A blob refused even alone stays owed, in case the limit is raised, but is held back
+   * for a while. Only a full sync, which the user starts, tries it sooner.
    */
-  private async sendOwedBlobs(endpoint: string, apiKey: string): Promise<string[]> {
-    const queue = await this.sendableOwedIds();
-    const refused: string[] = [];
+  private async sendOwedBlobs(endpoint: string, apiKey: string, retryRefused: boolean): Promise<void> {
+    const queue = (await this.owedIdsInUse()).filter(id => retryRefused || !this.isHeldBack(id));
+    // One time for the whole run, so the blobs and the notice fall due together
+    const now = Date.now();
+    let anyRefused = false;
+
+    try {
+      await this.sendBlobQueue(endpoint, apiKey, queue, id => {
+        this.refusedBlobs.set(id, now);
+        anyRefused = true;
+      });
+    } finally {
+      // Also when a later push failed: these were still refused
+      if (anyRefused) {
+        await this.tellOfRefusedBlobs(now);
+      }
+    }
+  }
+
+  private async sendBlobQueue(
+    endpoint: string,
+    apiKey: string,
+    queue: string[],
+    onRefused: (id: string) => void
+  ): Promise<void> {
     let budget = SYNC_PUSH_MAX_BYTES;
 
     while (queue.length > 0) {
@@ -1212,18 +1265,18 @@ class SyncService {
       try {
         await pushToServer(endpoint, apiKey, { notes: [], attachments: group, versions: [] });
         await syncRepository.settleOwedAttachments(group.map(blob => blob.id), true);
+        group.forEach(blob => this.refusedBlobs.delete(blob.id));
       } catch (error) {
         if (!(error instanceof SyncApiError) || error.status !== 413) throw error;
         if (group.length === 1) {
           console.warn(`[SyncService] Server refused attachment ${group[0].id}:`, error.message);
-          refused.push(group[0].id);
+          onRefused(group[0].id);
           continue;
         }
         budget = Math.floor(bytes / 2);
         queue.unshift(...group.map(blob => blob.id));
       }
     }
-    return refused;
   }
 
   // ===========================================================================
@@ -2061,6 +2114,7 @@ class SyncService {
 
     // Clear all sync metadata (credentials, client ID, etc.)
     await syncRepository.clearAll();
+    this.refusedBlobs.clear();
     inboxItems.set([]);
 
     // Update settings to disable sync
