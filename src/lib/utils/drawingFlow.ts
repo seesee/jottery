@@ -9,6 +9,7 @@ import { attachmentService } from '../services/attachmentService';
 import { newDrawingFile, saveDrawing } from '../services/inkService';
 import { noteService } from '../services/noteService';
 import type { Attachment, DecryptedNote } from '../types';
+import type { SaveQueue } from './editorSession';
 import { attachmentMarkdown } from './attachmentMarkdown';
 import { findSwaps } from './attachmentSwaps';
 import { removeNoteFromStoreAndSearch } from '../stores/storeHelpers';
@@ -21,6 +22,19 @@ export interface EditorHooks {
   apply(note: DecryptedNote): void;
   /** Show a note that was made for a drawing, or changed after that. The editor isn't in it. */
   created(note: DecryptedNote): void;
+  /**
+   * Runs a task with no other write to the note under way. For what makes several changes
+   * by itself, as the pages of a Drawing note do. A single `OpenDrawing` is for its caller to queue.
+   */
+  inOrder?: SaveQueue;
+}
+
+/** How a drawing goes in a note's text, if not as an image in Markdown */
+export interface TextRules {
+  /** The note's text with the drawing in it. `beside` has taken its place in the note. */
+  insert(note: DecryptedNote, attachmentId: string, beside: string | null): string;
+  /** A note for the drawing alone, as its own can't be changed any more */
+  alone(attachmentId: string): { content: string; syntaxLanguage: string };
 }
 
 /** An image that stands for a drawing not made yet */
@@ -86,12 +100,13 @@ export type SavedAs = 'same' | 'separate' | 'newNote';
 type Opened =
   /** A new drawing, which goes to this place */
   | { place: Place }
-  /** One of the note's, with the attachments that the note listed */
-  | { attachment: Attachment; listed: readonly Attachment[] };
+  /** One of the note's, with the attachments that the note listed. Null for a new one with rules of its own. */
+  | { attachment: Attachment | null; listed: readonly Attachment[] };
 
-const ATTEMPTS = 5;
+/** How often to look at a note again that keeps changing */
+export const ATTEMPTS = 5;
 
-const basisOf = (note: DecryptedNote) => ({
+export const basisOf = (note: DecryptedNote) => ({
   contentHash: note.contentHash,
   attachmentIds: note.attachments.map(({ id }) => id),
 });
@@ -121,7 +136,8 @@ export class OpenDrawing {
     private hooks: EditorHooks,
     private noteId: string,
     opened: Opened,
-    private now: () => Date = () => new Date()
+    private now: () => Date = () => new Date(),
+    private rules?: TextRules
   ) {
     this.attachment = null;
     if ('place' in opened) {
@@ -196,18 +212,23 @@ export class OpenDrawing {
       return 'same';
     }
 
-    await this.addTo(note, drawing, markdown => {
-      if (!attachment) return this.place ? insertAtPlace(this.place, note.content, markdown) : markdown;
-      const successor = findSwaps(this.listed, note).get(attachment.id) ?? attachment;
-      return insertBelow(note.content, successor.id, markdown);
+    await this.addTo(note, drawing, (markdown, id) => {
+      const successor = attachment && (findSwaps(this.listed, note).get(attachment.id) ?? attachment);
+      if (this.rules) return this.rules.insert(note, id, successor?.id ?? null);
+      if (successor) return insertBelow(note.content, successor.id, markdown);
+      return this.place ? insertAtPlace(this.place, note.content, markdown) : markdown;
     });
     return attachment ? 'separate' : 'same';
   }
 
   /** Add it to a note as another drawing. If that fails, its file goes again. */
-  private async addTo(note: DecryptedNote, drawing: Drawing, textWith: (markdown: string) => string): Promise<void> {
+  private async addTo(
+    note: DecryptedNote,
+    drawing: Drawing,
+    textWith: (markdown: string, attachmentId: string) => string
+  ): Promise<void> {
     const { attachment, markdown } = await this.makeAttachment(drawing);
-    const content = textWith(markdown);
+    const content = textWith(markdown, attachment.id);
     try {
       await noteService.updateNote(note.id, { content, attachments: [...note.attachments, attachment] }, basisOf(note));
     } catch (error) {
@@ -221,10 +242,11 @@ export class OpenDrawing {
   private async saveInNewNote(drawing: Drawing, tags: string[]): Promise<SavedAs> {
     const { attachment, markdown } = await this.makeAttachment(drawing);
     try {
-      const made = await noteService.createNote(markdown, tags, { attachments: [attachment] });
+      const { content, ...options } = this.rules?.alone(attachment.id) ?? { content: markdown };
+      const made = await noteService.createNote(content, tags, { ...options, attachments: [attachment] });
       this.noteId = made.id;
       this.isElsewhere = true;
-      this.added = { before: '', after: markdown, id: attachment.id };
+      this.added = { before: '', after: content, id: attachment.id };
     } catch (error) {
       await attachmentService.deleteAttachment(attachment);
       throw error;
@@ -286,15 +308,17 @@ export interface DrawingSaver {
  * Saves when asked: once for each state of the drawing, and never two at a time.
  * @param isNew - Whether the note doesn't have the drawing yet. It then isn't worth saving
  *   until something is drawn.
+ * @param isUnsaved - Whether the drawing as given is one that couldn't be saved before
  */
 export function createDrawingSaver(
   source: DrawingSource,
   save: (drawing: Drawing) => Promise<void>,
-  isNew = false
+  isNew = false,
+  isUnsaved = false
 ): DrawingSaver {
   // The session replaces a drawing and never changes it, so another object is another drawing
   const opened = source.session.drawing();
-  let saved = opened;
+  let saved = isUnsaved ? null : opened;
   let isReverted = false;
   let hasSaved = false;
   let last: Promise<void> = Promise.resolve();

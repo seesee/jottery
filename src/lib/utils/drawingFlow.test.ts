@@ -411,6 +411,15 @@ describe('createDrawingSaver', () => {
     expect(save).toHaveBeenCalledExactlyOnceWith(first);
   });
 
+  it('has everything to save of a drawing that could not be saved before', async () => {
+    const { save: saveNow, hasChanges, cancelQuestion } = createDrawingSaver({ finish, session: { drawing: () => first } }, save, false, true);
+    expect(hasChanges()).toBe(true);
+    expect(cancelQuestion()).toBe('discard');
+    await saveNow();
+    expect(save).toHaveBeenCalledExactlyOnceWith(first);
+    expect(hasChanges()).toBe(false);
+  });
+
   it('saves the same drawing once, however often it is asked', async () => {
     const { save: saveNow, isDirty } = saver();
     drawing = first;
