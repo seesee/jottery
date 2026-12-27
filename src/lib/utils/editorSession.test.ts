@@ -10,12 +10,13 @@ import { keyManager } from '../services/keyManager';
 import { noteService } from '../services/noteService';
 import { syncRepository } from '../services/syncRepository';
 import { versionRepository } from '../services/versionRepository';
-import { settings } from '../stores/appStore';
+import { isLocked, settings } from '../stores/appStore';
 import { cryptoService } from '../services/crypto';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 import type { DecryptedNote } from '../types';
 import { createSaveQueue, EditorSession } from './editorSession';
 import type { EditorState } from './editorSession';
+import { toast } from './toast.svelte';
 
 const file = (text: string) => new File([text], `${text}.bin`, { type: 'application/octet-stream' });
 
@@ -155,16 +156,82 @@ describe('EditorSession', () => {
       expect(await attachmentRepository.getBlob(attachment.data)).toBeTruthy();
     });
 
-    it('keeps both files when text was typed about the old one', async () => {
+    it('keeps a file that was removed there while text was typed about it', async () => {
       const old = await attachmentService.addAttachment(file('old'));
       await open(`![d](attachment:${old.id})`, [], [old]);
-      const { attachment } = await noteService.replaceAttachment(noteId, old.id, file('new'));
+      await noteService.updateNote(noteId, { content: 'theirs', attachments: [] });
 
       editor.content += ' typed';
       expect(await session.save()).toMatchObject({ conflict: true });
 
       expect((await stored()).content).toBe(`![d](attachment:${old.id}) typed`);
-      expect(ids(await stored())).toEqual([old.id, attachment.id]);
+      expect(ids(await stored())).toEqual([old.id]);
+    });
+  });
+
+  describe('a drawing swapped elsewhere while text was typed here', () => {
+    async function openWithDrawing() {
+      const old = await attachmentService.addAttachment(file('drawing'));
+      await open(`a ![d](attachment:${old.id}) b`, ['tag'], [old]);
+      return old;
+    }
+
+    it('is no clash: the reference in the kept text follows it', async () => {
+      const old = await openWithDrawing();
+      const { attachment } = await noteService.replaceAttachment(noteId, old.id, file('edited'));
+      editor.content += ' typed';
+
+      expect(await session.save()).toMatchObject({ conflict: false });
+
+      expect(editor.content).toBe(`a ![d](attachment:${attachment.id}) b typed`);
+      expect(ids(editor)).toEqual([attachment.id]);
+      expect(await stored()).toMatchObject({ content: editor.content, attachments: [{ id: attachment.id }] });
+    });
+
+    it('follows it also where the text clashes as well', async () => {
+      const old = await openWithDrawing();
+      const { attachment } = await noteService.replaceAttachment(noteId, old.id, file('edited'));
+      await noteService.updateNote(noteId, { content: `theirs ![d](attachment:${attachment.id})` });
+      editor.content += ' typed';
+
+      expect(await session.save()).toMatchObject({ conflict: true });
+
+      expect(editor.content).toBe(`a ![d](attachment:${attachment.id}) b typed`);
+      expect(ids(editor)).toEqual([attachment.id]);
+    });
+
+    it('a file removed there while another was added is not taken for a swap', async () => {
+      const old = await openWithDrawing();
+      const other = await attachmentService.addAttachment(file('other'));
+      await noteService.updateNote(noteId, { content: 'a b', attachments: [other] });
+      editor.content += ' typed';
+      await session.save();
+      expect(editor.content).toContain(`attachment:${old.id}`);
+      expect(editor.content).not.toContain(other.id);
+    });
+  });
+
+  describe('a clash', () => {
+    beforeEach(() => {
+      vi.spyOn(toast, 'info').mockImplementation(() => {});
+      // Shows what the tests before this one left to be told
+      isLocked.set(false);
+      vi.mocked(toast.info).mockClear();
+    });
+
+    it('is told when there is no sync to show it as a conflict', async () => {
+      settings.update(s => ({ ...s, syncEnabled: false }));
+      await noteService.updateNote(noteId, { content: 'theirs' });
+      editor.content = 'mine';
+      await session.save();
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/version history/));
+    });
+
+    it('is left to the conflict where there is', async () => {
+      await noteService.updateNote(noteId, { content: 'theirs' });
+      editor.content = 'mine';
+      await session.save();
+      expect(toast.info).not.toHaveBeenCalled();
     });
   });
 

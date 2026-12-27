@@ -12,6 +12,10 @@ import { noteService } from '../services/noteService';
 import type { NoteBasis } from '../services/noteService';
 import { settings } from '../stores/appStore';
 import type { Attachment, DecryptedNote, Note } from '../types';
+import { rewriteAttachmentReferences } from './attachmentMarkdown';
+import { findSwaps } from './attachmentSwaps';
+import { tellOnceUnlocked } from './pendingSave';
+import { translate } from './translate';
 
 /** What an editor holds of a note */
 export interface EditorState {
@@ -71,6 +75,23 @@ function isTagClash(base: EditorState, theirs: EditorState, mine: EditorState): 
   return !isSameList(mine.tags, base.tags) && !isSameList(theirs.tags, base.tags) && !isSameList(mine.tags, theirs.tags);
 }
 
+/**
+ * What is here and what it was made from, as if they had named a drawing edited there by
+ * its new id from the start. The new id alone is then no change to the text.
+ */
+function followSwaps(base: EditorState, theirs: EditorState, mine: EditorState): { base: EditorState; mine: EditorState } {
+  const swaps = findSwaps(base.attachments, theirs);
+  if (swaps.size === 0) return { base, mine };
+
+  const newIds = new Map([...swaps].map(([old, { id }]) => [old, id]));
+  const follow = (state: EditorState): EditorState => ({
+    ...state,
+    content: rewriteAttachmentReferences(state.content, newIds),
+    attachments: state.attachments.map(attachment => swaps.get(attachment.id) ?? attachment),
+  });
+  return { base: follow(base), mine: follow(mine) };
+}
+
 /** What was changed there, and where nothing was, what is here. Changed in both, here wins. */
 function merge(base: EditorState, theirs: EditorState, mine: EditorState): EditorState {
   const known = new Set([...ids(base.attachments), ...ids(mine.attachments)]);
@@ -125,7 +146,9 @@ export class EditorSession {
 
   /** Bring in the note as stored, keeping what was changed here since the last save */
   follow(note: DecryptedNote): void {
-    this.put(merge(this.base, stateOf(note), this.read()), note);
+    const theirs = stateOf(note);
+    const { base, mine } = followSwaps(this.base, theirs, this.read());
+    this.put(merge(base, theirs, mine), note);
   }
 
   /** Show the note as stored, whatever was changed here: the user chose it */
@@ -138,7 +161,8 @@ export class EditorSession {
    * note is under way: see `createSaveQueue`.
    *
    * If the text was changed in both places, what was typed here is saved, and the other
-   * text is kept in history and, with sync, as the other side of a conflict.
+   * text is kept in history. With sync it is also the other side of a conflict, and
+   * without, the user is told.
    */
   async save(): Promise<SavedNote | null> {
     if (!this.hasUnsaved) return null;
@@ -149,6 +173,9 @@ export class EditorSession {
         const saved = await noteService.updateNote(this.noteId, saving, this.basis);
         this.base = saving;
         this.basis = basisOf(saved);
+        if (conflict && !get(settings).syncEnabled) {
+          tellOnceUnlocked(translate('editor.otherVersionKept'), 'info');
+        }
         return {
           note: { ...saved, content: saving.content, tags: saving.tags, decryptedAt: Date.now() },
           conflict,
@@ -161,7 +188,8 @@ export class EditorSession {
       if (!stored) throw new NotFoundError('Note', this.noteId);
 
       const theirs = stateOf(stored);
-      if (isTextClash(this.base, theirs, this.read()) || isTagClash(this.base, theirs, this.read())) {
+      const { base, mine } = followSwaps(this.base, theirs, this.read());
+      if (isTextClash(base, theirs, mine) || isTagClash(base, theirs, mine)) {
         conflict = true;
         if (get(settings).syncEnabled) {
           await conflictService.raiseConflictWithStoredNote(this.noteId);
