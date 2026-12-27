@@ -80,11 +80,13 @@ Coordinates are in tenths of a unit, as in the file. Only `View`, `Box` and
 `mountToolbar(host, surface, options)` adds the controls. The host:
 
 - loads `src/ui/ink.css`, gives the canvas's element a size and no padding, and calls
-  `layout()` when that changes. The toolbar's height changes with the tool, so watch
-  the element with a `ResizeObserver`. After mounting both, call `layout()` and then
-  `input.fit()`: the toolbar has just taken some of the room;
-- calls the toolbar's `refresh()` from the surface's `onChange`, and gives it every
-  word in `labels`;
+  `layout()` when that changes, as a `ResizeObserver` tells it. After mounting both,
+  call `layout()` and then `input.fit()`: the toolbar has just taken some of the room;
+- calls the toolbar's `refresh()` from the surface's `onChange`, also so that it
+  notices another width, and gives it every word in `labels`. The toolbar is two rows,
+  or one where its host is under 640 pixels wide, whatever the tool;
+- may call `handleInkKey(event, surface, toolbar)` from a `keydown` listener on a
+  dialog around both, for keys pressed while the focus is on neither;
 - calls `finish()` before it reads `session.drawing()` to save, and `destroy()` on both
   when it closes;
 - puts the class `ink-theme-by-class` on an element around both if its theme is a

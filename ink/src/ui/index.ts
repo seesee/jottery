@@ -6,6 +6,6 @@ export { browserClock } from './clock';
 export type { Clock } from './clock';
 export { mountSurface } from './surface';
 export type { Surface, SurfaceOptions } from './surface';
-export { mountToolbar } from './toolbar';
+export { handleInkKey, mountToolbar } from './toolbar';
 export type { Toolbar, ToolbarLabels, ToolbarOptions } from './toolbar';
 export { DEFAULT_STYLES, INK_PALETTE, OPACITY_PRESETS, WIDTH_PRESETS } from './palette';

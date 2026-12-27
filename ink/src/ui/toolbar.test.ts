@@ -4,16 +4,17 @@ import type { Tool, ToolChoice } from '../index';
 import { drawingOf, stroke, uuid } from '../testSession';
 import type { SurfaceOptions } from './surface';
 import { resizeTo, setUpSurface } from './testClock';
-import { DEFAULT_STYLES, INK_PALETTE, OPACITY_PRESETS, WIDTH_PRESETS, mountToolbar } from './index';
+import { DEFAULT_STYLES, INK_PALETTE, OPACITY_PRESETS, WIDTH_PRESETS, handleInkKey, mountToolbar } from './index';
 import type { ToolbarLabels, ToolbarOptions } from './index';
 
 const NAMES = [
   'pen', 'pencil', 'shade', 'eraser', 'areaEraser', 'lasso', 'line', 'arrow', 'rectangle', 'ellipse', 'shapes',
   'colour', 'customColour', 'width', 'opacity', 'paper', 'plain', 'ruled', 'grid', 'dots', 'undo', 'redo',
   'fingerDraws', 'fit', 'zoomIn', 'zoomOut', 'duplicate', 'deleteSelection', 'done', 'cancel', 'drawingFull', 'pageEdge',
+  'style', 'more',
 ] as const satisfies readonly (keyof ToolbarLabels)[];
 /** Without a letter, so that any letter found is one the toolbar made up. */
-const L = Object.fromEntries(NAMES.map((name, i) => [name, `«${i + 1}»`])) as unknown as ToolbarLabels;
+const L = Object.fromEntries(NAMES.map((name, i) => [name, `«${i + 1}»`])) as unknown as ToolbarLabels & { style: string; more: string };
 
 afterEach(() => {
   document.body.replaceChildren();
@@ -21,11 +22,12 @@ afterEach(() => {
 
 const line = (id: number, y: number, more = {}) => stroke(id, [1000, y * 10, 128, 0, 2000, 0, 128, 0], more);
 
-function setUp(options: Partial<ToolbarOptions> = {}, surfaceOptions: Partial<SurfaceOptions> = {}) {
+function setUp(options: Partial<ToolbarOptions> = {}, surfaceOptions: Partial<SurfaceOptions> = {}, width = 1000) {
   let refresh = () => {};
   const all = setUpSurface(surfaceOptions, () => refresh());
   const host = document.createElement('div');
   document.body.append(host);
+  resizeTo(host, width, 100);
   const onDone = vi.fn();
   const onCancel = vi.fn();
   const toolbar = mountToolbar(host, all.surface, { labels: L, touchOnly: false, onDone, onCancel, ...options });
@@ -81,8 +83,7 @@ describe('names', () => {
   });
 
   it('uses every label somewhere', () => {
-    const { toolbarHost } = setUp({ touchOnly: true });
-    const html = toolbarHost.innerHTML;
+    const html = [1000, 400].map(width => setUp({ touchOnly: true }, {}, width).toolbarHost.innerHTML).join();
     const announced = [L.drawingFull, L.pageEdge];
     for (const label of Object.values(L)) if (!announced.includes(label)) expect(html).toContain(label);
   });
@@ -121,8 +122,8 @@ describe('tools', () => {
 
   it('keeps a popover inside the toolbar', () => {
     const { get, toolbarHost } = setUp();
-    const popover = get(L.shapes).parentElement!.querySelector('.ink-popover')!;
-    toolbarHost.getBoundingClientRect = () => new DOMRect(0, 0, 300, 50);
+    const popover = toolbarHost.querySelector(`[aria-label="${L.line}"]`)!.closest('.ink-popover')!;
+    toolbarHost.firstElementChild!.getBoundingClientRect = () => new DOMRect(0, 0, 300, 50);
     popover.getBoundingClientRect = () => new DOMRect(200, 50, 180, 50);
     get(L.shapes).click();
     expect(popover.classList.contains('ink-popover-end')).toBe(true);
@@ -243,6 +244,138 @@ describe('a colour of one\'s own', () => {
     key('Escape', {}, field);
     expect(find(L.customColour, 'input')).toBeUndefined();
     expect(onCancel).not.toHaveBeenCalled();
+  });
+});
+
+describe('words and numbers of the host\'s', () => {
+  it('name the colours, as far as it names them', () => {
+    const { find } = setUp({ labels: { ...L, colourNames: ['«ink»', '«slate»'] } });
+    expect([find('«ink»'), find('«slate»'), find(swatch(2)), find(swatch(0))].map(Boolean)).toEqual([true, true, true, false]);
+  });
+
+  it('write the numbers', () => {
+    const formatNumber = (value: number, kind: 'width' | 'percent') => `${kind}:${String(value).replace('.', ',')}`;
+    const { get, click } = setUp({ formatNumber });
+    click(L.shade);
+    expect(get(`${L.width} width:12`)).toBeDefined();
+    expect(get(`${L.opacity} percent:20`).textContent).toBe('percent:20');
+    click(L.pen);
+    expect(get(L.width, 'input').getAttribute('aria-valuetext')).toBe('width:2,4');
+  });
+});
+
+describe('the rows', () => {
+  const every: ToolChoice[] = ['pen', 'pencil', 'shade', 'eraser', 'area-eraser', 'lasso', 'line', 'ellipse'];
+  /** The parts that have a height, and those of the row, by name. */
+  const rows = (host: HTMLElement) =>
+    [...host.firstElementChild!.children].filter(node => !node.closest('[hidden]') && !node.matches('.ink-popover, .ink-live')).map(node => node.className);
+  const inRow = (host: HTMLElement) => host.querySelectorAll('.ink-scroll button:not([hidden] *), .ink-scroll input').length;
+
+  it.each([[1000, ['ink-scroll', 'ink-strip', 'ink-end']], [400, ['ink-scroll', 'ink-end']]])(
+    'are the same for every tool, and with a selection: %d wide',
+    (width, expected) => {
+      const { surface, toolbarHost } = setUp({}, { drawing: drawingOf([line(1, 100)]) }, width);
+      const count = inRow(toolbarHost);
+      for (const tool of every) {
+        surface.input.setTool(tool);
+        expect([rows(toolbarHost), inRow(toolbarHost)]).toEqual([expected, count]);
+        surface.input.setSelection([uuid(1)]);
+        expect([rows(toolbarHost), inRow(toolbarHost)]).toEqual([expected, count]);
+        surface.input.clearSelection();
+      }
+    }
+  );
+
+  it('have what goes with the tool in a strip of its own where there is room', () => {
+    const { get, find, surface } = setUp();
+    for (const name of [swatch(0), widthOf(24)]) expect(get(name).closest('.ink-strip')).not.toBeNull();
+    expect([find(L.style), find(L.more)]).toEqual([undefined, undefined]);
+    for (const name of [L.pen, L.paper, L.undo, L.fit]) expect(get(name).closest('.ink-scroll')).not.toBeNull();
+    surface.input.setTool('eraser');
+    expect(find(swatch(0))).toBeUndefined();
+  });
+
+  it('have it behind two buttons where there is not', () => {
+    const { get, find, click, controls, nameOf, surface, toolbarHost, key } = setUp({ touchOnly: true }, {}, 639);
+    expect(controls().map(nameOf)).toEqual([
+      L.style, L.pen, L.pencil, L.shade, L.eraser, L.areaEraser, L.lasso, L.shapes, L.undo, L.redo, L.more, L.done, L.cancel,
+    ]);
+    click(L.shade);
+    click(L.style);
+    const colour = get(swatch(3));
+    expect(colour.closest('.ink-popover')).not.toBeNull();
+    colour.click();
+    click(opacityOf(50));
+    expect(surface.input.state.styles.shade).toMatchObject({ colour: INK_PALETTE[3], opacity: 50 });
+    // Still open, and with no popover inside the popover
+    click(L.customColour);
+    expect(document.activeElement).toBe(get(L.customColour, 'input'));
+    expect(find(swatch(0))).toBeDefined();
+    key('Escape');
+    expect(find(swatch(0))).toBeUndefined();
+    click(L.more);
+    for (const name of [L.plain, L.grid, L.fit, L.zoomIn, L.zoomOut, L.fingerDraws]) expect(get(name).closest('.ink-popover')).not.toBeNull();
+    click(L.grid);
+    expect(surface.session.drawing().page.paper).toBe('grid');
+    expect(toolbarHost.firstElementChild!.querySelectorAll('.ink-popover:not([hidden])')).toHaveLength(0);
+  });
+
+  it('have the actions on a selection behind the button for the style', () => {
+    const { get, click, surface, strokes } = setUp({}, { drawing: drawingOf([line(1, 100)]) }, 400);
+    click(L.lasso);
+    expect((get(L.style) as HTMLButtonElement).disabled).toBe(true);
+    surface.input.setSelection([uuid(1)]);
+    click(L.style);
+    click(L.duplicate);
+    expect(strokes()).toHaveLength(2);
+    click(L.deleteSelection);
+    // Nothing is selected any more, so there is nothing to open it for
+    expect((get(L.style) as HTMLButtonElement).disabled).toBe(true);
+    expect(get(L.style).getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('follow the host when it gets another width', () => {
+    const { host, toolbarHost, surface, find, get } = setUp();
+    get(swatch(1)).focus();
+    resizeTo(toolbarHost, 320, 50);
+    resizeTo(host, 320, 400);
+    surface.layout();
+    expect([find(L.style), find(L.fit)].map(Boolean)).toEqual([true, false]);
+    // What had the focus is out of sight
+    expect(document.activeElement).toBe(surface.element);
+    resizeTo(toolbarHost, 640, 50);
+    resizeTo(host, 640, 400);
+    surface.layout();
+    expect([find(L.style), find(L.fit), find(swatch(0))].map(Boolean)).toEqual([false, true, true]);
+  });
+
+  it('need no words for the two buttons', () => {
+    const { style: _style, more: _more, ...rest } = L;
+    const { controls, nameOf } = setUp({ labels: rest }, {}, 400);
+    const names = controls().map(nameOf);
+    expect([names[0], names.at(-3)]).toEqual([L.colour, L.paper]);
+  });
+
+  it('end with Cancel, so that a dialog can keep the focus inside', () => {
+    for (const width of [1000, 400]) {
+      const all = [...setUp({}, {}, width).toolbarHost.querySelectorAll('button, input')];
+      expect(all.at(-1)!.getAttribute('aria-label')).toBe(L.cancel);
+      expect(all[0].closest('[hidden]')).toBeNull();
+    }
+  });
+});
+
+describe('a popover', () => {
+  it('closes when its button goes, or with another tool', () => {
+    const { surface, click, find } = setUp();
+    click(L.customColour);
+    surface.input.setTool('eraser');
+    expect(find(L.customColour, 'input')).toBeUndefined();
+    surface.input.setTool('pen');
+    expect(find(L.customColour, 'input')).toBeUndefined();
+    click(L.paper);
+    surface.input.setTool('shade');
+    expect(find(L.dots)).toBeUndefined();
   });
 });
 
@@ -424,6 +557,46 @@ describe('keys', () => {
     expect(heard).not.toHaveBeenCalled();
   });
 
+  it('work from anywhere the host asks for it', () => {
+    const { surface, toolbar, toolbarHost, host, click, find, get, onCancel } = setUp({}, { drawing: drawingOf([line(1, 100)]) });
+    const dialog = document.createElement('div');
+    const outside = document.createElement('button');
+    dialog.append(outside, toolbarHost, host);
+    document.body.append(dialog);
+    const answers: boolean[] = [];
+    dialog.addEventListener('keydown', event => answers.push(handleInkKey(event, surface, toolbar)));
+    const press = (key: string, target: Element = outside, init = {}) => {
+      answers.length = 0;
+      heard.mockClear();
+      target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+      return [answers, heard.mock.calls.length];
+    };
+    outside.focus();
+    expect(press('e')).toEqual([[true], 0]);
+    expect(surface.input.state.tool).toBe('eraser');
+    surface.input.setSelection([uuid(1)]);
+    expect(press('Delete')).toEqual([[true], 0]);
+    expect(press('z', outside, { ctrlKey: true })).toEqual([[true], 0]);
+    expect(surface.session.drawing().strokes).toHaveLength(1);
+    expect(press('q')).toEqual([[false], 1]);
+    // From inside, the toolbar has it already
+    expect(press('p', surface.element)).toEqual([[], 0]);
+    click(L.customColour);
+    expect(press('e', get(L.customColour, 'input'))).toEqual([[false], 1]);
+    expect(surface.input.state.tool).toBe('pen');
+    expect(press('Escape')).toEqual([[true], 0]);
+    expect(find(L.customColour, 'input')).toBeUndefined();
+    press('Escape');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('have somewhere to go in a browser that gives a pressed button no focus', () => {
+    const { toolbarHost, surface, fire } = setUp();
+    expect((toolbarHost.firstElementChild as HTMLElement).tabIndex).toBe(-1);
+    fire('pointerdown', 10, 10);
+    expect(document.activeElement).toBe(surface.element);
+  });
+
   it('are heard once where the canvas is inside the host of the toolbar', () => {
     const all = setUpSurface();
     const onCancel = vi.fn();
@@ -444,6 +617,29 @@ describe('what was refused', () => {
     expect(live(toolbarHost).textContent).toBe(L.pageEdge);
     surface.input.moveSelection(10, 0);
     expect(live(toolbarHost).textContent).toBe('');
+  });
+
+  it('goes after four seconds, and is announced again if it happens again', () => {
+    const { surface, toolbarHost, toolbar, clock } = setUp({}, { drawing: drawingOf([line(1, 100)]) });
+    const region = live(toolbarHost);
+    surface.input.setSelection([uuid(1)]);
+    surface.input.moveSelection(-9999, 0);
+    const first = region.firstChild;
+    clock.advance(3000);
+    surface.input.moveSelection(-9999, 0);
+    // Something new, or it would not be read out
+    expect([region.textContent, region.firstChild === first]).toEqual([L.pageEdge, false]);
+    clock.advance(3999);
+    toolbar.refresh();
+    expect(region.textContent).toBe(L.pageEdge);
+    clock.advance(1);
+    expect(region.textContent).toBe('');
+    toolbar.refresh();
+    expect([region.textContent, clock.timeouts]).toEqual(['', 0]);
+    surface.input.moveSelection(-9999, 0);
+    expect(region.textContent).toBe(L.pageEdge);
+    toolbar.destroy();
+    expect(clock.timeouts).toBe(0);
   });
 
   it('is announced: a full drawing', () => {
@@ -477,6 +673,28 @@ describe('ending', () => {
     expect(surface.input.state.view.scale).toBe(1.25);
     key('Escape');
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('is all there is for a surface that is read only, whatever the toolbar is told', () => {
+    for (const readOnly of [undefined, false]) {
+      const { controls, nameOf, surface, fire, strokes, key } = setUp({ readOnly, touchOnly: true }, { readOnly: true });
+      expect(controls().map(nameOf)).toEqual([L.fit, L.zoomOut, L.zoomIn, L.cancel]);
+      expect(surface.input.state.fingerDraws).toBe(false);
+      fire('pointerdown', 10, 10, { pointerType: 'touch' });
+      fire('pointermove', 50, 50, { pointerType: 'touch' });
+      fire('pointerup', 50, 50, { pointerType: 'touch', buttons: 0 });
+      for (const name of ['e', 'Delete', 'Backspace']) key(name);
+      key('z', { ctrlKey: true });
+      expect([strokes().length, surface.session.dirty, surface.input.state.tool]).toEqual([0, false, 'pen']);
+    }
+  });
+
+  it('can be made stricter than the surface', () => {
+    const { controls, nameOf, key, strokes, surface } = setUp({ readOnly: true }, { drawing: drawingOf([line(1, 100)]) });
+    expect(controls().map(nameOf)).toEqual([L.fit, L.zoomOut, L.zoomIn, L.cancel]);
+    surface.input.setSelection([uuid(1)]);
+    key('Delete');
+    expect(strokes()).toHaveLength(1);
   });
 
   it('leaves nothing behind', () => {
