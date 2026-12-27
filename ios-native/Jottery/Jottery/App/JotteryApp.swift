@@ -237,6 +237,7 @@ struct MainView: View {
             appState.keyManager.recordActivity()
         }
         .sheet(item: $state.presentedSheet) { AppSheetView(sheet: $0) }
+        .fullScreenCover(item: $state.openDrawing) { DrawingCanvasScreen(session: $0) }
         .overlay {
             ToastView()
         }

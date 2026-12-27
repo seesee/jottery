@@ -160,6 +160,7 @@ final class DrawingSession: Identifiable {
         case .tooDetailed: appState.reportWhenSeen(L.inkTooDetailed)
         case .plain, .new, .drawing:
             if let attachment = drawing.attachment { appState.notDrawings.insert(attachment.id) }
+            appState.reportWhenSeen(L.inkOnlyPicture)
         }
         close()
     }

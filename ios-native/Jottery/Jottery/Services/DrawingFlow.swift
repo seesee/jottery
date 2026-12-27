@@ -129,8 +129,7 @@ final class OpenDrawing {
 
     /// The attachment as the note lists it, if it still does. Ids are the same in any case.
     private func stillListed(in note: DecryptedNote) -> AttachmentRef? {
-        guard let id = attachment?.id.lowercased() else { return nil }
-        return note.attachments.first { $0.id.lowercased() == id }
+        attachment.flatMap { DrawingFile.attachment($0.id, in: note.attachments) }
     }
 
     private func settle() {

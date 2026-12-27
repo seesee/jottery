@@ -341,6 +341,29 @@ struct NoteEditorStaleStateTests {
         #expect(!versions.contains { $0.reason == "pre-overwrite" })
     }
 
+    /// A lock saves what is typed and adds the drawing in one turn, so the editor hears
+    /// of both at once. Taken for a change from elsewhere, its own text would win, and
+    /// the drawing's line would be gone.
+    @Test func aDrawingAddedWithTypingUnsavedShowsInTheEditor() async throws {
+        let state = try await makeVault()
+        let note = try editableNote(in: state)
+        let editor = await open(note.id, in: state)
+        try await editor.typeText("typed ")
+        await waitUntil { state.pendingEditorNote != nil }
+        let drawing = OpenDrawing(appState: state, noteId: note.id, opened: nil, insertAt: nil)
+
+        #expect(try drawing.save(testPNG("one")) == .same)
+        let line = AttachmentMarkdown.reference(to: try #require(drawing.attachment))
+        let saved = try #require(try storedContent(of: note.id, in: state))
+        await editor.waitToShow(saved)
+        #expect(editor.shownText == saved)
+        await editor.leave()
+
+        let stored = try #require(try storedContent(of: note.id, in: state))
+        #expect(stored.contains("typed"))
+        #expect(stored.contains(line))
+    }
+
     @Test func aPinMadeAfterTheEditorLoadedIsKeptWhenItSaves() async throws {
         let state = try await makeVault()
         var note = try #require(try state.createNote(content: "first"))

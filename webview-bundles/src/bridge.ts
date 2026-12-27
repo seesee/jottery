@@ -10,6 +10,8 @@ export type JsToSwift =
   | { type: 'requestAttachment'; id: string }
   | { type: 'openLink'; url: string }
   | { type: 'openNote'; id: string }
+  /** Preview only: the reference in the note of a drawing whose edit button was tapped. */
+  | { type: 'editDrawing'; id: string }
   | DrawToSwift;
 
 /** What a file turned out to be. Only `drawing` and `new` get a canvas; Swift shows the rest as a picture. */
@@ -81,7 +83,8 @@ export interface NoteBridge {
   setContent(content: string, isDark: boolean): void;
   setTheme(isDark: boolean): void;
   setFontSize(px: number): void;
-  resolveAttachment(id: string, dataUrl: string): void;
+  /** `editLabel` is for a drawing that may be edited: its picture gets a button with that name. */
+  resolveAttachment(id: string, dataUrl: string, editLabel?: string): void;
   /** Editors only. Hosts built before this existed never call it. */
   setReadOnly?(readOnly: boolean): void;
   /** Preview only: note ids and their titles, for resolving note links. */

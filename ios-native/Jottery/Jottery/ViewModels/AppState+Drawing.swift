@@ -33,7 +33,7 @@ extension AppState {
     func editDrawing(_ attachmentId: String, in noteId: String) async {
         func listed() -> AttachmentRef? {
             guard let note = displayedNote(id: noteId), canDraw(in: note) else { return nil }
-            return note.attachments.first { $0.id.lowercased() == attachmentId.lowercased() }
+            return DrawingFile.attachment(attachmentId, in: note.attachments)
         }
         guard let ref = listed(), offersEditing(ref), let attachmentRepo, let key = keyManager.masterKey else { return }
 
@@ -55,7 +55,9 @@ extension AppState {
             openDrawing = DrawingSession(
                 appState: self, noteId: noteId, attachment: ref, bytes: bytes, insertAt: nil
             )
-        case .success(.some): notDrawings.insert(ref.id)
+        case .success(.some):
+            notDrawings.insert(ref.id)
+            reportError(L.inkOnlyPicture)
         case .success(nil): reportError(L.inkNotSynced)
         case .failure(let error):
             Log.debug("[Drawing] not opened: \(error)")

@@ -32,6 +32,11 @@ enum DrawingFile {
         return String(format: "Drawing %04d-%02d-%02d.ink.png", day.year ?? 0, day.month ?? 0, day.day ?? 0)
     }
 
+    /// The attachment with this id in whatever case, though the exact one if there are both.
+    static func attachment(_ id: String, in listed: [AttachmentRef]) -> AttachmentRef? {
+        listed.first { $0.id == id } ?? listed.first { $0.id.lowercased() == id.lowercased() }
+    }
+
     static func check(_ data: Data) throws {
         guard data.count <= maxBytes else { throw Refusal.tooLarge }
         guard data.starts(with: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) else { throw Refusal.notAPicture }

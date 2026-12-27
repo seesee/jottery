@@ -88,6 +88,31 @@ function onRequestAttachment(id: string, element: HTMLElement): void {
   postToSwift({ type: 'requestAttachment', id });
 }
 
+// ---- Drawings ----
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+/** A button on a drawing's picture. Made here and not in the note, whose own markup can't have one. */
+function addEditButton(image: HTMLImageElement, id: string, label: string): void {
+  const frame = document.createElement('span');
+  frame.className = 'drawing';
+  image.replaceWith(frame);
+
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'edit-drawing';
+  button.setAttribute('aria-label', label);
+  const icon = document.createElementNS(SVG, 'svg');
+  icon.setAttribute('viewBox', '0 0 24 24');
+  icon.setAttribute('aria-hidden', 'true');
+  const pencil = document.createElementNS(SVG, 'path');
+  pencil.setAttribute('d', 'M4 20l1-4L16 5l3 3L8 19l-4 1zM14 7l3 3');
+  icon.append(pencil);
+  button.append(icon);
+  button.addEventListener('click', () => postToSwift({ type: 'editDrawing', id }));
+  frame.append(image, button);
+}
+
 // ---- Note links ----
 
 const NOTE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -324,7 +349,7 @@ window.bridge = {
   setFontSize(px: number): void {
     document.body.style.fontSize = `${px}px`;
   },
-  resolveAttachment(id: string, dataUrl: string): void {
+  resolveAttachment(id: string, dataUrl: string, editLabel?: string): void {
     const elements = pendingAttachments.get(id);
     if (!elements) return;
 
@@ -332,6 +357,7 @@ window.bridge = {
       if (el instanceof HTMLImageElement) {
         el.src = dataUrl;
         el.style.display = '';
+        if (editLabel) addEditButton(el, id, editLabel);
       }
     }
     pendingAttachments.delete(id);
@@ -451,6 +477,36 @@ style.textContent = `
   }
   tr:nth-child(even) { background: var(--table-stripe); }
   img { max-width: 100%; height: auto; border-radius: 4px; }
+  .drawing { position: relative; display: inline-block; min-width: 44px; min-height: 44px; max-width: 100%; }
+  .drawing img { display: block; }
+  /* The part that can be touched is larger than the part that shows */
+  .edit-drawing {
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 44px;
+    height: 44px;
+    padding: 6px;
+    border: none;
+    background: none;
+    cursor: pointer;
+  }
+  .edit-drawing svg {
+    display: block;
+    width: 32px;
+    height: 32px;
+    padding: 6px;
+    box-sizing: border-box;
+    border-radius: 8px;
+    /* A drawing's paper is white in dark mode, too */
+    background: rgba(255, 255, 255, 0.9);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.15);
+    fill: none;
+    stroke: #1c1c1e;
+    stroke-width: 2;
+    stroke-linejoin: round;
+  }
+  @media print { .edit-drawing { display: none; } }
   del { opacity: 0.6; }
   li:has(> .task-box), li:has(> p > .task-box) { list-style: none; margin-left: -1.2em; }
   .attachment-link {

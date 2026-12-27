@@ -11,6 +11,7 @@ extension L {
     static var inkCancel: String { String(localized: "ink.cancel") }
 
     static var inkNewer: String { String(localized: "ink.newer") }
+    static var inkOnlyPicture: String { String(localized: "ink.onlyPicture") }
     static var inkTooDetailed: String { String(localized: "ink.tooDetailed") }
     static var inkNotSynced: String { String(localized: "ink.notSynced") }
 

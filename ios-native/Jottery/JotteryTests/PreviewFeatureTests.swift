@@ -239,6 +239,62 @@ struct PreviewFeatureTests {
         #expect(url.hasPrefix("data:application/octet-stream;base64,"))
     }
 
+    // MARK: - Drawings
+
+    /// A note with a drawing and a picture, and the ids asked to be edited.
+    private func previewWithDrawing(
+        editable: Bool, extra: String = "", onEdit: @escaping (String) -> Void = { _ in }
+    ) async throws -> (hosted: Hosted, drawing: AttachmentRef) {
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        let id = try #require(try state.createNote(content: "x")).id
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 100)).pngData { _ in }
+        let drawing = try #require(try state.addAttachment(to: id, data: png, filename: "a.ink.png", mimeType: "image/png"))
+        let photo = try #require(try state.addAttachment(to: id, data: png, filename: "b.png", mimeType: "image/png"))
+        let hosted = try await host(
+            MarkdownPreviewView(
+                content: "![a](attachment:\(drawing.id))\n\n![b](attachment:\(photo.id))\n\n\(extra)",
+                attachments: [drawing, photo], attachmentRepo: state.attachmentRepo, encryptionKey: state.keyManager.masterKey,
+                editableDrawings: editable ? [drawing.id] : [], onEditDrawing: onEdit
+            ),
+            until: "document.querySelectorAll('#content img[src^=\"data:\"]').length === 2"
+        )
+        return (hosted, drawing)
+    }
+
+    @Test func aDrawingHasAnEditButtonThatNamesIt() async throws {
+        var edited: [String] = []
+        // A note's own markup can't make one
+        let (preview, drawing) = try await previewWithDrawing(
+            editable: true, extra: "<button class=\"edit-drawing\">x</button>"
+        ) { edited.append($0) }
+        defer { preview.window.isHidden = true }
+
+        #expect(try await preview.text("document.querySelectorAll('button').length") == "1")
+        #expect(try await preview.text("document.querySelector('.drawing img').alt") == "a")
+        #expect(try await preview.text("document.querySelector('.edit-drawing').getAttribute('aria-label')") == L.inkEdit)
+        #expect(try await preview.text("document.querySelector('.edit-drawing').getBoundingClientRect().width >= 44") == "true")
+
+        _ = try await preview.text("document.querySelector('.edit-drawing').click()")
+        await waitUntil { !edited.isEmpty }
+        #expect(edited == [drawing.id])
+    }
+
+    @Test func aDrawingThatCannotBeEditedHasNoButton() async throws {
+        var edited: [String] = []
+        let (preview, drawing) = try await previewWithDrawing(editable: false) { edited.append($0) }
+        defer { preview.window.isHidden = true }
+
+        #expect(try await preview.text("document.querySelectorAll('button').length") == "0")
+        // Nor does asking for it anyway get anywhere
+        _ = try await preview.text(
+            "window.webkit.messageHandlers.bridge.postMessage({type:'editDrawing',id:'\(drawing.id)'})"
+        )
+        _ = try await preview.text("1")
+        #expect(edited.isEmpty)
+    }
+
     @Test func thePreviewComesBackAfterItsProcessDies() async throws {
         let page = try await preview("# Still here")
         defer { page.window.isHidden = true }

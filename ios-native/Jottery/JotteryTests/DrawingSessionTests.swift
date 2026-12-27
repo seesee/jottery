@@ -97,7 +97,7 @@ struct DrawingSessionTests {
 
         #expect(session.isClosed)
         #expect(state.openDrawing == nil)
-        #expect(state.userErrorMessage == [.newer: L.inkNewer, .tooDetailed: L.inkTooDetailed][kind])
+        #expect(state.userErrorMessage == [.newer: L.inkNewer, .tooDetailed: L.inkTooDetailed, .plain: L.inkOnlyPicture][kind])
         #expect(state.offersEditing(ref) == (kind != .plain))
         #expect(try TestVaults.snapshot(state) == before)
     }

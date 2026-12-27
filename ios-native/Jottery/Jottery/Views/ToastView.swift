@@ -24,7 +24,7 @@ struct ToastView: View {
                     Text(message)
                         .font(.caption)
                         .foregroundStyle(.primary)
-                        .lineLimit(2)
+                        .lineLimit(4)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)

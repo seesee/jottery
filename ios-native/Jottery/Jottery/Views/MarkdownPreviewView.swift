@@ -88,6 +88,8 @@ final class PreviewAttachmentLoader {
     var attachments: [AttachmentRef] = []
     var repo: AttachmentRepository?
     var key: SymmetricKey?
+    /// The drawings whose pictures get an edit button, by attachment id.
+    var editableDrawings: Set<String> = []
     private var requested = Set<String>()
     private var lastLoad: Task<Void, Never>?
 
@@ -105,6 +107,7 @@ final class PreviewAttachmentLoader {
         // inside `Task.detached`, off the main thread.
         let blobId = ref.data
         let mimeType = ref.mimeType
+        let editLabel = editableDrawings.contains(ref.id) ? ", \(escapeForJS(L.inkEdit))" : ""
         let previous = lastLoad
         lastLoad = Task { [weak webView] in
             await previous?.value
@@ -118,7 +121,7 @@ final class PreviewAttachmentLoader {
                     return PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType)
                 }.value
                 if let dataUrl, let webView {
-                    callJS(webView, "bridge.resolveAttachment(\(escapeForJS(reference)), \(escapeForJS(dataUrl)))")
+                    callJS(webView, "bridge.resolveAttachment(\(escapeForJS(reference)), \(escapeForJS(dataUrl))\(editLabel))")
                 }
             } catch {
                 Log.debug("[MarkdownPreview] Failed to resolve attachment \(reference): \(error)")
@@ -141,6 +144,9 @@ struct MarkdownPreviewView: UIViewRepresentable {
     var noteTitles: [String: String] = [:]
     /// A note link was tapped.
     var onOpenNote: ((String) -> Void)?
+    /// The drawings that can be edited, by attachment id, and what does that.
+    var editableDrawings: Set<String> = []
+    var onEditDrawing: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -203,9 +209,12 @@ struct MarkdownPreviewView: UIViewRepresentable {
         coordinator.loader.attachments = attachments
         coordinator.loader.repo = attachmentRepo
         coordinator.loader.key = encryptionKey
+        let editableChanged = coordinator.loader.editableDrawings != editableDrawings
+        coordinator.loader.editableDrawings = editableDrawings
 
-        // Update content if changed, or if what its links lead to has
-        if content != coordinator.lastSentContent || noteTitles != coordinator.sentNoteTitles {
+        // Update content if changed, or if what its links lead to has, or which
+        // pictures can be edited
+        if content != coordinator.lastSentContent || noteTitles != coordinator.sentNoteTitles || editableChanged {
             coordinator.lastSentContent = content
             coordinator.parentContent = content
             if coordinator.isReady {
@@ -236,6 +245,7 @@ struct MarkdownPreviewView: UIViewRepresentable {
             loader.attachments = parent.attachments
             loader.repo = parent.attachmentRepo
             loader.key = parent.encryptionKey
+            loader.editableDrawings = parent.editableDrawings
         }
 
         func sendContent(to webView: WKWebView, isDark: Bool) {
@@ -276,6 +286,13 @@ struct MarkdownPreviewView: UIViewRepresentable {
             case "openNote":
                 guard let id = body["id"] as? String, SyncValidation.isId(id) else { return }
                 parent.onOpenNote?(id)
+
+            case "editDrawing":
+                // Looked up as the picture was: a page can only name what is offered.
+                guard let reference = body["id"] as? String,
+                      let ref = PreviewAttachments.find(reference, in: loader.attachments),
+                      loader.editableDrawings.contains(ref.id) else { return }
+                parent.onEditDrawing?(ref.id)
 
             case "openLink":
                 guard let urlString = body["url"] as? String,
