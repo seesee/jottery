@@ -353,6 +353,10 @@ Sync runs in the background, so a slow server doesn't hold up the screen. Automa
 syncs wait while a note is open, and a sync that's already running won't replace it:
 if the note changed elsewhere, that shows as a conflict.
 
+A file too large for your account's upload limit stays on this device: Jottery names it,
+syncs everything else and tries the file again after an hour. Once the limit has been
+raised, press `Y` in the note list to force a full resync, which tries it at once.
+
 If your server uses a private certificate authority, such as Caddy's internal CA or
 mkcert, install it in your system's trust store, or point `SSL_CERT_FILE` at it. The
 bundled roots are trusted too.

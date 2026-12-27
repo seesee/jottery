@@ -70,7 +70,14 @@ A push is **one transaction**. It either applies completely or changes nothing. 
 
 Keep pushes to about 100 notes. The server holds the database write lock for the whole push, so every other device's write waits for it.
 
-The size of `attachments[].data` plus note content must fit the account's upload limit, or the push fails with 413. A note over `MAX_NOTE_CONTENT_SIZE` also fails the whole push with 413.
+The size of `attachments[].data` plus note content must fit the account's upload limit, or the push fails with 413. Version content counts too on a server that enforces quotas (`ENFORCE_STORAGE_QUOTA`). A note over `MAX_NOTE_CONTENT_SIZE` also fails the whole push with 413.
+
+A 413 writes nothing and doesn't say what the limit is, so a client splits what it sends:
+
+1. Send the note first. Leave out blobs that would make the push too large, but keep their references in the note's `attachments`.
+2. Send the blobs left out in later pushes of their own: `{ notes: [], attachments: [...], versions: [] }`.
+3. After a 413, send the same items again in halves. Notes that went with blobs go again without them first.
+4. A blob refused in a push by itself is over the limit. Name it to the user and hold it back for a while: each try uploads the whole file. Sync everything else.
 
 ### Response
 
@@ -79,7 +86,7 @@ The size of `attachments[].data` plus note content must fit the account's upload
 | `accepted` | `{ id, serverVersion, syncedAt }`[] | Notes stored |
 | `rejected` | [Rejection](#rejection)[] | Notes refused because of a conflict, with the server's copy |
 | `errors` | string[] | Items skipped without failing the push, such as a blob with invalid base64. For logging: don't parse these |
-| `attachmentWarnings` | `{ noteId, attachmentIds }`[] | Only present when non-empty. Accepted notes referencing attachments the server has no blob for. Re-push any blobs you hold |
+| `attachmentWarnings` | `{ noteId, attachmentIds }`[] | Only present when non-empty. Accepted notes referencing attachments the server has no blob for. That includes blobs you left out of this push on purpose. Send any you hold in a later push |
 | `rejectedDeletions` | string[] | Always present. Note ids whose deletion was refused (see [Deletions](#deletions)) |
 | `skippedDeleted` | string[] | Always present on a current server. Pushed notes skipped because they were permanently deleted after this edit. Stop sending them and drop the local copy, unless it has changed since. An older server doesn't send it, so treat it as empty |
 
@@ -234,9 +241,11 @@ The loop works against both kinds of server, because an old server ignores `curs
 
 An attachment belongs to a **user**, not to a note. A note references attachments, several notes can reference the same one, and the server keeps one blob for it. Attachment ids are unique per user, so two accounts can hold the same id with different contents.
 
-To store an attachment, push a note whose `attachments` lists its reference, and push the blob in the top-level `attachments` array, in the same push if you can. A blob for an attachment with no reference from this user is ignored, without an error.
+To store an attachment, push a note whose `attachments` lists its reference, and push the blob in the top-level `attachments` array, in the same push if it fits. A blob for an attachment with no reference from this user is ignored, without an error, so never send a blob before the note that references it.
 
-A blob sent after its note, in a later push, is fine. The server re-announces the notes that reference it, so devices that already pulled them get the blob on their next pull. Repair pushes rely on this: `{ notes: [], attachments: [...], versions: [] }`.
+A blob sent after its note, in a later push, is fine. The server re-announces the notes that reference it, so devices that already pulled them get the blob on their next pull. Clients rely on this for ordinary pushes that would be [too large](#request), and to replace blobs the server has lost: `{ notes: [], attachments: [...], versions: [] }`. Never send `attachmentsAuthoritative` on a push of blobs alone.
+
+Until its blob arrives, other devices have the reference without the blob. That is not a removed attachment: keep the reference, and send it with the note as usual.
 
 ```
 GET /api/v1/sync/attachments/:id
