@@ -111,13 +111,13 @@ The ranges for x and y apply to the position of every point, after the changes a
 |---|---|
 | Write the numbers in the fields above as plain integers, with no fraction or exponent: `20`, not `20.0` or `2e1` | May reject other forms. This reader accepts any JSON number equal to a whole number |
 | Not repeat a key within an object | May do anything with a repeated key. This reader takes the last |
-| Not start with a byte order mark | May reject one. This reader ignores it |
-| Put nothing in the chunk after the end of the zlib stream | May reject it. This reader ignores it |
+| Not start with a byte order mark | Must ignore one: the file is still a drawing |
+| Put nothing in the chunk after the end of the zlib stream | Must ignore anything there, another zlib stream included: the file is still a drawing |
 | In fields of their own, use only numbers that an IEEE 754 double holds, and put larger or more precise values in strings | May lose the precision of any other number when they save it |
 
 A stream that asks for a preset dictionary is not one this format allows, so it counts as corrupt and gives `none`.
 
-Where a reader may choose, the fixtures hold it to this reader's choice for a byte order mark and for bytes after the zlib stream: both files are drawings. Jottery's clients must agree on which files can be edited.
+The fixtures have a file with a byte order mark and one with bytes after the zlib stream, as Jottery's clients must agree on which files can be edited.
 
 ## Limits
 
