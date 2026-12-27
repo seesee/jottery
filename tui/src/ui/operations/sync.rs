@@ -4654,7 +4654,7 @@ mod tests {
             }
 
             let error = app.error.clone().expect("the user is told");
-            assert!(error.starts_with("Sync failed: ") && error.contains("500"), "{error}");
+            assert!(error.starts_with("Sync failed: ") && error.contains("500"));
             assert_eq!(app.sync_status, Some(error));
             assert_eq!(app.notes.len(), 2, "what was pulled is on screen");
             let connection = app.db.as_ref().unwrap().connection();
@@ -4868,8 +4868,8 @@ mod tests {
             trigger_sync(&mut app);
 
             let error = app.error.clone().unwrap();
-            assert!(error.contains(t!("sync.refused_attachments", names = "file-0.png").as_ref()), "{error}");
-            assert!(!error.contains("file-1.png"), "{error}");
+            assert!(error.contains(t!("sync.refused_attachments", names = "file-0.png").as_ref()));
+            assert!(!error.contains("file-1.png"));
             // Still the error it was, so automatic syncs wait as the server asked
             assert_eq!(app.sync_paused_until.is_some(), stops_the_sync);
         }

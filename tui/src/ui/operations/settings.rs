@@ -690,7 +690,8 @@ mod tests {
         let mut app = connected_app(&endpoint);
         app.unlock_password = Some(zeroize::Zeroizing::new(uuid::Uuid::new_v4().to_string()));
         refuse_one(&app);
-        assert!(register_device(&mut app, &endpoint, "me@example.com", "account password", "Laptop").is_err());
+        let account_password = uuid::Uuid::new_v4().to_string();
+        assert!(register_device(&mut app, &endpoint, "me@example.com", &account_password, "Laptop").is_err());
         assert!(!is_held_back(&app));
     }
 
