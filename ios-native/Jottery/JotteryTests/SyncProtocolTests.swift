@@ -894,21 +894,71 @@ struct SyncProtocolTests {
         #expect(try fixture.attachmentRepo.owedSizes().isEmpty)
     }
 
-    /// The blob itself stays: a stored version still needs it.
-    @Test func anAttachmentTakenOffItsNoteIsNotSent() async throws {
-        let fixture = try makeFixture()
+    /// A synced note with two blobs, the second still owed, and that one's id.
+    private func noteOwingABlob(_ fixture: Fixture) async throws -> (note: String, owed: String) {
         let (note, blobs) = try noteWithBlobs(fixture, sizes: [1_600_000, 1_600_000])
         limitPushes(to: 5 * 1024 * 1024, failingAt: 2)
         await #expect(throws: (any Error).self) { try await fixture.service.push() }
         ScriptedServerProtocol.pushRequests = []
         limitPushes(to: 5 * 1024 * 1024)
+        try #require(try fixture.attachmentRepo.owedSizes().map(\.id) == [blobs[1]])
+        return (note, blobs[1])
+    }
 
-        try fixture.repo.removeAttachment(noteId: note, attachmentId: blobs[1], key: key)
+    /// The version made when the note was accepted lists it.
+    @Test func anOwedBlobHistoryStillHoldsIsSent() async throws {
+        let fixture = try makeFixture()
+        let (note, owed) = try await noteOwingABlob(fixture)
+
+        try fixture.repo.removeAttachment(noteId: note, attachmentId: owed, key: key)
         try await fixture.service.push()
 
-        #expect(try fixture.attachmentRepo.hasBlob(id: blobs[1]))
+        #expect(ScriptedServerProtocol.pushRequests.map(\.notes.count) == [1, 0])
+        #expect(ScriptedServerProtocol.pushRequests.map { $0.attachments.map(\.id) } == [[], [owed]])
+        #expect(try fixture.attachmentRepo.owedSizes().isEmpty)
+    }
+
+    /// Nor is one that only a version of this device's own lists.
+    @Test(arguments: [true, false])
+    func anOwedBlobNothingHoldsIsNotSent(isInALocalVersion: Bool) async throws {
+        let fixture = try makeFixture()
+        let (note, owed) = try await noteOwingABlob(fixture)
+
+        try fixture.repo.removeAttachment(noteId: note, attachmentId: owed, key: key)
+        try await fixture.db.dbPool.write { db in
+            if isInALocalVersion {
+                try db.execute(
+                    sql: "UPDATE note_versions SET version_key = ? WHERE note_id = ?",
+                    arguments: [NoteVersionRecord.deviceLocalKey(noteId: note), note]
+                )
+            } else {
+                try db.execute(sql: "DELETE FROM note_versions WHERE note_id = ?", arguments: [note])
+            }
+        }
+        try await fixture.service.push()
+
+        #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == [owed])
         #expect(ScriptedServerProtocol.pushRequests.map(\.notes.count) == [1])
         #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).isEmpty)
+    }
+
+    @Test func aBinnedNotesVersionHeldBlobWaits() async throws {
+        let fixture = try makeFixture()
+        let (note, owed) = try await noteOwingABlob(fixture)
+
+        try fixture.repo.removeAttachment(noteId: note, attachmentId: owed, key: key)
+        try fixture.repo.softDelete(id: note)
+        try await fixture.service.push()
+
+        #expect(ScriptedServerProtocol.pushRequests.map(\.notes.count) == [1])
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).isEmpty)
+        #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == [owed])
+
+        try fixture.repo.restore(id: note)
+        try await fixture.service.push()
+
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).map(\.id) == [owed])
+        #expect(try fixture.attachmentRepo.owedSizes().isEmpty)
     }
 
     @Test func theQuotaPartWayThroughLeavesTheRestOwed() async throws {

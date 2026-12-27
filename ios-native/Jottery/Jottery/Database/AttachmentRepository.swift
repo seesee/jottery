@@ -129,10 +129,17 @@ struct AttachmentRepository: Sendable {
         }
     }
 
-    /// The attachments of every note that isn't in the recycle bin.
+    /// The attachments of every note that isn't in the recycle bin, then those in
+    /// the history of such a note. A version only this device has doesn't count:
+    /// no other device can restore it.
     func liveReferences() throws -> [AttachmentRef] {
         let lists = try db.dbPool.read { db in
             try String.fetchAll(db, sql: "SELECT attachments FROM notes WHERE deleted = 0 AND attachments != '[]'")
+                + String.fetchAll(db, sql: """
+                    SELECT attachments FROM note_versions
+                    WHERE attachments != '[]' AND NOT \(NoteVersionRecord.isDeviceLocalSQL)
+                        AND note_id IN (SELECT id FROM notes WHERE deleted = 0)
+                """)
         }
         return lists.flatMap { (try? JSONDecoder().decode([AttachmentRef].self, from: Data($0.utf8))) ?? [] }
     }

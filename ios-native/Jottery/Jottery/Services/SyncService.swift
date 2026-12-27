@@ -316,10 +316,10 @@ actor SyncService {
         (bytes + 2) / 3 * 4
     }
 
-    /// Owed blobs that a note outside the bin still refers to. Checked when
-    /// they're about to go, because a note can lose an attachment in more ways
-    /// than a push: an edit, a pull or a resolved conflict. A note in the bin
-    /// still owes its blobs, in case it's restored.
+    /// Owed blobs that a note outside the bin, or its history, still refers to.
+    /// Checked when they're about to go, because a note can lose an attachment in
+    /// more ways than a push: an edit, a pull or a resolved conflict. A note in
+    /// the bin still owes its blobs, in case it's restored.
     private func sendableOwedBlobs() throws -> [(ref: AttachmentRef, bytes: Int)] {
         let owed = try attachmentRepo.owedSizes()
         guard !owed.isEmpty else { return [] }
