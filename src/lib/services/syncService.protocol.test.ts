@@ -31,7 +31,8 @@ import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
-import { inboxItems, notes as appNotes, settings } from '../stores/appStore';
+import { inboxItems, isLocked, isLocking, notes as appNotes, settings } from '../stores/appStore';
+import { registerPendingSave } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { DEFAULT_SETTINGS } from '../types';
 import type { Note, SyncNote, SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse } from '../types';
@@ -1662,6 +1663,85 @@ describe('sync protocol', () => {
       const { modifiedAt } = await stored();
       expect(Date.parse(modifiedAt) - Date.parse(NOW)).toBeLessThan(60_000);
     }));
+
+    it('is never dated more than a day ahead, whatever time the server gives', () => withSlowClock(async () => {
+      await noteHere({ needsSync: true });
+      const farAhead = '2098-01-01T00:00:00.000Z';
+      serve(() => ({ syncedAt: farAhead, deletions: [{ id: ID(1), deletedAt: farAhead }] }), () => { throw new Error('busy'); });
+
+      await syncService.syncNow();
+
+      expect(await stored()).toMatchObject({
+        needsSync: true, modifiedAt: new Date(Date.parse(NOW) + 24 * 60 * 60 * 1000).toISOString(),
+      });
+    }));
+
+    describe('of the note being typed in', () => {
+      /** What the editor holds, until it is saved */
+      let typed: string | null;
+      let saves: number;
+      let unregister: () => void;
+
+      beforeEach(async () => {
+        isLocked.set(false);
+        await noteHere();
+        typed = null;
+        saves = 0;
+        unregister = registerPendingSave(async () => {
+          saves++;
+          if (typed === null) return;
+          await noteService.updateNote(ID(1), { content: typed });
+          typed = null;
+        });
+      });
+
+      afterEach(() => {
+        unregister();
+        isLocking.set(false);
+        isLocked.set(true);
+      });
+
+      const text = async () => cryptoService.decryptText(JSON.parse((await stored()).content), masterKey);
+
+      it('sends the text with the push', async () => {
+        typed = 'typed';
+        const remote = serverThatDeleted(LATER);
+
+        await syncService.syncNow();
+
+        expect(sentNotes().map(note => note.id)).toEqual([ID(1)]);
+        expect(remote.tombstone).toBeUndefined();
+        expect(await text()).toBe('typed');
+      });
+
+      it('keeps what was typed after the push', async () => {
+        serverThatDeleted(LATER, async () => { typed = 'typed'; });
+
+        await syncService.syncNow();
+
+        await expectKeptWhole();
+        expect(await text()).toBe('typed');
+      });
+
+      it('syncs all the same if the text can\'t be saved', async () => {
+        unregister();
+        unregister = registerPendingSave(async () => { throw new Error('no'); });
+        serverThatDeleted(LATER);
+
+        expect(await syncService.syncNow()).toEqual({ success: true });
+
+        expect(await stored()).toBeNull();
+      });
+
+      it('leaves the text to the lock, if one has begun', async () => {
+        isLocking.set(true);
+        serverThatDeleted(LATER);
+
+        await syncService.syncNow();
+
+        expect(saves).toBe(0);
+      });
+    });
 
     describe('of a note in conflict', () => {
       const serverCopy = () => remoteNote(1, {

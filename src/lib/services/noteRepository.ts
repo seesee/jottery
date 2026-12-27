@@ -9,6 +9,8 @@ import { advanceContentHash } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
  * Mark a note as changed, as every save does
  * @param updateModifiedAt - If false, preserves the existing modifiedAt timestamp (for UI-only changes)
@@ -28,11 +30,13 @@ export function stampChange(note: Note, updateModifiedAt: boolean = true, skipSy
 /**
  * The date for a note that is to come back after a permanent deletion on another device.
  * The server takes it only if it is later than the deletion, which this device's clock
- * may be behind.
+ * may be behind. But never more than a day ahead, whatever time a server gave: a server
+ * refuses a note dated further ahead of its clock than that.
  */
 export function dateToOutlast(deletedAt: string | undefined): string {
+  const now = Date.now();
   const earliest = Date.parse(deletedAt ?? '') + 1;
-  return new Date(Math.max(Date.now(), earliest || 0)).toISOString();
+  return new Date(Math.min(Math.max(now, earliest || 0), now + DAY_MS)).toISOString();
 }
 
 /** Equal, or read from the same stored value: one from an older import can be a Date, say */

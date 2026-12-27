@@ -7,6 +7,7 @@ import { attachmentRepository } from '../services/attachmentRepository';
 import { attachmentService } from '../services/attachmentService';
 import { conflictService } from '../services/conflictService';
 import { keyManager } from '../services/keyManager';
+import { noteRepository } from '../services/noteRepository';
 import { noteService } from '../services/noteService';
 import { syncRepository } from '../services/syncRepository';
 import { versionRepository } from '../services/versionRepository';
@@ -231,6 +232,91 @@ describe('EditorSession', () => {
       await noteService.updateNote(noteId, { content: 'theirs' });
       editor.content = 'mine';
       await session.save();
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('a note deleted for good meanwhile', () => {
+    beforeEach(() => {
+      vi.spyOn(toast, 'info').mockImplementation(() => {});
+      isLocked.set(false);
+      vi.mocked(toast.info).mockClear();
+    });
+
+    const all = () => noteService.getNotesForList('recent');
+
+    it('is made again from what was typed, with its tags, and that is told', async () => {
+      await noteRepository.permanentDelete(noteId);
+      editor.content = 'typed';
+
+      const saved = await session.save();
+
+      expect(saved).toMatchObject({ isNew: true, note: { content: 'typed', tags: ['tag'] } });
+      expect(saved?.note.id).not.toBe(noteId);
+      expect(await all()).toMatchObject([{ id: saved?.note.id, content: 'typed', tags: ['tag'], syntaxLanguage: 'markdown' }]);
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/deleted on another device/));
+    });
+
+    it('is made again once, and typing goes on in the new one', async () => {
+      await noteRepository.permanentDelete(noteId);
+      editor.content = 'typed';
+      const first = await session.save();
+      expect(session.noteId).toBe(first?.note.id);
+      expect(session.hasUnsaved).toBe(false);
+
+      editor.content = 'typed more';
+      expect(await session.save()).toMatchObject({ isNew: false, note: { id: session.noteId } });
+
+      expect((await all()).map(note => note.content)).toEqual(['typed more']);
+      expect(toast.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('is made again if it goes while the save looks at what changed there', async () => {
+      await noteService.updateNote(noteId, { content: 'theirs' });
+      vi.spyOn(conflictService, 'raiseConflictWithStoredNote').mockImplementationOnce(async id => {
+        await noteRepository.permanentDelete(id);
+      });
+      editor.content = 'typed';
+
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: 'typed' } });
+    });
+
+    it('keeps the files that are still here, and not those deleted with it', async () => {
+      const [gone, added] = [await attachmentService.addAttachment(file('gone')), await attachmentService.addAttachment(file('added'))];
+      await open('text', [], [gone]);
+      await noteRepository.permanentDelete(noteId);
+      await attachmentRepository.deleteAll(gone.id);
+      editor.attachments = [gone, added];
+
+      const saved = await session.save();
+
+      expect(ids(saved!.note)).toEqual([added.id]);
+      expect(ids(editor)).toEqual([added.id]);
+      expect(session.hasUnsaved).toBe(false);
+    });
+
+    it.each([
+      ['nothing but how it is shown was changed', () => { editor.wordWrap = false; }],
+      ['nothing is left of its text', () => { editor.content = ' '; }],
+    ])('stays deleted if %s', async (_name, change) => {
+      await noteRepository.permanentDelete(noteId);
+      change();
+
+      await expect(session.save()).rejects.toThrow('not found');
+
+      expect((await all()).map(note => note.id)).not.toContain(noteId);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+
+    it('leaves the text unsaved if no new note can be made', async () => {
+      await noteRepository.permanentDelete(noteId);
+      vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('full'));
+      editor.content = 'typed';
+
+      await expect(session.save()).rejects.toThrow('full');
+
+      expect(editor.content).toBe('typed');
+      expect(session.hasUnsaved).toBe(true);
       expect(toast.info).not.toHaveBeenCalled();
     });
   });

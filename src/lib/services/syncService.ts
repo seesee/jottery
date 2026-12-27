@@ -32,6 +32,7 @@ import { storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
 import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
+import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { recordRejectedRemoteRecord, reportServerMissingAttachments } from './vaultHealthService';
 import {
@@ -442,6 +443,7 @@ class SyncService {
       this.unansweredTimes = [];
       let pushedCount = 0;
       let pushError: unknown;
+      await flushBeforeSync();
       try {
         pushedCount = await this.push(metadata.syncEndpoint, apiKey, forceFullSync);
       } catch (error) {
@@ -1707,6 +1709,8 @@ class SyncService {
       recordRejectedRemoteRecord('deletion', deletion?.id, 'invalid id');
       return false;
     });
+    // Again, for what was typed since the push
+    if (valid.length > 0) await flushBeforeSync();
 
     const live: Note[] = [];
     const alreadyHeld = new Set<string>();

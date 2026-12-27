@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, afterUpdate, tick } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { arrivedAttachments, selectedNote, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
+  import { arrivedAttachments, selectedNote, selectedNoteId, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
   import { lock } from '../services/initService';
@@ -399,13 +399,28 @@
     }
   }
 
+  /**
+   * The note was gone, and what was typed is in a new one: show that in its place. The
+   * editor stays as it is, so typing can go on. Only from within `inOrder`.
+   */
+  function publishInPlaceOf(goneId: string, note: DecryptedNote, isOpen: boolean) {
+    addNoteToStoreAndSearch(note);
+    if (isOpen && $selectedNoteId === goneId) {
+      previousNoteId = note.id;
+      selectNote(note.id);
+    }
+    removeNoteFromStoreAndSearch(goneId);
+  }
+
   /** Save what a session holds, if any of it is unsaved. Only from within `inOrder`. */
   async function saveSession(saving: EditorSession, { refresh = false } = {}): Promise<void> {
     if (saving === session) cancelAutosave();
+    const { noteId } = saving;
     try {
       const saved = refresh ? await saving.refresh() : await saving.save();
       if (saved) {
-        publish(saved.note);
+        if (saved.isNew) publishInPlaceOf(noteId, saved.note, saving === session);
+        else publish(saved.note);
         triggerBackgroundSync();
       }
     } finally {
@@ -1080,7 +1095,7 @@
   let stopFlushing: (() => void) | undefined;
 
   onMount(() => {
-    stopFlushing = registerPendingSave(saveEverything);
+    stopFlushing = registerPendingSave(saveEverything, handleSave);
     window.addEventListener('pagehide', saveBeforeLeaving);
     document.addEventListener('visibilitychange', handlePageHidden);
     window.addEventListener('keydown', handleEditorKeydown);

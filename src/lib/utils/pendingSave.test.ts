@@ -1,7 +1,27 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { isLocked, isLocking } from '../stores/appStore';
-import { tellOnceUnlocked } from './pendingSave';
+import { flushBeforeSync, flushPendingSave, registerPendingSave, tellOnceUnlocked } from './pendingSave';
 import { toast } from './toast.svelte';
+
+describe('registerPendingSave', () => {
+  it('a sync saves only the text, as saving a drawing ends the stroke being drawn', async () => {
+    isLocked.set(false);
+    isLocking.set(false);
+    const [save, saveText] = [vi.fn(async () => {}), vi.fn(async () => {})];
+    const unregister = registerPendingSave(save, saveText);
+
+    await flushBeforeSync();
+    expect([save, saveText].map(fn => fn.mock.calls.length)).toEqual([0, 1]);
+
+    await flushPendingSave();
+    expect([save, saveText].map(fn => fn.mock.calls.length)).toEqual([1, 1]);
+
+    unregister();
+    await flushBeforeSync();
+    await flushPendingSave();
+    expect([save, saveText].map(fn => fn.mock.calls.length)).toEqual([1, 1]);
+  });
+});
 
 describe('tellOnceUnlocked', () => {
   beforeEach(() => {

@@ -126,6 +126,21 @@ describe('noteService', () => {
       });
     });
 
+    it('a save that changes nothing leaves the stored note as it was', async () => {
+      for (const color of [undefined, 'red']) {
+        const { id } = await noteService.createNote('text', ['tag'], { color, modifiedAt: '2026-01-01T00:00:00.000Z' });
+        const note = await noteRepository.getById(id) as Note;
+        await noteRepository.update({ ...note, needsSync: false }, false, true);
+        const before = await noteRepository.getById(id);
+
+        const saved = await noteService.updateNote(id, { content: 'text', tags: ['tag'], attachments: [], color: color ?? '' });
+
+        expect(saved).toEqual(before);
+        expect(await noteRepository.getById(id)).toEqual(before);
+        expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
+      }
+    });
+
     describe('needsSync flag', () => {
       it('should set needsSync when showPreview changes', async () => {
         const note = await noteService.createNote('Test content', ['test']);

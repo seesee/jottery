@@ -7,6 +7,7 @@
  */
 import { get } from 'svelte/store';
 import { NoteChangedError, NotFoundError } from '../errors';
+import { attachmentRepository } from '../services/attachmentRepository';
 import { conflictService } from '../services/conflictService';
 import { noteService } from '../services/noteService';
 import type { NoteBasis } from '../services/noteService';
@@ -37,6 +38,8 @@ export interface SavedNote {
   note: DecryptedNote;
   /** Whether text or tags had been changed in both places */
   conflict: boolean;
+  /** Whether it is another note, made because the one being edited was gone */
+  isNew: boolean;
 }
 
 const ids = (attachments: Attachment[]) => attachments.map(attachment => attachment.id);
@@ -117,14 +120,19 @@ function merge(base: EditorState, theirs: EditorState, mine: EditorState): Edito
 
 /** One note for as long as an editor shows it, and until its last save has ended */
 export class EditorSession {
-  readonly noteId: string;
+  private id: string;
   private base: EditorState;
   private basis: NoteBasis;
 
   constructor(note: DecryptedNote, private view: EditorView) {
-    this.noteId = note.id;
+    this.id = note.id;
     this.base = stateOf(note);
     this.basis = basisOf(note);
+  }
+
+  /** The note this saves to. Another one after a save that returned `isNew`. */
+  get noteId(): string {
+    return this.id;
   }
 
   read(): EditorState {
@@ -163,10 +171,22 @@ export class EditorSession {
    * If the text was changed in both places, what was typed here is saved, and the other
    * text is kept in history. With sync it is also the other side of a conflict, and
    * without, the user is told.
+   *
+   * If the note is gone, what was typed is saved as a new one, and the user is told.
    */
   async save(): Promise<SavedNote | null> {
     if (!this.hasUnsaved) return null;
+    try {
+      return await this.saveToNote();
+    } catch (error) {
+      if (!(error instanceof NotFoundError) || await noteService.getNote(this.noteId)) throw error;
+      const saved = await this.saveAsNew();
+      if (!saved) throw error;
+      return saved;
+    }
+  }
 
+  private async saveToNote(): Promise<SavedNote> {
     for (let conflict = false; ; ) {
       const saving = this.read();
       try {
@@ -179,6 +199,7 @@ export class EditorSession {
         return {
           note: { ...saved, content: saving.content, tags: saving.tags, decryptedAt: Date.now() },
           conflict,
+          isNew: false,
         };
       } catch (error) {
         if (!(error instanceof NoteChangedError)) throw error;
@@ -201,6 +222,35 @@ export class EditorSession {
   }
 
   /**
+   * Go on in a new note, with what the editor holds. The files deleted with the old note
+   * are left out. Returns null if nothing was typed that would be lost.
+   */
+  private async saveAsNew(): Promise<SavedNote | null> {
+    const held = this.read();
+    const isEdited = held.content !== this.base.content
+      || !isSameList(held.tags, this.base.tags)
+      || !hasSameAttachments(held, this.base);
+    if (!isEdited) return null;
+
+    const blobs = await Promise.all(held.attachments.map(({ id }) => attachmentRepository.getBlob(id)));
+    const gone = new Set(ids(held.attachments.filter((_, i) => !blobs[i])));
+    const withoutGone = (state: EditorState): EditorState => (
+      { ...state, attachments: state.attachments.filter(({ id }) => !gone.has(id)) }
+    );
+    const saving = withoutGone(held);
+    if (!saving.content.trim() && saving.attachments.length === 0) return null;
+
+    const { content, tags, ...options } = saving;
+    const made = await noteService.createNote(content, tags, options);
+    this.id = made.id;
+    this.base = saving;
+    this.basis = basisOf(made);
+    if (gone.size > 0) this.view.write(withoutGone(this.read()));
+    tellOnceUnlocked(translate('editor.deletedSavedAsNew'), 'info');
+    return { note: { ...made, content, tags, decryptedAt: Date.now() }, conflict: false, isNew: true };
+  }
+
+  /**
    * Save what is unsaved, then show the note as it is stored now, which may have been
    * changed by something else. Returns the last save, as `save` does.
    */
@@ -214,7 +264,7 @@ export class EditorSession {
       }
       // Typed while the note was read. Only a save can tell whether that clashes with it.
       const next = await this.save();
-      saved = next && { note: next.note, conflict: next.conflict || !!saved?.conflict };
+      saved = next && { note: next.note, conflict: next.conflict || !!saved?.conflict, isNew: next.isNew || !!saved?.isNew };
     }
   }
 

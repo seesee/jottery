@@ -390,6 +390,9 @@ class NoteService {
    * waits for anything but its own requests, so everything is encrypted beforehand, and
    * again if another save lands meanwhile.
    *
+   * Updates that change nothing write nothing: a note marked as changed outlasts its
+   * deletion on another device.
+   *
    * @param basedOn - The note as the caller loaded it. If the stored note's attachments or
    *   hash differ, this throws `NoteChangedError` and writes nothing. Without it, the
    *   updates replace whatever is stored.
@@ -410,8 +413,8 @@ class NoteService {
       }
 
       const changes = await this.prepareChanges(read, updates, masterKey.key);
-      const hasChange = Object.keys(changes).length > 0;
-      const contentHash = hasChange ? await cryptoService.computeContentHash({ ...read, ...changes }) : null;
+      if (Object.keys(changes).length === 0) return read;
+      const contentHash = await cryptoService.computeContentHash({ ...read, ...changes });
 
       const note = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
         const current = await tx.objectStore(STORES.NOTES).get(id);
@@ -435,11 +438,9 @@ class NoteService {
           updated.version = 1;
         }
 
-        if (contentHash !== null) {
-          applyContentHash(updated, contentHash);
-        }
+        applyContentHash(updated, contentHash);
         // modifiedAt moves for any change (content or UI state) so it syncs properly
-        stampChange(updated, hasChange);
+        stampChange(updated);
         await tx.objectStore(STORES.NOTES).put(updated);
         return updated;
       });
@@ -451,9 +452,7 @@ class NoteService {
       await deleteUnreferencedAttachments(attachmentIdsOf(read).filter(a => !kept.has(a)));
 
       // Notify backup scheduler of note update (fire and forget)
-      if (hasChange) {
-        backupSchedulerService.onNoteUpdated().catch(() => {});
-      }
+      backupSchedulerService.onNoteUpdated().catch(() => {});
 
       return note;
     }
@@ -521,8 +520,9 @@ class NoteService {
     if (updates.showPreview !== undefined && updates.showPreview !== note.showPreview) {
       changes.showPreview = updates.showPreview;
     }
-    if ('color' in updates && updates.color !== note.color) {
-      changes.color = updates.color || undefined; // Allow removing color by setting to empty string or undefined
+    // An empty string removes the colour, as undefined does
+    if ('color' in updates && (updates.color || undefined) !== (note.color || undefined)) {
+      changes.color = updates.color || undefined;
     }
 
     return changes;

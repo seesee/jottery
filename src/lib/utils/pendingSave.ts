@@ -10,20 +10,39 @@ import { translate } from './translate';
  */
 type Flush = () => Promise<void>;
 
-let flush: Flush | null = null;
+let registered: { save: Flush; saveText: Flush } | null = null;
 
-/** @returns A function that removes the registration */
-export function registerPendingSave(save: Flush): () => void {
-  flush = save;
+/**
+ * @param saveText - Saves only what was typed, for when the user goes on working. The rest
+ *   may be a drawing, and saving that ends the stroke being drawn.
+ * @returns A function that removes the registration
+ */
+export function registerPendingSave(save: Flush, saveText: Flush = save): () => void {
+  const registration = { save, saveText };
+  registered = registration;
   return () => {
-    if (flush === save) {
-      flush = null;
+    if (registered === registration) {
+      registered = null;
     }
   };
 }
 
 export async function flushPendingSave(): Promise<void> {
-  await flush?.();
+  await registered?.save();
+}
+
+/**
+ * Save what was typed before a sync decides by what is stored which notes have unsent
+ * changes. Not once a lock has begun, which saves by itself. A failed save doesn't stop
+ * the sync, and is for the editor to report.
+ */
+export async function flushBeforeSync(): Promise<void> {
+  if (get(isLocked) || get(isLocking)) return;
+  try {
+    await registered?.saveText();
+  } catch (error) {
+    console.error('[Sync] Error saving the open note:', error);
+  }
 }
 
 type Kind = 'error' | 'info';
