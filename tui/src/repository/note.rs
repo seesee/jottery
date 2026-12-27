@@ -124,9 +124,16 @@ impl StoredNote {
 /// The date for a note that is to come back after it was permanently deleted elsewhere.
 /// The server takes it only if it's later than the deletion, which this device's clock may
 /// be behind.
+///
+/// It's never over a day ahead of this device's clock. The time comes from the server, and
+/// one that made it up could otherwise date the note so far ahead that no honest server
+/// would take it.
 pub fn date_to_outlast(deleted_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
-    let earliest = deleted_at.and_then(|at| at.checked_add_signed(chrono::Duration::milliseconds(1)));
-    earliest.map_or_else(Utc::now, |earliest| earliest.max(Utc::now()))
+    let now = Utc::now();
+    let latest = now + chrono::Duration::hours(24);
+    deleted_at
+        .and_then(|at| at.checked_add_signed(chrono::Duration::milliseconds(1)))
+        .map_or(now, |earliest| earliest.clamp(now, latest))
 }
 
 /// A note waiting for its conflict to be resolved. Its local side is only here.
@@ -471,6 +478,13 @@ impl<'a> NoteRepository<'a> {
                 pushed.deleted as i32,
             ],
         )?;
+        self.forget_held_deletion(&pushed.id)
+    }
+
+    /// The server has this note, so a deletion of it waiting for the user's answer is out
+    /// of date, and a yes mustn't take the note away.
+    pub fn forget_held_deletion(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM held_deletions WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -506,13 +520,6 @@ impl<'a> NoteRepository<'a> {
             .query_row("SELECT 1 FROM notes WHERE id = ?1", params![id], |_| Ok(()))
             .optional()?
             .is_some())
-    }
-
-    /// Mark as pending the notes no server ever took. A sync sets `synced_at` when a note
-    /// is accepted or pulled, and it stays when the device is linked again.
-    pub fn mark_never_synced_pending(&self) -> Result<()> {
-        self.conn.execute("UPDATE notes SET needs_sync = 1 WHERE synced_at IS NULL", [])?;
-        Ok(())
     }
 
     /// The notes with nothing unsent, for a first sync, which sends those too. What another
@@ -576,11 +583,13 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Mark as pending every note changed since the last sync, which is how a restore
-    /// decides what the server hasn't seen.
+    /// decides what the server hasn't seen. A device that hasn't synced marks none: its
+    /// first sync sends every note anyway, and a restored note isn't an edit, which would
+    /// outlast a deletion made elsewhere since the backup.
     pub fn mark_changed_since_last_sync(&self) -> Result<usize> {
         Ok(self.conn.execute(
             "UPDATE notes SET needs_sync = 1
-             WHERE modified_at > COALESCE((SELECT last_sync_at FROM sync_metadata WHERE id = 1), '')",
+             WHERE modified_at > (SELECT last_sync_at FROM sync_metadata WHERE id = 1)",
             [],
         )?)
     }

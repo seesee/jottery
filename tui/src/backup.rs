@@ -18,12 +18,12 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::{
-    crypto::{CryptoService, EncryptedData},
+    crypto::{update_hash_chain, CryptoService, EncryptedData},
     db::Database,
     models::{Attachment, Note, SyntaxLanguage, UserSettings},
     repository::{
-        attachment::AttachmentRepository, EncryptionRepository, NoteRepository, NoteVersion,
-        NoteVersionRepository, SettingsRepository, VersionReason,
+        attachment::AttachmentRepository, sync::SyncRepository, EncryptionRepository, NoteRepository,
+        NoteVersion, NoteVersionRepository, SettingsRepository, VersionReason,
     },
     ui::operations::sync::filename_from_sync,
     vault,
@@ -890,6 +890,20 @@ fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) ->
     Ok(search)
 }
 
+/// Mark a restored note in the bin so that the first sync sends it. That leaves out what
+/// `remote_deleted_at` says came to the bin from elsewhere, and a restored note has that for
+/// its 30 days. With the server's hash equal to its own, being in the bin is all that counts
+/// as unsent, so a deletion made elsewhere still applies.
+fn send_from_the_bin(crypto: &CryptoService, note: &mut Note, key: &[u8; 32]) {
+    if note.content_hash.is_none() {
+        let hash = crypto.compute_content_hash(note, key);
+        note.hash_chain = Some(update_hash_chain(&hash, None));
+        note.content_hash = Some(hash);
+    }
+    note.sync_hash = note.content_hash.clone();
+    note.needs_sync = true;
+}
+
 fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Note, usize)> {
     let note: BackupNote = serde_json::from_value(item)?;
 
@@ -1016,6 +1030,8 @@ pub fn restore_backup(
         vault::store_local_envelope(&transaction, &crypto, password, &keys.vault_key)?;
     }
 
+    let never_synced = SyncRepository::new(&transaction).get_metadata()?
+        .is_none_or(|metadata| metadata.last_sync_at.is_none());
     let contents = read_contents(backup, &keys.backup_key);
     let mut summary = RestoreSummary { failed: contents.failed, ..Default::default() };
     let total = contents.notes.len() + contents.versions.len() + contents.attachments.len();
@@ -1034,8 +1050,11 @@ pub fn restore_backup(
         report(done, "notes");
 
         match read_note(&crypto, item, &keys.backup_key) {
-            Ok((note, lost)) => {
+            Ok((mut note, lost)) => {
                 summary.failed += lost;
+                if never_synced && note.deleted {
+                    send_from_the_bin(&crypto, &mut note, &keys.vault_key);
+                }
                 references.extend(note.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
                 let stored = note_repo.create(&note, &keys.vault_key)

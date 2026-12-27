@@ -919,15 +919,12 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
 fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOutcome) -> Result<()> {
     let note_repo = run.note_repo();
 
-    // The first sync with an account pushes the whole vault. The device may only have been
-    // linked again, though, so what a server has had isn't marked: a mark says there's a
-    // change that outlasts a deletion made elsewhere.
+    // The first sync with an account pushes the whole vault. The device may have been linked
+    // again or restored from a backup, though, so notes aren't marked for it: a mark says
+    // there's a change that outlasts a deletion made elsewhere. A new note has one already.
     let first_sync = metadata.last_sync_at.is_none();
     if first_sync {
-        run.link.write(|| {
-            note_repo.mark_never_synced_pending()?;
-            run.saved_search_repo().mark_all_pending()
-        })?;
+        run.link.write(|| run.saved_search_repo().mark_all_pending())?;
     }
 
     let mut notes = note_repo.get_pending(run.key)?.notes;
@@ -1272,6 +1269,9 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
 fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Applied> {
     let run = page.run;
     let (attachments, unreadable) = read_note_attachments(page, &remote_note)?;
+    if !remote_note.deleted {
+        run.note_repo().forget_held_deletion(&remote_note.id)?;
+    }
     let mut applied = Applied { unreadable_attachments: unreadable, ..Default::default() };
 
     let Some(local_note) = run.note_repo().get(&remote_note.id, run.key)? else {
@@ -4097,13 +4097,10 @@ mod tests {
         assert_eq!(stored.content, "Edited while unlinked");
     }
 
-    /// One from a build that didn't mark it, say. No server ever took it.
     #[test]
     fn a_note_no_server_ever_took_counts_as_unsent_on_the_first_sync() {
         let mut app = app_connected_to("http://127.0.0.1:1");
-        let mut note = Note::new("Only here".to_string());
-        note.needs_sync = false;
-        NoteRepository::new(app.db.as_ref().unwrap().connection()).create(&note, key()).unwrap();
+        let note = pending_note(&app, "Only here");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
 
@@ -4154,22 +4151,42 @@ mod tests {
         }
     }
 
-    /// The stub's clock is years ahead of this device's.
     #[test]
     fn a_kept_note_is_dated_after_its_deletion_if_this_devices_clock_is_behind_it() {
         let server = StubServer::start(vec![], vec![]);
         let mut app = app_connected_to(&server.endpoint);
         let note = outranked_note(&app);
         server.add_to_push_replies(json!({ "accepted": [], "skippedDeleted": [note.id] }));
+        let deleted_at = Utc::now() + chrono::Duration::hours(2);
         let mut page = cursor_page(vec![], "c1", false);
-        page["deletions"] = json!([{ "id": note.id, "deletedAt": server_time(-60) }]);
+        page["deletions"] = json!([{ "id": note.id, "deletedAt": deleted_at }]);
         server.script(vec![page]);
 
         perform_sync(&mut app, false).unwrap();
 
         let kept = stored_note(&app, &note.id);
         assert!(kept.needs_sync);
-        assert_eq!(kept.modified_at, server_time(-60) + chrono::Duration::milliseconds(1));
+        assert_eq!(kept.modified_at, deleted_at + chrono::Duration::milliseconds(1));
+    }
+
+    /// The server's word on the time could be anything, and an honest server would refuse a
+    /// note dated decades ahead.
+    #[test]
+    fn a_kept_note_is_never_dated_more_than_a_day_ahead_whatever_the_server_says() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = outranked_note(&app);
+        server.pass_over(&note.id);
+        let mut page = cursor_page(vec![], "c1", false);
+        page["syncedAt"] = json!("2098-01-01T12:00:00Z");
+        page["deletions"] = json!([{ "id": note.id, "deletedAt": "2098-01-01T11:00:00Z" }]);
+        server.script(vec![page]);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let kept = stored_note(&app, &note.id);
+        assert!(kept.needs_sync);
+        assert!(kept.modified_at <= Utc::now() + chrono::Duration::hours(24));
     }
 
     /// The server lets any edit beat such a deletion, and refuses a note dated after it.
@@ -4215,10 +4232,10 @@ mod tests {
     }
 
     /// A conflict whose note the server then deleted for good, open for resolving.
-    fn app_resolving_a_conflict_over_a_deleted_note(server: &StubServer, note: &Note) -> App {
+    fn app_resolving_a_conflict_over_a_deleted_note(server: &StubServer, note: &Note, deleted_at: DateTime<Utc>) -> App {
         let mut app = app_resolving_a_conflict(server, note);
         let mut page = cursor_page(vec![], "c1", false);
-        page["deletions"] = json!([{ "id": note.id, "deletedAt": server_time(5) }]);
+        page["deletions"] = json!([{ "id": note.id, "deletedAt": deleted_at }]);
         server.script(vec![page]);
         // The conflict is still open on screen
         perform_sync(&mut app, false).unwrap();
@@ -4236,14 +4253,15 @@ mod tests {
         for (resolve, text) in choices {
             let note = Note::new("My edit".to_string());
             let server = StubServer::start(vec![], vec![]);
-            let mut app = app_resolving_a_conflict_over_a_deleted_note(&server, &note);
+            let deleted_at = Utc::now() + chrono::Duration::hours(2);
+            let mut app = app_resolving_a_conflict_over_a_deleted_note(&server, &note, deleted_at);
 
             resolve(&mut app).unwrap();
 
             let kept = stored_note(&app, &note.id);
             assert_eq!(kept.content, text);
             assert!(kept.needs_sync, "{text}");
-            assert_eq!(kept.modified_at, server_time(5) + chrono::Duration::milliseconds(1));
+            assert_eq!(kept.modified_at, deleted_at + chrono::Duration::milliseconds(1));
 
             perform_sync(&mut app, false).unwrap();
             assert!(server.last_push()["notes"].as_array().unwrap().iter().any(|sent| sent["id"] == json!(note.id)));
@@ -4255,7 +4273,7 @@ mod tests {
     fn keeping_the_servers_side_sends_nothing_once_the_server_has_the_note_again() {
         let note = Note::new("My edit".to_string());
         let server = StubServer::start(vec![], vec![]);
-        let mut app = app_resolving_a_conflict_over_a_deleted_note(&server, &note);
+        let mut app = app_resolving_a_conflict_over_a_deleted_note(&server, &note, Utc::now());
         let mut back = remote_notes(1).remove(0);
         back["id"] = json!(note.id);
         server.script(vec![cursor_page(vec![back], "c2", false)]);
@@ -4355,6 +4373,129 @@ mod tests {
         let stored = stored_note(&app, &notes[0].id);
         assert!(!stored.deleted);
         assert!(stored.needs_sync);
+    }
+
+    #[test]
+    fn saying_yes_to_a_large_deletion_keeps_a_note_that_was_edited_and_sent_since() {
+        let (mut app, server, notes) = app_with_deletions_from_the_server(MASS_DELETION_THRESHOLD);
+        trigger_sync(&mut app);
+        edit_note(&app, &notes[0].id, |note| note.content = "Edited since".to_string());
+        server.script(vec![cursor_page(vec![], "c2", false)]);
+        perform_sync(&mut app, false).unwrap();
+        assert!(!stored_note(&app, &notes[0].id).needs_sync);
+
+        apply_held_deletions(&mut app).unwrap();
+
+        assert_eq!(bin_count(&app), MASS_DELETION_THRESHOLD - 1);
+        assert!(!stored_note(&app, &notes[0].id).deleted);
+    }
+
+    #[test]
+    fn saying_yes_to_a_large_deletion_keeps_a_note_another_device_has_brought_back() {
+        let (mut app, server, notes) = app_with_deletions_from_the_server(MASS_DELETION_THRESHOLD);
+        trigger_sync(&mut app);
+        let mut back = remote_notes(1).remove(0);
+        back["id"] = json!(notes[0].id);
+        server.script(vec![cursor_page(vec![back], "c2", false)]);
+        perform_sync(&mut app, false).unwrap();
+
+        apply_held_deletions(&mut app).unwrap();
+
+        assert_eq!(bin_count(&app), MASS_DELETION_THRESHOLD - 1);
+        assert!(!stored_note(&app, &notes[0].id).deleted);
+    }
+
+    /// A device made from a backup of `app`, and then linked to `server`.
+    fn app_restored_from(app: &App, server: &StubServer) -> App {
+        let password = uuid::Uuid::new_v4().to_string();
+        let source = app.db.as_ref().unwrap();
+        crate::vault::store_local_envelope(source.connection(), &app.crypto, &password, key()).unwrap();
+        let backup = crate::backup::create_backup(source, key(), None).unwrap();
+
+        let mut restored = app_connected_to(&server.endpoint);
+        let db = restored.db.as_ref().unwrap();
+        let keys = crate::backup::restore_keys(db, &backup, &password, &password).unwrap();
+        assert_eq!(keys.vault_key, *key());
+        crate::backup::restore_backup(db, &backup, &keys, None).unwrap();
+        // The device is linked after that, but the restore mustn't have thought it had synced
+        assert_eq!(sync_metadata(&restored).last_sync_at, None);
+        restored.key = Some(*key());
+        restored
+    }
+
+    #[test]
+    fn a_restored_note_deleted_for_good_since_the_backup_goes_to_the_bin() {
+        for synced_before in [true, false] {
+            let (source, note) = if synced_before {
+                app_that_synced("In the backup")
+            } else {
+                let app = app_connected_to("http://127.0.0.1:1");
+                let note = pending_note(&app, "In the backup");
+                (app, note)
+            };
+            let server = server_that_outranks(&note);
+            let mut app = app_restored_from(&source, &server);
+
+            perform_sync(&mut app, false).unwrap();
+
+            let stored = stored_note(&app, &note.id);
+            assert!(stored.deleted, "synced before the backup: {synced_before}");
+            assert!(!stored.needs_sync);
+            assert_eq!(stored.modified_at, note.modified_at);
+        }
+    }
+
+    #[test]
+    fn restored_notes_the_server_never_had_are_uploaded_with_the_bin() {
+        let source = app_connected_to("http://127.0.0.1:1");
+        let live = pending_note(&source, "Live");
+        let binned = pending_note(&source, "Binned");
+        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id).unwrap();
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_restored_from(&source, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let sent: BTreeSet<String> = server.all_pushes().iter()
+            .flat_map(|push| push["notes"].as_array().unwrap().clone())
+            .map(|note| note["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(sent, BTreeSet::from([live.id.clone(), binned.id.clone()]));
+        assert!(!stored_note(&app, &live.id).deleted);
+        assert!(stored_note(&app, &binned.id).deleted);
+        assert!(!stored_note(&app, &binned.id).needs_sync);
+    }
+
+    #[test]
+    fn a_restored_binned_note_deleted_for_good_since_stays_in_the_bin() {
+        let source = app_connected_to("http://127.0.0.1:1");
+        let note = pending_note(&source, "Binned");
+        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        let note = stored_note(&source, &note.id);
+        let server = server_that_outranks(&note);
+        let mut app = app_restored_from(&source, &server);
+
+        perform_sync(&mut app, false).unwrap();
+
+        let stored = stored_note(&app, &note.id);
+        assert!(stored.deleted);
+        assert!(!stored.needs_sync);
+        assert_eq!(stored.modified_at, note.modified_at);
+    }
+
+    #[test]
+    fn a_note_edited_after_a_restore_outlasts_its_deletion() {
+        let (source, note) = app_that_synced("In the backup");
+        let server = server_that_outranks(&note);
+        let mut app = app_restored_from(&source, &server);
+        edit_note(&app, &note.id, |note| note.content = "Edited after the restore".to_string());
+
+        perform_sync(&mut app, false).unwrap();
+
+        let stored = stored_note(&app, &note.id);
+        assert!(!stored.deleted);
+        assert!(stored.needs_sync);
+        assert_eq!(stored.content, "Edited after the restore");
     }
 
     /// An edit later than the deletion beats it, so that one has to go.
