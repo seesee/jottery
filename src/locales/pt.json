@@ -1430,6 +1430,7 @@
     "editorActions": "Editor",
     "focusSearch": "Focar Pesquisa",
     "newNote": "Nova Nota",
+    "newDrawing": "Novo Desenho",
     "openSettings": "Configurações",
     "openRecycleBin": "Lixeira",
     "openArchive": "Arquivo",
@@ -1603,5 +1604,12 @@
       "blue": "Azul",
       "purple": "Roxo"
     }
+  },
+  "drawingNote": {
+    "new": "Novo desenho",
+    "create": "Criar novo desenho",
+    "typeName": "Desenho",
+    "pageCount": "{count, plural, =0 {Nenhuma página} one {# página} other {# páginas}}",
+    "cannotConvert": "Só uma nota vazia pode virar um desenho"
   }
 }

@@ -1430,6 +1430,7 @@
     "editorActions": "Editor",
     "focusSearch": "Focus op Zoeken",
     "newNote": "Nieuwe Notitie",
+    "newDrawing": "Nieuwe Tekening",
     "openSettings": "Instellingen",
     "openRecycleBin": "Prullenbak",
     "openArchive": "Archief",
@@ -1603,5 +1604,12 @@
       "blue": "Blauw",
       "purple": "Paars"
     }
+  },
+  "drawingNote": {
+    "new": "Nieuwe tekening",
+    "create": "Nieuwe tekening maken",
+    "typeName": "Tekening",
+    "pageCount": "{count, plural, =0 {Geen pagina’s} one {# pagina} other {# pagina’s}}",
+    "cannotConvert": "Alleen een lege notitie kan een tekening worden"
   }
 }

@@ -1430,6 +1430,7 @@
     "editorActions": "Editör",
     "focusSearch": "Aramaya Odaklan",
     "newNote": "Yeni Not",
+    "newDrawing": "Yeni Çizim",
     "openSettings": "Ayarlar",
     "openRecycleBin": "Geri Dönüşüm Kutusu",
     "openArchive": "Arşiv",
@@ -1603,5 +1604,12 @@
       "blue": "Mavi",
       "purple": "Mor"
     }
+  },
+  "drawingNote": {
+    "new": "Yeni çizim",
+    "create": "Yeni çizim oluştur",
+    "typeName": "Çizim",
+    "pageCount": "{count, plural, =0 {Sayfa yok} one {# sayfa} other {# sayfa}}",
+    "cannotConvert": "Yalnızca boş bir not çizime dönüştürülebilir"
   }
 }

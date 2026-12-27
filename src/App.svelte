@@ -15,6 +15,8 @@
   import type { DecryptedNote } from './lib/types';
   import { DEFAULT_SETTINGS } from './lib/types';
   import { getCurrentNotebook } from './lib/utils/notebookPath';
+  import { DRAWING_LANGUAGE } from './lib/utils/drawingNote';
+  import { reusableBlank } from './lib/utils/newNote';
   import UnlockScreen from './lib/components/UnlockScreen.svelte';
   import Header from './lib/components/Header.svelte';
   import NoteList from './lib/components/NoteList.svelte';
@@ -85,20 +87,16 @@
     }
   }
 
-  /**
-   * Check if a note is "blank" (empty content and no tags)
-   */
-  function isBlankNote(note: DecryptedNote): boolean {
-    return note.content.trim() === '' && note.tags.length === 0;
-  }
+  const handleNewNote = () => openNew('note');
+  const handleNewDrawing = () => openNew('drawing');
 
-  async function handleNewNote() {
+  async function openNew(kind: 'note' | 'drawing') {
     if (creatingNote) return; // Prevent multiple clicks
 
     creatingNote = true;
     try {
       // Check for existing blank note first
-      const existingBlank = $notes.find(n => !n.deleted && isBlankNote(n));
+      const existingBlank = reusableBlank($notes, kind);
 
       if (existingBlank) {
         // Reuse existing blank note: update timestamps and reorder
@@ -130,7 +128,7 @@
         selectNote(existingBlank.id);
       } else {
         // Create new note
-        const newNote = await noteService.createNote('', []);
+        const newNote = await noteService.createNote('', [], kind === 'drawing' ? { syntaxLanguage: DRAWING_LANGUAGE } : undefined);
 
         // Decrypt the note before adding to store
         const decryptedNote = await noteService.getNote(newNote.id);
@@ -195,6 +193,7 @@
     switch (actionId) {
       case 'focusSearch': handleFocusSearch(); break;
       case 'newNote': handleNewNote(); break;
+      case 'newDrawing': handleNewDrawing(); break;
       case 'openSettings': handleOpenSettings(); break;
       case 'openRecycleBin': handleOpenRecycleBin(); break;
       case 'openArchive': toggleArchiveMode(); break;
@@ -688,6 +687,7 @@
       <Header
         onOpenSettings={handleOpenSettings}
         onNewNote={handleNewNote}
+        onNewDrawing={handleNewDrawing}
         onOpenRecycleBin={handleOpenRecycleBin}
         onBackToList={useMobileLayout && mobileView === 'editor' ? handleHeaderBackToList : undefined}
         forceMobileLayout={useMobileLayout}

@@ -1430,6 +1430,7 @@
     "editorActions": "编辑器",
     "focusSearch": "聚焦搜索",
     "newNote": "新建笔记",
+    "newDrawing": "新建绘图",
     "openSettings": "设置",
     "openRecycleBin": "回收站",
     "openArchive": "归档",
@@ -1603,5 +1604,12 @@
       "blue": "蓝色",
       "purple": "紫色"
     }
+  },
+  "drawingNote": {
+    "new": "新建绘图",
+    "create": "创建新绘图",
+    "typeName": "绘图",
+    "pageCount": "{count, plural, =0 {没有页面} other {# 页}}",
+    "cannotConvert": "只有空笔记才能转换为绘图"
   }
 }

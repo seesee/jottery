@@ -1430,6 +1430,7 @@
     "editorActions": "Editor",
     "focusSearch": "Attiva Ricerca",
     "newNote": "Nuova Nota",
+    "newDrawing": "Nuovo Disegno",
     "openSettings": "Impostazioni",
     "openRecycleBin": "Cestino",
     "openArchive": "Archivio",
@@ -1603,5 +1604,12 @@
       "blue": "Blu",
       "purple": "Viola"
     }
+  },
+  "drawingNote": {
+    "new": "Nuovo disegno",
+    "create": "Crea nuovo disegno",
+    "typeName": "Disegno",
+    "pageCount": "{count, plural, =0 {Nessuna pagina} one {# pagina} other {# pagine}}",
+    "cannotConvert": "Solo una nota vuota può diventare un disegno"
   }
 }

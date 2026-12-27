@@ -1430,6 +1430,7 @@
     "editorActions": "Editor",
     "focusSearch": "Suche fokussieren",
     "newNote": "Neue Notiz",
+    "newDrawing": "Neue Zeichnung",
     "openSettings": "Einstellungen",
     "openRecycleBin": "Papierkorb",
     "openArchive": "Archiv",
@@ -1603,5 +1604,12 @@
       "blue": "Blau",
       "purple": "Violett"
     }
+  },
+  "drawingNote": {
+    "new": "Neue Zeichnung",
+    "create": "Neue Zeichnung erstellen",
+    "typeName": "Zeichnung",
+    "pageCount": "{count, plural, =0 {Keine Seiten} one {# Seite} other {# Seiten}}",
+    "cannotConvert": "Nur eine leere Notiz kann zu einer Zeichnung werden"
   }
 }

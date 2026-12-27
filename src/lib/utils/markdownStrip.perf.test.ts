@@ -52,4 +52,21 @@ describe('notePreview', () => {
   it('is empty for a note with one line', () => {
     expect(notePreview('Only a title', 'plain', 100)).toBe('');
   });
+
+  describe('of a drawing', () => {
+    const page = (label: string) => `![${label}](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)`;
+    const count = (pages: number) => `${pages} pages`;
+
+    it('counts the pages, and shows no reference', () => {
+      expect(notePreview('', 'drawing', 100, count)).toBe('0 pages');
+      expect(notePreview(page('One'), 'drawing', 100, count)).toBe('1 pages');
+      expect(notePreview(`${page('One')}\n${page('Two')}`, 'drawing', 100, count)).toBe('2 pages');
+    });
+
+    it('goes on with any other text, within the length', () => {
+      const content = `${page('One')}\nsome text\n${page('Two')}\nmore`;
+      expect(notePreview(content, 'drawing', 100, count)).toBe('2 pages · some text more');
+      expect(notePreview(content, 'drawing', 12, count)).toBe('2 pages · so');
+    });
+  });
 });

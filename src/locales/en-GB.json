@@ -1451,6 +1451,7 @@
     "editorActions": "Editor",
     "focusSearch": "Focus Search",
     "newNote": "New Note",
+    "newDrawing": "New Drawing",
     "openSettings": "Settings",
     "openRecycleBin": "Recycle Bin",
     "openArchive": "Archive",
@@ -1589,5 +1590,12 @@
       "blue": "Blue",
       "purple": "Purple"
     }
+  },
+  "drawingNote": {
+    "new": "New drawing",
+    "create": "Create new drawing",
+    "typeName": "Drawing",
+    "pageCount": "{count, plural, =0 {No pages} one {# page} other {# pages}}",
+    "cannotConvert": "Only an empty note can become a drawing"
   }
 }

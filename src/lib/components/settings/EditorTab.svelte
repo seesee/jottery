@@ -1,6 +1,6 @@
 <script lang="ts">
   import { _ } from 'svelte-i18n';
-  import { ALL_LANGUAGES, CORE_LANGUAGES, calculateTotalSize } from '../../utils/syntaxLanguages';
+  import { OPTIONAL_LANGUAGES, calculateTotalSize } from '../../utils/syntaxLanguages';
   import type { QuickCommandConfig } from '../../types/models';
   import { DEFAULT_QUICK_COMMANDS } from '../../types/models';
   import { generateCommandContent } from '../../extensions/quickCommands';
@@ -11,13 +11,15 @@
   export let quickCommandsEnabled: boolean;
   export let quickCommandsList: QuickCommandConfig[];
 
+  const coreLanguages = OPTIONAL_LANGUAGES.filter(l => l.category === 'core');
+
   // Ensure default language is always in enabled list
   $: if (defaultSyntaxLanguage && !enabledSyntaxLanguages.includes(defaultSyntaxLanguage)) {
     enabledSyntaxLanguages = [...enabledSyntaxLanguages, defaultSyntaxLanguage];
   }
 
   // Get only enabled languages for the default selector
-  $: enabledLanguageObjects = ALL_LANGUAGES.filter(l => enabledSyntaxLanguages.includes(l.id));
+  $: enabledLanguageObjects = OPTIONAL_LANGUAGES.filter(l => enabledSyntaxLanguages.includes(l.id));
 
   // Handle language toggle with default protection
   function toggleLanguage(langId: string, enabled: boolean) {
@@ -141,7 +143,7 @@
         <div class="flex gap-2">
           <button
             on:click={() => {
-              enabledSyntaxLanguages = CORE_LANGUAGES.map(l => l.id);
+              enabledSyntaxLanguages = coreLanguages.map(l => l.id);
               // Ensure default is still enabled
               if (!enabledSyntaxLanguages.includes(defaultSyntaxLanguage)) {
                 enabledSyntaxLanguages = [...enabledSyntaxLanguages, defaultSyntaxLanguage];
@@ -152,7 +154,7 @@
             {$_('settings.editorTab.resetToCore')}
           </button>
           <button
-            on:click={() => enabledSyntaxLanguages = ALL_LANGUAGES.map(l => l.id)}
+            on:click={() => enabledSyntaxLanguages = OPTIONAL_LANGUAGES.map(l => l.id)}
             class="px-3 py-1 text-xs font-medium text-gray-700 dark:text-gray-300 bg-white dark:bg-gray-600 border border-gray-300 dark:border-gray-500 rounded hover:bg-gray-50 dark:hover:bg-gray-500"
           >
             {$_('settings.editorTab.enableAll')}
@@ -169,7 +171,7 @@
           {$_('settings.editorTab.coreLanguages')}
         </h4>
         <div class="grid grid-cols-1 tablet:grid-cols-2 gap-2">
-          {#each CORE_LANGUAGES as lang}
+          {#each coreLanguages as lang}
             {@const isDefault = lang.id === defaultSyntaxLanguage}
             {@const isEnabled = enabledSyntaxLanguages.includes(lang.id)}
             <label
@@ -209,7 +211,7 @@
         { id: 'data', key: 'settings.editorTab.dataLanguages' },
         { id: 'other', key: 'settings.editorTab.otherLanguages' }
       ] as category}
-        {@const categoryLangs = ALL_LANGUAGES.filter(l => l.category === category.id)}
+        {@const categoryLangs = OPTIONAL_LANGUAGES.filter(l => l.category === category.id)}
         {#if categoryLangs.length > 0}
           <details class="group">
             <summary class="cursor-pointer list-none">

@@ -34,6 +34,7 @@
         actions: [
           { id: 'focusSearch', labelKey: 'commandPalette.focusSearch', shortcut: shortcuts?.focusSearch },
           { id: 'newNote', labelKey: 'commandPalette.newNote', shortcut: shortcuts?.newNote },
+          { id: 'newDrawing', labelKey: 'commandPalette.newDrawing' },
           { id: 'openSettings', labelKey: 'commandPalette.openSettings', shortcut: shortcuts?.openSettings },
           { id: 'openRecycleBin', labelKey: 'commandPalette.openRecycleBin', shortcut: shortcuts?.openRecycleBin },
           { id: 'openArchive', labelKey: 'commandPalette.openArchive' },

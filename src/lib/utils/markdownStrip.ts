@@ -1,3 +1,5 @@
+import { DRAWING_LANGUAGE, readDrawingNote } from './drawingNote';
+
 /**
  * Comprehensive markdown stripping utility
  * Removes all markdown signifiers for clean text display
@@ -87,8 +89,21 @@ const PREVIEW_READ_FACTOR = 4;
 /**
  * The line shown under a note's title in the list. Only the start of the note is
  * read: this runs for every note at every unlock, and the note can be megabytes.
+ *
+ * A drawing has its number of pages there, as worded by `pageCount`, and any other text.
  */
-export function notePreview(content: string, syntaxLanguage: string | undefined, length: number): string {
+export function notePreview(
+  content: string,
+  syntaxLanguage: string | undefined,
+  length: number,
+  pageCount: (count: number) => string = String
+): string {
+  if (syntaxLanguage === DRAWING_LANGUAGE) {
+    const { pages, other } = readDrawingNote(content);
+    const text = other.map(line => line.text.trim()).join(' ');
+    return [pageCount(pages.length), text].filter(Boolean).join(' · ').slice(0, length);
+  }
+
   const titleEnd = content.indexOf('\n');
   if (titleEnd === -1) {
     return '';

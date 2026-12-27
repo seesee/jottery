@@ -1430,6 +1430,7 @@
     "editorActions": "Éditeur",
     "focusSearch": "Cibler la recherche",
     "newNote": "Nouvelle note",
+    "newDrawing": "Nouveau dessin",
     "openSettings": "Paramètres",
     "openRecycleBin": "Corbeille",
     "openArchive": "Archives",
@@ -1603,5 +1604,12 @@
       "blue": "Bleu",
       "purple": "Violet"
     }
+  },
+  "drawingNote": {
+    "new": "Nouveau dessin",
+    "create": "Créer un nouveau dessin",
+    "typeName": "Dessin",
+    "pageCount": "{count, plural, =0 {Aucune page} one {# page} other {# pages}}",
+    "cannotConvert": "Seule une note vide peut devenir un dessin"
   }
 }

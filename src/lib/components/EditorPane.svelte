@@ -27,7 +27,8 @@
   import ConflictResolutionModal from './ConflictResolutionModal.svelte';
   import ConfirmModal from './ConfirmModal.svelte';
   import { getPreviewHtml } from '../utils/markdownPreview';
-  import { ALL_LANGUAGES } from '../utils/syntaxLanguages';
+  import { noteTypes } from '../utils/syntaxLanguages';
+  import { DRAWING_LANGUAGE, isOnlyPages } from '../utils/drawingNote';
   import { toast } from '../utils/toast.svelte';
   import { resolveAttachmentPreviews } from '../utils/attachmentPreviewResolver';
   import { copyToClipboard, exportAsFile, printNote } from '../utils/noteExport';
@@ -212,17 +213,10 @@
     }
   }
 
-  // Generate available language options (plain + enabled languages)
-  $: availableLanguages = [
-    { id: 'plain', name: $_('editor.plainText') },
-    ...($settings.enabledSyntaxLanguages || [])
-      .map(langId => {
-        const lang = ALL_LANGUAGES.find(l => l.id === langId);
-        return lang ? { id: lang.id, name: lang.name } : null;
-      })
-      .filter((lang): lang is { id: string; name: string } => lang !== null)
-      .sort((a, b) => a.name.localeCompare(b.name))
-  ];
+  $: availableLanguages = noteTypes($settings.enabledSyntaxLanguages, {
+    plain: $_('editor.plainText'),
+    drawing: $_('drawingNote.typeName'),
+  });
 
   // Update available tags when notes change
   $: availableTags = tagService.getAllTags($notes);
@@ -610,6 +604,13 @@
   function handleLanguageChange(event: Event) {
     const target = event.target as HTMLSelectElement;
     const newLanguage = target.value as typeof language;
+
+    // Its text would be out of sight in a drawing
+    if (newLanguage === DRAWING_LANGUAGE && !isOnlyPages(content)) {
+      target.value = language;
+      toast.error($_('drawingNote.cannotConvert'));
+      return;
+    }
 
     // If we're in preview mode and switching to a language that doesn't support preview,
     // exit preview mode first

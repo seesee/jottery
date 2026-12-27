@@ -1430,6 +1430,7 @@
     "editorActions": "Edytor",
     "focusSearch": "Przejdź do Wyszukiwania",
     "newNote": "Nowa Notatka",
+    "newDrawing": "Nowy Rysunek",
     "openSettings": "Ustawienia",
     "openRecycleBin": "Kosz",
     "openArchive": "Archiwum",
@@ -1603,5 +1604,12 @@
       "blue": "Niebieski",
       "purple": "Fioletowy"
     }
+  },
+  "drawingNote": {
+    "new": "Nowy rysunek",
+    "create": "Utwórz nowy rysunek",
+    "typeName": "Rysunek",
+    "pageCount": "{count, plural, =0 {Brak stron} one {# strona} few {# strony} many {# stron} other {# strony}}",
+    "cannotConvert": "Tylko pusta notatka może stać się rysunkiem"
   }
 }

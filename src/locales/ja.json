@@ -1430,6 +1430,7 @@
     "editorActions": "エディター",
     "focusSearch": "検索にフォーカス",
     "newNote": "新規ノート",
+    "newDrawing": "新規描画",
     "openSettings": "設定",
     "openRecycleBin": "ごみ箱",
     "openArchive": "アーカイブ",
@@ -1603,5 +1604,12 @@
       "blue": "青",
       "purple": "紫"
     }
+  },
+  "drawingNote": {
+    "new": "新規描画",
+    "create": "新しい描画を作成",
+    "typeName": "描画",
+    "pageCount": "{count, plural, =0 {ページなし} other {#ページ}}",
+    "cannotConvert": "描画に変更できるのは空のノートだけです"
   }
 }
