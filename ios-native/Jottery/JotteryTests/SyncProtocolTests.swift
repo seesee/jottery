@@ -891,6 +891,65 @@ struct SyncProtocolTests {
         #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == [blobs[2]])
     }
 
+    @Test func anAttachmentTooLargeOnItsOwnIsNamedAndTheRestSyncs() async throws {
+        let fixture = try makeFixture()
+        let (note, blobs) = try noteWithBlobs(fixture, sizes: [2_000_000, 16])
+        let incoming = try remoteNote()
+        ScriptedServerProtocol.pullReplies = [page(notes: [incoming])]
+        limitPushes(to: 1024 * 1024)
+
+        await #expect(throws: SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 0)) {
+            try await fixture.service.sync()
+        }
+
+        #expect(try fixture.repo.getRaw(id: note)?.needsSync == false)
+        #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == [blobs[0]])
+        #expect(try fixture.repo.getRaw(id: incoming.id) != nil)
+        #expect(SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 0).localizedDescription.contains("plan.png"))
+    }
+
+    /// Neither by itself nor with an edit to its note, but it's still named.
+    @Test func aRefusedAttachmentIsNotUploadedAgainByTheSameService() async throws {
+        let fixture = try makeFixture()
+        let (note, blobs) = try noteWithBlobs(fixture, sizes: [2_000_000])
+        limitPushes(to: 1024 * 1024)
+        let refusal = SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 0)
+        await #expect(throws: refusal) { try await fixture.service.push() }
+        ScriptedServerProtocol.pushRequests = []
+
+        await #expect(throws: refusal) { try await fixture.service.push() }
+        #expect(ScriptedServerProtocol.pushRequests.isEmpty)
+
+        var edited = try #require(try fixture.repo.get(id: note, key: key))
+        edited.content = "edited"
+        try fixture.repo.update(edited, key: key)
+        await #expect(throws: refusal) { try await fixture.service.push() }
+
+        #expect(ScriptedServerProtocol.pushRequests.map(\.notes.count) == [1])
+        #expect(ScriptedServerProtocol.pushRequests.flatMap(\.attachments).isEmpty)
+        #expect(try fixture.attachmentRepo.owedSizes().map(\.id) == blobs)
+    }
+
+    @Test func aNoteTooLargeIsMentionedAlongWithTheAttachment() async throws {
+        let fixture = try makeFixture()
+        _ = try noteWithBlobs(fixture, sizes: [2_000_000])
+        let tooBig = try fixture.repo.create(content: "far too big", key: key)
+        ScriptedServerProtocol.pushHandler = { request in
+            request.notes.contains { $0.id == tooBig.id } || request.attachments.contains { $0.data.utf8.count > 1024 }
+                ? .init(status: 413)
+                : ScriptedServerProtocol.acceptEverything(request)
+        }
+
+        await #expect(throws: SyncServiceError.attachmentsTooLarge(names: ["plan.png"], notes: 1)) {
+            try await fixture.service.push()
+        }
+
+        #expect(
+            SyncServiceError.attachmentsTooLarge(names: ["a.png", "b.png"], notes: 1).localizedDescription
+                == L.syncAttachmentsTooLarge("a.png, b.png") + "\n" + L.syncNotesTooLarge(1)
+        )
+    }
+
     @Test func aPulledBlobIsNotSentBack() async throws {
         let fixture = try makeFixture()
         let blobId = UUID().uuidString

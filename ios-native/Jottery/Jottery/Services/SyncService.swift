@@ -25,6 +25,10 @@ actor SyncService {
     private var unansweredTimes: [String] = []
     /// The server's clock, from the last pull.
     private var lastServerTime: Date?
+    /// Blobs the server refused by themselves, by the id they're stored under.
+    /// They stay owed, but sending one again would only waste the upload, so
+    /// that waits for the next service: the next unlock or launch.
+    private var refusedBlobs = Set<String>()
 
     /// - Parameter sseClient: replaces the live-updates listener. Only used by
     ///   tests, which need to reach it once the service has gone.
@@ -287,7 +291,8 @@ actor SyncService {
                 // note back: the server warns if it has no copy either.
                 guard seen.insert(ref.id).inserted, let size = sizes[ref.data].map(Self.base64Length) else { continue }
                 // An owed blob isn't sent for a note in the bin (see `sendableOwedBlobs`).
-                if bytes + size > budget || (note.deleted && owed.contains(ref.data)) {
+                if bytes + size > budget || refusedBlobs.contains(ref.data)
+                    || (note.deleted && owed.contains(ref.data)) {
                     deferred.insert(ref.data)
                     continue
                 }
@@ -308,8 +313,10 @@ actor SyncService {
         (bytes + 2) / 3 * 4
     }
 
+    /// Whether leaving out its blobs would make a push of this note smaller.
     private func hasUnsentBlobs(_ record: NoteRecord) throws -> Bool {
-        try !attachmentRepo.uploadSizes(ids: Self.decodeAttachments(record.attachments).map(\.data)).isEmpty
+        let blobIds = Self.decodeAttachments(record.attachments).map(\.data).filter { !refusedBlobs.contains($0) }
+        return try !attachmentRepo.uploadSizes(ids: blobIds).isEmpty
     }
 
     /// Owed blobs that a note outside the bin still refers to. Checked when
@@ -329,11 +336,12 @@ actor SyncService {
     /// lost, in pushes of their own. No client is told the server's limit, so a
     /// push refused as too large is tried again at half its size.
     ///
-    /// Returns the ids of blobs refused even alone. They stay owed, in case the
-    /// limit is raised.
+    /// Returns the ids of blobs refused even alone, now or earlier. They stay
+    /// owed, in case the limit is raised.
     private func pushOwedBlobs() async throws -> [String] {
         var queue = try sendableOwedBlobs()
-        var refused: [String] = []
+        var refused = queue.map(\.ref.data).filter(refusedBlobs.contains)
+        queue.removeAll { refusedBlobs.contains($0.ref.data) }
         var budget = Self.pushByteBudget
 
         while !queue.isEmpty {
@@ -361,10 +369,20 @@ actor SyncService {
                 } else {
                     Log.debug("[Sync] push: attachment \(group[0].ref.id) is over the server's limit — leaving it behind")
                     refused.append(group[0].ref.data)
+                    refusedBlobs.insert(group[0].ref.data)
                 }
             }
         }
         return refused
+    }
+
+    /// What the user calls these attachments, which only the notes that have them say.
+    private func attachmentNames(_ ids: [String]) throws -> [String] {
+        guard !ids.isEmpty else { return [] }
+        let references = try attachmentRepo.liveReferences()
+        return ids.compactMap { id in
+            references.first { $0.data == id }.map { AttachmentFilename.display(stored: $0.filename, key: key) }
+        }
     }
 
     /// Push locally-changed notes/attachments/versions/deletions/saved
@@ -438,9 +456,10 @@ actor SyncService {
         if !savedSearchRecords.isEmpty, !quotaReached {
             try await pushSavedSearches(savedSearchRecords)
         }
+        var refusedNames: [String] = []
         if !quotaReached {
             do {
-                _ = try await pushOwedBlobs()
+                refusedNames = try attachmentNames(try await pushOwedBlobs())
             } catch SyncClientError.storageQuotaExceeded {
                 quotaReached = true
             }
@@ -448,6 +467,7 @@ actor SyncService {
 
         try syncRepo.updateLastPush(at: Date().iso8601)
         if quotaReached { throw SyncClientError.storageQuotaExceeded }
+        if !refusedNames.isEmpty { throw SyncServiceError.attachmentsTooLarge(names: refusedNames, notes: tooLarge) }
         if tooLarge > 0 { throw SyncServiceError.notesTooLarge(count: tooLarge) }
         return changes
     }
@@ -1567,10 +1587,16 @@ enum SyncRetry {
 enum SyncServiceError: LocalizedError, Equatable {
     /// Notes the server refused as too large, even one at a time.
     case notesTooLarge(count: Int)
+    /// Attachments the server refused by themselves, by name, and how many
+    /// notes it refused as well. The notes these belong to have synced.
+    case attachmentsTooLarge(names: [String], notes: Int)
 
     var errorDescription: String? {
         switch self {
         case .notesTooLarge(let count): return L.syncNotesTooLarge(count)
+        case .attachmentsTooLarge(let names, let notes):
+            let attachments = L.syncAttachmentsTooLarge(names.joined(separator: ", "))
+            return notes > 0 ? attachments + "\n" + L.syncNotesTooLarge(notes) : attachments
         }
     }
 }

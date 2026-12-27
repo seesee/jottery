@@ -49998,6 +49998,101 @@
         }
       }
     },
+    "syncError.attachmentsTooLarge": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zu groß, um vom Server akzeptiert zu werden: %@. Die Datei ist auf diesem Gerät sicher, und alles andere wurde synchronisiert."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Πολύ μεγάλο για να το δεχτεί ο διακομιστής: %@. Το αρχείο είναι ασφαλές σε αυτή τη συσκευή και όλα τα υπόλοιπα έχουν συγχρονιστεί."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too large for the server to accept: %@. The file is safe on this device, and everything else has synced."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Too large for the server to accept: %@. The file is safe on this device, and everything else has synced."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demasiado grande para que el servidor lo acepte: %@. El archivo está a salvo en este dispositivo y todo lo demás se ha sincronizado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trop volumineux pour être accepté par le serveur : %@. Le fichier est en sécurité sur cet appareil et tout le reste a été synchronisé."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Troppo grande per essere accettato dal server: %@. Il file è al sicuro su questo dispositivo e tutto il resto è stato sincronizzato."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サイズが大きすぎてサーバーが受け付けません: %@。ファイルはこのデバイスに安全に保存されており、それ以外はすべて同期済みです。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "너무 커서 서버가 받지 않습니다: %@. 파일은 이 기기에 안전하게 있으며, 나머지는 모두 동기화되었습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Te groot om door de server te worden geaccepteerd: %@. Het bestand staat veilig op dit apparaat en al het andere is gesynchroniseerd."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zbyt duże, by serwer to przyjął: %@. Plik jest bezpieczny na tym urządzeniu, a wszystko inne zostało zsynchronizowane."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Demasiado grande para o servidor aceitar: %@. O ficheiro está seguro neste dispositivo e tudo o resto foi sincronizado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Слишком большой размер, сервер не принимает: %@. Файл в безопасности на этом устройстве, всё остальное синхронизировано."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sunucunun kabul edemeyeceği kadar büyük: %@. Dosya bu cihazda güvende ve geri kalan her şey senkronize edildi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "过大，服务器无法接收：%@。文件在此设备上是安全的，其他内容均已同步。"
+          }
+        }
+      }
+    },
     "syncError.clockAhead": {
       "extractionState": "manual",
       "localizations": {
