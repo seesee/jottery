@@ -515,6 +515,7 @@ struct NoteEditorView: View {
     }
 
     private func load(_ incoming: NoteEditorFields) {
+        appState.textBeforeDrawing[incoming.noteId] = nil
         content = incoming.content
         tags = incoming.tags
         syntaxLanguage = incoming.syntaxLanguage
@@ -534,6 +535,7 @@ struct NoteEditorView: View {
         let base = hasNoEdits ? fields : followedBaseline
         // Only this once: later, the same text can be one the user went back to.
         if hasNoEdits { appState.textBeforeDrawing[incoming.noteId] = nil }
+        // Only this once: later, the same text can be one the user went back to.
         switch NoteEditorFields.reconcile(editor: fields, baseline: base, incoming: incoming) {
         case .nothing:
             baseline = incoming

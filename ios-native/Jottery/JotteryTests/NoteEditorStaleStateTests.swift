@@ -69,6 +69,13 @@ struct NoteEditorStaleStateTests {
             await settle()
         }
 
+        /// Puts `text` in place of all there is, as Select All and Paste would.
+        func replaceAll(with text: String) throws {
+            let input = try #require(firstTextInput(in: window) as? UITextInput)
+            let all = try #require(input.textRange(from: input.beginningOfDocument, to: input.endOfDocument))
+            input.replace(all, withText: text)
+        }
+
         /// What the text view holds.
         var shownText: String? {
             guard let input = firstTextInput(in: window) as? UITextInput,
@@ -362,6 +369,33 @@ struct NoteEditorStaleStateTests {
         let stored = try #require(try storedContent(of: note.id, in: state))
         #expect(stored.contains("typed"))
         #expect(stored.contains(line))
+    }
+
+    /// Going back to the text from before a drawing is an edit like any other later on.
+    @Test func textGoneBackToAfterADrawingIsKeptOverAnArrivingChange() async throws {
+        let state = try await makeVault()
+        let note = try editableNote(in: state)
+        let versionRepo = try #require(state.versionRepo)
+        let editor = await open(note.id, in: state)
+        try await editor.typeText("typed ")
+        await waitUntil { state.pendingEditorNote != nil }
+        let before = try #require(editor.shownText)
+        let drawing = OpenDrawing(appState: state, noteId: note.id, opened: nil, insertAt: nil)
+        _ = try drawing.save(testPNG("one"))
+        let saved = try #require(try storedContent(of: note.id, in: state))
+        await editor.waitToShow(saved)
+
+        try editor.replaceAll(with: before)
+        await waitUntil { state.pendingEditorNote?.content == before }
+        var arriving = try #require(state.displayedNote(id: note.id))
+        arriving.content = "arrived from elsewhere"
+        try state.saveNote(arriving)
+        try await waitUntil {
+            try versionRepo.getVersions(noteId: note.id).contains { $0.reason == "pre-overwrite" }
+        }
+        await editor.leave()
+
+        #expect(try storedContent(of: note.id, in: state) == before)
     }
 
     @Test func aPinMadeAfterTheEditorLoadedIsKeptWhenItSaves() async throws {
