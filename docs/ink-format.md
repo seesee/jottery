@@ -2,6 +2,8 @@
 
 A drawing is a PNG that also carries its pen strokes. Any image viewer shows the picture; a client that knows the format can open the strokes and edit them. The code is in [`ink/`](../ink/README.md), and sample files with the result each must give are in [`ink-fixture/`](ink-fixture/cases.json).
 
+This page describes version 1. "This reader" and "this writer" mean `readInk` and `writeInk` in `ink/`.
+
 ## The file
 
 - **Mime type:** `image/png`.
@@ -10,7 +12,7 @@ A drawing is a PNG that also carries its pen strokes. Any image viewer shows the
 
 ## The ink chunk
 
-One PNG chunk named `joIK`, before the first `IDAT`. `writeInk` puts it directly before; a reader accepts it anywhere earlier.
+One PNG chunk named `joIK`, before the first `IDAT`. Writers put it directly before that `IDAT`; readers accept it anywhere between `IHDR` and there.
 
 The case of each letter in the name has a meaning in PNG:
 
@@ -23,7 +25,7 @@ The case of each letter in the name has a meaning in PNG:
 
 Unsafe to copy is deliberate. If another program changes the picture, no ink is better than ink that no longer matches it.
 
-The chunk's data is a zlib stream (RFC 1950, not gzip and not raw deflate) holding UTF-8 JSON. The chunk's CRC, as for every PNG chunk, covers its type and data.
+The chunk's data is one zlib stream (RFC 1950, not gzip and not raw deflate, with no preset dictionary) holding UTF-8 JSON. Any compression level will do. The chunk's CRC, as for every PNG chunk, covers its type and data.
 
 ## The payload
 
@@ -45,49 +47,63 @@ The chunk's data is a zlib stream (RFC 1950, not gzip and not raw deflate) holdi
 }
 ```
 
-Lengths are in abstract page units: the page is 1000 wide. Every field is required, and every number is a whole number.
+Every field shown is required, and every number in them is a whole number. Lengths are in abstract page units: the page is 1000 units wide. The origin is the top left corner of the page, with x to the right and y down.
 
 | Field | Value |
 |---|---|
 | `v` | Format version: 1 |
 | `page.w`, `page.h` | Exactly 1000 and 1414 units |
 | `page.paper` | `plain`, `ruled`, `grid` or `dots` |
-| `strokes` | In drawing order; may be empty |
-| `parent` | The id (a UUID) of the attachment this drawing was edited from, or `null` |
+| `strokes` | In drawing order, so a later stroke lies over an earlier one; may be empty |
+| `parent` | The id of the attachment this drawing was edited from (a UUID of any version), or `null` |
 
 Each stroke:
 
 | Field | Value |
 |---|---|
-| `id` | UUID v4 |
+| `id` | UUID v4, not used by any other stroke in the drawing |
 | `tool` | `pen`, `pencil` or `shade` |
 | `colour` | `#rrggbb`, lower case |
-| `width` | Tenths of a unit, 1 to 2000 |
-| `opacity` | 1 to 100 |
+| `width` | The stroke's nominal width in tenths of a unit, 1 to 2000. What pressure and tilt do to it is for the renderer, and is defined with the engine |
+| `opacity` | A percentage, 1 to 100 |
 | `pts` | The points: one flat list, four numbers a point, at least one point |
 
-Shapes and straightened lines are strokes like any other. The eraser removes or splits strokes and leaves no record of its own.
+Shapes and straightened lines are strokes like any other. The eraser removes or splits strokes and leaves no record of its own. A client that splits a stroke gives each piece a new id.
+
+### Ids
+
+UUIDs are in the usual form of 8-4-4-4-12 hex digits with hyphens and nothing around them. The case of the digits is ignored, both when checking an id and when comparing two, so two stroke ids that differ only in case are duplicates. Writers write lower case. This reader also returns ids in lower case, whatever the file has: ignore case when looking for the attachment that `parent` names.
 
 ### Points
 
 The four numbers of a point are:
 
-1. `x`, in tenths of a unit. On the page it is 0 to 10000.
-2. `y`, in tenths of a unit. On the page it is 0 to 14140.
-3. Pressure, 0 to 255.
-4. Tilt, 0 to 90.
+1. **x**, in tenths of a unit. On the page it is 0 to 10000.
+2. **y**, in tenths of a unit. On the page it is 0 to 14140.
+3. **Pressure**, 0 to 255, where 255 is full pressure. For a device that reports none, such as a mouse or a finger, store 128.
+4. **Tilt**, in whole degrees from perpendicular to the page: 0 is upright and 90 is flat. Store 0 if it isn't reported.
 
-The first point's `x` and `y` are its position. Every later point's are the change from the point before, which keeps the numbers small. Pressure and tilt are always the value itself.
+The first point's x and y are its position. Every later point's are the change from the point before, which keeps the numbers small. Pressure and tilt are always the value itself.
 
 For example, `[1000, 2000, 128, 10,  15, -20, 140, 12,  -5, 30, 90, 0]` is three points:
 
-| Point | Stored `x`, `y` | Position | In units | Pressure | Tilt |
+| Point | Stored x, y | Position | In units | Pressure | Tilt |
 |---|---|---|---|---|---|
 | 1 | 1000, 2000 | 1000, 2000 | 100.0, 200.0 | 128 | 10 |
 | 2 | 15, -20 | 1015, 1980 | 101.5, 198.0 | 140 | 12 |
 | 3 | -5, 30 | 1010, 2010 | 101.0, 201.0 | 90 | 0 |
 
-The range applies to the position of every point, after the changes are added up.
+The ranges for x and y apply to the position of every point, after the changes are added up. Round the positions to whole tenths first and then take the differences, so that rounding errors don't add up.
+
+### JSON rules
+
+| Writers must | Readers |
+|---|---|
+| Write the numbers in the fields above as plain integers, with no fraction or exponent: `20`, not `20.0` or `2e1` | May reject other forms. This reader accepts any JSON number equal to a whole number |
+| Not repeat a key within an object | May do anything with a repeated key. This reader takes the last |
+| Not start with a byte order mark | May reject one. This reader ignores it |
+| Put nothing in the chunk after the end of the zlib stream | May reject it. This reader ignores it |
+| In fields of their own, use only numbers that an IEEE 754 double holds, and put larger or more precise values in strings | May lose the precision of any other number when they save it |
 
 ## Limits
 
@@ -96,17 +112,30 @@ The range applies to the position of every point, after the changes are added up
 | The JSON, decompressed | 8 MiB (8,388,608 bytes) |
 | Strokes | 20,000 |
 | Points in a stroke | 20,000 |
-| Points in the drawing | 1,000,000 |
-| Nesting of objects and lists, counting the drawing itself | 64 |
+| Points in the drawing | 500,000 |
+| Nesting of objects and lists | 64 levels |
+
+All of them apply at once. The byte limit can be reached before the others, for example by a drawing with many short strokes or large unknown fields.
+
+For nesting, the drawing object is level 1, `strokes` is level 2, a stroke is level 3 and its `pts` is level 4. A number, string, `true`, `false` or `null` adds no level.
 
 A reader must stop decompressing at the limit, not check the size afterwards: a small chunk can hold gigabytes.
 
-The JSON limit can be reached before the point limit. `writeInk` refuses a drawing that is over any limit, because the file would open as a plain picture with its strokes lost.
-
 ## Compatibility
 
-- **Unknown fields** in the drawing, the page or a stroke are kept when the drawing is saved. The exceptions are `__proto__`, `constructor` and `prototype`, which are dropped at every level because they could alter a JavaScript object's prototype.
-- **A higher `v`** than the client knows means the drawing was made by a later version. Show the picture and don't offer editing. Nothing else in the payload is checked.
+**What needs a new version.** A new tool, paper, page size or point layout, or a raised limit, needs a higher `v`. Within a version, the only change allowed is to add optional fields. A reader must ignore fields it doesn't know, so a drawing must still make sense without them.
+
+**Unknown fields** are kept when a drawing is saved, in three places:
+
+- on the drawing;
+- on the page;
+- on any stroke whose `pts` the client leaves unchanged.
+
+A client that changes a stroke's `pts` (by splitting, moving, resizing or straightening it) drops that stroke's unknown fields. One of them could be a list with an entry for each point, which would no longer match.
+
+Fields named `__proto__`, `constructor` or `prototype` are never kept, at any level, because they could alter a JavaScript object's prototype. Don't use those names.
+
+**A higher `v`**, from 2 to 2^53 − 1, means the drawing was made by a later version. Show the picture and don't offer editing. The chunk must still be sound and its JSON within the 8 MiB limit, but nothing in the payload besides `v` is checked. A later version that raises the byte limit will therefore look like a plain picture to a version 1 reader if a drawing passes 8 MiB.
 
 ## Reading a file
 
@@ -114,18 +143,30 @@ Everything in the file is untrusted. A reader gives one of three results and nev
 
 | Result | When | What the client does |
 |---|---|---|
-| `drawing` | Everything on this page holds | Shows the picture and offers editing |
-| `newer` | The chunk is sound and `v` is a whole number above 1 | Shows the picture only |
+| `drawing` | `v` is 1 and everything on this page holds | Shows the picture and offers editing |
+| `newer` | The chunk is sound and `v` is a whole number from 2 to 2^53 − 1 | Shows the picture only |
 | `none` | Anything else | Treats the file as a plain picture |
 
-It is `none` if:
-
-- the PNG signature is wrong, the first chunk isn't `IHDR`, or any chunk up to and including the first `IDAT` runs past the end of the file or has a wrong CRC;
-- there is no `joIK` chunk, more than one, or one after the first `IDAT`;
-- the data doesn't decompress within the limit, or isn't UTF-8 JSON;
-- any field is missing, of the wrong type or out of range.
+1. Check the PNG signature, and that the first chunk is `IHDR`.
+2. Read each chunk up to and including the first `IDAT`. Each must fit in the file and have the right CRC. Exactly one must be `joIK`. Reaching `IEND` first means there are no pixels, so the result is `none`.
+3. From there, look for another `joIK`, going from chunk to chunk by their lengths. If there is one, the result is `none`, even if its CRC is wrong. Stop at `IEND`, or at the first chunk that doesn't fit in the file. CRCs aren't checked here, and neither a missing `IEND` nor a chunk that doesn't fit changes the result: whether the rest of the picture is sound is for the image decoder to say. Anything after `IEND` is not looked at.
+4. Decompress the chunk's data, up to the limit. A stream that is corrupt, incomplete or over the limit gives `none`.
+5. Parse it as UTF-8 JSON. Invalid UTF-8 or JSON, or anything but an object at the top, gives `none`.
+6. Look at `v`, before any other field. A `v` that isn't a whole number from 1 to 2^53 − 1 gives `none`, and a higher version gives `newer`.
+7. Check every field and limit on this page. A known field that is missing, of the wrong type or out of range gives `none`, as do two strokes with the same id.
 
 Nothing from the payload may be evaluated or put into HTML.
+
+## Writing a file
+
+1. Check the drawing against everything on this page. If it fails, refuse to write it: the file would open as a plain picture, with its strokes lost.
+2. Start from a whole PNG, with every chunk sound up to `IEND`. Remove every `joIK` it has.
+3. Put the new chunk directly before the first `IDAT`. Keep every other chunk as it is and in order.
+4. End the file at `IEND`. Drop any bytes after it.
+
+This writer throws a `TypeError` if the drawing is invalid or the picture isn't a whole PNG, and a `RangeError` if the JSON is over the byte limit.
+
+A client must not write to a file whose result was `newer`.
 
 ## Fixtures
 

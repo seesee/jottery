@@ -121,7 +121,7 @@ function encodeDrawing(drawing: Drawing): Uint8Array {
 
 /**
  * Returns the PNG with the drawing in it, in place of any it already held. Every
- * other chunk is copied as it is.
+ * other chunk is copied as it is; anything after IEND is dropped.
  *
  * Throws a TypeError if `png` isn't a whole PNG with an IDAT or `drawing` isn't
  * valid, and a RangeError if the drawing's JSON passes `LIMITS.payloadBytes`:
@@ -149,5 +149,5 @@ export function writeInk(png: Uint8Array, drawing: Drawing, codec: InkCodec): Ui
   }
   if (!hasPixels) throw new TypeError('A PNG with no IDAT');
 
-  return concat([...parts, png.subarray(at)]);
+  return concat(parts);
 }

@@ -14,6 +14,7 @@ const OUT = join(dirname(fileURLToPath(import.meta.url)), '../../docs/ink-fixtur
 
 const deflate = data => deflateSync(data, { level: 9 });
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const LETTERS_ID = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
 
 function chunk(type, data = Buffer.alloc(0)) {
   const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
@@ -117,6 +118,19 @@ const cases = [
     'none',
     'one stroke of 20,001 points, one past the limit',
     withInk(drawing([stroke(1, { pts: new Array(20_001 * 4).fill(0) })])),
+  ],
+  [
+    'upper-case-ids.ink.png',
+    'drawing',
+    'the case of an id does not matter',
+    withInk(drawing([stroke(1, { id: LETTERS_ID.toUpperCase() })], { parent: LETTERS_ID.toUpperCase() })),
+    { strokes: 1, points: 3 },
+  ],
+  [
+    'duplicate-ids.ink.png',
+    'none',
+    'two strokes whose ids are the same but for case',
+    withInk(drawing([stroke(1, { id: LETTERS_ID }), stroke(2, { id: LETTERS_ID.toUpperCase() })])),
   ],
   ['truncated.ink.png', 'none', 'the file ends half-way through the ink chunk', validPng.subarray(0, cut)],
 ];

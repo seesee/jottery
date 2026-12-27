@@ -85,6 +85,13 @@ describe('writeInk', () => {
     expect(read(written).kind).toBe('drawing');
   });
 
+  it('drops anything after IEND', () => {
+    const png = testPng(nodeCodec);
+    const trailing = concat(png, inkChunk(sample()), text('more'));
+
+    expect(writeInk(trailing, sample(), nodeCodec)).toEqual(writeInk(png, sample(), nodeCodec));
+  });
+
   const ihdr = pngChunk('IHDR', new Uint8Array(13));
   const notPngs: Array<[string, Uint8Array]> = [
     ['nothing', new Uint8Array()],
@@ -104,9 +111,12 @@ describe('writeInk', () => {
     const png = testPng(nodeCodec);
     const wrong = sample();
     wrong.strokes[0].width = 0;
+    const twins = sample();
+    twins.strokes.push(twins.strokes[0]);
     const tooBig = { ...sample(), app: 'x'.repeat(LIMITS.payloadBytes) };
 
     expect(() => writeInk(png, wrong, nodeCodec)).toThrow(TypeError);
+    expect(() => writeInk(png, twins, nodeCodec)).toThrow(TypeError);
     expect(() => writeInk(png, tooBig, nodeCodec)).toThrow(RangeError);
   });
 });
@@ -148,6 +158,16 @@ describe('readInk', () => {
 
   it.each(cases)('finds no drawing in %s', (_name, png) => {
     expect(read(png)).toEqual(NONE);
+  });
+
+  it('ignores what follows IEND, and a last chunk that does not fit', () => {
+    const png = writeInk(testPng(nodeCodec), sample(), nodeCodec);
+    const iend = pngChunk('IEND').length;
+
+    expect(read(concat(png, ink)).kind).toBe('drawing');
+    expect(read(concat(png.slice(0, -iend), ink.slice(0, -1))).kind).toBe('drawing');
+    // Another ink chunk counts even with a bad CRC
+    expect(read(concat(png.slice(0, -iend), badCrc))).toEqual(NONE);
   });
 
   it('reports a newer version', () => {

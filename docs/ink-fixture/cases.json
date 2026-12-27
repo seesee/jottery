@@ -71,6 +71,18 @@
       "why": "one stroke of 20,001 points, one past the limit"
     },
     {
+      "file": "upper-case-ids.ink.png",
+      "expect": "drawing",
+      "strokes": 1,
+      "points": 3,
+      "why": "the case of an id does not matter"
+    },
+    {
+      "file": "duplicate-ids.ink.png",
+      "expect": "none",
+      "why": "two strokes whose ids are the same but for case"
+    },
+    {
       "file": "truncated.ink.png",
       "expect": "none",
       "why": "the file ends half-way through the ink chunk"

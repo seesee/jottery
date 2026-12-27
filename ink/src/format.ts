@@ -17,8 +17,8 @@ export const LIMITS = {
   payloadBytes: 8 * 1024 * 1024,
   strokes: 20_000,
   pointsPerStroke: 20_000,
-  /** In the whole drawing. */
-  points: 1_000_000,
+  /** In the whole drawing. The payload limit binds too. */
+  points: 500_000,
 };
 
 /**
@@ -43,22 +43,26 @@ export type Paper = (typeof PAPERS)[number];
 export type Tool = (typeof TOOLS)[number];
 
 export interface Stroke {
-  /** UUID v4. */
+  /** UUID v4, in lower case, used once in a drawing. */
   id: string;
   tool: Tool;
   /** `#rrggbb`, in lower case. */
   colour: string;
-  /** Tenths of a unit, 1 to 2000. */
+  /** Nominal width in tenths of a unit, 1 to 2000. */
   width: number;
-  /** 1 to 100. */
+  /** Per cent, 1 to 100. */
   opacity: number;
   /**
-   * Four numbers a point: x and y in tenths of a unit, pressure 0 to 255, tilt
-   * 0 to 90. The first point's x and y are absolute; every later point's are
-   * the change from the point before.
+   * Four numbers a point: x and y in tenths of a unit from the top left,
+   * pressure 0 to 255 (128 if not known), tilt 0 (upright) to 90 degrees. The
+   * first point's x and y are absolute; every later point's are the change from
+   * the point before.
    */
   pts: number[];
-  /** Fields this version doesn't know are kept on save. */
+  /**
+   * Fields this version doesn't know are kept on save, unless `pts` changes:
+   * then drop them, as one may describe the old points.
+   */
   [unknown: string]: unknown;
 }
 
@@ -67,7 +71,7 @@ export interface Drawing {
   page: { w: 1000; h: 1414; paper: Paper; [unknown: string]: unknown };
   /** In drawing order. */
   strokes: Stroke[];
-  /** The id of the attachment this was edited from. */
+  /** The id of the attachment this was edited from, in lower case. */
   parent: string | null;
   [unknown: string]: unknown;
 }
@@ -161,7 +165,10 @@ function safeCopy(value: unknown, depth = 1): unknown {
   return copy;
 }
 
-/** Decides what a parsed payload is. The drawing returned is a copy. */
+/**
+ * Decides what a parsed payload is. The drawing returned is a copy, with its ids
+ * in lower case: their case has no meaning, and writers write lower case.
+ */
 export function validateDrawing(value: unknown): InkRead {
   if (!isObject(value) || !isIntegerIn(value.v, 1, Number.MAX_SAFE_INTEGER)) return { kind: 'none' };
   if (value.v > INK_VERSION) return { kind: 'newer', v: value.v };
@@ -170,18 +177,26 @@ export function validateDrawing(value: unknown): InkRead {
   if (value.parent !== null && !matches(value.parent, UUID)) return { kind: 'none' };
   if (!Array.isArray(value.strokes) || value.strokes.length > LIMITS.strokes) return { kind: 'none' };
 
+  const ids = new Set<string>();
   let points = 0;
   for (const stroke of value.strokes as unknown[]) {
     if (!isStroke(stroke)) return { kind: 'none' };
     points += stroke.pts.length / POINT_SIZE;
     if (points > LIMITS.points) return { kind: 'none' };
+    ids.add(stroke.id.toLowerCase());
   }
 
+  if (ids.size !== value.strokes.length) return { kind: 'none' };
+
+  let drawing: Drawing;
   try {
-    return { kind: 'drawing', drawing: safeCopy(value) as Drawing };
+    drawing = safeCopy(value) as Drawing;
   } catch {
     return { kind: 'none' };
   }
+  drawing.parent = drawing.parent?.toLowerCase() ?? null;
+  for (const stroke of drawing.strokes) stroke.id = stroke.id.toLowerCase();
+  return { kind: 'drawing', drawing };
 }
 
 export function newDrawing(paper: Paper, parent: string | null): Drawing {

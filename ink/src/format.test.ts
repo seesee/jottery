@@ -5,6 +5,7 @@ import { absolutePoints, isInkFilename, LIMITS, newDrawing, validateDrawing } fr
 import type { Stroke } from './index';
 
 const STROKE_ID = '11111111-1111-4111-8111-111111111111';
+const LETTERS_ID = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
 const PARENT_ID = '22222222-2222-4222-8222-222222222222';
 
 function stroke(changes: Record<string, unknown> = {}): Record<string, unknown> {
@@ -32,6 +33,10 @@ function drawing(changes: Record<string, unknown> = {}): Record<string, unknown>
 const withStroke = (changes: Record<string, unknown>) => drawing({ strokes: [stroke(changes)] });
 const withPage = (changes: Record<string, unknown>) =>
   drawing({ page: { w: 1000, h: 1414, paper: 'plain', ...changes } });
+const manyStrokes = (count: number, pts = zeros(1)) =>
+  Array.from({ length: count }, (_, n) =>
+    stroke({ id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, pts })
+  );
 const zeros = (points: number) => new Array<number>(points * 4).fill(0);
 
 function nested(depth: number): unknown {
@@ -45,12 +50,17 @@ describe('validateDrawing', () => {
     ['a drawing', drawing()],
     ['a drawing with no strokes', drawing({ strokes: [] })],
     ['a drawing with a parent', drawing({ parent: PARENT_ID })],
-    ['a parent id in capitals, as iOS writes them', drawing({ parent: PARENT_ID.toUpperCase() })],
     ['each paper', withPage({ paper: 'dots' })],
     ['the far corner of the page', withStroke({ pts: [0, 0, 0, 0, 10000, 14140, 255, 90] })],
     ['the narrowest and faintest stroke', withStroke({ width: 1, opacity: 1 })],
     ['the widest stroke', withStroke({ width: 2000 })],
     ['a stroke at the point limit', withStroke({ pts: zeros(LIMITS.pointsPerStroke) })],
+    ['as many strokes as allowed', drawing({ strokes: manyStrokes(LIMITS.strokes) })],
+    [
+      'as many points as allowed',
+      drawing({ strokes: manyStrokes(LIMITS.points / LIMITS.pointsPerStroke, zeros(LIMITS.pointsPerStroke)) }),
+    ],
+    ['64 levels, counting the drawing', drawing({ extra: nested(63) })],
     ['unknown fields at every level', { ...withPage({ margin: 4 }), app: { a: [1, null] } }],
   ];
 
@@ -91,6 +101,11 @@ describe('validateDrawing', () => {
     ['tool brush', withStroke({ tool: 'brush' })],
     ['an id that is not a UUID', withStroke({ id: 'one' })],
     ['an id that is not a v4 UUID', withStroke({ id: '11111111-1111-1111-8111-111111111111' })],
+    ['two strokes with one id', drawing({ strokes: [stroke(), stroke()] })],
+    [
+      'two strokes whose ids differ only in case',
+      drawing({ strokes: [stroke({ id: LETTERS_ID }), stroke({ id: LETTERS_ID.toUpperCase() })] }),
+    ],
     ['no points', withStroke({ pts: [] })],
     ['pts of length 6', withStroke({ pts: [1, 2, 3, 4, 5, 6] })],
     ['pts that are not a list', withStroke({ pts: { length: 4 } })],
@@ -105,24 +120,38 @@ describe('validateDrawing', () => {
     ['a coordinate that is not a number', withStroke({ pts: [NaN, 0, 0, 0] })],
     ['a missing coordinate', withStroke({ pts: [null, 0, 0, 0] })],
     ['too many points in a stroke', withStroke({ pts: zeros(LIMITS.pointsPerStroke + 1) })],
-    ['too many strokes', drawing({ strokes: new Array(LIMITS.strokes + 1).fill(stroke()) })],
+    ['too many strokes', drawing({ strokes: manyStrokes(LIMITS.strokes + 1) })],
     [
       'too many points in all',
       drawing({
         strokes: [
-          ...new Array(LIMITS.points / LIMITS.pointsPerStroke).fill(
-            stroke({ pts: zeros(LIMITS.pointsPerStroke) })
-          ),
+          ...manyStrokes(LIMITS.points / LIMITS.pointsPerStroke, zeros(LIMITS.pointsPerStroke)),
           stroke({ pts: zeros(1) }),
         ],
       }),
     ],
-    ['an unknown field nested past the limit', drawing({ extra: nested(100) })],
+    ['v past 2^53 - 1', drawing({ v: 2 ** 53 })],
+    ['65 levels, counting the drawing', drawing({ extra: nested(64) })],
     ['an unknown field nested deeper than the stack', drawing({ extra: nested(200_000) })],
   ];
 
   it.each(invalid)('rejects %s', (_name, value) => {
     expect(validateDrawing(value)).toEqual({ kind: 'none' });
+  });
+
+  it('takes ids in capitals, and gives them in lower case', () => {
+    const upper = LETTERS_ID.toUpperCase();
+
+    expect(validateDrawing(drawing({ strokes: [stroke({ id: upper })], parent: upper }))).toEqual({
+      kind: 'drawing',
+      drawing: drawing({ strokes: [stroke({ id: LETTERS_ID })], parent: LETTERS_ID }),
+    });
+  });
+
+  it('has a point limit that fits in the payload limit', () => {
+    // Four small numbers and their commas, as handwriting typically needs
+    expect(LIMITS.points).toBe(500_000);
+    expect(LIMITS.points * '12,-9,128,30,'.length).toBeLessThan(LIMITS.payloadBytes);
   });
 
   it('reports a newer version without judging the rest', () => {

@@ -16,4 +16,10 @@ packages, so any other import would fail there. Compression is passed in as an
 `InkCodec`. Tests, and the helpers in `src/testPng.ts`, may use Vitest and Node's
 own modules.
 
+**If you change a stroke's `pts`, drop its unknown fields.** Splitting, moving,
+resizing and straightening all count. A later client may keep a list with an entry
+for each point, which would no longer match. Give every piece of a split stroke a
+new id. Unknown fields on the drawing, the page and untouched strokes are kept.
+See [docs/ink-format.md](../docs/ink-format.md#compatibility).
+
 The tests run with the web client's: `npx vitest run ink` from the repository root.
