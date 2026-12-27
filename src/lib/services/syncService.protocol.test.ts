@@ -862,6 +862,21 @@ describe('sync protocol', () => {
         expect(notices()).toEqual([REFUSED, REFUSED]);
       });
 
+      it('is mentioned again at once after disconnecting', async () => {
+        await noteWithBlobs(1, [2 * MB]);
+        const connection = await syncRepository.getMetadata();
+        await syncAfter(0);
+
+        server.use(http.delete(`${ENDPOINT}/api/v1/sync/device`, () => new HttpResponse(null, { status: 204 })));
+        await syncService.disconnect();
+        await syncRepository.updateMetadata(connection!);
+        const note = await noteRepository.getById(ID(1)) as Note;
+        await noteRepository.update({ ...note, needsSync: true }, false, true);
+        await syncAfter(5);
+
+        expect(notices()).toEqual([REFUSED, REFUSED]);
+      });
+
       it('does not go with an edit of its note in that hour, and is still owed', async () => {
         const ids = await noteWithBlobs(1, [2 * MB]);
         await syncAfter(0);

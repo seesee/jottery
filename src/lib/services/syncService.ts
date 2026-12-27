@@ -2115,6 +2115,7 @@ class SyncService {
     // Clear all sync metadata (credentials, client ID, etc.)
     await syncRepository.clearAll();
     this.refusedBlobs.clear();
+    this.refusedNotice = { at: 0, ids: '' };
     inboxItems.set([]);
 
     // Update settings to disable sync
