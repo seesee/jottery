@@ -815,10 +815,11 @@ fn owed_blob(run: &Run<'_>, id: &str) -> Result<Option<(String, SyncAttachment)>
     Ok(Some((filename, blob_for_sync(run, id, &data)?)))
 }
 
-/// Name the owed files that are held back because the server refused them earlier.
+/// Name the owed files that are held back because the server refused them earlier. One
+/// that only history holds isn't named, as the user has already taken it off its note.
 fn name_held_back_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
     for id in run.attachment_repo().list_owed()? {
-        if !run.link.refused_uploads().is_held_back(&id, run.now) {
+        if !run.link.refused_uploads().is_held_back(&id, run.now) || !run.attachment_repo().is_on_a_live_note(&id)? {
             continue;
         }
         if let Ok(Some((filename, _, _, _))) = run.attachment_repo().get(&id, run.key) {
@@ -832,8 +833,8 @@ fn name_held_back_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> 
 /// of their own.
 ///
 /// A push refused as too large is tried again at half its size. A blob refused by itself
-/// is named in the outcome and stays owed, in case the limit is raised, but it's held back
-/// for a while. A push that fails some other way ends this, and the outcome says why.
+/// is named in the outcome if a note still has it. It stays owed, in case the limit is
+/// raised, but it's held back for a while. A push that fails some other way ends this, and the outcome says why.
 fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
     let mut queue: VecDeque<String> = run.attachment_repo().list_owed()?.into();
     queue.retain(|id| !run.link.refused_uploads().is_held_back(id, run.now));
@@ -883,7 +884,9 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
                 Some(SyncRefused::TooLarge(_)) => {
                     for (blob, filename) in request.attachments.into_iter().zip(filenames) {
                         run.link.refused_uploads().hold_back(&blob.id, run.now);
-                        outcome.refuse_file(blob.id, filename);
+                        if run.attachment_repo().is_on_a_live_note(&blob.id)? {
+                            outcome.refuse_file(blob.id, filename);
+                        }
                     }
                 }
                 Some(_) => return Err(e),
@@ -4837,6 +4840,25 @@ mod tests {
         assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&id).unwrap());
     }
 
+    /// The server only has a version once it has accepted its note.
+    #[test]
+    fn an_owed_blob_waits_until_the_server_has_the_version_that_holds_it() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, id) = app_owing_a_blob(&server);
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        server.refuse(&note.id);
+        assert_eq!(perform_sync(&mut app, false).unwrap().rejected, 1);
+        assert!(sent_blobs(&server.all_pushes()).is_empty());
+        assert!(AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&id).unwrap());
+
+        server.refuse.lock().unwrap().clear();
+        open_conflict_resolution(&mut app, &note.id).unwrap();
+        resolve_keep_local(&mut app).unwrap();
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_blobs(&server.all_pushes()), vec![id]);
+    }
+
     #[test]
     fn a_binned_notes_version_held_blob_waits() {
         let server = StubServer::start(vec![], vec![]);
@@ -4898,6 +4920,33 @@ mod tests {
         *server.upload_limit.lock().unwrap() = None;
         assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
         assert_eq!(sent_blobs(&server.all_pushes()).len(), 1);
+    }
+
+    #[test]
+    fn a_refused_blob_only_history_holds_is_retried_without_a_message() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        let (note, ids) = add_note_with_blobs(&app, &[2048]);
+        assert_eq!(perform_sync(&mut app, false).unwrap().refused_attachments.len(), 1);
+        let is_owed = |app: &App| {
+            AttachmentRepository::new(app.db.as_ref().unwrap().connection()).is_owed(&ids[0]).unwrap()
+        };
+
+        edit_note(&app, &note.id, |note| note.attachments.clear());
+        let uploads = server.too_large().len();
+        assert!(perform_sync(&mut app, false).unwrap().refused_attachments.is_empty());
+        assert_eq!(server.too_large().len(), uploads, "still held back");
+        assert!(is_owed(&app));
+
+        // Tried again, and refused again
+        assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
+        assert_eq!(server.too_large().len(), uploads + 1);
+        assert!(is_owed(&app));
+
+        *server.upload_limit.lock().unwrap() = None;
+        assert!(perform_sync(&mut app, true).unwrap().refused_attachments.is_empty());
+        assert_eq!(sent_blobs(&server.all_pushes()), ids);
     }
 
     #[test]

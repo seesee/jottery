@@ -149,6 +149,14 @@ impl<'a> AttachmentRepository<'a> {
         Ok(owed)
     }
 
+    /// Whether a note outside the bin has this attachment now, not just in its history
+    pub fn is_on_a_live_note(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .references("SELECT attachments FROM notes WHERE deleted = 0 AND attachments != '[]'")?
+            .iter()
+            .any(|attachment| attachment.id == id))
+    }
+
     /// The attachments in the lists this query selects
     fn references(&self, query: &str) -> Result<Vec<crate::models::Attachment>> {
         let mut stmt = self.conn.prepare(query)?;
