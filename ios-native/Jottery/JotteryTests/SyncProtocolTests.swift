@@ -2057,7 +2057,7 @@ struct SyncProtocolTests {
         #expect(record.content == before.content)
         #expect(record.tags == before.tags)
         #expect(record.attachments == before.attachments)
-        #expect(record.modifiedAt == before.modifiedAt)
+        #expect(!Date.isLater(before.modifiedAt, than: record.modifiedAt), "dated when it was chosen")
         #expect(record.pinned == before.pinned)
         #expect(record.contentHash == before.contentHash)
         #expect(record.parentHash == "server-hash")
@@ -2394,6 +2394,8 @@ struct SyncProtocolTests {
         var tombstone: String?
         /// Each time the note or its deletion is sent, in order.
         var log: [String] = []
+        /// An older server doesn't say which notes it skipped.
+        var reportsSkipped = true
 
         init(_ note: SyncNote) {
             id = note.id
@@ -2421,6 +2423,7 @@ struct SyncProtocolTests {
                             id: id, reason: "conflict", serverModifiedAt: held.modifiedAt,
                             serverContent: held.content, serverTags: held.tags, serverVersion: held.version,
                             serverAttachments: [], serverPinned: false,
+                            serverDeleted: held.deleted, serverDeletedAt: held.deletedAt,
                             serverContentHash: held.contentHash, serverHashChain: held.hashChain
                         ))
                         continue
@@ -2440,7 +2443,7 @@ struct SyncProtocolTests {
                 accepted: accepted.map { SyncAccepted(id: $0.id, serverVersion: $0.version, syncedAt: nil) },
                 rejected: rejected
             )
-            response.skippedDeleted = skipped
+            response.skippedDeleted = reportsSkipped ? skipped : nil
             return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
         }
     }
@@ -2475,9 +2478,14 @@ struct SyncProtocolTests {
         try await fixture.service.sync()
         try await fixture.service.sync()
 
+        try await expectKept(on: server, in: fixture, saying: strategy == .keepLocal ? "mine" : "theirs")
+    }
+
+    /// The note is in use here and on the server, saying `expected`, after going
+    /// up once.
+    private func expectKept(on server: ServerNote, in fixture: Fixture, saying expected: String) async throws {
         #expect(server.log == ["note"], "once, and no deletion after it")
-        let expected = strategy == .keepLocal ? "mine" : "theirs"
-        let kept = try #require(try fixture.repo.getRaw(id: record.id))
+        let kept = try #require(try fixture.repo.getRaw(id: server.id))
         #expect(!kept.deleted)
         #expect(!kept.needsSync)
         #expect(try fixture.repo.decrypt(kept, key: key).content == expected)
@@ -2488,6 +2496,139 @@ struct SyncProtocolTests {
         #expect(!sent.deleted)
         #expect(sent.contentHash != nil)
         #expect(try CryptoService.decryptText(CryptoService.parseEncryptedJSON(sent.content), key: key) == expected)
+    }
+
+    // MARK: - A note another device deleted for good while its conflict waited (jottery-kdtc)
+
+    private static let deletedElsewhereAt = "2026-11-05T10:00:00Z"
+
+    /// How this device hears of the deletion before the user chooses, if it does.
+    enum DeletionNews: CaseIterable { case push, pull, none }
+
+    /// A conflict between "mine" and "theirs", then the note deleted for good by
+    /// another device, at a time later than either side.
+    private func conflictThenDeletedElsewhere(
+        news: DeletionNews, contentHash: String? = "server-hash", binned: Bool = false
+    ) async throws -> (Fixture, ServerNote) {
+        let fixture = try makeFixture()
+        var record = try #require(try fixture.repo.getRaw(id: fixture.repo.create(content: "mine", key: key).id))
+        record.modifiedAt = "2026-11-05T08:00:00Z"
+        try fixture.repo.updateRaw(record)
+        let server = ServerNote(try remoteNote(
+            id: record.id, content: "theirs", contentHash: contentHash, hashChain: contentHash.map { [$0] },
+            deleted: binned, deletedAt: binned ? "2026-11-05T09:00:00Z" : nil
+        ))
+        ScriptedServerProtocol.pushHandler = { server.answer($0) }
+        try await fixture.service.sync()
+        #expect(await fixture.service.pendingConflicts.count == 1)
+
+        server.note = nil
+        server.tombstone = Self.deletedElsewhereAt
+        if news != .none {
+            server.reportsSkipped = news == .push
+            if news == .pull { ScriptedServerProtocol.pullReplies = [deletionPage(server.id)] }
+            try await fixture.service.sync()
+            #expect(await fixture.service.pendingConflicts.count == 1, "still the user's to decide")
+            #expect(try fixture.repo.getRaw(id: record.id)?.deleted == false)
+        }
+        server.log = []
+        return (fixture, server)
+    }
+
+    private func deletionPage(_ id: String) -> ScriptedServerProtocol.Reply {
+        page(deletions: [SyncDeletion(id: id, deletedAt: Self.deletedElsewhereAt)])
+    }
+
+    /// The conflict screen shows both sides and doesn't mention the deletion, so
+    /// every choice is to keep a note.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth], [DeletionNews.push, .pull])
+    func resolvingAConflictKeepsANoteAnotherDeviceDeleted(
+        strategy: ConflictResolutionStrategy, news: DeletionNews
+    ) async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: news)
+
+        try await fixture.service.resolveConflict(noteId: server.id, strategy: strategy)
+        try await fixture.service.sync()
+        try await fixture.service.sync()
+
+        try await expectKept(on: server, in: fixture, saying: strategy == .keepLocal ? "mine" : "theirs")
+        #expect(Date.isLater(try #require(server.note).modifiedAt, than: Self.deletedElsewhereAt))
+        let copies = try fixture.repo.listActive(key: key).filter { $0.id != server.id }
+        #expect(copies.map(\.content) == (strategy == .keepBoth ? ["mine"] : []))
+    }
+
+    /// Keep Mine always sends the note, so it needn't have heard.
+    @Test func keepMineOutlivesADeletionThisDeviceHasNotHeardOf() async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none)
+        let hash = try fixture.repo.getRaw(id: server.id)?.contentHash
+
+        try await fixture.service.resolveConflict(noteId: server.id, strategy: .keepLocal)
+        try await fixture.service.sync()
+
+        try await expectKept(on: server, in: fixture, saying: "mine")
+        #expect(server.note?.contentHash == hash)
+    }
+
+    /// Keep Server and Keep Both send nothing then, and the deletion arrives as it
+    /// would for any synced note: it goes to the bin, where it can be restored.
+    @Test(arguments: [ConflictResolutionStrategy.keepServer, .keepBoth])
+    func aDeletionHeardOfAfterTheChoiceIsAnOrdinaryOne(strategy: ConflictResolutionStrategy) async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none)
+
+        try await fixture.service.resolveConflict(noteId: server.id, strategy: strategy)
+        ScriptedServerProtocol.pullReplies = [deletionPage(server.id)]
+        let changes = try await fixture.service.sync()
+
+        #expect(server.log.isEmpty)
+        #expect(changes.removedByServerIds == [server.id])
+        #expect(try fixture.repo.getRaw(id: server.id)?.deleted == true)
+    }
+
+    /// Another device brought the note back, so the server has its side again.
+    @Test(arguments: [ConflictResolutionStrategy.keepServer, .keepBoth])
+    func aNoteTheServerHasAgainIsNotSent(strategy: ConflictResolutionStrategy) async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .pull)
+        let back = try remoteNote(
+            id: server.id, content: "theirs", contentHash: "server-hash", hashChain: ["server-hash"],
+            modifiedAt: "2026-11-05T11:00:00Z"
+        )
+        server.note = back
+        server.tombstone = nil
+        ScriptedServerProtocol.pullReplies = [page(notes: [back])]
+        try await fixture.service.sync()
+        server.log = []
+
+        try await fixture.service.resolveConflict(noteId: server.id, strategy: strategy)
+        try await fixture.service.sync()
+
+        #expect(server.log.isEmpty)
+        #expect(try fixture.repo.getRaw(id: server.id)?.needsSync == false)
+    }
+
+    /// The server's side was in the bin already. Taking it puts the note in the bin
+    /// here, which is no reason to put it back in everyone else's.
+    @Test func keepServerDoesNotBringBackANoteThatWasInTheBin() async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .push, binned: true)
+
+        try await fixture.service.resolveConflict(noteId: server.id, strategy: .keepServer)
+        try await fixture.service.sync()
+
+        #expect(server.log.isEmpty)
+        #expect(server.note == nil)
+        #expect(try fixture.repo.getRaw(id: server.id)?.deleted == true)
+    }
+
+    /// Without a hash on its copy the server goes by times, and used to refuse the
+    /// kept note as older every time.
+    @Test func keepMineSettlesAConflictWithACopyThatHasNoHash() async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none, contentHash: nil)
+        server.note = try remoteNote(id: server.id, content: "theirs")
+        server.tombstone = nil
+
+        try await fixture.service.resolveConflict(noteId: server.id, strategy: .keepLocal)
+        try await fixture.service.sync()
+
+        try await expectKept(on: server, in: fixture, saying: "mine")
     }
 
     /// All or nothing: a resolution that fails leaves the deletion queued.
