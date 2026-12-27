@@ -26,10 +26,12 @@ function referenceLabel(line: string): string | null {
 
   const start = isImage ? 2 : 1;
   let end = start;
-  while (!line.startsWith('](', end)) {
-    if (end >= line.length) return null;
+  while (line[end] !== ']') {
+    // A bracket in a label has to be escaped
+    if (end >= line.length || line[end] === '[') return null;
     end += line[end] === '\\' ? 2 : 1;
   }
+  if (line[end + 1] !== '(') return null;
 
   const target = end + 2;
   if (!isImage && !line.startsWith('attachment:', target)) return null;
