@@ -252,3 +252,23 @@ Rules:
 - [ ] **Step 2: Run** `npx playwright test e2e/drawing.spec.ts` — Expected: PASS (these are written after Task 6; if one fails, the fault is in the feature — fix it there, with a unit test where one is possible).
 - [ ] **Step 3: Run** the whole e2e suite — Expected: pass.
 - [ ] **Step 4: Commit** `test(e2e): draw inside a note`.
+
+### Task 8: A permanent deletion from another device doesn't remove a note with unsent changes (`jottery-vgyg`)
+
+Added by the owner's decision (2026-12-27): the unsent edit wins.
+
+**Files:**
+- Modify: `src/lib/services/syncService.ts` (where a pull applies a permanent deletion); the same place in iOS (`ios-native/Jottery/Jottery/Services/SyncService.swift`) and the TUI (`tui/src/ui/operations/sync.rs`) if they have the same fault
+- Modify: `docs/sync-protocol.md` (the client rule, where deletions are described), `docs/ARCHITECTURE.md` cross-client rules if deletions are listed there
+- Test: each client's sync protocol tests
+
+**Interfaces:**
+- When a pull carries a permanent deletion for a note that has changes this device hasn't had accepted by the server (it needs a push: edited since its last accepted push, or never pushed), the note is **kept**, stays marked as needing a push, and is pushed on the next sync, so it returns to the other devices. Its attachments and versions are kept. The check and the delete happen in one transaction, so a change landing mid-sync counts.
+- A note with no unsent changes is deleted as today. A note in the local bin with no unsent content change is deleted as today (binning alone is not an edit that outranks a permanent deletion).
+- No server or protocol change: if the server refuses the push of a note it has recorded as deleted, report in the task report exactly what it answers and what the client then does (keep the note locally, never lose it), and stop for a ruling rather than inventing a protocol change.
+
+- [ ] **Step 1: Write the failing tests** on each client that has the fault: `a permanent deletion from another device keeps a note with unsent changes, and pushes it`; `…deletes a note with nothing unsent`; `…a change made while the pull was in flight is kept` (web, using the compare-and-write helpers); `…a binned note with nothing unsent is deleted`.
+- [ ] **Step 2: Run** each suite's protocol tests — Expected: the first and third FAIL.
+- [ ] **Step 3: Implement**; update the documents.
+- [ ] **Step 4: Run** web `npx vitest run src` + `npm run check`; iOS `-only-testing:JotteryTests`; TUI `cargo test --no-fail-fast` + `cargo clippy --all-targets` — Expected: pass.
+- [ ] **Step 5: Commit** per client (`fix(web|ios|tui): a permanent deletion elsewhere keeps a note with unsent changes`), then `bd close jottery-vgyg`.
