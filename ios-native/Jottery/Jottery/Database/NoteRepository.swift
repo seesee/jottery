@@ -275,20 +275,21 @@ struct NoteRepository: Sendable {
     }
 
     /// Save an edit that has had to wait, made to the note when its hash was
-    /// `baseHash`. What it replaces goes into history. If the note has changed
-    /// since, or `hasNewerEdit` says a later one is still to be saved, the newer
-    /// text stands and this one goes into history, dated `heldAt`. Returns false
-    /// if the note isn't here, and throws `unreadable` if it can't be decrypted.
+    /// `baseHash`. What it replaces goes into history. The edit itself goes there
+    /// instead, dated `heldAt`, if the note has changed since or could have (it has
+    /// no hash to tell by), if it can't be read, which is for Keep Server to repair,
+    /// or if the caller knows of something newer (`historyOnly`). Returns false if
+    /// the note isn't here.
     func saveWaitingEdit(
-        _ edit: NoteEditorFields, baseHash: String?, heldAt: String, hasNewerEdit: Bool, key: SymmetricKey
+        _ edit: NoteEditorFields, baseHash: String?, heldAt: String, historyOnly: Bool, key: SymmetricKey
     ) throws -> Bool {
         var found = false
         try rewrite(id: edit.noteId) { stored, db in
             guard let stored else { return [] }
             found = true
-            guard (try? decrypt(stored, key: key)) != nil else { throw ConflictResolutionError.unreadable }
             var edited = try applying(edit, to: stored, key: key)
-            guard stored.contentHash == baseHash, !hasNewerEdit else {
+            guard !historyOnly, let baseHash, stored.contentHash == baseHash,
+                  (try? decrypt(stored, key: key)) != nil else {
                 edited.modifiedAt = heldAt
                 try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", in: db)
                 return []
