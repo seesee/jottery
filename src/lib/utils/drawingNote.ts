@@ -1,4 +1,5 @@
 import { escapeLabel } from './attachmentMarkdown';
+import { readLabel } from './noteTitle';
 
 /**
  * The content of a Drawing note: one line for each page, which is an image reference to
@@ -27,62 +28,84 @@ interface Line {
   text: string;
   /** The line break after it, if any */
   end: string;
+  /** The page that it stands for, if any */
+  page: Omit<DrawingPage, 'line'> | null;
 }
 
 const REFERENCE_START = '![';
-const REFERENCE_END = /\]\(attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)$/i;
+const REFERENCE_END = /^\]\(attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)$/i;
 const REFERENCE_END_LENGTH = '](attachment:)'.length + 36;
+const FENCE_START = /^\s*`{3,}[^`]*$/;
+const FENCE_END = /^\s*`{3,}\s*$/;
 
 function splitLines(content: string): Line[] {
-  return content.split('\n').map((line, index, { length }) => {
-    if (index === length - 1) return { text: line, end: '' };
-    return line.endsWith('\r') ? { text: line.slice(0, -1), end: '\r\n' } : { text: line, end: '\n' };
+  const lines = content.split('\n').map((line, index, { length }): Line => {
+    const [text, end] = index === length - 1 ? [line, ''] : line.endsWith('\r') ? [line.slice(0, -1), '\r\n'] : [line, '\n'];
+    return { text, end, page: readPage(text) };
   });
+
+  // A code block is text. One that never ends isn't one, or no page could be added below it.
+  let start = -1;
+  lines.forEach(({ text }, index) => {
+    if (start === -1) {
+      if (FENCE_START.test(text)) start = index;
+    } else if (FENCE_END.test(text)) {
+      for (const line of lines.slice(start, index)) line.page = null;
+      start = -1;
+    }
+  });
+  return lines;
 }
 
-const joinLines = (lines: readonly Line[]) => lines.map(({ text, end }) => text + end).join('');
+const joinLines = (lines: readonly Pick<Line, 'text' | 'end'>[]) => lines.map(({ text, end }) => text + end).join('');
 
 /**
- * Whether a label, as written, runs to its end. It would stop sooner at an unescaped `](`,
- * as in the title rule, and an escape at the end would take in the closing bracket.
+ * The page that a line stands for. Its label is read as the title rule reads it, so that
+ * the first page's label is the note's title. A line can be megabytes long, so only its
+ * end is matched against a pattern.
  */
-function isWholeLabel(written: string): boolean {
-  let at = 0;
-  while (at < written.length) {
-    if (written[at] === '\\') at += 2;
-    else if (written[at] === ']' && written[at + 1] === '(') return false;
-    else at += 1;
-  }
-  return at === written.length;
-}
-
-/**
- * The page that a line stands for. A line can be megabytes long, so only its end is
- * matched against a pattern.
- */
-function readPage(text: string): Omit<DrawingPage, 'line'> | null {
+function readPage(text: string): Line['page'] {
   const line = text.trim();
   const labelEnd = line.length - REFERENCE_END_LENGTH;
   if (!line.startsWith(REFERENCE_START) || labelEnd < REFERENCE_START.length) return null;
 
   const end = REFERENCE_END.exec(line.slice(labelEnd));
-  const written = line.slice(REFERENCE_START.length, labelEnd);
-  if (!end || !isWholeLabel(written)) return null;
-  return { label: written.replace(/\\([[\]\\])/g, '$1'), attachmentId: end[1] };
+  const read = end && readLabel(line, REFERENCE_START.length);
+  return read?.end === labelEnd ? { label: read.label, attachmentId: end![1] } : null;
 }
 
-const isPage = ({ text }: Line, attachmentId: string) =>
-  readPage(text)?.attachmentId.toLowerCase() === attachmentId.toLowerCase();
+const isPage = ({ page }: Line, attachmentId: string) =>
+  page?.attachmentId.toLowerCase() === attachmentId.toLowerCase();
 
 export function readDrawingNote(content: string): DrawingContent {
   const pages: DrawingPage[] = [];
   const other: DrawingContent['other'] = [];
-  splitLines(content).forEach(({ text }, line) => {
-    const page = readPage(text);
+  splitLines(content).forEach(({ text, page }, line) => {
     if (page) pages.push({ line, ...page });
     else if (text.trim()) other.push({ line, text });
   });
   return { pages, other };
+}
+
+/** Text of a drawing that is read for its summary: some thousand pages of it */
+const SUMMARY_READS = 200_000;
+
+/**
+ * The number of pages and the start of any other text, for the note list. That asks for
+ * every drawing, so of a huge one only the start is read.
+ */
+export function drawingSummary(content: string, length: number): { pages: number; text: string } {
+  let start = content.slice(0, SUMMARY_READS);
+  // Not a line that was cut, unless there is no other
+  if (start.length < content.length) start = start.slice(0, start.lastIndexOf('\n') + 1) || start;
+
+  const { pages, other } = readDrawingNote(start);
+  let text = '';
+  for (const line of other) {
+    if (text.length >= length) break;
+    text += (text && ' ') + line.text.trim();
+  }
+  return { pages: pages.length, text: text.slice(0, length) };
 }
 
 export function pageLine(label: string, attachmentId: string): string {
@@ -95,7 +118,7 @@ export function withPageAppended(content: string, label: string, attachmentId: s
   while (lines.length > 0 && !lines[lines.length - 1].text.trim()) lines.pop();
 
   const last = lines.pop();
-  if (last) lines.push({ text: last.text, end: content.includes('\r\n') ? '\r\n' : '\n' });
+  if (last) lines.push({ ...last, end: content.includes('\r\n') ? '\r\n' : '\n' });
   return joinLines(lines) + pageLine(label, attachmentId);
 }
 
@@ -116,7 +139,7 @@ export function withPageRemoved(content: string, attachmentId: string): string {
  */
 export function withPageMoved(content: string, attachmentId: string, toIndex: number): string {
   const lines = splitLines(content);
-  const pageLines = lines.filter(({ text }) => readPage(text));
+  const pageLines = lines.filter(({ page }) => page);
   const from = pageLines.findIndex(line => isPage(line, attachmentId));
   if (from === -1) return content;
 
@@ -127,11 +150,13 @@ export function withPageMoved(content: string, attachmentId: string, toIndex: nu
   return joinLines(lines);
 }
 
-/** Change a page's label, on every line of it */
+/** Change a page's label, on every line of it, and nothing round it */
 export function withPageRenamed(content: string, attachmentId: string, label: string): string {
   return joinLines(splitLines(content).map(line => {
-    const page = isPage(line, attachmentId) ? readPage(line.text) : null;
-    return page ? { ...line, text: pageLine(label, page.attachmentId) } : line;
+    if (!line.page || !isPage(line, attachmentId)) return line;
+    const { text, page } = line;
+    const [before, after] = [text.length - text.trimStart().length, text.trimEnd().length];
+    return { ...line, text: text.slice(0, before) + pageLine(label, page.attachmentId) + text.slice(after) };
   }));
 }
 

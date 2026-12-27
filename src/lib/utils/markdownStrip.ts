@@ -1,4 +1,4 @@
-import { DRAWING_LANGUAGE, readDrawingNote } from './drawingNote';
+import { DRAWING_LANGUAGE, drawingSummary } from './drawingNote';
 
 /**
  * Comprehensive markdown stripping utility
@@ -99,9 +99,8 @@ export function notePreview(
   pageCount: (count: number) => string = String
 ): string {
   if (syntaxLanguage === DRAWING_LANGUAGE) {
-    const { pages, other } = readDrawingNote(content);
-    const text = other.map(line => line.text.trim()).join(' ');
-    return [pageCount(pages.length), text].filter(Boolean).join(' · ').slice(0, length);
+    const { pages, text } = drawingSummary(content, length);
+    return [pageCount(pages), text].filter(Boolean).join(' · ').slice(0, length);
   }
 
   const titleEnd = content.indexOf('\n');

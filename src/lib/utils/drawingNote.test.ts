@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  drawingSummary,
   isOnlyPages,
   pageLine,
   readDrawingNote,
@@ -8,6 +9,7 @@ import {
   withPageRemoved,
   withPageRenamed,
 } from './drawingNote';
+import { noteTitle } from './noteTitle';
 
 const A = '6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11';
 const B = '7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22';
@@ -63,9 +65,32 @@ describe('readDrawingNote', () => {
       .toEqual([{ line: 0, label: '', attachmentId: A.toUpperCase() }]);
   });
 
-  it('ends a label where the title rule does', () => {
-    expect(labels(`![a [b] c](attachment:${A})`)).toEqual(['a [b] c']);
-    expect(labels(`![a ] b](attachment:${A})`)).toEqual(['a ] b']);
+  it.each(['a [b] c', 'a ] b', '[x]', 'a [b', 'a](b'])('counts a label with an unescaped bracket as other text: %s', label => {
+    const line = `![${label}](attachment:${A})`;
+    expect(readDrawingNote(line)).toEqual({ pages: [], other: [{ line: 0, text: line }] });
+  });
+
+  it.each(['Plan', ' spaced ', 'a \\[b\\] c', '\\\\', '**bold** _x_', '# x', '(a)', '\\a', '\u0301e'])(
+    'reads no label that the title rule reads otherwise: %j', label => {
+      const content = `  ![${label}](attachment:${A})\nMore`;
+      const { pages } = readDrawingNote(content);
+      expect(pages).toHaveLength(1);
+      expect(noteTitle({ content, tags: [] })).toBe(pages[0].label.trim());
+    });
+
+  it('counts what is in a code block as other text', () => {
+    const [one, two] = [pageLine('One', A), pageLine('Two', B)];
+    const content = ['```', one, ' ```', two].join('\n');
+    expect(ids(content)).toEqual([B]);
+    expect(others(content)).toEqual(['```', one, ' ```']);
+    // Nor is it changed as a page would be
+    expect(withPageRemoved(content, A)).toBe(content);
+    expect(withPageRenamed(content, A, 'X')).toBe(content);
+    expect(withPageMoved(content, B, 0)).toBe(content);
+  });
+
+  it('still reads the pages below a code block that never ends', () => {
+    expect(ids(['```', pageLine('One', A)].join('\n'))).toEqual([A]);
   });
 
   it('reads Windows line endings', () => {
@@ -92,7 +117,7 @@ describe('readDrawingNote', () => {
   });
 
   it('reads a very long line', () => {
-    const label = '[\\\\]'.repeat(500_000);
+    const label = '\\[\\\\\\]'.repeat(500_000);
     expect(readDrawingNote(`![${label}](attachment:${A})`).pages).toHaveLength(1);
     expect(readDrawingNote(`![${label}`).other).toHaveLength(1);
   });
@@ -207,6 +232,10 @@ describe('withPageRenamed', () => {
     expect(others(renamed)).toEqual(['Before', 'After']);
   });
 
+  it('keeps the spaces round it', () => {
+    expect(withPageRenamed(`a\n \t${pageLine('One', A)}  \r\nb`, A, 'Two')).toBe(`a\n \t${pageLine('Two', A)}  \r\nb`);
+  });
+
   it('changes nothing for a page that is not there', () => {
     expect(withPageRenamed(pageLine('One', A), B, 'Two')).toBe(pageLine('One', A));
   });
@@ -223,5 +252,25 @@ describe('isOnlyPages', () => {
     expect(isOnlyPages('Words')).toBe(false);
     expect(isOnlyPages(`${pageLine('One', A)}\nWords`)).toBe(false);
     expect(isOnlyPages('![Logo](https://example.org/a.png)')).toBe(false);
+  });
+});
+
+describe('drawingSummary', () => {
+  it('has the number of pages and the start of any other text', () => {
+    const content = `${pageLine('One', A)}\n  some text \n${pageLine('Two', B)}\nmore`;
+    expect(drawingSummary(content, 100)).toEqual({ pages: 2, text: 'some text more' });
+    expect(drawingSummary(content, 7)).toEqual({ pages: 2, text: 'some te' });
+    expect(drawingSummary('', 100)).toEqual({ pages: 0, text: '' });
+  });
+
+  it('reads no more than the start of a huge note', () => {
+    const start = `${pageLine('One', A)}\n`;
+    const content = start + `${'x'.repeat(99)}\n`.repeat(50_000) + pageLine('Two', B);
+    expect(drawingSummary(content, 10)).toEqual({ pages: 1, text: 'xxxxxxxxxx' });
+  });
+
+  it('counts the pages of any likely drawing', () => {
+    const content = Array.from({ length: 1000 }, (_, n) => pageLine(`Page ${n}`, A)).join('\n');
+    expect(drawingSummary(content, 100).pages).toBe(1000);
   });
 });
