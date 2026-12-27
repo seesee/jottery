@@ -6,7 +6,7 @@
 import type { Note, DecryptedNote, SortOrder, Attachment } from '../types';
 import { DEFAULT_NOTE } from '../types';
 import { STORES, writeTogether } from './db';
-import { noteRepository, stampChange } from './noteRepository';
+import { isSameSave, noteRepository, stampChange } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
@@ -36,6 +36,36 @@ type MissingAttachments = Map<string, VersionAttachmentsMissingError['reason']>;
 
 /** What restoring a version puts back */
 type RestorableContents = Pick<Note, 'content' | 'tags' | 'attachments' | 'syntaxLanguage' | 'wordWrap'>;
+
+/** What a save can change */
+interface NoteUpdates {
+  content?: string;
+  tags?: string[];
+  attachments?: Attachment[];
+  pinned?: boolean;
+  wordWrap?: boolean;
+  syntaxLanguage?: string;
+  showPreview?: boolean;
+  color?: string; // Semantic color name (or undefined to remove)
+}
+
+/** The note a save was made from, as the caller loaded it */
+export interface NoteBasis {
+  contentHash?: string;
+  attachmentIds: string[];
+}
+
+/** A note's attachment ids. One from an older import can have no list. */
+const attachmentIdsOf = (note: Note): string[] => (note.attachments ?? []).map(a => a.id);
+
+/** Whether a stored note is still the one a save was made from. Order isn't a change, as in the hash. */
+function isBasis(note: Note, basedOn: NoteBasis): boolean {
+  const ids = attachmentIdsOf(note).sort();
+  const basis = [...basedOn.attachmentIds].sort();
+  return note.contentHash === basedOn.contentHash
+    && ids.length === basis.length
+    && ids.every((id, index) => id === basis[index]);
+}
 
 /**
  * Note service class
@@ -137,7 +167,30 @@ class NoteService {
    * or the Archive view empties and archived notes drop out of search.
    */
   async getNotesForList(sortOrder: SortOrder = 'recent'): Promise<DecryptedNote[]> {
-    return this.decryptAndSort(await noteRepository.getAllNonDeleted(), sortOrder);
+    const held = new Map<string, { stored: Note; decrypted: DecryptedNote | null }>();
+
+    // Decrypting takes a while, and an editor saving from a copy older than storage would
+    // undo what was saved meanwhile. So read again until nothing has changed. The last
+    // wait is for storage: a caller that uses the list at once has it as stored.
+    for (;;) {
+      const stored = await noteRepository.getAllNonDeleted();
+      const masterKey = keyManager.getMasterKey();
+      if (!masterKey) {
+        throw new ApplicationLockedError();
+      }
+
+      const stale = stored.filter(note => {
+        const copy = held.get(note.id);
+        return !copy || !isSameSave(copy.stored, note);
+      });
+      if (stale.length === 0) {
+        const decrypted = stored.map(note => held.get(note.id)?.decrypted);
+        return this.sortNotes(decrypted.filter(note => !!note), sortOrder);
+      }
+
+      const decrypted = await this.decryptReadable(stale, masterKey.key);
+      stale.forEach((note, i) => held.set(note.id, { stored: note, decrypted: decrypted[i] }));
+    }
   }
 
   private async decryptAndSort(notes: Note[], sortOrder: SortOrder): Promise<DecryptedNote[]> {
@@ -146,20 +199,20 @@ class NoteService {
       throw new ApplicationLockedError();
     }
 
-    const results = await Promise.allSettled(
-      notes.map(note => this.decryptNote(note, masterKey.key))
-    );
-    const decrypted: DecryptedNote[] = [];
-    results.forEach((result, i) => {
-      if (result.status === 'fulfilled') {
-        decrypted.push(result.value);
-      } else {
-        console.error('[NoteService] Skipping undecryptable note:', result.reason);
-        recordDecryptFailure(notes[i], result.reason);
-      }
-    });
+    const decrypted = await this.decryptReadable(notes, masterKey.key);
+    return this.sortNotes(decrypted.filter(note => !!note), sortOrder);
+  }
 
-    return this.sortNotes(decrypted, sortOrder);
+  /** Decrypt notes, with null in the place of each that can't be, which is recorded */
+  private async decryptReadable(notes: Note[], key: CryptoKey): Promise<(DecryptedNote | null)[]> {
+    const results = await Promise.allSettled(notes.map(note => this.decryptNote(note, key)));
+    return results.map((result, i) => {
+      if (result.status === 'fulfilled') return result.value;
+
+      console.error('[NoteService] Skipping undecryptable note:', result.reason);
+      recordDecryptFailure(notes[i], result.reason);
+      return null;
+    });
   }
 
   /**
@@ -327,162 +380,147 @@ class NoteService {
 
   /**
    * Update note content and/or tags
+   *
+   * The note is read and written in one transaction. IndexedDB closes a transaction that
+   * waits for anything but its own requests, so everything is encrypted beforehand, and
+   * again if another save lands meanwhile.
+   *
+   * @param basedOn - The note as the caller loaded it. If the stored note's attachments or
+   *   hash differ, this throws `NoteChangedError` and writes nothing. Without it, the
+   *   updates replace whatever is stored.
    */
-  async updateNote(
-    id: string,
-    updates: {
-      content?: string;
-      tags?: string[];
-      attachments?: Attachment[];
-      pinned?: boolean;
-      wordWrap?: boolean;
-      syntaxLanguage?: string;
-      showPreview?: boolean;
-      color?: string; // Semantic color name (or undefined to remove)
-    }
-  ): Promise<Note> {
+  async updateNote(id: string, updates: NoteUpdates, basedOn?: NoteBasis): Promise<Note> {
     const masterKey = keyManager.getMasterKey();
     if (!masterKey) {
       throw new ApplicationLockedError();
     }
 
-    const note = await noteRepository.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-
-    // Before editing, create a version snapshot if one doesn't exist for version 0
-    // This ensures we can revert to the original state before any edits
-    // Only do this once - when the note has never been edited (version 0)
-    if (note.version === 0) {
-      const existingVersion = await versionRepository.getVersion(note.id, 0);
-      if (!existingVersion) {
-        // No snapshot exists for version 0, create one to preserve original state
-        await versionRepository.createVersion(note, {
-          syncedAt: note.syncedAt || new Date().toISOString(),
-          reason: 'manual-sync',
-        });
+    for (;;) {
+      const read = await noteRepository.getById(id);
+      if (!read) {
+        throw new NotFoundError('Note', id);
       }
-      // Increment version since we've created a snapshot of the original state
-      // All subsequent edits will be at version 1+
-      note.version = 1;
-    }
+      if (basedOn && !isBasis(read, basedOn)) {
+        throw new NoteChangedError(id);
+      }
 
-    // Track if actual content changed (not just UI state)
-    let hasContentChange = false;
-    let changesWhatItHolds = false;
-    let removedAttachmentIds: string[] = [];
+      const changes = await this.prepareChanges(read, updates, masterKey.key);
+      const hasChange = Object.keys(changes).length > 0;
+      const contentHash = hasChange ? await cryptoService.computeContentHash({ ...read, ...changes }) : null;
+
+      const note = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
+        const current = await tx.objectStore(STORES.NOTES).get(id);
+        if (!current || !isSameSave(current, read)) return null;
+
+        // From the note as it is now: a sync may have recorded something since it was read
+        const updated: Note = { ...current, ...changes };
+
+        // Before the first edit, keep the note as it was created, so it can be restored
+        if (current.version === 0) {
+          const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+          const existing = await versions.index('noteId').getAll(id);
+          if (!existing.some(version => version.version === 0)) {
+            const original = versionRepository.buildVersion(
+              current,
+              { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync' },
+              existing
+            );
+            if (original) await versions.add(original);
+          }
+          updated.version = 1;
+        }
+
+        if (contentHash !== null) {
+          applyContentHash(updated, contentHash);
+        }
+        // modifiedAt moves for any change (content or UI state) so it syncs properly
+        stampChange(updated, hasChange);
+        await tx.objectStore(STORES.NOTES).put(updated);
+        return updated;
+      });
+      if (!note) continue;
+
+      // After the save, so this note's old reference no longer counts. `read` listed what
+      // the note did when it was written over.
+      const kept = new Set(attachmentIdsOf(note));
+      await deleteUnreferencedAttachments(attachmentIdsOf(read).filter(a => !kept.has(a)));
+
+      // Notify backup scheduler of note update (fire and forget)
+      if (hasChange) {
+        backupSchedulerService.onNoteUpdated().catch(() => {});
+      }
+
+      return note;
+    }
+  }
+
+  /** The fields of a note that these updates change, encrypted. Empty if they change nothing. */
+  private async prepareChanges(note: Note, updates: NoteUpdates, key: CryptoKey): Promise<Partial<Note>> {
+    const changes: Partial<Note> = {};
 
     // Decrypt current content to compare
     let currentContent = '';
     let currentTags: string[] = [];
     try {
-      const contentData = JSON.parse(note.content);
-      currentContent = await cryptoService.decryptText(contentData, masterKey.key);
+      currentContent = await cryptoService.decryptText(JSON.parse(note.content), key);
 
       if (note.tags.length > 0 && note.tags[0]) {
-        const tagsData = JSON.parse(note.tags[0]);
-        currentTags = await decryptStringArray(tagsData, masterKey.key);
+        currentTags = await decryptStringArray(JSON.parse(note.tags[0]), key);
       }
     } catch (error) {
       console.error('Failed to decrypt current note for comparison:', error);
     }
 
-    // Update content if provided and changed
     if (updates.content !== undefined && updates.content !== currentContent) {
-      const encryptedContent = await cryptoService.encryptText(
-        updates.content,
-        masterKey.key
-      );
-      note.content = JSON.stringify(encryptedContent);
-      hasContentChange = true;
-      changesWhatItHolds = true;
+      changes.content = JSON.stringify(await cryptoService.encryptText(updates.content, key));
     }
 
-    // Update tags if provided and changed
     if (updates.tags !== undefined) {
       const tagsChanged =
         updates.tags.length !== currentTags.length ||
         updates.tags.some((tag, i) => tag !== currentTags[i]);
 
       if (tagsChanged) {
-        const encryptedTags = await encryptStringArray(updates.tags, masterKey.key);
-        note.tags = [JSON.stringify(encryptedTags)];
-        hasContentChange = true;
-        changesWhatItHolds = true;
+        changes.tags = [JSON.stringify(await encryptStringArray(updates.tags, key))];
       }
     }
 
-    // Update attachments if provided and changed
     if (updates.attachments !== undefined) {
-      // Check if attachments changed
-      const oldAttachmentIds = new Set(note.attachments.map(a => a.id));
+      const oldAttachmentIds = new Set(attachmentIdsOf(note));
       const newAttachmentIds = new Set(updates.attachments.map(a => a.id));
       const attachmentsChanged =
         oldAttachmentIds.size !== newAttachmentIds.size ||
         [...oldAttachmentIds].some(id => !newAttachmentIds.has(id));
 
       if (attachmentsChanged) {
-        removedAttachmentIds = [...oldAttachmentIds].filter(id => !newAttachmentIds.has(id));
-        note.attachments = updates.attachments;
-        hasContentChange = true;
-        changesWhatItHolds = true;
+        changes.attachments = updates.attachments;
       }
     }
 
     // The one place this is enforced: read-only is otherwise only a matter of which
     // controls the UI shows. A save that changes nothing, such as an autosave, is fine.
-    if (changesWhatItHolds && (note.locked || note.archived)) {
-      throw new NoteReadOnlyError(id);
+    if (Object.keys(changes).length > 0 && (note.locked || note.archived)) {
+      throw new NoteReadOnlyError(note.id);
     }
 
-    // Update pinned status if provided and changed
+    // The rest is UI state, which should sync too
     if (updates.pinned !== undefined && updates.pinned !== note.pinned) {
-      note.pinned = updates.pinned;
-      hasContentChange = true;
+      changes.pinned = updates.pinned;
     }
-
-    // Update word wrap if provided and changed
     if (updates.wordWrap !== undefined && updates.wordWrap !== note.wordWrap) {
-      note.wordWrap = updates.wordWrap;
-      hasContentChange = true; // UI state changes should also sync
+      changes.wordWrap = updates.wordWrap;
     }
-
-    // Update syntax language if provided and changed
     if (updates.syntaxLanguage !== undefined && updates.syntaxLanguage !== note.syntaxLanguage) {
-      note.syntaxLanguage = updates.syntaxLanguage;
-      hasContentChange = true; // UI state changes should also sync
+      changes.syntaxLanguage = updates.syntaxLanguage;
     }
-
-    // Update show preview if provided and changed
     if (updates.showPreview !== undefined && updates.showPreview !== note.showPreview) {
-      note.showPreview = updates.showPreview;
-      hasContentChange = true; // UI state changes should also sync
+      changes.showPreview = updates.showPreview;
     }
-
-    // Update color if provided and changed
     if ('color' in updates && updates.color !== note.color) {
-      note.color = updates.color || undefined; // Allow removing color by setting to empty string or undefined
-      hasContentChange = true; // UI state changes should also sync
+      changes.color = updates.color || undefined; // Allow removing color by setting to empty string or undefined
     }
 
-    // Update hash chain if content changed
-    if (hasContentChange) {
-      await advanceContentHash(note);
-    }
-
-    // Update modifiedAt for any change (content or UI state) so it syncs properly
-    const updatedNote = await noteRepository.update(note, hasContentChange);
-
-    // After the save, so this note's old reference no longer counts
-    await deleteUnreferencedAttachments(removedAttachmentIds);
-
-    // Notify backup scheduler of note update (fire and forget)
-    if (hasContentChange) {
-      backupSchedulerService.onNoteUpdated().catch(() => {});
-    }
-
-    return updatedNote;
+    return changes;
   }
 
   /**

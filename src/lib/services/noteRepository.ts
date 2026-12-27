@@ -25,16 +25,22 @@ export function stampChange(note: Note, updateModifiedAt: boolean = true, skipSy
   }
 }
 
+/** Equal, or read from the same stored value: one from an older import can be a Date, say */
+function isSameValue(a: unknown, b: unknown): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
 /**
  * Whether two copies of a note are the same save of it. The text and attachments are
- * compared as well as the hash, for a note from before there were hashes.
+ * compared as well as the hash, for a note from before there were hashes. Two reads of
+ * one stored note always match, whatever it holds.
  */
 export function isSameSave(a: Note, b: Note): boolean {
-  return a.modifiedAt === b.modifiedAt
-    && a.contentHash === b.contentHash
-    && a.content === b.content
-    && a.attachments.length === b.attachments.length
-    && a.attachments.every((attachment, index) => attachment.id === b.attachments[index].id);
+  const ids = (note: Note) => (note.attachments ?? []).map(attachment => attachment.id);
+  return isSameValue(a.modifiedAt, b.modifiedAt)
+    && isSameValue(a.contentHash, b.contentHash)
+    && isSameValue(a.content, b.content)
+    && isSameValue(ids(a), ids(b));
 }
 
 class IndexedDBNoteRepository implements NoteRepository {

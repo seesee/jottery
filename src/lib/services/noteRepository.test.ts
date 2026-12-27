@@ -4,7 +4,7 @@
  */
 
 import { describe, test, expect, beforeEach, afterEach } from 'vitest';
-import { noteRepository } from './noteRepository';
+import { isSameSave, noteRepository } from './noteRepository';
 import { initTestDB, cleanupTestDB, createTestNote, createTestNotes } from '../../test/db-utils';
 
 describe('NoteRepository', () => {
@@ -863,6 +863,19 @@ describe('NoteRepository', () => {
 
       expect(await noteRepository.createUnlessDeleted(note)).toBe(true);
       expect(await noteRepository.getById(note.id)).toEqual(note);
+    });
+  });
+
+  describe('isSameSave', () => {
+    // Callers read again until two reads match, so a bad value must not make that impossible
+    test.each([
+      ['a date that is a Date', { modifiedAt: new Date(0) }],
+      ['a date that is not a number', { modifiedAt: NaN }],
+      ['no attachment list', { attachments: undefined }],
+    ])('two reads of a note with %s are the same', (_, bad) => {
+      const note = { ...createTestNote(), ...bad } as never;
+
+      expect(isSameSave(structuredClone(note), structuredClone(note))).toBe(true);
     });
   });
 });

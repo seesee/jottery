@@ -16,8 +16,9 @@ import { noteRepository } from './noteRepository';
 import { versionRepository } from './versionRepository';
 import { keyManager } from './keyManager';
 import { attachmentRepository } from './attachmentRepository';
+import { attachmentService } from './attachmentService';
 import { cryptoService, MAX_HASH_CHAIN_LENGTH } from './crypto';
-import { NotFoundError, NoteReadOnlyError, VersionAttachmentsMissingError } from '../errors';
+import { NoteChangedError, NotFoundError, NoteReadOnlyError, VersionAttachmentsMissingError } from '../errors';
 import { repairAttachment, undecryptableNotes, resetVaultHealth } from './vaultHealthService';
 import type { Note } from '../types';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
@@ -214,6 +215,110 @@ describe('noteService', () => {
         });
 
         expect(updated.modifiedAt).toBe(originalModifiedAt);
+      });
+    });
+
+    describe('when an attachment has been swapped', () => {
+      const file = (text: string) => new File([text], `${text}.bin`, { type: 'application/octet-stream' });
+      const stored = async (id: string) => await noteRepository.getById(id) as Note;
+      const textOf = async (id: string) => cryptoService.decryptText(JSON.parse((await stored(id)).content), masterKey);
+      const basisOf = (note: Pick<Note, 'contentHash' | 'attachments'>) =>
+        ({ contentHash: note.contentHash, attachmentIds: note.attachments.map(a => a.id) });
+
+      afterEach(() => vi.restoreAllMocks());
+
+      async function noteShowingDrawing() {
+        const old = await attachmentService.addAttachment(file('old'));
+        const { id } = await noteService.createNote(`x ![d](attachment:${old.id})`, [], { attachments: [old] });
+        return { id, old, loaded: (await noteService.getNote(id))! };
+      }
+
+      const swap = async (id: string, oldId: string) =>
+        (await noteService.replaceAttachment(id, oldId, file('new'))).attachment;
+
+      /** Run a change after a save has read the note, while it is encrypting */
+      function whileEncrypting(change: () => Promise<unknown>) {
+        const original = cryptoService.encryptText.bind(cryptoService);
+        let ran = false;
+        vi.spyOn(cryptoService, 'encryptText').mockImplementation(async (...args) => {
+          if (!ran) {
+            ran = true;
+            await change();
+          }
+          return original(...args);
+        });
+      }
+
+      it('a save based on the note before a swap does not put the old attachment back', async () => {
+        const { id, old, loaded } = await noteShowingDrawing();
+        const drawing = await swap(id, old.id);
+        const before = await stored(id);
+
+        const saving = noteService.updateNote(
+          id, { content: `${loaded.content} typed`, attachments: loaded.attachments }, basisOf(loaded)
+        );
+
+        await expect(saving).rejects.toBeInstanceOf(NoteChangedError);
+        expect(await stored(id)).toEqual(before);
+        expect(before.attachments).toEqual([drawing]);
+        expect(await (await attachmentService.getAttachmentData(drawing)).text()).toBe('new');
+      });
+
+      it('a save with no attachment change still goes through after a swap when based on the current note', async () => {
+        const { id, old } = await noteShowingDrawing();
+        const drawing = await swap(id, old.id);
+        const current = (await noteService.getNote(id))!;
+
+        const saved = await noteService.updateNote(
+          id, { content: `${current.content} typed`, attachments: current.attachments }, basisOf(current)
+        );
+
+        expect(await stored(id)).toEqual(saved);
+        expect(await textOf(id)).toBe(`x ![d](attachment:${drawing.id}) typed`);
+        expect(saved.attachments).toEqual([drawing]);
+      });
+
+      it('a swap that lands while a save is being encrypted is not undone', async () => {
+        const { id, old, loaded } = await noteShowingDrawing();
+        let drawing = old;
+        whileEncrypting(async () => { drawing = await swap(id, old.id); });
+
+        const saving = noteService.updateNote(
+          id, { content: `${loaded.content} typed`, attachments: loaded.attachments }, basisOf(loaded)
+        );
+
+        await expect(saving).rejects.toBeInstanceOf(NoteChangedError);
+        expect(drawing.id).not.toBe(old.id);
+        expect((await stored(id)).attachments).toEqual([drawing]);
+        expect(await textOf(id)).toBe(`x ![d](attachment:${drawing.id})`);
+        expect(await attachmentRepository.getBlob(drawing.id)).toBeTruthy();
+      });
+
+      it('a save that says nothing of attachments keeps a swap that lands while it is encrypted', async () => {
+        const { id, old } = await noteShowingDrawing();
+        let drawing = old;
+        whileEncrypting(async () => { drawing = await swap(id, old.id); });
+
+        await noteService.updateNote(id, { tags: ['added'], content: 'typed' });
+
+        const note = await stored(id);
+        expect(drawing.id).not.toBe(old.id);
+        expect(note.attachments).toEqual([drawing]);
+        expect(await textOf(id)).toBe('typed');
+        expect(note.contentHash).toBe(await cryptoService.computeContentHash(note));
+        expect(await attachmentRepository.getBlob(drawing.id)).toBeTruthy();
+      });
+
+      it('a refused save leaves history alone too', async () => {
+        const { id, loaded } = await noteShowingDrawing();
+        const before = await stored(id);
+        expect(before.version).toBe(0);
+
+        const saving = noteService.updateNote(id, { content: 'typed' }, { ...basisOf(loaded), contentHash: 'another' });
+
+        await expect(saving).rejects.toBeInstanceOf(NoteChangedError);
+        expect(await stored(id)).toEqual(before);
+        expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
       });
     });
   });

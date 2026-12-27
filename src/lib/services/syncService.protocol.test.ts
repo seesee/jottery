@@ -2158,6 +2158,50 @@ describe('sync protocol', () => {
       expect((await syncRepository.getNoteSyncMetadata(id))?.lastSyncStatus).toBe('conflict');
     });
 
+    describe('the list refreshed after a sync never holds a note older than storage', () => {
+      /** Swap once the refresh has read the notes, before they are decrypted and in the list */
+      async function swapDuringTheRefresh(): Promise<{ id: string; swap: { newId?: string } }> {
+        const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+        const swap: { newId?: string } = {};
+        const read = noteRepository.getAllNonDeleted.bind(noteRepository);
+        vi.spyOn(noteRepository, 'getAllNonDeleted').mockImplementation(async () => {
+          const asRead = await read();
+          swap.newId ??= (await noteService.replaceAttachment(id, old, file('new'))).attachment.id;
+          return asRead;
+        });
+        return { id, swap };
+      }
+
+      async function expectListAsStored(id: string, swap: { newId?: string }) {
+        const note = await expectSwapKept(id, swap);
+        const listed = get(appNotes).find(n => n.id === id);
+        expect(listed?.attachments.map(a => a.id)).toEqual([swap.newId]);
+        expect(listed?.content).toBe(TEXT(swap.newId!));
+        expect(listed?.contentHash).toBe(note.contentHash);
+        expect(get(appNotes)).toHaveLength(2);
+      }
+
+      it('after a pull', async () => {
+        const { id, swap } = await swapDuringTheRefresh();
+        const pulled = await remoteNote(1);
+        serve(() => ({ notes: [pulled] }));
+
+        await syncService.syncNow();
+
+        await expectListAsStored(id, swap);
+      });
+
+      it('after a push', async () => {
+        const { id, swap } = await swapDuringTheRefresh();
+        await noteService.createNote('to push');
+        serve(() => ({}), accept);
+
+        await syncService.syncNow();
+
+        await expectListAsStored(id, swap);
+      });
+    });
+
     it('a swap while a large deletion is held is in the note that goes to the bin', async () => {
       const { id, old } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
       for (let n = 1; n < 30; n++) {
