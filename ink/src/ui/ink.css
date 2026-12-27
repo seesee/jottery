@@ -1,0 +1,90 @@
+/*
+ * The looks of the drawing canvas and its toolbar. The host loads this once.
+ *
+ * Dark: a `.dark` class on an ancestor, as the web client has. Without one, the
+ * system's setting decides, unless an ancestor has `.ink-theme-by-class`: a host
+ * with a theme setting of its own puts that there, as only it knows that the user
+ * chose a light theme on a dark system. The paper stays white in both.
+ */
+.ink-surface,
+.ink-toolbar {
+  color-scheme: light;
+  --ink-backdrop: #e5e7eb;
+  --ink-page-shadow: rgb(0 0 0 / 0.25);
+  --ink-accent: #2563eb;
+}
+
+@media (prefers-color-scheme: dark) {
+  .ink-surface:not(.ink-theme-by-class *),
+  .ink-toolbar:not(.ink-theme-by-class *) {
+    color-scheme: dark;
+    --ink-backdrop: #111827;
+    --ink-page-shadow: rgb(0 0 0 / 0.7);
+    --ink-accent: #60a5fa;
+  }
+}
+
+.dark .ink-surface,
+.dark .ink-toolbar {
+  color-scheme: dark;
+  --ink-backdrop: #111827;
+  --ink-page-shadow: rgb(0 0 0 / 0.7);
+  --ink-accent: #60a5fa;
+}
+
+/* --- The canvas ---------------------------------------------------------- */
+
+.ink-surface {
+  position: relative;
+  /* Blending stops here */
+  isolation: isolate;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--ink-backdrop);
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* It has the focus only for the shortcuts, and only after it was touched */
+.ink-surface:focus {
+  outline: none;
+}
+
+.ink-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+}
+
+/* The canvas is clear outside the page, so its shadow is the page's */
+.ink-base {
+  filter: drop-shadow(0 1px 6px var(--ink-page-shadow));
+}
+
+.ink-top {
+  /* Every touch is ours: none scrolls or zooms the page around it */
+  touch-action: none;
+  cursor: crosshair;
+  /* The marks on the paper, such as the lasso. The paper is white in any theme */
+  color: #2563eb;
+}
+
+/* The shading in progress darkens the paper but never covers the ink */
+.ink-beneath {
+  mix-blend-mode: multiply;
+}
+
+.ink-read-only .ink-top {
+  cursor: grab;
+}
+
+.ink-read-only .ink-top:active {
+  cursor: grabbing;
+}

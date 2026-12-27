@@ -85,7 +85,7 @@ export interface Input {
   /**
    * Call it when the canvas has a new size, in device pixels, whether or not the
    * object given to `openInput` has it: this one is read from now on. What was in
-   * the middle stays there. A that had no size until now is fitted to the page.
+   * the middle stays there. A canvas that had no size until now is fitted to the page.
    */
   resize(canvas: { width: number; height: number; pixelRatio?: number }): void;
   /** The whole width of the page, from its top. Like `zoomAt`, not during a gesture. */
