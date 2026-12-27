@@ -92,12 +92,12 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
         let last = scalars.count - 1
         let start = isImage ? 2 : 1
         var end = start
-        while true {
-            // A label needs a "](" after it
-            guard end < last else { return nil }
-            if scalars[end] == "]", scalars[end + 1] == "(" { break }
+        while end < last, scalars[end] != "]" {
+            // A bracket in a label has to be escaped.
+            if scalars[end] == "[" { return nil }
             end += scalars[end] == "\\" ? 2 : 1
         }
+        guard end < last, scalars[end + 1] == "(" else { return nil }
 
         let target = end + 2
         guard isImage || scalars[target...].starts(with: "attachment:".unicodeScalars) else { return nil }

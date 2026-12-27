@@ -45,7 +45,7 @@ struct NoteTitleFixtureTests {
 
     /// Guards the parameterised test below, which would pass with no cases.
     @Test func theFixtureIsLoaded() {
-        #expect(NoteTitleFixture.cases.count >= 88)
+        #expect(NoteTitleFixture.cases.count >= 90)
     }
 
     @Test(arguments: NoteTitleFixture.cases)
