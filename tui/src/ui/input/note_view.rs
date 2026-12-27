@@ -53,6 +53,8 @@ pub fn handle_note_view_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     Ok(content) => {
                         app.note_input = content;
                         app.error = None;
+                        // This text hasn't been tried yet
+                        app.save_failed = false;
                     }
                     Err(e) => app.error = Some(format!("{e:#}")),
                 }
@@ -71,8 +73,10 @@ pub fn handle_note_view_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 };
             }
             // After a failed save, Esc gives up on the edit. Otherwise the only way
-            // out of this screen would be a save that may keep failing.
-            KeyCode::Esc if app.error.is_some() => {
+            // out of this screen would be a save that may keep failing. An error alone
+            // doesn't mean that: a sync can finish, and complain, while a note is open.
+            KeyCode::Esc if app.save_failed => {
+                app.save_failed = false;
                 app.error = None;
                 app.editing_note_id = None;
                 app.state = AppState::NoteList;

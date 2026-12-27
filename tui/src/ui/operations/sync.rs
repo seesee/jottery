@@ -11,7 +11,7 @@ use reqwest::blocking::Client;
 use rusqlite::Connection;
 use rust_i18n::t;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
@@ -99,14 +99,22 @@ pub struct SyncOutcome {
     /// Files over the account's upload limit by themselves, by name. Their notes went,
     /// and the files are still owed.
     pub refused_attachments: Vec<String>,
+    /// The ids of those files
+    pub(crate) refused_ids: BTreeSet<String>,
+    /// Whether to tell the user about those notes and files, or they've heard lately
+    pub(crate) refusals_due: bool,
     /// The latest date on any note the server said nothing about. A server skips what's
     /// dated too far ahead without saying so, and only a pull says what time it is there.
-    unanswered_until: Option<DateTime<Utc>>,
+    pub(crate) unanswered_until: Option<DateTime<Utc>>,
 }
 
 impl SyncOutcome {
-    /// What to tell the user about anything over the account's upload limit, if anything was.
+    /// What to tell the user about anything over the account's upload limit, if there's
+    /// anything they haven't heard lately.
     pub fn too_large_message(&self) -> Option<String> {
+        if !self.refusals_due {
+            return None;
+        }
         let mut messages = Vec::new();
         if !self.refused_attachments.is_empty() {
             messages.push(t!("sync.refused_attachments", names = self.refused_attachments.join(", ")).to_string());
@@ -116,11 +124,55 @@ impl SyncOutcome {
         }
         (!messages.is_empty()).then(|| messages.join(" "))
     }
+
+    fn refuse_file(&mut self, id: String, filename: String) {
+        self.refused_ids.insert(id);
+        self.refused_attachments.push(filename);
+    }
 }
 
-/// Files the server refused as too large by themselves, by id. They stay owed, but each
-/// try uploads the whole file, so only a full sync tries one again while this lasts.
-pub type RefusedBlobs = Arc<Mutex<HashSet<String>>>;
+/// How long a file refused as too large waits before it's sent again, and how often the
+/// user hears of the same refusals. The limit rarely changes, and each try uploads the
+/// whole file.
+const REFUSAL_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// What the server refused as too large, for as long as the program runs. It holds ids
+/// rather than names, because it outlives a lock.
+#[derive(Default)]
+pub struct Refusals {
+    /// Files refused by themselves, and when. They stay owed.
+    files: HashMap<String, Instant>,
+    /// What the user last heard about, and when: the files, and how many notes
+    told: Option<(Instant, BTreeSet<String>, usize)>,
+}
+
+impl Refusals {
+    pub(crate) fn hold_back(&mut self, id: &str, now: Instant) {
+        self.files.insert(id.to_string(), now);
+    }
+
+    pub(crate) fn is_held_back(&self, id: &str, now: Instant) -> bool {
+        self.files.get(id).is_some_and(|refused_at| now.saturating_duration_since(*refused_at) < REFUSAL_INTERVAL)
+    }
+
+    /// Whether to tell the user what was refused: when it isn't what they last heard, or
+    /// that was a while ago. If so, this counts as telling them.
+    fn due(&mut self, files: &BTreeSet<String>, notes: usize, now: Instant) -> bool {
+        if files.is_empty() && notes == 0 {
+            return false;
+        }
+        let known = self.told.as_ref().is_some_and(|(told_at, told_files, told_notes)| {
+            told_files == files && *told_notes == notes && now.saturating_duration_since(*told_at) < REFUSAL_INTERVAL
+        });
+        if !known {
+            self.told = Some((now, files.clone(), notes));
+        }
+        !known
+    }
+}
+
+/// Shared by the app and its syncs.
+pub type RefusedUploads = Arc<Mutex<Refusals>>;
 
 /// The server turned this device away, and retrying at once won't help.
 #[derive(Debug, thiserror::Error)]
@@ -202,7 +254,7 @@ impl VaultGate {
 pub(crate) struct SyncLink {
     gate: VaultGate,
     cancelled: Arc<AtomicBool>,
-    refused_blobs: RefusedBlobs,
+    refused_uploads: RefusedUploads,
 }
 
 impl SyncLink {
@@ -210,8 +262,8 @@ impl SyncLink {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    fn refused_blobs(&self) -> MutexGuard<'_, HashSet<String>> {
-        self.refused_blobs.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
+        self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Change the vault, unless this sync has been cancelled.
@@ -322,6 +374,8 @@ struct Run<'a> {
     api_key: String,
     log: &'a dyn Fn(&str),
     link: &'a SyncLink,
+    /// When this sync began, for what was refused before it
+    now: Instant,
 }
 
 impl Run<'_> {
@@ -396,6 +450,7 @@ fn open_run<'a>(
     metadata: &SyncMetadata,
     log: &'a dyn Fn(&str),
     link: &'a SyncLink,
+    now: Instant,
 ) -> Result<Run<'a>> {
     let encrypted_api_key = metadata.api_key.as_ref()
         .ok_or_else(|| anyhow::anyhow!("No API key configured"))?;
@@ -405,7 +460,7 @@ fn open_run<'a>(
 
     let client = crate::http::client(&metadata.sync_endpoint, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
 
-    Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, log, link })
+    Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, log, link, now })
 }
 
 /// A blob as it goes to the server: encrypted, wrapped in JSON, in base64.
@@ -523,7 +578,8 @@ impl PushBatch {
             }
 
             // What `list_owed` holds back for a note in the bin doesn't go with it either
-            let held_back = run.link.refused_blobs().contains(id) || (note.deleted && attachment_repo.is_owed(id)?);
+            let held_back = run.link.refused_uploads().is_held_back(id, run.now)
+                || (note.deleted && attachment_repo.is_owed(id)?);
             if !with_blobs || held_back {
                 self.deferred.insert(id.clone());
                 continue;
@@ -746,20 +802,28 @@ fn owed_blob(run: &Run<'_>, id: &str) -> Result<Option<(String, SyncAttachment)>
     Ok(Some((filename, blob_for_sync(run, id, &data)?)))
 }
 
+/// Name the owed files that are held back because the server refused them earlier.
+fn name_held_back_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
+    for id in run.attachment_repo().list_owed()? {
+        if !run.link.refused_uploads().is_held_back(&id, run.now) {
+            continue;
+        }
+        if let Ok(Some((filename, _, _, _))) = run.attachment_repo().get(&id, run.key) {
+            outcome.refuse_file(id, filename);
+        }
+    }
+    Ok(())
+}
+
 /// Send the blobs that didn't fit with their notes, or that the server has lost, in pushes
 /// of their own.
 ///
 /// A push refused as too large is tried again at half its size. A blob refused by itself
-/// is named in the outcome and stays owed, in case the limit is raised.
+/// is named in the outcome and stays owed, in case the limit is raised, but it's held back
+/// for a while.
 fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
-    let mut queue = VecDeque::new();
-    for id in run.attachment_repo().list_owed()? {
-        if !run.link.refused_blobs().contains(&id) {
-            queue.push_back(id);
-        } else if let Ok(Some((filename, _, _, _))) = run.attachment_repo().get(&id, run.key) {
-            outcome.refused_attachments.push(filename);
-        }
-    }
+    let mut queue: VecDeque<String> = run.attachment_repo().list_owed()?.into();
+    queue.retain(|id| !run.link.refused_uploads().is_held_back(id, run.now));
 
     let mut budget = PUSH_BYTES_PER_BATCH;
     loop {
@@ -804,8 +868,10 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
                     }
                 }
                 Some(SyncRefused::TooLarge(_)) => {
-                    run.link.refused_blobs().extend(request.attachments.into_iter().map(|blob| blob.id));
-                    outcome.refused_attachments.append(&mut filenames);
+                    for (blob, filename) in request.attachments.into_iter().zip(filenames) {
+                        run.link.refused_uploads().hold_back(&blob.id, run.now);
+                        outcome.refuse_file(blob.id, filename);
+                    }
                 }
                 Some(_) => return Err(e),
                 // Not worth failing the sync for: they're still owed at the next one
@@ -856,8 +922,11 @@ fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOu
         push_batch(run, &mut PushBatch::default(), std::mem::take(&mut deletions), false, outcome)?;
     }
 
-    // Blobs go last, once the notes that have them are there
-    match push_notes(run, vouched, unproven, outcome).and_then(|()| push_owed_blobs(run, outcome)) {
+    // Blobs go last, once the notes that have them are there. Those refused earlier are
+    // named even if the notes don't go.
+    let sent_notes = push_notes(run, vouched, unproven, outcome);
+    let named = name_held_back_blobs(run, outcome);
+    match sent_notes.and(named).and_then(|()| push_owed_blobs(run, outcome)) {
         Err(e) if matches!(e.downcast_ref::<SyncRefused>(), Some(SyncRefused::QuotaExceeded(_))) => {
             // The notes stay pending and the blobs owed, and there's still everything to pull
             outcome.quota_exceeded = true;
@@ -1619,15 +1688,21 @@ fn sync_vault(
     force: bool,
     log: &dyn Fn(&str),
     link: &SyncLink,
+    now: Instant,
 ) -> Result<SyncReport> {
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
-    let run = open_run(conn, crypto, key, &metadata, log, link)?;
+    let run = open_run(conn, crypto, key, &metadata, log, link, now)?;
     if force {
-        link.refused_blobs().clear();
+        *link.refused_uploads() = Refusals::default();
     }
 
     let mut outcome = SyncOutcome::default();
-    match push_and_pull(&run, metadata, force, &mut outcome) {
+    let result = push_and_pull(&run, metadata, force, &mut outcome);
+    if !link.is_cancelled() {
+        outcome.refusals_due = link.refused_uploads().due(&outcome.refused_ids, outcome.refused_notes, now);
+    }
+
+    match result {
         Ok((inbox_items, server_key_stale)) => {
             Ok(SyncReport { outcome, inbox_items, server_key_stale, server_key_notice: None })
         }
@@ -1688,7 +1763,7 @@ impl SyncJob {
         let crypto = CryptoService::new();
         let log = |message: &str| crate::ui::app::write_debug_log(&self.debug_log, message);
 
-        let mut report = sync_vault(db.connection(), &crypto, &self.key, self.force, &log, &self.link)?;
+        let mut report = sync_vault(db.connection(), &crypto, &self.key, self.force, &log, &self.link, Instant::now())?;
 
         if self.check_server_key || report.server_key_stale {
             match super::envelope::check_server_key(db.connection(), &crypto, &self.key, &self.password, &self.link, &log) {
@@ -1728,7 +1803,7 @@ fn start_background_sync(
     let link = SyncLink {
         gate: app.sync_gate.clone(),
         cancelled: Arc::default(),
-        refused_blobs: app.refused_blobs.clone(),
+        refused_uploads: app.refused_uploads.clone(),
     };
     let cancelled = link.cancelled.clone();
     let (sender, receiver) = mpsc::channel();
@@ -1811,10 +1886,7 @@ fn finish_background_sync(app: &mut App, result: Result<SyncReport>, force: bool
         Ok(report) => {
             app.inbox_items = report.inbox_items;
             app.server_key_check_owed = false;
-            report_finished_sync(app, &report.outcome, force);
-            if let Some(notice) = report.server_key_notice {
-                app.error = Some(notice);
-            }
+            report_finished_sync(app, &report.outcome, force, report.server_key_notice);
         }
         Err(e) if e.is::<SyncCancelled>() => {}
         Err(e) => report_failed_sync(app, &e, force),
@@ -1870,17 +1942,21 @@ fn run_sync_from_ui(app: &mut App, force: bool) {
     }
 
     match perform_sync(app, force) {
-        Ok(outcome) => report_finished_sync(app, &outcome, force),
+        Ok(outcome) => report_finished_sync(app, &outcome, force, None),
         Err(e) => report_failed_sync(app, &e, force),
     }
 }
 
 /// Show what a finished sync did.
-fn report_finished_sync(app: &mut App, outcome: &SyncOutcome, force: bool) {
+pub(crate) fn report_finished_sync(
+    app: &mut App,
+    outcome: &SyncOutcome,
+    force: bool,
+    server_key_notice: Option<String>,
+) {
     // Reload notes from database to pick up sync changes
-    if let Err(e) = super::notes::load_current_view(app) {
-        app.error = Some(format!("Sync succeeded but failed to reload notes: {}", e));
-    }
+    let reload_failure = super::notes::load_current_view(app).err()
+        .map(|e| format!("Sync succeeded but failed to reload notes: {}", e));
     // Refresh conflict cache after sync
     app.refresh_conflict_cache();
     let conflict_count = app.conflict_note_ids.len();
@@ -1904,7 +1980,7 @@ fn report_finished_sync(app: &mut App, outcome: &SyncOutcome, force: bool) {
         summary
     };
     app.notify(status_msg);
-    report_skipped(app, outcome);
+    report_problems(app, outcome, [reload_failure, server_key_notice]);
 
     // A disabled account gets its stream back when it's turned on again
     if app.sse_gave_up {
@@ -1936,24 +2012,25 @@ fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
 /// back on, so they don't stop for good, and a manual sync still tries.
 const ACCOUNT_DISABLED_PAUSE: Duration = Duration::from_secs(15 * 60);
 
-/// Tell the user about anything the sync had to leave behind.
-fn report_skipped(app: &mut App, outcome: &SyncOutcome) {
-    if outcome.skipped > 0 {
-        app.error = Some(t!("sync.skipped_notes", count = outcome.skipped).to_string());
+/// Tell the user about everything the sync had to leave behind, in one message. The status
+/// bar is one line, so what stops changes from syncing comes first, and what they may well
+/// have heard before comes last.
+fn report_problems(app: &mut App, outcome: &SyncOutcome, others: [Option<String>; 2]) {
+    let mut messages = Vec::new();
+    if outcome.clock_ahead {
+        messages.push(t!("sync.clock_ahead").to_string());
     }
     if outcome.quota_exceeded {
-        app.error = Some(t!("sync.quota_exceeded").to_string());
+        messages.push(t!("sync.quota_exceeded").to_string());
     }
-    if outcome.clock_ahead {
-        app.error = Some(t!("sync.clock_ahead").to_string());
+    messages.extend(others.into_iter().flatten());
+    if outcome.skipped > 0 {
+        messages.push(t!("sync.skipped_notes", count = outcome.skipped).to_string());
     }
-    if let Some(too_large) = outcome.too_large_message() {
-        // Added to a full account's message, which can come from the same sync
-        app.error = Some(if outcome.quota_exceeded {
-            format!("{too_large} {}", t!("sync.quota_exceeded"))
-        } else {
-            too_large
-        });
+    messages.extend(outcome.too_large_message());
+
+    if !messages.is_empty() {
+        app.error = Some(messages.join(" "));
     }
     app.held_deletions = outcome.deletions_held;
 }
@@ -1995,14 +2072,19 @@ fn reload_current_view(app: &mut App) {
 /// Perform bidirectional sync with server
 /// If force is true, pulls all notes from server regardless of last sync time
 pub fn perform_sync(app: &mut App, force: bool) -> Result<SyncOutcome> {
+    perform_sync_at(app, force, Instant::now())
+}
+
+/// The same, at a given time.
+fn perform_sync_at(app: &mut App, force: bool, now: Instant) -> Result<SyncOutcome> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
     let key = app.key.as_ref().ok_or_else(|| anyhow::anyhow!("Encryption key not available"))?;
 
     let debug_log = app.debug_log.clone();
     let log = move |message: &str| crate::ui::app::write_debug_log(&debug_log, message);
 
-    let link = SyncLink { refused_blobs: app.refused_blobs.clone(), ..Default::default() };
-    let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link)?;
+    let link = SyncLink { refused_uploads: app.refused_uploads.clone(), ..Default::default() };
+    let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link, now)?;
     app.inbox_items = report.inbox_items;
 
     // Reload notes to ensure UI is up to date
@@ -2029,7 +2111,7 @@ pub fn fetch_all_missing_blobs(app: &App) -> Result<usize> {
     let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
     let link = SyncLink::default();
     let log = |_: &str| {};
-    let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link)?;
+    let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
 
     let before = run.attachment_repo().list_missing_blobs()?.len();
     fetch_missing_blobs(&run, usize::MAX);
@@ -3316,7 +3398,7 @@ mod tests {
         let metadata = sync_metadata(&app);
         let crypto = CryptoService::new();
         let db = app.db.as_mut().unwrap();
-        let run = open_run(db.connection(), &crypto, key(), &metadata, &log, &link).unwrap();
+        let run = open_run(db.connection(), &crypto, key(), &metadata, &log, &link, Instant::now()).unwrap();
         with_hash(&run, stale).unwrap();
 
         let stored = NoteRepository::new(db.connection()).get(&note.id, key()).unwrap().unwrap();
@@ -4693,7 +4775,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_blob_is_named_every_time_but_only_uploaded_again_by_a_full_sync() {
+    fn a_refused_blob_stays_in_the_outcome_but_is_not_uploaded_every_time() {
         let server = StubServer::start(vec![], vec![]);
         *server.upload_limit.lock().unwrap() = Some(1024);
         let mut app = app_connected_to(&server.endpoint);
@@ -4754,6 +4836,110 @@ mod tests {
             t!("sync.refused_attachments", names = "file-0.png, file-1.png"),
             t!("sync.refused_notes", count = 1),
         )));
+    }
+
+    /// The status bar is one line, so what comes first is what's sure to be read.
+    #[test]
+    fn everything_a_sync_has_to_say_is_said_worst_first() {
+        let refused = t!("sync.refused_attachments", names = "big.png").to_string();
+        let clock = t!("sync.clock_ahead").to_string();
+        let quota = t!("sync.quota_exceeded").to_string();
+        let skipped = t!("sync.skipped_notes", count = 2).to_string();
+        let too_large = SyncOutcome {
+            refused_attachments: vec!["big.png".to_string()],
+            refusals_due: true,
+            ..Default::default()
+        };
+
+        for (outcome, expected) in [
+            (SyncOutcome { clock_ahead: true, ..too_large.clone() }, vec![&clock, &refused]),
+            (SyncOutcome { quota_exceeded: true, ..too_large.clone() }, vec![&quota, &refused]),
+            (SyncOutcome { skipped: 2, ..too_large.clone() }, vec![&skipped, &refused]),
+            (
+                SyncOutcome { clock_ahead: true, quota_exceeded: true, skipped: 2, ..too_large },
+                vec![&clock, &quota, &skipped, &refused],
+            ),
+        ] {
+            let mut app = app_connected_to("http://127.0.0.1");
+            report_finished_sync(&mut app, &outcome, false, None);
+            let expected: Vec<&str> = expected.into_iter().map(String::as_str).collect();
+            assert_eq!(app.error, Some(expected.join(" ")));
+        }
+    }
+
+    #[test]
+    fn a_failure_to_reload_notes_is_not_hidden_by_a_refusal() {
+        let mut app = app_connected_to("http://127.0.0.1");
+        app.db.as_ref().unwrap().connection().execute_batch("DROP TABLE notes").unwrap();
+        let outcome = SyncOutcome { refused_notes: 1, refusals_due: true, ..Default::default() };
+
+        report_finished_sync(&mut app, &outcome, false, None);
+
+        let error = app.error.clone().unwrap();
+        assert!(error.starts_with("Sync succeeded but failed to reload notes"), "{error}");
+        assert!(error.ends_with(t!("sync.refused_notes", count = 1).as_ref()), "{error}");
+    }
+
+    #[test]
+    fn a_refused_blob_is_tried_and_mentioned_again_after_an_hour() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        add_note_with_blobs(&app, &[2048]);
+        let start = Instant::now();
+        let minutes = |count: u64| start + Duration::from_secs(count * 60);
+
+        assert!(perform_sync_at(&mut app, false, start).unwrap().too_large_message().is_some());
+        let uploads = server.too_large().len();
+
+        let quiet = perform_sync_at(&mut app, false, minutes(59)).unwrap();
+        assert_eq!(quiet.refused_attachments, vec!["file-0.png".to_string()]);
+        assert_eq!(quiet.too_large_message(), None);
+        assert_eq!(server.too_large().len(), uploads);
+
+        assert!(perform_sync_at(&mut app, false, minutes(60)).unwrap().too_large_message().is_some());
+        assert_eq!(server.too_large().len(), uploads + 1);
+        assert_eq!(perform_sync_at(&mut app, false, minutes(61)).unwrap().too_large_message(), None);
+
+        // Asked for by the user, so it's tried and answered at once
+        assert!(perform_sync_at(&mut app, true, minutes(62)).unwrap().too_large_message().is_some());
+        assert_eq!(server.too_large().len(), uploads + 2);
+    }
+
+    #[test]
+    fn another_refused_blob_is_mentioned_at_once_with_the_first() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        let start = Instant::now();
+        add_note_with_blobs(&app, &[2048]);
+        perform_sync_at(&mut app, false, start).unwrap();
+
+        add_note_with_blobs(&app, &[16, 2048]);
+        let outcome = perform_sync_at(&mut app, false, start).unwrap();
+
+        assert_eq!(
+            outcome.too_large_message(),
+            Some(t!("sync.refused_attachments", names = "file-0.png, file-1.png").to_string()),
+        );
+    }
+
+    /// Blobs aren't sent once the quota stops a note, but one refused earlier is known.
+    #[test]
+    fn a_quota_reached_among_notes_does_not_drop_the_names_already_known() {
+        let server = StubServer::start(vec![], vec![]);
+        *server.upload_limit.lock().unwrap() = Some(1024);
+        let mut app = app_connected_to(&server.endpoint);
+        add_note_with_blobs(&app, &[2048]);
+        let start = Instant::now();
+        perform_sync_at(&mut app, false, start).unwrap();
+
+        *server.quota_full.lock().unwrap() = true;
+        pending_note(&app, "Waiting for room");
+        let outcome = perform_sync_at(&mut app, false, start).unwrap();
+
+        assert!(outcome.quota_exceeded);
+        assert_eq!(outcome.refused_attachments, vec!["file-0.png".to_string()]);
     }
 
     #[test]

@@ -77,33 +77,19 @@ pub fn render_note_view(app: &App, frame: &mut Frame) {
     frame.render_widget(text, chunks[1]);
 
     // Help text
-    let help = match app.input_mode {
+    let hint = match app.input_mode {
+        _ if app.save_failed => t!("note.save_retry_hint"),
         InputMode::Normal | InputMode::Insert | InputMode::SettingsEdit | InputMode::PasswordVerify
             | InputMode::BulkAddTags | InputMode::BulkRemoveTags | InputMode::BulkSetColour | InputMode::BulkExportPath
-            | InputMode::SaveSearchName => {
-            Paragraph::new(t!("note.view_hint").to_string())
-                .style(Style::default().fg(app.color_scheme.muted))
-                .alignment(Alignment::Center)
-        }
-        InputMode::Tag => {
-            Paragraph::new(t!("tags.edit_hint").to_string())
-                .style(Style::default().fg(app.color_scheme.muted))
-                .alignment(Alignment::Center)
-        }
-        InputMode::AttachmentPath => {
-            Paragraph::new(t!("attachment.path_hint").to_string())
-                .style(Style::default().fg(app.color_scheme.muted))
-                .alignment(Alignment::Center)
-        }
+            | InputMode::SaveSearchName => t!("note.view_hint"),
+        InputMode::Tag => t!("tags.edit_hint"),
+        InputMode::AttachmentPath => t!("attachment.path_hint"),
     };
-    let help = match &app.error {
-        Some(error) => Paragraph::new(vec![
-            Line::styled(error.as_str(), Style::default().fg(app.color_scheme.error)),
-            Line::styled(t!("note.save_retry_hint").to_string(), Style::default().fg(app.color_scheme.muted)),
-        ])
-        .alignment(Alignment::Center),
-        None => help,
-    };
+    let mut help: Vec<Line> = app.error.iter()
+        .map(|error| Line::styled(error.as_str(), Style::default().fg(app.color_scheme.error)))
+        .collect();
+    help.push(Line::styled(hint.to_string(), Style::default().fg(app.color_scheme.muted)));
+    let help = Paragraph::new(help).alignment(Alignment::Center);
     frame.render_widget(help, chunks[2]);
 
     // Show cursor

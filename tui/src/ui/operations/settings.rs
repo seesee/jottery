@@ -217,7 +217,7 @@ fn point_sync_at(app: &mut App, endpoint: &str) -> Result<()> {
         if metadata.sync_endpoint != endpoint {
             // What it's fetching belongs to the old address, and so does the upload limit
             super::sync::cancel_background_sync(app);
-            app.refused_blobs = Default::default();
+            app.refused_uploads = Default::default();
             let Some(db) = &app.db else {
                 return Ok(());
             };
@@ -453,7 +453,7 @@ pub fn register_device(app: &mut App, endpoint: &str, email: &str, password: &st
     // A sync still running belongs to whatever this device was connected to before, and
     // so does the upload limit
     super::sync::cancel_background_sync(app);
-    app.refused_blobs = Default::default();
+    app.refused_uploads = Default::default();
 
     app.debug_log("[Register] Starting device registration");
 
@@ -666,6 +666,32 @@ mod tests {
         assert_eq!(metadata.sync_endpoint, "https://new.example.com");
         assert_eq!(metadata.pull_cursor, None);
         assert_eq!(metadata.last_pull_at, None);
+    }
+
+    /// Another server, or another account, may take what the last one refused.
+    #[test]
+    fn a_new_address_or_registration_forgets_what_was_too_large() {
+        let now = Instant::now();
+        let refuse_one = |app: &App| app.refused_uploads.lock().unwrap().hold_back("id", now);
+        let is_held_back = |app: &App| app.refused_uploads.lock().unwrap().is_held_back("id", now);
+
+        let mut app = connected_app("https://old.example.com");
+        refuse_one(&app);
+        app.selected_setting = 5;
+        app.setting_input = "https://old.example.com".to_string();
+        save_setting_value(&mut app).unwrap();
+        assert!(is_held_back(&app));
+        app.setting_input = "https://new.example.com".to_string();
+        save_setting_value(&mut app).unwrap();
+        assert!(!is_held_back(&app));
+
+        // The server turns the device away, but by then the old account is done with
+        let (endpoint, _) = revoke_server("401 Unauthorized");
+        let mut app = connected_app(&endpoint);
+        app.unlock_password = Some(zeroize::Zeroizing::new(uuid::Uuid::new_v4().to_string()));
+        refuse_one(&app);
+        assert!(register_device(&mut app, &endpoint, "me@example.com", "account password", "Laptop").is_err());
+        assert!(!is_held_back(&app));
     }
 
     /// The server's answer to a device being revoked, and how many times it was asked.

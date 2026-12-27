@@ -159,8 +159,10 @@ pub struct App {
     pub(crate) last_sync_absorb: Option<Instant>,
     /// Keeps a background sync and this thread from changing the vault at the same time
     pub(crate) sync_gate: crate::ui::operations::sync::VaultGate,
-    /// Files too large for the account, which aren't uploaded again just to be refused
-    pub(crate) refused_blobs: crate::ui::operations::sync::RefusedBlobs,
+    /// What was too large for the account, so it isn't uploaded, or mentioned, every time
+    pub(crate) refused_uploads: crate::ui::operations::sync::RefusedUploads,
+    /// The open note couldn't be saved. Until it is, Esc gives up on the edit.
+    pub(crate) save_failed: bool,
     /// The next successful sync should look at the server's copy of the key
     pub(crate) server_key_check_owed: bool,
     /// Current color scheme (cached from settings)
@@ -394,7 +396,8 @@ impl App {
             sync_requested: None,
             last_sync_absorb: None,
             sync_gate: Default::default(),
-            refused_blobs: Default::default(),
+            refused_uploads: Default::default(),
+            save_failed: false,
             server_key_check_owed: false,
             color_scheme: crate::ui::ColorScheme::default(),
             color_palette_cache: Vec::new(), // Populated when settings are loaded
@@ -608,6 +611,7 @@ impl App {
         self.sync_status = None;
         self.sync_status_set_at = None;
         self.error = None;
+        self.save_failed = false;
         self.editing_note_id = None;
         self.selected_note = 0;
         self.selected_note_id = None;

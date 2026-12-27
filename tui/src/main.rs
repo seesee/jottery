@@ -1069,7 +1069,7 @@ fn set_note_archived(db_path: &Path, password: Option<String>, id: &str, archive
 
 /// Say what a finished sync did, including anything it couldn't do.
 fn report_sync(outcome: &ui::operations::sync::SyncOutcome) {
-    // codeql[rust/cleartext-logging] these are note counts; CodeQL taints the sync result via the `?` on the api_key
+    // codeql[rust/cleartext-logging] this is a note count; CodeQL taints the sync result via the `?` on the api_key
     outln!("✓ {}: {}", t!("sync.success"), outcome.synced);
     if outcome.rejected > 0 {
         errln!("⚠ {}", t!("sync.rejected_notes", count = outcome.rejected));
@@ -1081,6 +1081,7 @@ fn report_sync(outcome: &ui::operations::sync::SyncOutcome) {
         errln!("⚠ {}", t!("sync.quota_exceeded"));
     }
     if let Some(too_large) = outcome.too_large_message() {
+        // codeql[rust/cleartext-logging] the user's own filenames, on their own terminal; nothing logs them
         errln!("⚠ {}", too_large);
     }
     if outcome.deletions_held > 0 {
