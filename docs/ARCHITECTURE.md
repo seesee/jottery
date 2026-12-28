@@ -88,7 +88,7 @@ Settings (themes, colour names, shortcuts) are not synced.
 
 ## Shared contracts
 
-Four contracts in `docs/` define behaviour clients must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
+The contracts in `docs/` define behaviour clients must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
 
 | Contract | What it fixes | Run by |
 |---|---|---|

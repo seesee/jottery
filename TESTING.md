@@ -95,7 +95,7 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 
 ## Shared fixtures
 
-Four contracts in `docs/` keep the clients in agreement, and each suite that runs one reads it from there rather than from a copy:
+The contracts in `docs/` keep the clients in agreement, and each suite that runs one reads it from there rather than from a copy:
 
 - `docs/search-query-fixture.json`: search queries and the notes each should find. Run by `src/lib/services/searchService.query.test.ts`, `tui/src/search.rs`, `JotteryTests/SearchQueryFixtureTests.swift` and Android's `SearchFixtureTest.kt`.
 - `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
