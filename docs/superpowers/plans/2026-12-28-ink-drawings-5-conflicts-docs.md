@@ -25,7 +25,7 @@
 
 ## The rule (binding for Tasks 1 to 3)
 
-Names: **L** local text, **S** server text, **A** ancestor text or none. Text is split into lines as `docs/drawing-note-fixture.json` rule 1 says. Every line keeps its own line ending; an inserted line takes the ending of the line it follows, or `\n`. Empty text has no lines.
+Names: **L** local text, **S** server text, **A** ancestor text or none. Text is split into lines as `docs/drawing-note-fixture.json` rule 1 says. Every line keeps its own line ending; an inserted line takes the ending of the line it follows; if that line has none (it was the last), the ending of the line before it, or `\n`. The result's last line has no ending. Empty text has no lines.
 
 A **page** is a line that the existing page-line reader accepts (trimmed, exactly `![label](attachment:<uuid>)`, outside a code fence) **and** whose id is a drawing: in a Drawing note (either side's `syntaxLanguage` is `drawing`) every such line; in any other note, only ids whose attachment, on either side, has a filename ending `.ink.png`. The caller supplies the set of drawing ids; the merge function is pure. Every other line is **text**.
 
@@ -33,18 +33,18 @@ The result is the local text with the server's changes to pages applied. Text is
 
 **With an ancestor.**
 
-1. *What each side did to each ancestor page.* Take the ids of the pages of A and of one side, as two sequences, and align them by longest common subsequence. To make both clients agree: `len[i][j]` is the LCS length of `a[i...]` and `b[j...]`; walk from `i = j = 0`; equal ids match and both advance; otherwise advance `i` if `len[i+1][j] >= len[i][j+1]`, else `j`. An ancestor id that also appears anywhere on that side is **kept** (matched or not: an unmatched one was moved). Between matches, the unmatched ancestor pages not kept and the unmatched side pages whose ids A lacks are paired in order: each pair is a **replacement**; a leftover ancestor page is **deleted**; a leftover side page is an **addition**.
+1. *What each side did to each ancestor page.* Take the ids of the pages of A and of one side, as two sequences, and align them by longest common subsequence. To make both clients agree: `len[i][j]` is the LCS length of `a[i...]` and `b[j...]`; walk from `i = j = 0`; equal ids match and both advance; otherwise advance `i` if `len[i+1][j] >= len[i][j+1]`, else `j`. An ancestor id that also appears anywhere on that side is **kept** (matched or not: an unmatched one was moved). Between matches, the unmatched ancestor pages not kept and the unmatched side pages whose ids A lacks are paired, first each ancestor page with the first unpaired side page that has the same label, then the rest in order: each pair is a **replacement**; a leftover ancestor page is **deleted**; a leftover side page is an **addition**.
 2. *Walk the local lines in order.* Text is copied. A local page gives:
    - if it keeps ancestor page x: nothing if the server deleted x; the server's replacement of x if it replaced it; otherwise the page itself;
-   - if it replaces ancestor page x: itself, followed by the server's replacement of x if the server also replaced it (both versions, local first); otherwise itself alone;
+   - if it replaces ancestor page x: itself, followed by the server's replacement of x if the server also replaced it with a different page (both versions, local first); otherwise itself alone;
    - if it is an addition: itself.
    Whenever one line stands for ancestor page x, its label is the local label if that differs from A's label for x, otherwise the server's label for x (or for its replacement).
-3. *The server's other pages.* In the server's order, each server addition, and each server replacement of a page the local side deleted, is inserted after the result line that came from the nearest page before it in S that has one; failing that, before the first page of the result; failing that, at the end. A page whose id the result already has is skipped.
+3. *The server's other pages.* In the server's order, each server addition, and each server replacement of a page the local side deleted, is inserted after the result line that came from the nearest page before it in S that has one (the line with its id, or the local replacement of the same ancestor page), and after any local additions directly following that line, so that the local side's new pages come first; failing that, before the first page of the result; failing that, at the end. A page whose id the result already has is skipped.
 4. *Nothing new is dropped.* Any page of L or of S whose id is not in A's pages and not in the result is appended at the end.
 
 **Without an ancestor.** L, followed by each page of S whose id no page of L has.
 
-**Attachments of the merged note.** The local list in its order, then the server's that the local list lacks, keeping an attachment when any of these holds: it is not a drawing; `attachment:<its id>` appears anywhere in the merged text; it is in the local list and doesn't so appear in the local text; it is in the server list and doesn't so appear in the server text. (The last two leave alone a drawing that was already attached without a line.)
+**Attachments of the merged note.** The local list in its order, then the server's that the local list lacks, keeping an attachment when any of these holds: it is not a drawing; `attachment:<its id>` appears anywhere in the merged text; it is in the local list and is not a page of the local text; it is in the server list and is not a page of the server text. (The last two leave alone a drawing that was already attached without a line.)
 
 **When the resolution is offered.** Both sides decrypted, and the set of page ids of L differs from the set of page ids of S.
 
