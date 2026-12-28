@@ -117,7 +117,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures | `xcodebuild test` on the simulator; an unsigned Release build |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures | `xcodebuild test` on the simulator, one test at a time (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
 | `codeql-swift.yml` | `ios-native/**`, plus pushes to `main` that touch it and weekly | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |

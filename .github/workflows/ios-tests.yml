@@ -31,6 +31,12 @@ jobs:
 
       # Package.resolved holds the package versions the app was tested with,
       # so resolution must not move them.
+      #
+      # One test at a time. In parallel, some 70 tests each open a web page at
+      # once, and the runner then takes a minute or two to launch WebKit's
+      # processes: its GPU process is declared unresponsive, every page is
+      # closed, and whichever tests were waiting on one fail. A developer's Mac
+      # copes with the parallel run; the runner doesn't.
       - name: Run tests
         working-directory: ios-native/Jottery
         run: |
@@ -39,6 +45,7 @@ jobs:
             -scheme Jottery \
             -destination 'platform=iOS Simulator,name=iPhone 17' \
             -disableAutomaticPackageResolution \
+            -parallel-testing-enabled NO \
             -resultBundlePath TestResults.xcresult
 
       - name: Upload test results
