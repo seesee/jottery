@@ -853,6 +853,7 @@ describe('keeping both drawings', () => {
 
   afterEach(async () => {
     keyManager.clearMasterKey();
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await cleanupTestDB();
   });
@@ -931,7 +932,8 @@ describe('keeping both drawings', () => {
 
   it('dates the note to outlast a deletion on the server', async () => {
     await conflictOver(await redrawn());
-    const serverDeletedAt = new Date(Date.now() + 3_600_000).toISOString();
+    vi.setSystemTime('2026-11-06T00:00:00.000Z');
+    const serverDeletedAt = '2026-11-06T01:00:00.000Z';
     const metadata = await syncRepository.getNoteSyncMetadata(noteId);
     await syncRepository.updateNoteSyncMetadata(noteId, {
       noteId, conflictData: { ...metadata!.conflictData!, serverDeletedAt },
@@ -939,7 +941,7 @@ describe('keeping both drawings', () => {
 
     await resolveKeepBothDrawings(noteId);
 
-    expect(Date.parse((await stored()).modifiedAt)).toBeGreaterThan(Date.parse(serverDeletedAt));
+    expect((await stored()).modifiedAt).toBe('2026-11-06T01:00:00.001Z');
   });
 
   it('merges the note as it is now, not as it was when the conflict was found', async () => {
@@ -1025,6 +1027,42 @@ describe('keeping both drawings', () => {
     const note = await stored();
     expect(await textOf(note)).toBe(text(page('Two', MINE), page('Two', THEIRS)));
     expect(idsOf(note)).toEqual([ONE, MINE, THEIRS]);
+  });
+
+  it('merges with one key throughout, so that locking meanwhile leaves out no drawing', async () => {
+    await conflictOver({
+      ancestor: page('One', OLD), local: page('One', MINE), server: page('One', THEIRS), localType: 'markdown', serverType: 'markdown',
+      localAttachments: await allAttached([MINE]), serverAttachments: await allAttached([THEIRS]),
+    });
+    const read = syncRepository.getNoteSyncMetadata.bind(syncRepository);
+    vi.spyOn(syncRepository, 'getNoteSyncMetadata').mockImplementationOnce(async id => {
+      const metadata = await read(id);
+      keyManager.clearMasterKey();
+      return metadata;
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    expect(keyManager.getMasterKey()).toBeNull();
+    const note = await stored();
+    expect(await textOf(note)).toBe(`${page('One', MINE)}\n${page('One', THEIRS)}`);
+    expect(idsOf(note)).toEqual([MINE, THEIRS]);
+  });
+
+  it('counts an attachment whose name cannot be read as no drawing, but keeps it, and logs that', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await conflictOver({
+      ancestor: 'Text', local: 'Text', server: `Text\n${page('One', THEIRS)}\n${page('Two', THREE)}`,
+      localType: 'markdown', serverType: 'markdown',
+      localAttachments: [], serverAttachments: [{ ...await attached(THEIRS), filename: 'damaged' }, await attached(THREE)],
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    const note = await stored();
+    expect(await textOf(note)).toBe(`Text\n${page('Two', THREE)}`);
+    expect(idsOf(note)).toEqual([THEIRS, THREE]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(THEIRS), expect.anything());
   });
 
   it.each([

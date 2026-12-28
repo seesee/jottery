@@ -17,8 +17,8 @@ import { keyManager } from './keyManager';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { attachmentRepository } from './attachmentRepository';
 import { repairAttachment } from './vaultHealthService';
-import { isDrawingAttachment } from './inkService';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
+import { isInkFilename } from '../../../ink/src';
 import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
 import { DRAWING_LANGUAGE } from '../utils/drawingNote';
 import { ApplicationLockedError, CryptoError, NotFoundError } from '../errors';
@@ -102,14 +102,33 @@ async function decryptLocalContent(note: Note, key: CryptoKey): Promise<string |
   }
 }
 
+/**
+ * Whether an attachment is named as a drawing. With the key of the resolution, not the
+ * current one, which is gone if the app locks meanwhile: every name would then read as no
+ * drawing. One that won't decrypt counts as none, so the merge leaves its lines as text.
+ */
+async function isNamedAsDrawing(attachment: Attachment, key: CryptoKey): Promise<boolean> {
+  try {
+    return isInkFilename(await cryptoService.decryptText(JSON.parse(attachment.filename), key));
+  } catch (error) {
+    console.warn(`[ConflictService] The name of attachment ${attachment.id} failed to decrypt, so it counts as no drawing:`, error);
+    return false;
+  }
+}
+
 /** The ids that are drawings, as docs/drawing-merge-fixture.json has it (rule 3) */
-async function drawingIdsOf(note: Note, conflict: ConflictData, ancestor: string | null): Promise<DrawingIds> {
+async function drawingIdsOf(
+  note: Note,
+  conflict: ConflictData,
+  ancestor: string | null,
+  key: CryptoKey
+): Promise<DrawingIds> {
   if (note.syntaxLanguage === DRAWING_LANGUAGE || conflict.serverSyntaxLanguage === DRAWING_LANGUAGE) {
     return 'all';
   }
   const attached = { drawings: [] as string[], others: [] as string[] };
   for (const attachment of [...note.attachments, ...(conflict.serverAttachments as Attachment[])]) {
-    (await isDrawingAttachment(attachment) ? attached.drawings : attached.others).push(attachment.id);
+    (await isNamedAsDrawing(attachment, key) ? attached.drawings : attached.others).push(attachment.id);
   }
   return drawingIdsFrom(ancestor, attached);
 }
@@ -168,7 +187,7 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
 
   const localContent = await decryptLocalContent(localNote, masterKey.key);
   const offersBothDrawings = localContent !== null && serverContent !== null
-    && drawingsDiffer(localContent, serverContent, await drawingIdsOf(localNote, conflict, ancestorContent));
+    && drawingsDiffer(localContent, serverContent, await drawingIdsOf(localNote, conflict, ancestorContent, masterKey.key));
 
   return {
     noteId,
@@ -482,7 +501,7 @@ export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
   }
   const ancestor = await decryptAncestorContent(conflict, masterKey.key);
 
-  const drawingIds = await drawingIdsOf(note, conflict, ancestor);
+  const drawingIds = await drawingIdsOf(note, conflict, ancestor, masterKey.key);
   const merged = mergeDrawingText(local, server, ancestor, drawingIds);
 
   const serverAttachments = conflict.serverAttachments as Attachment[];

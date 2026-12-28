@@ -29,6 +29,7 @@
     if (!noteId) return;
 
     loading = true;
+    conflictInfo = null;
     try {
       conflictInfo = await conflictService.getConflictInfo(noteId);
       if (conflictInfo) {
@@ -317,7 +318,7 @@
                 disabled={resolving}
                 aria-describedby="keep-both-drawings-description"
                 data-testid="btn-keep-both-drawings"
-                class="px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
+                class="px-4 py-2 bg-green-700 text-white rounded-md hover:bg-green-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
               >
                 {$_('conflict.keepBothDrawings')}
               </button>
