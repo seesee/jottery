@@ -27,7 +27,7 @@
 
 Names: **L** local text, **S** server text, **A** ancestor text or none. Text is split into lines as `docs/drawing-note-fixture.json` rule 1 says. Every line keeps its own line ending; an inserted line takes the ending of the line it follows; if that line has none (it was the last), the ending of the line before it, or `\n`. The result's last line has no ending. Empty text has no lines.
 
-A **page** is a line that the existing page-line reader accepts (trimmed, exactly `![label](attachment:<uuid>)`, outside a code fence) **and** whose id is a drawing: in a Drawing note (either side's `syntaxLanguage` is `drawing`) every such line; in any other note, only ids whose attachment, on either side, has a filename ending `.ink.png`. The caller supplies the set of drawing ids; the merge function is pure. Every other line is **text**.
+A **page** is a line that the existing page-line reader accepts (trimmed, exactly `![label](attachment:<uuid>)`, outside a code fence) **and** whose id is a drawing: in a Drawing note (either side's `syntaxLanguage` is `drawing`) every such line; in any other note, only ids whose attachment, on either side, has a filename ending `.ink.png`. In such a note the set also holds the id of every page-shaped line of A that neither side's attachment list has: a drawing both sides have since redrawn is on neither list, and would otherwise not be seen as the page both replaced. The caller supplies the set of drawing ids; the merge function is pure. Every other line is **text**.
 
 The result is the local text with the server's changes to pages applied. Text is never taken from the server, and the local order of pages stands.
 
