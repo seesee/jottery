@@ -130,10 +130,18 @@ npm run check:dist   # fails if dist/ is not what the sources build
 git add dist
 ```
 
-`draw.html` is the canvas for a drawing in a Markdown note. The app opens it over the
-whole screen (`Views/Drawing/`), `DrawingSession` speaks with it, and `OpenDrawing`
-decides where a saved drawing goes. A lock, or going to the background, first asks the
-page for what is on it. `DrawingSnapshots` writes pictures of the canvas to a folder,
+`draw.html` is the canvas for a drawing in a Markdown note and for the pages of a Drawing
+note. The app opens it over the whole screen (`Views/Drawing/`), `DrawingSession` speaks
+with it, and `OpenDrawing` decides where a saved drawing goes. A lock, or going to the
+background, first asks the page for what is on it.
+
+A Drawing note shows its pages (`DrawingNoteView`) in place of a text editor.
+`DrawingPages` follows the note's page lines, which `DrawingNoteText` reads and writes,
+and makes every change to them. On the canvas, going to another page saves the one
+before it first. The page refuses to open another while it has strokes that aren't
+stored (`busy` in `webview-bundles/src/bridge.ts`), so none can end up on the wrong one.
+
+`DrawingSnapshots` writes pictures of the canvas and the pages to a folder,
 and is skipped unless you name one:
 
 ```sh
