@@ -19,7 +19,7 @@ import {
   readInk,
   renderCost,
 } from '../../../ink/src';
-import type { Drawing } from '../../../ink/src';
+import type { Drawing, Paper, Tool, ToolChoice } from '../../../ink/src';
 import { browserClock, handleInkKey, mountSurface, mountToolbar } from '../../../ink/src/ui';
 import type { Surface, Toolbar, ToolbarLabels } from '../../../ink/src/ui';
 import '../../../ink/src/ui/ink.css';
@@ -42,6 +42,11 @@ const TEXT_LABELS = [
   'fingerDraws', 'fit', 'zoomIn', 'zoomOut', 'duplicate', 'deleteSelection', 'done', 'cancel', 'drawingFull',
   'pageEdge', 'style', 'more',
 ] as const satisfies readonly (keyof ToolbarLabels)[];
+const PAPERS = ['plain', 'ruled', 'grid', 'dots'] as const satisfies readonly Paper[];
+const TOOLS = [
+  'pen', 'pencil', 'shade', 'eraser', 'area-eraser', 'lasso', 'line', 'arrow', 'rectangle', 'ellipse',
+] as const satisfies readonly ToolChoice[];
+const STYLED = ['pen', 'pencil', 'shade'] as const satisfies readonly Tool[];
 /** In the order of the palette */
 const COLOURS = ['black', 'grey', 'red', 'orange', 'yellow', 'green', 'blue', 'purple'];
 
@@ -52,6 +57,12 @@ interface Canvas {
   save(reason: SaveRequest['reason']): void;
   stored(parentId: unknown): void;
   storeFailed(): void;
+  /** Whether something would be lost if it went now */
+  isUnsaved(): boolean;
+  /** Runs it once nothing is being drawn. */
+  whenIdle(run: () => void): void;
+  /** Tells Swift what is in the user's hand, if it doesn't know */
+  tellTools(): void;
   destroy(): void;
 }
 
@@ -60,6 +71,8 @@ const surfaceHost = document.getElementById('canvas')!;
 
 /** What was opened last. It has no canvas if it can't be edited. */
 let current: { token: string; canvas: Canvas | null } | null = null;
+/** What the last `tools` said */
+let toldTools = '';
 
 // ---- What Swift sends ----
 
@@ -85,8 +98,8 @@ function toBase64(bytes: Uint8Array): string {
 }
 
 /** A file's drawing, if it can be edited. Otherwise Swift shows the file as a picture. */
-function read(base64: string | null): { kind: DrawingKind; drawing?: Drawing } {
-  if (base64 === null) return { kind: 'new', drawing: newDrawing('plain', null) };
+function read(base64: string | null, paper: unknown): { kind: DrawingKind; drawing?: Drawing } {
+  if (base64 === null) return { kind: 'new', drawing: newDrawing(PAPERS.find(known => known === paper) ?? 'plain', null) };
   const bytes = fromBase64(base64);
   if (!bytes) return { kind: 'plain' };
   const ink = readInk(bytes, inkCodec);
@@ -136,11 +149,26 @@ function applyTheme(dark: boolean): void {
   document.documentElement.classList.toggle('dark', dark === true);
 }
 
+/** Takes up the tools that another page was left with. What isn't a tool or a style is passed over. */
+function takeUp(carry: unknown, { input }: Surface): void {
+  const { tool, styles, fingerDraws } = Object(carry) as Record<string, unknown>;
+  for (const name of STYLED) {
+    const { colour, width, opacity } = Object(Object(styles)[name]) as Record<string, unknown>;
+    if (typeof colour === 'string' && typeof width === 'number' && typeof opacity === 'number') {
+      input.setStyle(name, { colour, width, opacity });
+    }
+  }
+  const known = TOOLS.find(name => name === tool);
+  if (known) input.setTool(known);
+  if (typeof fingerDraws === 'boolean') input.setFingerDraws(fingerDraws);
+}
+
 // ---- The canvas ----
 
 function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
   const { token, readOnly } = request;
   const isNew = request.bytes === null;
+  const isPage = request.isPage === true;
   let parent = idOf(request.parentId);
   const text = reader(request.labels);
   const language = languageOf(request.locale);
@@ -149,6 +177,9 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
   let toolbar: Toolbar | undefined;
   let toldDirty = false;
   let isGone = false;
+  let hasOverflown = false;
+  let isOpened = false;
+  let waiting: (() => void)[] = [];
   const surface = mountSurface(surfaceHost, {
     drawing,
     newId: () => crypto.randomUUID(),
@@ -158,6 +189,13 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     onChange: () => {
       toolbar?.refresh();
       tellDirty();
+      if (isOpened) tellTools();
+      runWaiting();
+    },
+    onOverflow: edge => {
+      if (hasOverflown) return;
+      hasOverflown = true;
+      postToSwift({ type: 'overflow', token, edge });
     },
   });
 
@@ -185,6 +223,25 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     postToSwift({ type: 'dirty', token, dirty });
   }
 
+  function tellTools(): void {
+    isOpened = true;
+    if (!isPage || isGone) return;
+    const { tool, styles, fingerDraws } = surface.input.state;
+    const carry = { tool, styles, fingerDraws };
+    const { paper } = surface.session.drawing().page;
+    const now = JSON.stringify([carry, paper]);
+    if (now === toldTools) return;
+    toldTools = now;
+    postToSwift({ type: 'tools', token, carry, paper });
+  }
+
+  function runWaiting(): void {
+    if (surface.input.state.active) return;
+    const ready = waiting;
+    waiting = [];
+    for (const run of ready) run();
+  }
+
   async function saveNow(reason: SaveRequest['reason']): Promise<void> {
     if (!hasChanges()) {
       postToSwift({ type: 'unchanged', token, reason });
@@ -204,6 +261,7 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
 
   function destroy(): void {
     isGone = true;
+    waiting = [];
     toolbar?.destroy();
     surface.destroy();
   }
@@ -231,9 +289,12 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
       labels: toolbarLabels(text),
       formatNumber: numberFormat(language),
       touchOnly: request.touchOnly === true,
+      hideDoneCancel: isPage,
       onDone: () => postToSwift({ type: 'done', token }),
       onCancel: () => postToSwift({ type: 'cancel', token }),
     });
+    takeUp(request.carry, surface);
+    toolbar.refresh();
     // The toolbar has just taken some of the height
     layout();
   } catch (error) {
@@ -246,6 +307,12 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     toolbar,
     layout,
     destroy,
+    isUnsaved: () => surface.input.state.active || hasChanges(),
+    whenIdle(run) {
+      waiting.push(run);
+      runWaiting();
+    },
+    tellTools,
     // One at a time, so that the answers come in the order of the requests
     save(reason) {
       surface.finish();
@@ -271,19 +338,24 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
 function open(request: OpenDrawingRequest): void {
   const { token } = request;
   if (typeof token !== 'string') return;
+  if (request.isPage === true && current?.canvas?.isUnsaved()) {
+    current.canvas.whenIdle(() => postToSwift({ type: 'busy', token }));
+    return;
+  }
   current?.canvas?.destroy();
   current = { token, canvas: null };
   applyTheme(request.dark);
 
   let kind: DrawingKind = 'plain';
   try {
-    const file = read(request.bytes);
+    const file = read(request.bytes, request.paper);
     if (file.drawing) current.canvas = mountCanvas(request, file.drawing);
     kind = file.kind;
   } catch (error) {
     console.error('Failed to open the drawing:', error);
   }
   postToSwift({ type: 'opened', token, kind });
+  current.canvas?.tellTools();
 }
 
 function requestSave({ token, reason }: SaveRequest): void {
