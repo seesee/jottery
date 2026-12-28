@@ -24,7 +24,8 @@ export interface DrawingContent {
   other: { line: number; text: string }[];
 }
 
-interface Line {
+/** A line of a note, as every function here reads one */
+export interface DrawingLine {
   text: string;
   /** The line break after it, if any */
   end: string;
@@ -38,8 +39,8 @@ const REFERENCE_END_LENGTH = '](attachment:)'.length + 36;
 const FENCE_START = /^\s*`{3,}[^`]*$/;
 const FENCE_END = /^\s*`{3,}\s*$/;
 
-function splitLines(content: string): Line[] {
-  const lines = content.split('\n').map((line, index, { length }): Line => {
+export function splitLines(content: string): DrawingLine[] {
+  const lines = content.split('\n').map((line, index, { length }): DrawingLine => {
     const [text, end] = index === length - 1 ? [line, ''] : line.endsWith('\r') ? [line.slice(0, -1), '\r\n'] : [line, '\n'];
     return { text, end, page: readPage(text) };
   });
@@ -57,14 +58,14 @@ function splitLines(content: string): Line[] {
   return lines;
 }
 
-const joinLines = (lines: readonly Pick<Line, 'text' | 'end'>[]) => lines.map(({ text, end }) => text + end).join('');
+export const joinLines = (lines: readonly Pick<DrawingLine, 'text' | 'end'>[]) => lines.map(({ text, end }) => text + end).join('');
 
 /**
  * The page that a line stands for. Its label is read as the title rule reads it, so that
  * the first page's label is the note's title. A line can be megabytes long, so only its
  * end is matched against a pattern.
  */
-function readPage(text: string): Line['page'] {
+function readPage(text: string): DrawingLine['page'] {
   const line = text.trim();
   const labelEnd = line.length - REFERENCE_END_LENGTH;
   if (!line.startsWith(REFERENCE_START) || labelEnd < REFERENCE_START.length) return null;
@@ -74,7 +75,7 @@ function readPage(text: string): Line['page'] {
   return read?.end === labelEnd ? { label: read.label, attachmentId: end![1] } : null;
 }
 
-const isPage = ({ page }: Line, attachmentId: string) =>
+const isPage = ({ page }: DrawingLine, attachmentId: string) =>
   page?.attachmentId.toLowerCase() === attachmentId.toLowerCase();
 
 export function readDrawingNote(content: string): DrawingContent {

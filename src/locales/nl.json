@@ -1243,6 +1243,8 @@
     "chooseAction": "Kies hoe dit conflict moet worden opgelost:",
     "keepMine": "Mijn versie behouden",
     "keepServer": "Serverversie behouden",
+    "keepBothDrawings": "Beide tekeningen behouden",
+    "keepBothDrawingsDescription": "Behoudt uw tekst, en elke pagina die op beide apparaten is gewijzigd tweemaal: die van u eerst",
     "keepBoth": "Beide behouden",
     "merge": "Samenvoegen",
     "resolved": "Conflict opgelost",

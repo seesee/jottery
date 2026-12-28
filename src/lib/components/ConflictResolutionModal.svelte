@@ -29,6 +29,7 @@
     if (!noteId) return;
 
     loading = true;
+    conflictInfo = null;
     try {
       conflictInfo = await conflictService.getConflictInfo(noteId);
       if (conflictInfo) {
@@ -83,6 +84,22 @@
     resolving = true;
     try {
       await conflictService.resolveKeepServer(noteId);
+      toast.success($_('conflict.resolved'));
+      onResolved();
+      onClose();
+    } catch (error) {
+      console.error('Failed to resolve conflict:', error);
+      toast.error($_('conflict.resolveFailed'));
+    } finally {
+      resolving = false;
+    }
+  }
+
+  async function handleKeepBothDrawings() {
+    if (!noteId) return;
+    resolving = true;
+    try {
+      await conflictService.resolveKeepBothDrawings(noteId);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
@@ -271,9 +288,15 @@
       <!-- Footer with actions -->
       <div class="px-6 py-4 border-t border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50">
         <div class="flex flex-wrap items-center justify-between gap-4">
-          <p class="text-sm text-gray-600 dark:text-gray-400">
-            {$_('conflict.chooseAction')}
-          </p>
+          <div class="text-sm text-gray-600 dark:text-gray-400">
+            <p>{$_('conflict.chooseAction')}</p>
+            {#if conflictInfo?.offersBothDrawings}
+              <p id="keep-both-drawings-description" class="mt-1 text-xs">
+                <span class="font-medium">{$_('conflict.keepBothDrawings')}:</span>
+                {$_('conflict.keepBothDrawingsDescription')}
+              </p>
+            {/if}
+          </div>
           <div class="flex flex-wrap gap-2">
             <button
               on:click={handleKeepMine}
@@ -289,6 +312,17 @@
             >
               {$_('conflict.keepServer')}
             </button>
+            {#if conflictInfo?.offersBothDrawings}
+              <button
+                on:click={handleKeepBothDrawings}
+                disabled={resolving}
+                aria-describedby="keep-both-drawings-description"
+                data-testid="btn-keep-both-drawings"
+                class="px-4 py-2 bg-green-700 text-white rounded-md hover:bg-green-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
+              >
+                {$_('conflict.keepBothDrawings')}
+              </button>
+            {/if}
             <button
               on:click={handleKeepBoth}
               disabled={resolving || !conflictInfo || !serverReadable}

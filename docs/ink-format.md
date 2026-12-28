@@ -66,6 +66,8 @@ Every field shown is required, one more is optional, and every number in them is
 | `strokes` | In drawing order, so a later stroke lies over an earlier one; may be empty |
 | `parent` | The id of the attachment this drawing was edited from (a UUID of any version), or `null` |
 
+`parent` is recorded for later use, and no client acts on it yet. When two devices edit the same drawing, the conflict is resolved in the note's text and not in the file: see [drawing-merge-fixture.json](drawing-merge-fixture.json).
+
 Each stroke:
 
 | Field | Value |

@@ -1243,6 +1243,8 @@
     "chooseAction": "Bu çakışmayı nasıl çözeceğinizi seçin:",
     "keepMine": "Benimkini koru",
     "keepServer": "Sunucununkini koru",
+    "keepBothDrawings": "Her iki çizimi de koru",
+    "keepBothDrawingsDescription": "Metninizi korur; her iki cihazda da değişen her sayfanın iki sürümünü de tutar: önce sizinki",
     "keepBoth": "Her ikisini de koru",
     "merge": "Birleştir",
     "resolved": "Çakışma çözüldü",

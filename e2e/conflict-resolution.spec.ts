@@ -507,6 +507,67 @@ test.describe('Conflict Resolution UI', () => {
   });
 });
 
+test('Keep both drawings leaves both versions of a page redrawn on two devices', async ({ page }) => {
+  test.slow();
+  const jp = new JotteryPage(page);
+  await jp.setup();
+
+  // A page of one stroke here, and the same page with two on the server
+  await page.evaluate(async () => {
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+    const { attachmentService } = await import('/src/lib/services/attachmentService.ts' as string);
+    const { newDrawingFile } = await import('/src/lib/services/inkService.ts' as string);
+    const { cryptoService } = await import('/src/lib/services/crypto.ts' as string);
+    const { keyManager } = await import('/src/lib/services/keyManager.ts' as string);
+    const { storeConflict } = await import('/src/lib/services/conflictService.ts' as string);
+    const { settingsRepository } = await import('/src/lib/services/settingsRepository.ts' as string);
+    const { newDrawing } = await import('/ink/src/index.ts' as string);
+
+    const attach = async (strokes: number) => attachmentService.addAttachment(await newDrawingFile({
+      ...newDrawing('plain', null),
+      strokes: Array.from({ length: strokes }, (_, index) => ({
+        id: crypto.randomUUID(), tool: 'pen', colour: '#1f2937', width: 24, opacity: 100,
+        pts: [1000, 1000 + 500 * index, 128, 0, 500, 500, 128, 0],
+      })),
+    }, new Date()));
+    const encrypt = async (text: string) =>
+      JSON.stringify(await cryptoService.encryptText(text, keyManager.getMasterKey().key));
+    const pageLine = (id: string) => `![Sketch](attachment:${id})`;
+
+    const [mine, theirs] = [await attach(1), await attach(2)];
+    const { id } = await noteService.createNote(pageLine(mine.id), [], { syntaxLanguage: 'drawing', attachments: [mine] });
+    const { modifiedAt } = await noteRepository.getById(id);
+    await storeConflict(id, {
+      serverContent: await encrypt(pageLine(theirs.id)), serverTags: [], serverModifiedAt: modifiedAt, serverVersion: 2,
+      serverAttachments: [theirs], serverPinned: false, serverSyntaxLanguage: 'drawing', serverContentHash: 'server-hash',
+      ancestorContent: await encrypt(pageLine(crypto.randomUUID())),
+    });
+    // Conflicts are only looked for when sync is on
+    await settingsRepository.update({ syncEnabled: true });
+  });
+  await reloadAndUnlock(page, jp);
+
+  await jp.noteListItems.first().click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('yours first')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Keep both drawings', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // In the open editor, and in what is stored, the local one first
+  await expect(page.getByTestId('drawing-page')).toHaveCount(2);
+  await expect.poll(() => page.evaluate(async () => {
+    const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+    const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+    const { loadDrawing } = await import('/src/lib/services/inkService.ts' as string);
+    const { readDrawingNote } = await import('/src/lib/utils/drawingNote.ts' as string);
+    const [{ id }] = await noteRepository.getAll();
+    const note = await noteService.getNote(id);
+    return Promise.all(readDrawingNote(note.content).pages.map(async ({ attachmentId }: { attachmentId: string }) =>
+      (await loadDrawing(note.attachments.find((listed: { id: string }) => listed.id === attachmentId))).drawing.strokes.length));
+  })).toEqual([1, 2]);
+});
+
 test.describe('Hash Chain Conflict Detection', () => {
   test.beforeEach(async ({ page }) => {
     const jp = new JotteryPage(page);

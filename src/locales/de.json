@@ -1243,6 +1243,8 @@
     "chooseAction": "Wählen Sie, wie dieser Konflikt gelöst werden soll:",
     "keepMine": "Meine behalten",
     "keepServer": "Server behalten",
+    "keepBothDrawings": "Beide Zeichnungen behalten",
+    "keepBothDrawingsDescription": "Behält Ihren Text und jede auf beiden Geräten geänderte Seite doppelt: Ihre zuerst",
     "keepBoth": "Beide behalten",
     "merge": "Zusammenführen",
     "resolved": "Konflikt gelöst",

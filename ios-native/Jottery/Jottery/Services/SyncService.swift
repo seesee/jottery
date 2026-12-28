@@ -569,7 +569,7 @@ actor SyncService {
                 content: rejected.serverContent, syncTags: rejected.serverTags, key: key
             )
 
-            pendingConflicts.append(ConflictInfo(
+            var conflict = ConflictInfo(
                 id: rejected.id,
                 localContent: local?.content ?? "",
                 localTags: local?.tags ?? [],
@@ -601,7 +601,9 @@ actor SyncService {
                 ),
                 localUnreadable: local == nil,
                 serverUnreadable: server == nil
-            ))
+            )
+            conflict.offersBothDrawings = offersBothDrawings(conflict, over: record)
+            pendingConflicts.append(conflict)
         }
 
         try applySkippedNotes(in: response, batch: batch, changes: &changes)
@@ -995,7 +997,7 @@ actor SyncService {
             content: syncNote.content, syncTags: syncNote.tags, key: key
         )
 
-        return ConflictInfo(
+        var conflict = ConflictInfo(
             id: syncNote.id,
             localContent: local?.content ?? "",
             localTags: local?.tags ?? [],
@@ -1025,6 +1027,8 @@ actor SyncService {
             localUnreadable: local == nil,
             serverUnreadable: server == nil
         )
+        conflict.offersBothDrawings = offersBothDrawings(conflict, over: localRecord)
+        return conflict
     }
 
     /// Process a single note from a pull response. Any pull can deliver a note
@@ -1134,7 +1138,8 @@ actor SyncService {
 
     /// Resolve a conflict with the given strategy. `unsavedEdit` is an edit the
     /// editor can't save to the note any more. It's part of the local side: Keep
-    /// Mine puts it on the note, Keep Both in the copy and Keep Server in history.
+    /// Mine and Keep Both Drawings put it on the note, Keep Both in the copy and
+    /// Keep Server in history.
     /// Returns false, having done nothing, if there's no such conflict here.
     @discardableResult
     func resolveConflict(
@@ -1147,7 +1152,7 @@ actor SyncService {
         let date = Date.toOutlast(conflict.serverDeletedForGoodAt)
 
         switch strategy {
-        case .keepLocal:
+        case .keepLocal, .keepBothDrawings:
             // The server keeps no version of a note it overwrites, so its side goes
             // into history here. In one transaction, as for Keep Both.
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
@@ -1155,6 +1160,12 @@ actor SyncService {
                 let record = stored ?? fallback
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
                 var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+                if strategy == .keepBothDrawings {
+                    // The snapshot doesn't have the type, and as text a Drawing note
+                    // would show its pages as lines.
+                    if stored == nil { local.syntaxLanguage = conflict.serverSyntaxLanguage ?? local.syntaxLanguage }
+                    local = try withDrawingsOfBothSides(local, conflict: conflict)
+                }
                 if stored == nil { local = try bringingBack(local, at: date, in: db) }
                 // The choice is an edit made now. With its old time the note would
                 // lose to a deletion on another device, or to a server copy that
@@ -1198,6 +1209,72 @@ actor SyncService {
 
         pendingConflicts.remove(at: conflictIndex)
         return true
+    }
+
+    /// `record`, the local side, with what the server did to the note's drawings applied
+    /// to it, as docs/drawing-merge-fixture.json has it. A drawing that only the server
+    /// has is listed though its file isn't here: the next pull brings that, as the
+    /// server sends a note's files again once the note has been pushed.
+    private func withDrawingsOfBothSides(_ record: NoteRecord, conflict: ConflictInfo) throws -> NoteRecord {
+        guard !conflict.serverUnreadable,
+              let local = Self.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) else {
+            throw ConflictResolutionError.unreadable
+        }
+        let listed = Self.decodeAttachments(record.attachments)
+        let drawingIds = drawingIds(attachments: listed, language: record.syntaxLanguage, conflict: conflict)
+        let text = DrawingMerge.text(
+            local: local.content, server: conflict.serverContent, ancestor: conflict.ancestor?.content,
+            drawingIds: drawingIds
+        )
+        let keptIds = DrawingMerge.attachmentIds(
+            merged: text, local: local.content, server: conflict.serverContent,
+            localIds: listed.map(\.id), serverIds: conflict.serverAttachments.map(\.id), drawingIds: drawingIds
+        )
+        // One that both sides have is the local one
+        let attachments = keptIds.compactMap { DrawingFile.attachment($0, in: listed + conflict.serverAttachments) }
+
+        var merged = record
+        merged.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(text, key: key))
+        merged.attachments = Self.encodeAttachments(attachments)
+        try noteRepo.stampEdit(&merged, key: key)
+        return merged
+    }
+
+    /// The ids that are drawings in the two sides of a conflict, the local one having
+    /// these attachments and this type (rule 3 of docs/drawing-merge-fixture.json).
+    private func drawingIds(
+        attachments: [AttachmentRef], language: String, conflict: ConflictInfo
+    ) -> DrawingMerge.DrawingIds {
+        guard language != NoteType.drawing, conflict.serverSyntaxLanguage != NoteType.drawing else { return .all }
+        var (drawings, others) = ([String](), [String]())
+        for ref in attachments + conflict.serverAttachments {
+            if isNamedAsDrawing(ref) { drawings.append(ref.id) } else { others.append(ref.id) }
+        }
+        return .only(DrawingMerge.drawingIds(
+            ancestor: conflict.ancestor?.content, drawings: drawings, others: others
+        ))
+    }
+
+    /// Whether an attachment, as stored, is named as a drawing. A name that won't decrypt
+    /// makes it none, so that its lines are left alone as text.
+    private func isNamedAsDrawing(_ ref: AttachmentRef) -> Bool {
+        guard let name = try? CryptoService.decryptText(CryptoService.parseEncryptedJSON(ref.filename), key: key) else {
+            return false
+        }
+        var named = ref
+        named.filename = name
+        return DrawingFile.isDrawing(named)
+    }
+
+    /// Whether keeping the drawings of both sides is worth offering for a conflict just
+    /// found with `record`.
+    private func offersBothDrawings(_ conflict: ConflictInfo, over record: NoteRecord) -> Bool {
+        conflict.allows(.keepBothDrawings) && DrawingMerge.differ(
+            local: conflict.localContent, server: conflict.serverContent,
+            drawingIds: drawingIds(
+                attachments: conflict.localAttachments, language: record.syntaxLanguage, conflict: conflict
+            )
+        )
     }
 
     /// Whether the server has nothing to match `updated`, its own side of

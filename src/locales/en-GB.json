@@ -1343,6 +1343,8 @@
     "chooseAction": "Choose how to resolve this conflict:",
     "keepMine": "Keep mine",
     "keepServer": "Keep server",
+    "keepBothDrawings": "Keep both drawings",
+    "keepBothDrawingsDescription": "Keeps your text, and every page that changed on both devices twice: yours first",
     "keepBoth": "Keep both",
     "merge": "Merge",
     "resolved": "Conflict resolved",

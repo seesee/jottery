@@ -1,9 +1,10 @@
 /**
  * Conflict Resolution Service
- * Handles sync conflict resolution with four strategies:
+ * Handles sync conflict resolution with five strategies:
  * - Keep Mine: Discard server version, push local
  * - Keep Server: Replace local with server version
  * - Keep Both: Create duplicate note from server version
+ * - Keep Both Drawings: Keep the local text, with the pages of both
  * - Merge: Save merged content as new version
  */
 
@@ -17,9 +18,12 @@ import { storageToSync, syncToStorage } from './tagConversionService';
 import { attachmentRepository } from './attachmentRepository';
 import { repairAttachment } from './vaultHealthService';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
+import { isInkFilename } from '../../../ink/src';
+import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
+import { DRAWING_LANGUAGE } from '../utils/drawingNote';
 import { ApplicationLockedError, CryptoError, NotFoundError } from '../errors';
 
-export type ConflictResolution = 'keep-mine' | 'keep-server' | 'keep-both' | 'merge';
+export type ConflictResolution = 'keep-mine' | 'keep-server' | 'keep-both' | 'keep-both-drawings' | 'merge';
 
 /**
  * Decrypt server tags from sync format (each tag individually encrypted)
@@ -58,6 +62,8 @@ export interface ConflictInfo {
   ancestorHash?: string;
   ancestorContent?: string;        // Decrypted ancestor content
   ancestorTags?: string[];         // Decrypted ancestor tags
+  /** Whether the two sides have different drawings, and both can be read */
+  offersBothDrawings: boolean;
 }
 
 /**
@@ -74,6 +80,57 @@ async function decryptServerContent(conflict: ConflictData, key: CryptoKey): Pro
     console.warn('[ConflictService] Server copy failed to decrypt:', error);
     return null;
   }
+}
+
+/** Decrypt the version that both sides started from, or return null if it isn't known or won't decrypt */
+async function decryptAncestorContent(conflict: ConflictData, key: CryptoKey): Promise<string | null> {
+  if (!conflict.ancestorContent) return null;
+  try {
+    return await cryptoService.decryptText(JSON.parse(conflict.ancestorContent), key);
+  } catch {
+    return null;
+  }
+}
+
+/** Decrypt the note on this device, or return null if it won't decrypt */
+async function decryptLocalContent(note: Note, key: CryptoKey): Promise<string | null> {
+  try {
+    return await cryptoService.decryptText(JSON.parse(note.content), key);
+  } catch (error) {
+    console.warn('[ConflictService] Local copy failed to decrypt:', error);
+    return null;
+  }
+}
+
+/**
+ * Whether an attachment is named as a drawing. With the key of the resolution, not the
+ * current one, which is gone if the app locks meanwhile: every name would then read as no
+ * drawing. One that won't decrypt counts as none, so the merge leaves its lines as text.
+ */
+async function isNamedAsDrawing(attachment: Attachment, key: CryptoKey): Promise<boolean> {
+  try {
+    return isInkFilename(await cryptoService.decryptText(JSON.parse(attachment.filename), key));
+  } catch (error) {
+    console.warn(`[ConflictService] The name of attachment ${attachment.id} failed to decrypt, so it counts as no drawing:`, error);
+    return false;
+  }
+}
+
+/** The ids that are drawings, as docs/drawing-merge-fixture.json has it (rule 3) */
+async function drawingIdsOf(
+  note: Note,
+  conflict: ConflictData,
+  ancestor: string | null,
+  key: CryptoKey
+): Promise<DrawingIds> {
+  if (note.syntaxLanguage === DRAWING_LANGUAGE || conflict.serverSyntaxLanguage === DRAWING_LANGUAGE) {
+    return 'all';
+  }
+  const attached = { drawings: [] as string[], others: [] as string[] };
+  for (const attachment of [...note.attachments, ...(conflict.serverAttachments as Attachment[])]) {
+    (await isNamedAsDrawing(attachment, key) ? attached.drawings : attached.others).push(attachment.id);
+  }
+  return drawingIdsFrom(ancestor, attached);
 }
 
 /**
@@ -121,21 +178,16 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
   const serverTags = await decryptSyncFormatTags(conflict.serverTags, masterKey.key);
 
   // Decrypt ancestor content if available (for 3-way merge)
-  let ancestorContent: string | undefined;
+  const ancestorContent = await decryptAncestorContent(conflict, masterKey.key);
   let ancestorTags: string[] | undefined;
-
-  if (conflict.ancestorContent) {
-    try {
-      const encryptedAncestorContent = JSON.parse(conflict.ancestorContent);
-      ancestorContent = await cryptoService.decryptText(encryptedAncestorContent, masterKey.key);
-    } catch {
-      // Fall through - ancestor content unavailable
-    }
-  }
 
   if (conflict.ancestorTags) {
     ancestorTags = await decryptSyncFormatTags(conflict.ancestorTags, masterKey.key);
   }
+
+  const localContent = await decryptLocalContent(localNote, masterKey.key);
+  const offersBothDrawings = localContent !== null && serverContent !== null
+    && drawingsDiffer(localContent, serverContent, await drawingIdsOf(localNote, conflict, ancestorContent, masterKey.key));
 
   return {
     noteId,
@@ -152,8 +204,9 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
     serverParentHash: conflict.serverParentHash,
     // Ancestor data for 3-way merge
     ancestorHash: conflict.ancestorHash,
-    ancestorContent,
+    ancestorContent: ancestorContent ?? undefined,
     ancestorTags,
+    offersBothDrawings,
   };
 }
 
@@ -404,41 +457,94 @@ export async function resolveMerge(
   const syncMeta = await syncRepository.getNoteSyncMetadata(noteId);
   const conflict = syncMeta?.conflictData;
 
-  // Encrypt merged content
   const encryptedContent = await cryptoService.encryptText(mergedContent, masterKey.key);
   const encryptedTags = await encryptStringArray(mergedTags, masterKey.key);
 
-  // Build the updated note to compute its content hash
-  const updatedNote = {
+  await saveMerged({
     ...note,
     content: JSON.stringify(encryptedContent),
     tags: [JSON.stringify(encryptedTags)],
     attachments: withServerAttachments(note, conflict),
-  };
+  }, conflict);
+}
 
-  // Compute content hash for the merged version
-  const mergedContentHash = await cryptoService.computeContentHash(updatedNote);
+/**
+ * Resolve conflict by keeping the local text, with every page that either side drew.
+ * Merges the note as it is now, which can be newer than what the user was shown.
+ *
+ * A drawing that only the server has is listed though its file isn't here: it comes with
+ * the next pull, as the file of any note does.
+ */
+export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
+  const masterKey = keyManager.getMasterKey();
+  if (!masterKey) {
+    throw new ApplicationLockedError();
+  }
+
+  const note = await noteRepository.getById(noteId);
+  if (!note) {
+    throw new NotFoundError('Note', noteId);
+  }
+
+  const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
+  if (!conflict) {
+    throw new NotFoundError('ConflictData', noteId);
+  }
+
+  const local = await decryptLocalContent(note, masterKey.key);
+  if (local === null) {
+    throw new CryptoError('decrypt', 'the copy of this note on this device is unreadable');
+  }
+  const server = await decryptServerContent(conflict, masterKey.key);
+  if (server === null) {
+    throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
+  }
+  const ancestor = await decryptAncestorContent(conflict, masterKey.key);
+
+  const drawingIds = await drawingIdsOf(note, conflict, ancestor, masterKey.key);
+  const merged = mergeDrawingText(local, server, ancestor, drawingIds);
+
+  const serverAttachments = conflict.serverAttachments as Attachment[];
+  const attachments = new Map<string, Attachment>();
+  // An attachment that both sides have is the local one
+  for (const attachment of [...serverAttachments, ...note.attachments]) {
+    attachments.set(attachment.id.toLowerCase(), attachment);
+  }
+  const keptIds = mergedAttachmentIds({
+    merged, local, server, drawingIds,
+    localIds: note.attachments.map(({ id }) => id),
+    serverIds: serverAttachments.map(({ id }) => id),
+  });
+
+  await saveMerged({
+    ...note,
+    content: JSON.stringify(await cryptoService.encryptText(merged, masterKey.key)),
+    attachments: keptIds.map(id => attachments.get(id.toLowerCase())!),
+  }, conflict);
+}
+
+/** Save a note that includes what the server has, and clear its conflict */
+async function saveMerged(note: Note, conflict: ConflictData | undefined): Promise<void> {
+  const contentHash = await cryptoService.computeContentHash(note);
 
   // Set parentHash to server's hash (acknowledges both versions)
   const serverChain = conflict?.serverHashChain || [];
   const parentHash = conflict?.serverContentHash || note.parentHash;
-  const hashChain = updateHashChain(mergedContentHash,
+  const hashChain = updateHashChain(contentHash,
     [conflict?.serverContentHash, ...serverChain].filter((h): h is string => !!h)
   );
 
-  // Update note with merged content and corrected hash chain
   await noteRepository.update({
-    ...updatedNote,
+    ...note,
     modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
     needsSync: true,
-    contentHash: mergedContentHash,
+    contentHash,
     parentHash,
     hashChain,
   }, false);
 
-  // Clear conflict status
-  await syncRepository.updateNoteSyncMetadata(noteId, {
-    noteId,
+  await syncRepository.updateNoteSyncMetadata(note.id, {
+    noteId: note.id,
     lastSyncStatus: 'pending',
     errorMessage: undefined,
     conflictData: undefined,
@@ -535,6 +641,7 @@ export const conflictService = {
   resolveKeepMine,
   resolveKeepServer,
   resolveKeepBoth,
+  resolveKeepBothDrawings,
   resolveMerge,
   storeConflict,
   raiseConflictWithStoredNote,

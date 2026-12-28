@@ -141,6 +141,14 @@ and makes every change to them. On the canvas, going to another page saves the o
 before it first. The page refuses to open another while it has strokes that aren't
 stored (`busy` in `webview-bundles/src/bridge.ts`), so none can end up on the wrong one.
 
+When two devices changed the drawings of one note, the conflict screen
+(`ConflictResolutionView`) also offers "Keep both drawings". `DrawingMerge` works out the
+merged note by the rules in `docs/drawing-merge-fixture.json`, which the web client
+follows too and `DrawingMergeFixtureTests` runs.
+
+Not there yet: Print and Share give a Drawing note's text rather than its pages, and the
+Pencil's double-tap and squeeze do nothing on the canvas.
+
 `DrawingSnapshots` writes pictures of the canvas and the pages to a folder,
 and is skipped unless you name one:
 
