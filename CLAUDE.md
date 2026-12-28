@@ -72,7 +72,7 @@ Always use ISO 8601 timestamps with a timezone, and UUID v4 ids.
 
 ### Conflict Resolution
 
-Notes carry `contentHash`, `parentHash` and `hashChain`; the server accepts a push that builds on its copy and rejects the rest with its copy and, where found, the common ancestor ([docs/sync-protocol.md](docs/sync-protocol.md#how-a-note-is-accepted)). The client then asks: web offers keep mine, keep the server's, keep both (the server's version becomes a second note) and, when the two sides' drawings differ, "Keep both drawings" (`src/lib/services/conflictService.ts`, `ConflictResolutionModal.svelte`). It has no general merge: `resolveMerge` is in the service, but nothing in the interface calls it. iOS offers the same four, the TUI the first three. Saved searches are last-write-wins on `modifiedAt`.
+Notes carry `contentHash`, `parentHash` and `hashChain`; the server accepts a push that builds on its copy and rejects the rest with its copy and, where found, the common ancestor ([docs/sync-protocol.md](docs/sync-protocol.md#how-a-note-is-accepted)). The client then asks: web offers keep mine, keep the server's, keep both (a second note is made: from the server's version on web, from the local one on iOS) and, when the two sides' drawings differ, "Keep both drawings" (`src/lib/services/conflictService.ts`, `ConflictResolutionModal.svelte`). It has no general merge: `resolveMerge` is in the service, but nothing in the interface calls it. iOS offers the same four, the TUI the first three. Saved searches are last-write-wins on `modifiedAt`.
 
 ### Multi-User Architecture
 

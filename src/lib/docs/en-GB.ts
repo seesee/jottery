@@ -104,7 +104,7 @@ Draw with a pen, a mouse or a finger. The canvas has a pen, a pencil, a highligh
 
 A drawing is saved when you finish it, go to another page or leave the note, not after each stroke. If the browser crashes, what you drew since then is lost.
 
-A Drawing note can't be printed or exported on its own yet. "Export All Notes" and backups include it.
+A Drawing note can't be printed or exported on its own yet. "Export Notes" and backups include it.
 
 ---
 
