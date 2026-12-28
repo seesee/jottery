@@ -25,28 +25,33 @@
 
 ## The rule (binding for Tasks 1 to 3)
 
-Names: **L** local lines, **S** server lines, **A** ancestor lines or none. Text is split into lines as `docs/drawing-note-fixture.json` rule 1 says, and joined again with `\n`.
+Names: **L** local text, **S** server text, **A** ancestor text or none. Text is split into lines as `docs/drawing-note-fixture.json` rule 1 says. Every line keeps its own line ending; an inserted line takes the ending of the line it follows, or `\n`. Empty text has no lines.
 
-A **drawing line** is a line that the existing page-line reader accepts (trimmed, exactly `![label](attachment:<uuid>)`, outside a code fence) **and** whose id is a drawing: in a Drawing note (either side's `syntaxLanguage` is `drawing`) every such line; in any other note, only ids whose attachment, on either side, has a filename ending `.ink.png`. The caller supplies the set of drawing ids; the merge function is pure.
+A **page** is a line that the existing page-line reader accepts (trimmed, exactly `![label](attachment:<uuid>)`, outside a code fence) **and** whose id is a drawing: in a Drawing note (either side's `syntaxLanguage` is `drawing`) every such line; in any other note, only ids whose attachment, on either side, has a filename ending `.ink.png`. The caller supplies the set of drawing ids; the merge function is pure. Every other line is **text**.
+
+The result is the local text with the server's changes to pages applied. Text is never taken from the server, and the local order of pages stands.
 
 **With an ancestor.**
 
-1. Align A with L, and A with S, by longest common subsequence on exact line equality. To make both clients agree: `len[i][j]` is the LCS length of `a[i...]` and `b[j...]`; walk from `i = j = 0`; equal lines match and both advance; otherwise advance `i` if `len[i+1][j] >= len[i][j+1]`, else `j`.
-2. An ancestor line matched in both alignments is an anchor. The lines between consecutive anchors (and before the first, after the last) form a chunk `(a, l, s)`. Anchors are copied to the result.
-3. A chunk with no drawing line in `a`, `l` or `s` gives `l`: text other than drawings stays as the local side has it.
-4. Otherwise, in this order: `l == a` gives `s`; `s == a` gives `l`; `l == s` gives `l`.
-5. Otherwise both changed it. If `a`, `l` and `s` are each exactly one drawing line and at most one of `l`, `s` has a different id from `a`: one line, with the id that changed (or `a`'s if neither did) and the label of `l` if it differs from `a`'s, else of `s`, written with the existing page-line writer. This is a rename on one device meeting a redraw on the other.
-6. Otherwise the chunk gives `l` followed by each drawing line of `s` whose id no drawing line of `l` has. Both versions of the page are kept, local first.
+1. *What each side did to each ancestor page.* Take the ids of the pages of A and of one side, as two sequences, and align them by longest common subsequence. To make both clients agree: `len[i][j]` is the LCS length of `a[i...]` and `b[j...]`; walk from `i = j = 0`; equal ids match and both advance; otherwise advance `i` if `len[i+1][j] >= len[i][j+1]`, else `j`. An ancestor id that also appears anywhere on that side is **kept** (matched or not: an unmatched one was moved). Between matches, the unmatched ancestor pages not kept and the unmatched side pages whose ids A lacks are paired in order: each pair is a **replacement**; a leftover ancestor page is **deleted**; a leftover side page is an **addition**.
+2. *Walk the local lines in order.* Text is copied. A local page gives:
+   - if it keeps ancestor page x: nothing if the server deleted x; the server's replacement of x if it replaced it; otherwise the page itself;
+   - if it replaces ancestor page x: itself, followed by the server's replacement of x if the server also replaced it (both versions, local first); otherwise itself alone;
+   - if it is an addition: itself.
+   Whenever one line stands for ancestor page x, its label is the local label if that differs from A's label for x, otherwise the server's label for x (or for its replacement).
+3. *The server's other pages.* In the server's order, each server addition, and each server replacement of a page the local side deleted, is inserted after the result line that came from the nearest page before it in S that has one; failing that, before the first page of the result; failing that, at the end. A page whose id the result already has is skipped.
+4. *Nothing new is dropped.* Any page of L or of S whose id is not in A's pages and not in the result is appended at the end.
 
-**Without an ancestor.** L, followed by each drawing line of S whose id no drawing line of L has.
+**Without an ancestor.** L, followed by each page of S whose id no page of L has.
 
-**Attachments of the merged note.** The local list in its order, then the server's that the local list lacks, keeping an attachment when any of these holds: it is not a drawing; the merged text names it; it is in the local list and the local text doesn't name it; it is in the server list and the server text doesn't name it. (The last two leave alone a drawing that was already attached without a line.)
+**Attachments of the merged note.** The local list in its order, then the server's that the local list lacks, keeping an attachment when any of these holds: it is not a drawing; `attachment:<its id>` appears anywhere in the merged text; it is in the local list and doesn't so appear in the local text; it is in the server list and doesn't so appear in the server text. (The last two leave alone a drawing that was already attached without a line.)
 
-**When the resolution is offered.** Both sides decrypted, and the set of drawing ids named by L differs from the set named by S.
+**When the resolution is offered.** Both sides decrypted, and the set of page ids of L differs from the set of page ids of S.
 
 ## Review Focus
 
-- A Drawing note where one device deleted a page and the other redrew it: the redrawn page must survive (rule 4 never applies, rule 6 keeps it).
+- A Drawing note where one device deleted a page and the other redrew it: the redrawn page must survive (step 3), and a page deleted on one device and untouched on the other must stay deleted even when its neighbour was redrawn.
+- Two neighbouring pages, each redrawn on a different device: the result has two pages, not four.
 - A page the server side added whose picture isn't on this device yet: the merged note must list it, show the "not yet synced" placeholder, and fetch it by the ordinary sync; resolving must not fail or drop it.
 - The local note edited after the conflict was recorded (new stroke, new page): the merge reads the note as it stands when the button is pressed, not the conflict's snapshot.
 - A text note whose two sides also differ in ordinary text: the result's ordinary text is exactly the local side's, with no server paragraph duplicated in.
@@ -69,7 +74,7 @@ A **drawing line** is a line that the existing page-line reader accepts (trimmed
   - `drawingsDiffer(local: string, server: string, drawingIds: ReadonlySet<string> | 'all'): boolean`
   - Fixture shape: `{ description, rules: string[], merge: [{ name, ancestor: string | null, local, server, drawingIds: string[] | "all", expected }], attachments: [{ name, merged, local, server, localIds, serverIds, drawingIds, expected: string[] }], differ: [{ name, local, server, drawingIds, expected: boolean }] }`. Contents are whole note texts, not arrays of lines.
 
-- [ ] **Step 1: Write the fixture.** `rules` restates "The rule" above in numbered sentences. `merge` has at least these cases, each with real UUIDs: nothing changed; a page redrawn on the server only; on the local side only; redrawn on both (both kept, local first, in that position); deleted locally and redrawn on the server (kept); deleted on the server and untouched locally (stays deleted); added at the end on both sides; added on one side; moved on one side; renamed locally and redrawn on the server (one line, new label, new id); renamed on both and redrawn on one (local label); the same change made on both; no ancestor, disjoint; no ancestor, one page shared; a text note with a drawing redrawn on both sides and ordinary text changed on both (text is local's); a text note where only ordinary text differs (result is local's); a drawing line inside a code fence (not merged); CRLF endings; a line that looks like a page but whose id is not in `drawingIds`; an empty ancestor; an empty local side. `attachments` and `differ` each have at least five cases covering every clause of their rule.
+- [ ] **Step 1: Write the fixture.** `rules` restates "The rule" above in numbered sentences. `merge` has at least these cases, each with real UUIDs: nothing changed; a page redrawn on the server only; on the local side only; redrawn on both (both kept, local first, in that position); neighbouring pages each redrawn on a different side (two pages); deleted locally and redrawn on the server (kept); deleted on the server and untouched locally (stays deleted); deleted on one side while its neighbour is redrawn on the other; the last page redrawn on one side while the other adds a page below it; added at the end on both sides; added on one side in the middle; moved on one side; moved on both; moved locally and redrawn on the server (one page, at the local position); renamed locally and redrawn on the server (one line, new label, new id); renamed on both and redrawn on one (local label); the same deletion made on both; a case whose answer depends on the LCS tie-break; a case with more ancestor pages replaced than new pages (pairing in order); no ancestor, disjoint; no ancestor, one page shared; a text note with a drawing redrawn on both sides and ordinary text changed on both (text is local's); a text note where only ordinary text differs (result is local's); a drawing line inside a code fence (not merged); CRLF endings; a line that looks like a page but whose id is not in `drawingIds`; an empty ancestor; an empty local side. `attachments` and `differ` each have at least five cases covering every clause of their rule.
 - [ ] **Step 2: Write `drawingMerge.fixture.test.ts`** running every case of the three lists, and `drawingMerge.test.ts` with the Review Focus cases that the fixture can't express.
 - [ ] **Step 3: Run them.** `npx vitest run src/lib/utils/drawingMerge` — Expected: FAIL, the module doesn't exist.
 - [ ] **Step 4: Implement the three functions** in `drawingMerge.ts`, pure, with no imports beyond `drawingNote.ts`.
