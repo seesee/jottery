@@ -99,6 +99,8 @@ struct ConflictDetailView: View {
 
     @State private var version = ConflictVersion.local
     @State private var couldntResolve = false
+    /// What is left of the note when the choices need the room: about a line of it.
+    @ScaledMetric private var leastOfTheNote: CGFloat = 40
 
     private var shownSideIsUnreadable: Bool {
         switch version {
@@ -161,63 +163,75 @@ struct ConflictDetailView: View {
                     }
                 }
             }
+            .frame(minHeight: leastOfTheNote)
 
             Divider()
 
-            // Resolution buttons
-            VStack(spacing: 8) {
-                Button {
-                    resolveConflict(strategy: .keepLocal)
-                } label: {
-                    Label(L.conflictKeepLocal, systemImage: "iphone")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!conflict.allows(.keepLocal))
-
-                Button {
-                    resolveConflict(strategy: .keepServer)
-                } label: {
-                    Label(L.conflictKeepServer, systemImage: "cloud")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .disabled(!conflict.allows(.keepServer))
-
-                if conflict.offersBothDrawings {
-                    Button {
-                        resolveConflict(strategy: .keepBothDrawings)
-                    } label: {
-                        Label(L.conflictKeepBothDrawings, systemImage: "scribble.variable")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!conflict.allows(.keepBothDrawings))
-
-                    Text(L.conflictKeepBothDrawingsDescription)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                Button {
-                    resolveConflict(strategy: .keepBoth)
-                } label: {
-                    Label(L.conflictKeepBoth, systemImage: "doc.on.doc")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-                .tint(.secondary)
-                .disabled(!conflict.allows(.keepBoth))
+            // The note gives way to them, all but a little of it
+            ViewThatFits(in: .vertical) {
+                choices
+                ScrollView { choices }
             }
-            .padding()
+            .layoutPriority(1)
         }
         .navigationTitle(L.conflictResolve)
         .navigationBarTitleDisplayMode(.inline)
         .alert(L.conflictCouldntResolve, isPresented: $couldntResolve) {
             Button(L.versionHistoryDone, role: .cancel) {}
         }
+    }
+
+    private var choices: some View {
+        VStack(spacing: 8) {
+            Button {
+                resolveConflict(strategy: .keepLocal)
+            } label: {
+                Label(L.conflictKeepLocal, systemImage: "iphone")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!conflict.allows(.keepLocal))
+
+            Button {
+                resolveConflict(strategy: .keepServer)
+            } label: {
+                Label(L.conflictKeepServer, systemImage: "cloud")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(!conflict.allows(.keepServer))
+
+            if conflict.offersBothDrawings {
+                Button {
+                    resolveConflict(strategy: .keepBothDrawings)
+                } label: {
+                    Label(L.conflictKeepBothDrawings, systemImage: "scribble.variable")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(!conflict.allows(.keepBothDrawings))
+                .accessibilityHint(L.conflictKeepBothDrawingsDescription)
+
+                Text(L.conflictKeepBothDrawingsDescription)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    // VoiceOver reads it with the button
+                    .accessibilityHidden(true)
+            }
+
+            Button {
+                resolveConflict(strategy: .keepBoth)
+            } label: {
+                Label(L.conflictKeepBoth, systemImage: "doc.on.doc")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(.secondary)
+            .disabled(!conflict.allows(.keepBoth))
+        }
+        .padding()
     }
 
     private func resolveConflict(strategy: ConflictResolutionStrategy) {

@@ -45,8 +45,8 @@ struct DrawingSnapshots {
         try await host.frames(6)
     }
 
-    /// The choices of a conflict over drawings, on the smallest phone and in large text.
-    @Test(arguments: [DynamicTypeSize.large, .accessibility1])
+    /// The choices of a conflict over drawings, on a small phone and in large text.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility1, .accessibility5])
     func theConflictScreen(textSize: DynamicTypeSize) async throws {
         let conflict = ConflictResolutionViewTests.conflict(offersBothDrawings: true)
         let window = try DrawingPageHost.window(showing: UIHostingController(
