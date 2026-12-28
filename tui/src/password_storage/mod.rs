@@ -88,7 +88,7 @@ pub fn create_storage(config_dir: &Path) -> Box<dyn PasswordStorage> {
                 return Box::new(keychain);
             }
             Err(e) => {
-                tracing::warn!("Keychain unavailable, falling back to file storage: {}", e);
+                tracing::warn!("Keychain unavailable, falling back to file storage: {:#}", e);
             }
         }
     }
