@@ -1243,6 +1243,8 @@
     "chooseAction": "この競合の解決方法を選択:",
     "keepMine": "自分のを保持",
     "keepServer": "サーバーを保持",
+    "keepBothDrawings": "両方の描画を保持",
+    "keepBothDrawingsDescription": "あなたのテキストを保持し、両方のデバイスで変更されたページは両方の版を残します（あなたの版が先）",
     "keepBoth": "両方を保持",
     "merge": "マージ",
     "resolved": "競合が解決しました",

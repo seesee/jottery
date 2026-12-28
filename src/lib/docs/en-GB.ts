@@ -7,6 +7,7 @@ export const documentation = `# Jottery Documentation
 - [Creating & Editing Notes](#creating-editing-notes)
 - [Syntax Highlighting](#syntax-highlighting)
 - [Calculator Mode](#calculator-mode)
+- [Drawings](#drawings)
 - [Search](#search)
   - [Basic Search](#basic-search)
   - [Tag Search](#tag-search)
@@ -88,6 +89,22 @@ rate = 0.05
 years = 10
 principal * (1 + rate)^years
 \`\`\`
+
+---
+
+## Drawings
+
+Draw with a pen, a mouse or a finger. The canvas has a pen, a pencil, a highlighter, erasers, a lasso and simple shapes.
+
+| Action | How to do it |
+|--------|--------------|
+| **Create a Drawing note** | Click "New drawing". The note can have several pages, which you can add, rename, move and delete |
+| **Draw in a Markdown note** | Click "Insert drawing" in the editor toolbar |
+| **Change a drawing in a Markdown note** | Click "Edit drawing" on it in the preview |
+
+A drawing is saved when you finish it, go to another page or leave the note, not after each stroke. If the browser crashes, what you drew since then is lost.
+
+A Drawing note can't be printed or exported on its own yet. "Export Notes" and backups include it.
 
 ---
 
@@ -291,7 +308,8 @@ Jottery supports self-hosted sync across devices.
 - Notes are encrypted **before** leaving your device
 - The server only stores encrypted data
 - Sync happens automatically when online
-- Conflicts are resolved using last-write-wins
+- If a note was changed on two devices between syncs, you choose: keep yours, keep the server's, or keep both as two notes
+- If the two versions have different drawings, you can also choose "Keep both drawings". It keeps your text, and every page that changed on both devices twice: yours first
 
 ---
 

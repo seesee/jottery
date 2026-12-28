@@ -45,6 +45,19 @@ struct DrawingSnapshots {
         try await host.frames(6)
     }
 
+    /// The choices of a conflict over drawings, on a small phone and in large text.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility1, .accessibility5])
+    func theConflictScreen(textSize: DynamicTypeSize) async throws {
+        let conflict = ConflictResolutionViewTests.conflict(offersBothDrawings: true)
+        let window = try DrawingPageHost.window(showing: UIHostingController(
+            rootView: NavigationStack { ConflictDetailView(conflict: conflict) }
+                .dynamicTypeSize(textSize).environment(try makeState())
+        ))
+        defer { window.isHidden = true }
+        window.frame = CGRect(origin: .zero, size: Self.small)
+        try shoot(window, "conflict-\(textSize)")
+    }
+
     @Test(arguments: [false, true])
     func theCanvas(isDark: Bool) async throws {
         let state = try makeState()

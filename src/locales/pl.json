@@ -1243,6 +1243,8 @@
     "chooseAction": "Wybierz sposób rozwiązania tego konfliktu:",
     "keepMine": "Zachowaj moją",
     "keepServer": "Zachowaj serwerową",
+    "keepBothDrawings": "Zachowaj oba rysunki",
+    "keepBothDrawingsDescription": "Zachowuje Twój tekst oraz, w dwóch wersjach, każdą stronę zmienioną na obu urządzeniach: najpierw Twoją",
     "keepBoth": "Zachowaj obie",
     "merge": "Połącz",
     "resolved": "Konflikt rozwiązany",

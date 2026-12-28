@@ -1243,6 +1243,8 @@
     "chooseAction": "이 충돌을 해결할 방법을 선택하세요:",
     "keepMine": "내 것 유지",
     "keepServer": "서버 것 유지",
+    "keepBothDrawings": "두 그림 모두 유지",
+    "keepBothDrawingsDescription": "내 텍스트를 유지하고, 두 기기에서 모두 변경된 페이지는 두 버전을 모두 남깁니다(내 버전이 먼저)",
     "keepBoth": "둘 다 유지",
     "merge": "병합",
     "resolved": "충돌 해결됨",

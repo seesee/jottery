@@ -1,0 +1,1666 @@
+{
+  "description": "How the two sides of a conflicted note are merged so that both keep their drawings (\"Keep both drawings\"): the local text, with what the server did to the pages applied to it. Every client that offers it runs this: the web client from src/lib/utils/drawingMerge.fixture.test.ts, and iOS. `drawingIds` gives, for a note that is not a Drawing note, the ancestor, the ids that are on either side's list of attachments (`attached`: `drawings` those named .ink.png, `others` the rest) and the drawingIds expected, a set, compared whatever the case of the ids. `merge` gives the three texts and the text expected (a case with `attached` has the drawingIds that follow from that and its ancestor), `attachments` the attachments that the merged note keeps, and `differ` whether the two sides name different drawings, which is when the choice is offered. A side that could not be decrypted is never given to any of them.",
+  "rules": [
+    "1. Input: the local text, the server text, the ancestor text (null when there is none) and drawingIds, which is either a list of attachment ids or \"all\". Output of `merge`: one text. Nothing else is read, so the same input always gives the same output.",
+    "2. Text is split into lines as rule 1 of docs/drawing-note-fixture.json says: a line ends at a line feed, a carriage return just before that belongs to the line ending, and a lone carriage return ends no line. What follows the last line feed is the last line, even if it is empty, and has no line ending. An empty text has no lines at all.",
+    "3. A page is a page as rules 2 to 4 of docs/drawing-note-fixture.json have it (trimmed, exactly ![label](attachment:<uuid>), outside a code block) whose id is in drawingIds, or any such line when drawingIds is \"all\". The caller gives \"all\" if either side is a Drawing note (syntaxLanguage \"drawing\"), and otherwise a list of two kinds of id: those of the attachments, on either side, whose filename ends in .ink.png, in any case; and that of every line of the ancestor of this form, outside a code block, that is on neither side's list of attachments, whatever its case. The second kind is there because a drawing that both sides have redrawn is on neither list, and would otherwise not be seen as the page that both replaced. Nothing says whether such an id was a drawing: an ordinary picture that both sides removed counts as a page too, one that both deleted. An attachment whose filename cannot be decrypted is not of the first kind, but it is on its side's list, so not of the second either: its lines are text, and it stays attached. In `attached` it is one of `others`. `drawingIds` gives cases of this. Whether a line is in a code block is decided in the whole text it comes from. Every other line, blank ones included, is text. Ids are compared whatever the case of their letters, A to F, as rule 6 of docs/drawing-note-fixture.json has it. Labels are compared as they are read, with escapes undone, code point by code point: without Unicode normalisation, so that \u00e9 and e\u0301 are two labels, and without case folding, so that One and one are two labels too. No other text is compared.",
+    "4. The result is the local text with what the server did to the pages applied to it. It has every text line of the local side, in order, and no text line of the server or the ancestor. The local order of pages stands.",
+    "5. With an ancestor, compare the ancestor's pages with the local pages, and separately with the server's: a is the ids of the ancestor's pages in order, b those of the side. Let len[i][j] be the length of the longest common subsequence of a from i to its end and b from j to its end. Start at i = j = 0 and go on until either ends. If a[i] equals b[j], they match, and both i and j advance. Otherwise i advances if len[i+1][j] >= len[i][j+1], and j if not. The tie matters: the ancestor's page is passed first.",
+    "6. An ancestor page whose id is anywhere among the side's pages is kept by that side, matched or not: one that is not matched was moved. The matches divide both sequences into stretches: before the first match, between each and the next, and after the last. In each stretch, take the ancestor pages that are not kept, in order, and the side's pages whose ids the ancestor lacks, in order. First go through those ancestor pages, and pair each with the first of those side's pages that has the same label and is not paired yet, if there is one. Then pair the ancestor pages and the side's pages still left, the first with the first, the second with the second and so on. In a pair, the side's page is the replacement of the ancestor page. An ancestor page left over was deleted by that side. A side's page left over is an addition.",
+    "7. What a side did is known by id. If the ancestor has an id more than once and the side lacks it, each of those pages is paired by itself, with its own label; the id was replaced if any of them was, by the replacement of the first of them, in the ancestor's order, that was, and deleted if none was. The ancestor's and the server's label for an id is that of its first page there.",
+    "8. Go through the local lines in order. A text line is copied. A page is dealt with by the first of rules 9 to 11 that applies.",
+    "9. A local page whose id x the ancestor has: if the server deleted x, it gives nothing. If the server replaced x, it gives one line with the id of the server's replacement, with the label of rule 12. Otherwise it gives itself, with the label of rule 12.",
+    "10. A local page that is the replacement of an ancestor page x: if the server replaced x by a page with another id than this local page has, it gives itself unchanged, and after it the server's replacement. If the server replaced x by a page with the id that this local page has, or kept x, it gives itself, with the label of rule 12. If the server deleted x, it gives itself unchanged.",
+    "11. A local page that is an addition gives itself unchanged.",
+    "12. The label of a line that stands for x alone is the local label if that differs from the ancestor's label for x, otherwise the server's label for x or, if the server replaced x, that of its replacement. If the line then has the id and the label of the local line, it is the local line to the letter. If not, it is written as `line` in docs/drawing-note-fixture.json has it, without the spaces round the local line; the id is written as the side it comes from has it.",
+    "13. No page of the server is put in twice, or beside the same page of the local side: wherever these rules would give a line with the id of a page of the server that is not in the ancestor, and the local text has a page with that id elsewhere or the result already has one, they give no such line.",
+    "14. Then go through the server's pages in order, and put in each addition, and each replacement of an ancestor page that the local side deleted, unless the result already has a page with its id. It goes after the result line of the nearest page before it on the server that has one, and after the local additions (rule 11) that follow that line directly in the result as it then is; if none has one, right before the first page of the result; if the result has no page, at the end. The result line of a server page is the one with its id, pages put in earlier included; if there is none and the ancestor has that id, the one with the id of its replacement on the local side. Of several, it is the last. A page that both sides added is a local addition too.",
+    "15. Last, put in at the end, in order, each page of the server whose id neither the ancestor's pages nor the result has. (Only an ancestor with the same page twice leaves any.)",
+    "16. Without an ancestor, the result is the local lines, and after them, in order, each page of the server whose id the result does not have yet. An empty ancestor is an ancestor.",
+    "17. A line put in from the server is the server's line, with the spaces round it.",
+    "18. Each local line keeps its line ending, also when it gets another id or label. A line put in has the ending of the line it follows in the result as it then is, or a line feed if it follows none. If the line it follows has none, because it was the last, both get the ending of the line before that one, or a line feed if there is none before. At the end, the last line of the result loses its ending, if it has one.",
+    "19. `attachments` gives the ids of the merged note's attachments. The merged text names an id when attachment:<id> is anywhere in it, among words and in code blocks too, with attachment: in lower case and the id in either case. Go through localIds in order, then through those of serverIds, in order, that localIds lacks, comparing ids whatever their case. Keep an id, as it is written there, when any of these holds: it is not in drawingIds (never so when that is \"all\"); the merged text names it; it is in localIds and is not the id of a page of the local text; it is in serverIds and is not the id of a page of the server text. (In the last two, a mention among words or in a code block does not count.)",
+    "20. `differ` is true when the set of ids of the local text's pages is not that of the server text's pages, comparing ids whatever their case. Order, labels, repeats and text make no difference."
+  ],
+  "drawingIds": [
+    {
+      "name": "no ancestor: the attached drawings",
+      "ancestor": null,
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": [
+          "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "an ancestor whose drawing is still attached",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": [
+          "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a drawing that both sides redrew is on neither list",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "attached": {
+        "drawings": [
+          "9c413d85-6f40-4e91-8da3-3f80520eb144",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "expected": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "an ordinary picture that both sides removed counts as well",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": []
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ]
+    },
+    {
+      "name": "an ordinary picture that is still attached on a side does not",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": [
+          "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "cf7460b8-9273-4bc4-90d6-62b385be7477"
+      ]
+    },
+    {
+      "name": "ids are compared whatever their case",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "attached": {
+        "drawings": [
+          "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11"
+        ],
+        "others": [
+          "BE635FA7-8162-4AB3-8FC5-51A274AD6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a mention among words, or a line in a code block, is no page",
+      "ancestor": "See ![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n```\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n```",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": []
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "nothing attached and no ancestor",
+      "ancestor": null,
+      "attached": {
+        "drawings": [],
+        "others": []
+      },
+      "expected": []
+    }
+  ],
+  "merge": [
+    {
+      "name": "nothing changed",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page redrawn on the server only",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page redrawn on the local side only",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page redrawn on both: both are kept in its place, local first",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "neighbouring pages, each redrawn on a different side: two pages",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "the same redraw on both: one page",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "deleted locally and redrawn on the server: kept",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "redrawn locally and deleted on the server: kept",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "deleted on the server and untouched locally: stays deleted",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "deleted locally and untouched on the server: stays deleted",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "deleted locally while its neighbour is redrawn on the server",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "deleted on the server while its neighbour is redrawn locally",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)"
+    },
+    {
+      "name": "the same page deleted on both",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "neighbouring pages, each deleted on a different side",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "the last page redrawn locally and a page added below it on the server",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "the last page redrawn on the server and a page added below it locally",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "the last page redrawn on both and a page added below it on the server",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "pages added at the end on both, local first",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "several pages added at the end on both: the local ones, then the server's, each in their order",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Four](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Five](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Four](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Five](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a page added on the server goes below local additions only as far as they follow directly: text ends them",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nWords\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\nWords\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page that the local side redrew is no addition: the server's new page goes above it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)"
+    },
+    {
+      "name": "a page added on both is a local addition too: the server's other new page goes below it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "pages added first on both: the server's goes before the first page, a local addition or not",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "the same page added on both, with two labels: the local line",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Garden](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Pond](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Garden](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page added in the middle on the server",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page added in the middle on the local side",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "two pages added on the server keep their order",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n"
+    },
+    {
+      "name": "a page added first on the server goes before the first page, below the text above that",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "Intro\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Intro\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a page added after one that the local side deleted goes after the page before that",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "a page added after the first, which the local side deleted, goes before the first page",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page added after one that the local side moved goes with it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "a page moved on the server: the local order stands",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "a page moved on the local side",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "pages moved on both: the local order stands",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "moved locally and redrawn on the server: one page, where the local side has it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "moved on the server and redrawn locally: one page, where the local side has it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "moved locally and deleted on the server: stays deleted",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "renamed on the server only",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "renamed on the local side only",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "renamed locally and redrawn on the server: one line, new label and new id",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "redrawn locally and renamed on the server: one line, new label and new id",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Pond](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "renamed on both and redrawn on the server: the local label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "renamed on both and redrawn on the local side: the local label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)"
+    },
+    {
+      "name": "renamed on both, redrawn on neither: the local label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "renamed and redrawn on both: two versions, each with its own label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "redrawn on both and renamed on the server: two versions, each with its own label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "the same redraw on both and renamed on the server: the server's label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "server": "![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Pond](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a line that gets another id or label is written anew: escaped, without the spaces round it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "  ![Plan \\[a\\]](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\t",
+      "server": " ![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Plan \\[a\\]](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a line that keeps its id and label stays to the letter, as does one put in from the server",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "  ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\t",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n ![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22) ",
+      "drawingIds": "all",
+      "expected": "  ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\t\n ![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22) "
+    },
+    {
+      "name": "an id in capitals is the same id: no redraw, and the local spelling stays",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![Pond](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)"
+    },
+    {
+      "name": "labels are not normalised: a local label with a composed letter differs from the ancestor's with a combining mark, so it stands",
+      "ancestor": "![e\u0301](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![\u00e9](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Server](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![\u00e9](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "labels are not case-folded: a local label that differs only in case stands",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![one](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Server](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![one](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a tie in the alignment passes the ancestor's page first, so that the server's new page replaces Three; the other tie-break would put it after Two",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "of equal ids the first matches, so that the server's new page replaces Two; the last would put it after One",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a new page above one that was redrawn: the one with the same label is the replacement, and gets the local label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "the same on the local side: the server's label goes to the one with the ancestor's label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![New](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Pond](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "pages with the same label are paired before the others: Two with Two, and then One with what is left",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Other](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Other](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "replaced pages and new ones with no label in common are paired in order",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Pond](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Other](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Pond](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "of several new pages with the same label the first is the replacement",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "several replaced pages with the same label are paired in order",
+      "ancestor": "![Page](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Page](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Pond](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Page](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Page](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Pond](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "a label in another case is another label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![one](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![one](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "labels are not normalised: a page with a composed letter is not the replacement of one with a combining mark, if another has the mark",
+      "ancestor": "![e\u0301](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![\u00e9](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![e\u0301](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![\u00e9](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "labels are the same when they read the same, however they are escaped",
+      "ancestor": "![a\\b](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![a\\\\b](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "more pages replaced than new ones: they are paired in order, so that the new page replaces One, and Two is deleted",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)"
+    },
+    {
+      "name": "more new pages than replaced ones: they are paired in order, and the rest are additions",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "pages are paired only between the same two matches",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a page that the server moved is not replaced: the new one before it is an addition",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page that the server moved replaces none: the new one after it replaces Three",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a page that the server put in place of another, and the local side has besides that: once",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page replaced on both, where the local side has the server's one too: once",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page that is there twice on the local side and redrawn on the server: once",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a page that is there twice on both sides stays so, and the next goes after the second",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page that is there twice in the ancestor, each deleted on a different side: kept",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nx\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nx",
+      "server": "x\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nx"
+    },
+    {
+      "name": "a page that is there twice in the ancestor and replaced by two on the server: the second goes at the end",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nWords",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nWords\n![Two](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "no ancestor, disjoint pages",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "no ancestor, one page shared",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "no ancestor, a shared page with two labels: the local line",
+      "ancestor": null,
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Pond](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "no ancestor, a page that is there twice on the server: once",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "no ancestor, a text note: no text of the server is added",
+      "ancestor": null,
+      "local": "Local words\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "Server words\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Local words\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "no ancestor, a line ending last: the page goes below the empty last line",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a text note with a drawing redrawn and ordinary text changed on both: the text is the local side's",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "local": "Intro, local\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\nEnd, local",
+      "server": "Intro, server\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd, server",
+      "attached": {
+        "drawings": [
+          "9c413d85-6f40-4e91-8da3-3f80520eb144",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "drawingIds": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "expected": "Intro, local\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd, local"
+    },
+    {
+      "name": "a text note with a drawing redrawn on both, with text above and below it: both in its place, local first",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nEnd",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\nEnd",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+          "9c413d85-6f40-4e91-8da3-3f80520eb144",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd"
+    },
+    {
+      "name": "a text note with an ordinary picture that both sides deleted, above a drawing that the server redrew: a deleted page, with the result it would have as text",
+      "ancestor": "Intro\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "local": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd, local",
+      "server": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ],
+      "expected": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd, local"
+    },
+    {
+      "name": "a text note where only ordinary text differs: the result is the local side's",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "local": "Intro, local\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "server": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd, server\nMore",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Intro, local\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd"
+    },
+    {
+      "name": "text that only the server changed, beside a drawing it redrew: the local text, the server's drawing",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "Intro, server\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nCaption",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a page with no other to go by goes at the end of the text",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "local": "Intro\nEnd",
+      "server": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Intro\nEnd\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a drawing line in a code block is text: the server's redraw is not merged",
+      "ancestor": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "local": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "server": "```\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n```",
+      "drawingIds": "all",
+      "expected": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```"
+    },
+    {
+      "name": "a page added on the server between lines that the local side put in a code block goes below the block",
+      "ancestor": "a\nb",
+      "local": "```\na\nb\n```",
+      "server": "a\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nb",
+      "drawingIds": "all",
+      "expected": "```\na\nb\n```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a page that the local side put in a code block is deleted there: the server's redraw is kept",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a lone carriage return ends no line, so there is no local page, and the server's is added",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\rWords",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\rWords\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a line whose id is not in drawingIds is text: the server's change is not merged",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "local": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "server": "![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)"
+    },
+    {
+      "name": "the same lines when drawingIds is all: the server's change is merged",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "local": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "server": "![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)",
+      "drawingIds": "all",
+      "expected": "![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)"
+    },
+    {
+      "name": "drawingIds are compared whatever their case",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": [
+        "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11",
+        "AD524E96-7051-4FA2-9EB4-409163FC5255"
+      ],
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "Windows line endings: nothing changed",
+      "ancestor": "Text\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n",
+      "local": "Text\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n",
+      "server": "Text\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Text\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n"
+    },
+    {
+      "name": "a line put in has the ending of the line it follows",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "the server's version below the local one has that one's ending",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\r\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page that is redrawn on the server keeps the local line's ending",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a line put in after a last line without an ending: the ending of the line before that goes between them",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "the server's version below the local one at the end of the text: likewise",
+      "ancestor": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\r\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "two lines put in after a last line without an ending",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Four](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\r\n![Four](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a line put in after an only line: a line feed, whatever the server has",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "no ancestor, a line put in after a last line without an ending: the same",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "the line before is looked for in the result: here there is none, as the server deleted it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "a line put in before the first line has a line feed",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "no ancestor, line endings: the server's are not taken",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "a line that becomes the last loses its ending",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "an empty ancestor: every page is an addition",
+      "ancestor": "",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "an empty ancestor and a local side with text only",
+      "ancestor": "",
+      "local": "Words",
+      "server": "Server words\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "Words\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "an empty local side, a page redrawn on the server: no blank line before it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "an empty local side, a page untouched on the server: stays deleted",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": ""
+    },
+    {
+      "name": "an empty local side and no ancestor: the server's pages without its text",
+      "ancestor": null,
+      "local": "",
+      "server": "Words\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "an empty server side",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "",
+      "drawingIds": "all",
+      "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)"
+    },
+    {
+      "name": "all three empty",
+      "ancestor": "",
+      "local": "",
+      "server": "",
+      "drawingIds": "all",
+      "expected": ""
+    }
+  ],
+  "attachments": [
+    {
+      "name": "attachments that are not drawings are all kept",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "cf7460b8-9273-4bc4-90d6-62b385be7477"
+      ],
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "cf7460b8-9273-4bc4-90d6-62b385be7477"
+      ]
+    },
+    {
+      "name": "one that is not a drawing is kept though both texts name it and the merged text does not",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ],
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ]
+    },
+    {
+      "name": "both versions of a page",
+      "merged": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "localIds": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144"
+      ],
+      "serverIds": [
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ]
+    },
+    {
+      "name": "a drawing that the server replaced goes",
+      "merged": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ]
+    },
+    {
+      "name": "a drawing that the local side replaced goes",
+      "merged": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "local": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144"
+      ]
+    },
+    {
+      "name": "a drawing that the server deleted goes",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a drawing attached locally that is no page there stays",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ]
+    },
+    {
+      "name": "a drawing attached on the server that is no page there stays",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ]
+    },
+    {
+      "name": "a drawing still attached locally, where its line is gone, stays",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ]
+    },
+    {
+      "name": "that a drawing is no page of the local text says nothing when the local list lacks it too",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "the local order, then the server's, and an id in capitals is the same one",
+      "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "localIds": [
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033"
+      ]
+    },
+    {
+      "name": "a text names an id whatever the case of the id",
+      "merged": "![One](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a page that went, but that a line in a code block names, stays",
+      "merged": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "server": "",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a page that went, but that a reference among words names, stays",
+      "merged": "See [it](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11).",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nSee [it](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11).",
+      "server": "",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [],
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a drawing that the local text names among words only is not a page there: it stays",
+      "merged": "Words",
+      "local": "See ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "Words",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [],
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a new drawing that the server names among words only stays",
+      "merged": "Words",
+      "local": "Words",
+      "server": "See ![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "localIds": [],
+      "serverIds": [
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": [
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ]
+    },
+    {
+      "name": "a drawing that the server has in a code block only stays",
+      "merged": "",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a page of both that the merged text does not name goes",
+      "merged": "",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": []
+    },
+    {
+      "name": "Attachment: with a capital names nothing",
+      "merged": "![One](Attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](Attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [],
+      "drawingIds": "all",
+      "expected": []
+    },
+    {
+      "name": "no attachments",
+      "merged": "",
+      "local": "",
+      "server": "",
+      "localIds": [],
+      "serverIds": [],
+      "drawingIds": "all",
+      "expected": []
+    },
+    {
+      "name": "a text note with a drawing redrawn on both: both new ones, not the old one",
+      "merged": "Intro\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "local": "Intro\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "localIds": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144"
+      ],
+      "serverIds": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ],
+      "drawingIds": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "expected": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ]
+    }
+  ],
+  "differ": [
+    {
+      "name": "the same text",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": false
+    },
+    {
+      "name": "a page redrawn",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": true
+    },
+    {
+      "name": "a page only the server has",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": true
+    },
+    {
+      "name": "a page only the local side has",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": true
+    },
+    {
+      "name": "another order",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": false
+    },
+    {
+      "name": "another label",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": false
+    },
+    {
+      "name": "an id in capitals",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "drawingIds": "all",
+      "expected": false
+    },
+    {
+      "name": "a page that is there twice on one side",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": false
+    },
+    {
+      "name": "other text",
+      "local": "Local\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "Server\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": false
+    },
+    {
+      "name": "lines that are not drawings",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": false
+    },
+    {
+      "name": "the same lines when drawingIds is all",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)",
+      "drawingIds": "all",
+      "expected": true
+    },
+    {
+      "name": "a page in a code block on one side",
+      "local": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": true
+    },
+    {
+      "name": "drawingIds in capitals",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "",
+      "drawingIds": [
+        "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11"
+      ],
+      "expected": true
+    },
+    {
+      "name": "both empty",
+      "local": "",
+      "server": "",
+      "drawingIds": "all",
+      "expected": false
+    }
+  ]
+}

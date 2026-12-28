@@ -21,7 +21,7 @@ Most note-taking apps are either too heavy (designed for long-form documents) or
 *   **Tagging, Colours and Categories**: tags, eight note colours, and category names for the colours.
 *   **Attachments**: add, preview and download files, up to 10 MB each. With the server's default upload limit of 5 MB, a file over roughly 2.8 MB doesn't sync, because encryption and encoding make it larger. It stays on the device and the client names it. The administrator can raise an account's limit in the dashboard; run a full sync afterwards to try the file again at once.
 *   **Code, Calc and Outliner Notes**: syntax highlighting, a calculator note type, and an outliner.
-*   **Drawings** (web and iOS): draw with a pen, finger or mouse inside a Markdown note, or in a Drawing note with several pages. The other clients have each drawing as an ordinary PNG attachment.
+*   **Drawings** (web and iOS): draw with a pen, finger or mouse inside a Markdown note, or in a Drawing note with several pages. There are a pen, a pencil, a highlighter, erasers, a lasso and simple shapes. The TUI has each drawing as an ordinary PNG attachment. Two limits for now: a Drawing note's pages can't be printed or exported on their own, though JSON exports and backups include them, and a crash loses what was drawn since the last save. A drawing is saved when you finish it, go to another page, or the app locks or goes to the background.
 *   **Keyboard Shortcuts**: customisable in the web client.
 *   **Auto-Lock**: locks the vault after a period without use.
 *   **15 Languages**: English (UK and US), German, French, Spanish, Italian, Dutch, Polish, Portuguese, Russian, Turkish, Greek, Japanese, Korean and Chinese. The TUI has all but US English.
@@ -43,11 +43,11 @@ An Android client also exists, in `android-native/`. It is parked: not in active
 
 ### Web Client
 
-A Svelte application that runs in the browser and keeps its vault in IndexedDB. The Docker image serves it at `/`, and each release also has an offline copy (see [Downloads](#downloads)). It has a CodeMirror editor with syntax highlighting, Markdown preview with embedded attachments, a PDF viewer, calc and outliner notes, version history, and a layout that works on a phone's browser.
+A Svelte application that runs in the browser and keeps its vault in IndexedDB. The Docker image serves it at `/`, and each release also has an offline copy (see [Downloads](#downloads)). It has a CodeMirror editor with syntax highlighting, Markdown preview with embedded attachments, a PDF viewer, calc and outliner notes, drawings, version history, and a layout that works on a phone's browser.
 
 ### iOS App
 
-A native SwiftUI app for iPhone and iPad (iOS 17 or later), with its own encrypted vault on the device, Face ID or Touch ID unlock, a share extension and home-screen quick actions. It has not yet been released on the App Store; [ios-native/README.md](ios-native/README.md) explains how to build it.
+A native SwiftUI app for iPhone and iPad (iOS 17 or later), with its own encrypted vault on the device, Face ID or Touch ID unlock, drawing with an Apple Pencil or a finger, a share extension and home-screen quick actions. It has not yet been released on the App Store; [ios-native/README.md](ios-native/README.md) explains how to build it.
 
 ### TUI and CLI
 
@@ -59,6 +59,8 @@ jottery search '#work deadline'
 # Scripts pipe the password in first, then the note
 { cat ~/.jottery-password; ls -la; } | jottery --password-stdin note --tags system,logs
 ```
+
+It shows drawings as pictures, but can't make or edit them.
 
 See [tui/README.md](tui/README.md) for every command and key.
 
@@ -307,7 +309,7 @@ The web client also works in a phone's browser.
 
 *   **Passwords**: there are two. The **notes password** encrypts your notes; if you forget it, there is no recovery, and the notes are lost. The **account password** signs in to the sync server. Keep them different: the server receives the account password at every sign-in, and the clients refuse a match when you choose either.
 *   **Convenience options**: the web client can remember your notes password or keep it for the session, and the TUI can remember it. Anyone with access to that browser profile or account can then open your notes. Use them only on trusted devices. [SECURITY.md](SECURITY.md) explains how each is stored.
-*   **Sync**: changes reach other devices through Server-Sent Events. Each note carries a chain of content hashes, so an edit made on top of the server's copy wins, and two edits made apart are shown as a conflict to resolve. Version history is kept, so earlier versions can be restored.
+*   **Sync**: changes reach other devices through Server-Sent Events. Each note carries a chain of content hashes, so an edit made on top of the server's copy wins, and two edits made apart are shown as a conflict to resolve. When the two have different drawings, web and iOS can keep both sides' drawings in one note. Version history is kept, so earlier versions can be restored.
 *   **What an admin sees**: accounts need an admin's approval. Admins can see each account's email address, devices, number of notes and storage used, but not the notes.
 
 ## Security

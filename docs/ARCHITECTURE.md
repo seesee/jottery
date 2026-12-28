@@ -41,6 +41,7 @@ Some details worth knowing early:
 - The dashboard and portal are **one Svelte build**. Paths under `/user` show the portal, everything else the dashboard (`admin/src/lib/appMode.ts`). Both load their files from `/admin/assets/`.
 - The server finds that build at `admin/dist` in the tree it was compiled from, or at `ADMIN_DIST_DIR` (`server/src/config.rs`). Without it, `/admin` and `/user` answer 404.
 - iOS and Android show the Markdown preview, calc and outliner notes in web views, and iOS the drawing canvas. Those pages come from `webview-bundles/`, not from the web client's code.
+- A **drawing** is a PNG attachment that carries its pen strokes ([ink-format.md](ink-format.md)). The canvas, its tools and the file format are one engine, in [`ink/`](../ink/README.md), which the web client and the iOS drawing page both build in.
 - The **inbox** is the one place plaintext reaches the server on purpose: a script submits a note with an inbox token, the server holds it unencrypted, and a client encrypts it when the user accepts it ([INBOX-API.md](INBOX-API.md)).
 
 ## Encryption
@@ -95,6 +96,7 @@ The contracts in `docs/` define behaviour clients must share. Each client's suit
 | [search-query-fixture.json](search-query-fixture.json) | The search language: text, tags, `\|`, exclusions, wildcards and every modifier | web `searchService.query.test.ts`, TUI `src/search.rs`, iOS `SearchQueryFixtureTests.swift`, Android `SearchFixtureTest.kt` |
 | [note-title-fixture.json](note-title-fixture.json) | A note's title | web `noteTitle.fixture.test.ts`, TUI `src/models/virtual_tags.rs`, iOS `NoteTitleFixtureTests.swift` |
 | [drawing-note-fixture.json](drawing-note-fixture.json) | The page lines of a Drawing note: reading, adding, removing, moving and renaming them | web `drawingNote.fixture.test.ts`, iOS `DrawingNoteFixtureTests.swift` |
+| [drawing-merge-fixture.json](drawing-merge-fixture.json) | "Keep both drawings" in a conflict: the merged text, its attachments, and when the choice is offered | web `drawingMerge.fixture.test.ts`, iOS `DrawingMergeFixtureTests.swift` |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
@@ -110,6 +112,7 @@ Decided in December 2026 so that the clients agree:
 - **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`). An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
 - **A permanent deletion from another device** never removes a note with unsent changes: the unsent change wins, and the note stays and is pushed back to the other devices, given a date after the deletion if it hasn't one. Putting a note in the bin doesn't count as such a change ([sync-protocol.md](sync-protocol.md#what-a-client-does-with-a-deletion)).
+- **Drawing conflicts.** "Keep both drawings" keeps the local text and order of pages, and applies to it what the server's side did to the drawings since the common ancestor: a page redrawn, added, renamed or deleted on one side only takes that change, a page redrawn on both sides is there twice, the local one first, and a redrawn page is kept even if the other side deleted it. Without an ancestor, the result is the local text followed by the drawings that only the server's side has. Web and iOS offer it on the conflict screen when both sides can be read and don't name the same drawings; the TUI doesn't. The rules in [drawing-merge-fixture.json](drawing-merge-fixture.json) are the full statement.
 - **Colour names and tag colours** travel in JSON exports (`settings.colorPalette` and `settings.tagColors`, in the web's shape) and in backups' `settings` batch, between all three clients. They are not synced through the server.
 - **Restoring a backup**: web replaces the vault, and only when there isn't one yet; iOS and the TUI merge into the vault they open. This difference is intended.
 
@@ -147,7 +150,11 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | HTML/XML preview | ✓ | partial: as Markdown | ✗ source only | By design |
 | Calc notes | ✓ math.js | ✓ shared bundle | partial: `evalexpr` | By design |
 | Outliner | ✓ | ✓ | partial: tree view, edited as text | By design |
-| Drawing notes, drawings in Markdown notes | ✓ | ✓ | partial: PNG attachments, not editable | A Drawing note is text with an image line for each page. No print or single-file export of a Drawing note yet, on either |
+| Drawing notes: create; add, rename, move and delete pages | ✓ | ✓ | partial: the text, with an image line for each page | The pages are PNG attachments, which the TUI opens as pictures |
+| Drawings in Markdown notes: insert, edit | ✓ | ✓ | partial: PNG attachments, not editable | |
+| Drawing tools: pen, pencil, highlighter, erasers, lasso, shapes | ✓ | ✓ same canvas | ✗ | |
+| Pencil double-tap and squeeze | n/a | ✗ | n/a | Not yet |
+| Print or export one Drawing note | ✗ not offered | ✗ gives its text, not its pages | ✗ gives its text | Not yet. JSON exports of selected or all notes, and backups, include its pages |
 | **Tags and organisation** | | | | |
 | Add, remove, autocomplete | ✓ | ✓ | ✓ | Case kept; duplicates compared ignoring case |
 | Filter by a tag | ✓ | ✓ | ✓ | |
@@ -191,7 +198,8 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | **Sync** | | | | |
 | Push, pull, live updates | ✓ | ✓ | ✓ | |
 | Sync now, force full sync | ✓ | ✓ | ✓ `y`, `Y` | |
-| Conflict resolution with ancestor | ✓ | ✓ | ✓ | Same pull rules |
+| Conflict resolution with ancestor | ✓ | ✓ | ✓ | Same pull rules. All offer keep mine, keep the server's, and keep both as two notes |
+| "Keep both drawings" in a conflict | ✓ | ✓ | ✗ | Offered when the two sides' drawings differ. Follows `drawing-merge-fixture.json` |
 | Inbox, inbox token | ✓ | ✓ | ✓ | |
 | Status: device, pending count | ✓ | ✓ | ✓ | |
 | Disconnect revokes the device | ✓ | ✓ | ✓ | |

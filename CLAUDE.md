@@ -72,7 +72,7 @@ Always use ISO 8601 timestamps with a timezone, and UUID v4 ids.
 
 ### Conflict Resolution
 
-Notes carry `contentHash`, `parentHash` and `hashChain`; the server accepts a push that builds on its copy and rejects the rest with its copy and, where found, the common ancestor ([docs/sync-protocol.md](docs/sync-protocol.md#how-a-note-is-accepted)). The client then resolves: web offers keep mine, keep the server's, keep both or merge (`src/lib/services/conflictService.ts`). Saved searches are last-write-wins on `modifiedAt`.
+Notes carry `contentHash`, `parentHash` and `hashChain`; the server accepts a push that builds on its copy and rejects the rest with its copy and, where found, the common ancestor ([docs/sync-protocol.md](docs/sync-protocol.md#how-a-note-is-accepted)). The client then asks: web offers keep mine, keep the server's, keep both (a second note is made: from the server's version on web, from the local one on iOS) and, when the two sides' drawings differ, "Keep both drawings" (`src/lib/services/conflictService.ts`, `ConflictResolutionModal.svelte`). It has no general merge: `resolveMerge` is in the service, but nothing in the interface calls it. iOS offers the same four, the TUI the first three. Saved searches are last-write-wins on `modifiedAt`.
 
 ### Multi-User Architecture
 
@@ -120,6 +120,7 @@ Web, iOS and the TUI must agree on these (details in [docs/ARCHITECTURE.md](docs
 - **Search** follows `docs/search-query-fixture.json` (see Search Syntax below).
 - **Import** skips entries with `deleted: true`, offers skip, replace and merge, and defaults to skip (the TUI also has `newer`, its default). An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
+- **Drawing conflicts** (web and iOS) follow `docs/drawing-merge-fixture.json`: "Keep both drawings" keeps the local text and page order, and applies the server's changes to drawings since the common ancestor. A page redrawn on both sides is kept twice, local first; a redrawn page wins over a deletion; with no ancestor, the server's other drawings go at the end.
 - **Colour names and tag colours** travel in JSON exports and backups as `settings.colorPalette` and `settings.tagColors`; they are not synced.
 - **Restore**: web replaces the vault (first run only); iOS and the TUI merge. Intended; don't change it.
 - Undecided: web can't select pinned or locked notes for bulk actions; iOS and the TUI can. Don't change either without the owner.
@@ -289,7 +290,7 @@ Every component has its own suite; [TESTING.md](TESTING.md) has the commands and
 - **Unit Tests**: Encryption/decryption, search query parsing, conflict resolution, data validation
 - **Integration Tests**: IndexedDB operations, import/export, sync process, encryption round-trips
 - **E2E Tests**: User workflows (Playwright, Chromium in CI)
-- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite. `docs/drawing-note-fixture.json` (the page lines of a Drawing note) is run by web and iOS. `docs/ink-fixture/` (drawing files, described in `docs/ink-format.md`) is run by web and iOS
+- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite. `docs/drawing-note-fixture.json` (the page lines of a Drawing note) and `docs/drawing-merge-fixture.json` ("Keep both drawings" in a conflict) are run by web and iOS. `docs/ink-fixture/` (drawing files, described in `docs/ink-format.md`) is run by web and iOS
 
 ## Git Workflow and Commit Practices
 
