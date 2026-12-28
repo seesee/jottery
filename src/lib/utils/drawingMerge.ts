@@ -9,6 +9,27 @@ import { type DrawingLine, joinLines, pageLine, splitLines } from './drawingNote
 /** The ids that are drawings, or 'all' in a Drawing note, where every page is one */
 export type DrawingIds = ReadonlySet<string> | 'all';
 
+export interface AttachedIds {
+  /** The attachments of either side that are named as drawings */
+  drawings: readonly string[];
+  /** All the others */
+  others: readonly string[];
+}
+
+/**
+ * The ids that are drawings in a note that is not a Drawing note. A drawing that both
+ * sides have redrawn is attached to neither, so any page of the ancestor that no side has
+ * attached counts too: otherwise it wouldn't be seen as the page that both replaced.
+ */
+export function drawingIdsFrom(ancestor: string | null, { drawings, others }: AttachedIds): Set<string> {
+  const ids = new Set(drawings);
+  const attached = new Set([...drawings, ...others].map(idKey));
+  for (const { page } of splitLines(ancestor ?? '')) {
+    if (page && !attached.has(idKey(page.attachmentId))) ids.add(page.attachmentId);
+  }
+  return ids;
+}
+
 /** A line that is a page, with its id as it is compared */
 interface Page {
   id: string;

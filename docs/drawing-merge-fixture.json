@@ -1,9 +1,9 @@
 {
-  "description": "How the two sides of a conflicted note are merged so that both keep their drawings (\"Keep both drawings\"): the local text, with what the server did to the pages applied to it. Every client that offers it runs this: the web client from src/lib/utils/drawingMerge.fixture.test.ts, and iOS. `merge` gives the three texts and the text expected, `attachments` the attachments that the merged note keeps, and `differ` whether the two sides name different drawings, which is when the choice is offered. A side that could not be decrypted is never given to any of them.",
+  "description": "How the two sides of a conflicted note are merged so that both keep their drawings (\"Keep both drawings\"): the local text, with what the server did to the pages applied to it. Every client that offers it runs this: the web client from src/lib/utils/drawingMerge.fixture.test.ts, and iOS. `drawingIds` gives, for a note that is not a Drawing note, the ancestor, the ids that are on either side's list of attachments (`attached`: `drawings` those named .ink.png, `others` the rest) and the drawingIds expected, a set, compared whatever the case of the ids. `merge` gives the three texts and the text expected (a case with `attached` has the drawingIds that follow from that and its ancestor), `attachments` the attachments that the merged note keeps, and `differ` whether the two sides name different drawings, which is when the choice is offered. A side that could not be decrypted is never given to any of them.",
   "rules": [
     "1. Input: the local text, the server text, the ancestor text (null when there is none) and drawingIds, which is either a list of attachment ids or \"all\". Output of `merge`: one text. Nothing else is read, so the same input always gives the same output.",
     "2. Text is split into lines as rule 1 of docs/drawing-note-fixture.json says: a line ends at a line feed, a carriage return just before that belongs to the line ending, and a lone carriage return ends no line. What follows the last line feed is the last line, even if it is empty, and has no line ending. An empty text has no lines at all.",
-    "3. A page is a page as rules 2 to 4 of docs/drawing-note-fixture.json have it (trimmed, exactly ![label](attachment:<uuid>), outside a code block) whose id is in drawingIds, or any such line when drawingIds is \"all\". The caller gives \"all\" if either side is a Drawing note (syntaxLanguage \"drawing\"), and otherwise the ids of the attachments, on either side, whose filename ends in .ink.png, in any case. Whether a line is in a code block is decided in the whole text it comes from. Every other line, blank ones included, is text. Ids are compared whatever the case of their letters, A to F, as rule 6 of docs/drawing-note-fixture.json has it. Labels are compared as they are read, with escapes undone, code point by code point: without Unicode normalisation, so that \u00e9 and e\u0301 are two labels, and without case folding, so that One and one are two labels too. No other text is compared.",
+    "3. A page is a page as rules 2 to 4 of docs/drawing-note-fixture.json have it (trimmed, exactly ![label](attachment:<uuid>), outside a code block) whose id is in drawingIds, or any such line when drawingIds is \"all\". The caller gives \"all\" if either side is a Drawing note (syntaxLanguage \"drawing\"), and otherwise a list of two kinds of id: those of the attachments, on either side, whose filename ends in .ink.png, in any case; and that of every line of the ancestor of this form, outside a code block, that is on neither side's list of attachments, whatever its case. The second kind is there because a drawing that both sides have redrawn is on neither list, and would otherwise not be seen as the page that both replaced. Nothing says whether such an id was a drawing: an ordinary picture that both sides removed counts as a page too, one that both deleted. `drawingIds` gives cases of this. Whether a line is in a code block is decided in the whole text it comes from. Every other line, blank ones included, is text. Ids are compared whatever the case of their letters, A to F, as rule 6 of docs/drawing-note-fixture.json has it. Labels are compared as they are read, with escapes undone, code point by code point: without Unicode normalisation, so that \u00e9 and e\u0301 are two labels, and without case folding, so that One and one are two labels too. No other text is compared.",
     "4. The result is the local text with what the server did to the pages applied to it. It has every text line of the local side, in order, and no text line of the server or the ancestor. The local order of pages stands.",
     "5. With an ancestor, compare the ancestor's pages with the local pages, and separately with the server's: a is the ids of the ancestor's pages in order, b those of the side. Let len[i][j] be the length of the longest common subsequence of a from i to its end and b from j to its end. Start at i = j = 0 and go on until either ends. If a[i] equals b[j], they match, and both i and j advance. Otherwise i advances if len[i+1][j] >= len[i][j+1], and j if not. The tie matters: the ancestor's page is passed first.",
     "6. An ancestor page whose id is anywhere among the side's pages is kept by that side, matched or not: one that is not matched was moved. The matches divide both sequences into stretches: before the first match, between each and the next, and after the last. In each stretch, take the ancestor pages that are not kept, in order, and the side's pages whose ids the ancestor lacks, in order. First go through those ancestor pages, and pair each with the first of those side's pages that has the same label and is not paired yet, if there is one. Then pair the ancestor pages and the side's pages still left, the first with the first, the second with the second and so on. In a pair, the side's page is the replacement of the ancestor page. An ancestor page left over was deleted by that side. A side's page left over is an addition.",
@@ -21,6 +21,121 @@
     "18. Each local line keeps its line ending, also when it gets another id or label. A line put in has the ending of the line it follows in the result as it then is, or a line feed if it follows none. If the line it follows has none, because it was the last, both get the ending of the line before that one, or a line feed if there is none before. At the end, the last line of the result loses its ending, if it has one.",
     "19. `attachments` gives the ids of the merged note's attachments. The merged text names an id when attachment:<id> is anywhere in it, among words and in code blocks too, with attachment: in lower case and the id in either case. Go through localIds in order, then through those of serverIds, in order, that localIds lacks, comparing ids whatever their case. Keep an id, as it is written there, when any of these holds: it is not in drawingIds (never so when that is \"all\"); the merged text names it; it is in localIds and is not the id of a page of the local text; it is in serverIds and is not the id of a page of the server text. (In the last two, a mention among words or in a code block does not count.)",
     "20. `differ` is true when the set of ids of the local text's pages is not that of the server text's pages, comparing ids whatever their case. Order, labels, repeats and text make no difference."
+  ],
+  "drawingIds": [
+    {
+      "name": "no ancestor: the attached drawings",
+      "ancestor": null,
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": [
+          "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "an ancestor whose drawing is still attached",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": [
+          "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a drawing that both sides redrew is on neither list",
+      "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "attached": {
+        "drawings": [
+          "9c413d85-6f40-4e91-8da3-3f80520eb144",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "expected": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "an ordinary picture that both sides removed counts as well",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": []
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ]
+    },
+    {
+      "name": "an ordinary picture that is still attached on a side does not",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![Photo](attachment:cf7460b8-9273-4bc4-90d6-62b385be7477)",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": [
+          "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "cf7460b8-9273-4bc4-90d6-62b385be7477"
+      ]
+    },
+    {
+      "name": "ids are compared whatever their case",
+      "ancestor": "![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "attached": {
+        "drawings": [
+          "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11"
+        ],
+        "others": [
+          "BE635FA7-8162-4AB3-8FC5-51A274AD6366"
+        ]
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a mention among words, or a line in a code block, is no page",
+      "ancestor": "See ![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n```\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n```",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        ],
+        "others": []
+      },
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "nothing attached and no ancestor",
+      "ancestor": null,
+      "attached": {
+        "drawings": [],
+        "others": []
+      },
+      "expected": []
+    }
   ],
   "merge": [
     {
@@ -703,15 +818,59 @@
       "ancestor": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
       "local": "Intro, local\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\nEnd, local",
       "server": "Intro, server\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd, server",
+      "attached": {
+        "drawings": [
+          "9c413d85-6f40-4e91-8da3-3f80520eb144",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
       "drawingIds": [
-        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
-        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
-        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
         "9c413d85-6f40-4e91-8da3-3f80520eb144",
         "ad524e96-7051-4fa2-9eb4-409163fc5255",
-        "d085716c-a384-4cd5-81e7-73c496cf8588"
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
       ],
       "expected": "Intro, local\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd, local"
+    },
+    {
+      "name": "a text note with a drawing redrawn on both, with text above and below it: both in its place, local first",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nEnd",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\nEnd",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+          "9c413d85-6f40-4e91-8da3-3f80520eb144",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nMiddle\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd"
+    },
+    {
+      "name": "a text note with an ordinary picture that both sides deleted, above a drawing that the server redrew: a deleted page, with the result it would have as text",
+      "ancestor": "Intro\n![Photo](attachment:be635fa7-8162-4ab3-8fc5-51a274ad6366)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd",
+      "local": "Intro\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nEnd, local",
+      "server": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd",
+      "attached": {
+        "drawings": [
+          "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+          "ad524e96-7051-4fa2-9eb4-409163fc5255"
+        ],
+        "others": []
+      },
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366"
+      ],
+      "expected": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\nEnd, local"
     },
     {
       "name": "a text note where only ordinary text differs: the result is the local side's",
@@ -1362,6 +1521,30 @@
       "serverIds": [],
       "drawingIds": "all",
       "expected": []
+    },
+    {
+      "name": "a text note with a drawing redrawn on both: both new ones, not the old one",
+      "merged": "Intro\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "local": "Intro\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "Intro\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "localIds": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144"
+      ],
+      "serverIds": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ],
+      "drawingIds": [
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "expected": [
+        "be635fa7-8162-4ab3-8fc5-51a274ad6366",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255"
+      ]
     }
   ],
   "differ": [

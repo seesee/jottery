@@ -1012,18 +1012,19 @@ describe('keeping both drawings', () => {
     expect(note.syntaxLanguage).toBe('markdown');
   });
 
-  it('in a text note, keeps both versions of a drawing that was redrawn on both sides', async () => {
+  it('in a text note, puts both versions of a drawing that was redrawn on both sides in its place, the local one first', async () => {
+    const text = (...pages: string[]) => [page('One', ONE), 'Middle', ...pages, 'End'].join('\n');
     await conflictOver({
-      ancestor: page('One', OLD), local: page('One', MINE), server: page('One', THEIRS), localType: 'markdown', serverType: 'markdown',
-      localAttachments: await allAttached([MINE]), serverAttachments: await allAttached([THEIRS]),
+      ancestor: text(page('Two', OLD)), local: text(page('Two', MINE)), server: text(page('Two', THEIRS)),
+      localType: 'markdown', serverType: 'markdown',
+      localAttachments: await allAttached([ONE, MINE]), serverAttachments: await allAttached([ONE, THEIRS]),
     });
 
     await resolveKeepBothDrawings(noteId);
 
-    // Not their order: no side lists the old drawing, so nothing says that these replaced it
     const note = await stored();
-    expect((await textOf(note)).split('\n').sort()).toEqual([page('One', MINE), page('One', THEIRS)]);
-    expect(idsOf(note)).toEqual([MINE, THEIRS]);
+    expect(await textOf(note)).toBe(text(page('Two', MINE), page('Two', THEIRS)));
+    expect(idsOf(note)).toEqual([ONE, MINE, THEIRS]);
   });
 
   it.each([

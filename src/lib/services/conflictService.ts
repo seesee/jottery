@@ -19,7 +19,7 @@ import { attachmentRepository } from './attachmentRepository';
 import { repairAttachment } from './vaultHealthService';
 import { isDrawingAttachment } from './inkService';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
-import { type DrawingIds, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
+import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
 import { DRAWING_LANGUAGE } from '../utils/drawingNote';
 import { ApplicationLockedError, CryptoError, NotFoundError } from '../errors';
 
@@ -102,16 +102,16 @@ async function decryptLocalContent(note: Note, key: CryptoKey): Promise<string |
   }
 }
 
-/** The attachments that are drawings, as docs/drawing-merge-fixture.json has it (rule 3) */
-async function drawingIdsOf(note: Note, conflict: ConflictData): Promise<DrawingIds> {
+/** The ids that are drawings, as docs/drawing-merge-fixture.json has it (rule 3) */
+async function drawingIdsOf(note: Note, conflict: ConflictData, ancestor: string | null): Promise<DrawingIds> {
   if (note.syntaxLanguage === DRAWING_LANGUAGE || conflict.serverSyntaxLanguage === DRAWING_LANGUAGE) {
     return 'all';
   }
-  const ids = new Set<string>();
+  const attached = { drawings: [] as string[], others: [] as string[] };
   for (const attachment of [...note.attachments, ...(conflict.serverAttachments as Attachment[])]) {
-    if (await isDrawingAttachment(attachment)) ids.add(attachment.id);
+    (await isDrawingAttachment(attachment) ? attached.drawings : attached.others).push(attachment.id);
   }
-  return ids;
+  return drawingIdsFrom(ancestor, attached);
 }
 
 /**
@@ -159,7 +159,7 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
   const serverTags = await decryptSyncFormatTags(conflict.serverTags, masterKey.key);
 
   // Decrypt ancestor content if available (for 3-way merge)
-  const ancestorContent = (await decryptAncestorContent(conflict, masterKey.key)) ?? undefined;
+  const ancestorContent = await decryptAncestorContent(conflict, masterKey.key);
   let ancestorTags: string[] | undefined;
 
   if (conflict.ancestorTags) {
@@ -168,7 +168,7 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
 
   const localContent = await decryptLocalContent(localNote, masterKey.key);
   const offersBothDrawings = localContent !== null && serverContent !== null
-    && drawingsDiffer(localContent, serverContent, await drawingIdsOf(localNote, conflict));
+    && drawingsDiffer(localContent, serverContent, await drawingIdsOf(localNote, conflict, ancestorContent));
 
   return {
     noteId,
@@ -185,7 +185,7 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
     serverParentHash: conflict.serverParentHash,
     // Ancestor data for 3-way merge
     ancestorHash: conflict.ancestorHash,
-    ancestorContent,
+    ancestorContent: ancestorContent ?? undefined,
     ancestorTags,
     offersBothDrawings,
   };
@@ -482,7 +482,7 @@ export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
   }
   const ancestor = await decryptAncestorContent(conflict, masterKey.key);
 
-  const drawingIds = await drawingIdsOf(note, conflict);
+  const drawingIds = await drawingIdsOf(note, conflict, ancestor);
   const merged = mergeDrawingText(local, server, ancestor, drawingIds);
 
   const serverAttachments = conflict.serverAttachments as Attachment[];
