@@ -55,12 +55,20 @@ extension AppState {
     /// The bar's new note is there whatever the list shows. From the archive it
     /// goes back to the notes, where the new one is.
     func createNoteFromBar() {
+        createFromBar { try createNote() }
+    }
+
+    func createDrawingFromBar() {
+        createFromBar { try createDrawingNote() }
+    }
+
+    private func createFromBar(_ create: () throws -> DecryptedNote?) {
         if showArchive {
             showArchive = false
             scheduleSearch()
         }
         do {
-            _ = try createNote()
+            _ = try create()
         } catch {
             reportError(L.errorCouldntCreateNote)
         }

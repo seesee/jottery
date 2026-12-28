@@ -48,6 +48,9 @@ struct NoteEditorView: View {
         note.locked || note.archived
     }
 
+    /// Its pages are shown and saved by `DrawingNoteView`, and never as text.
+    private var isDrawing: Bool { syntaxLanguage == NoteType.drawing }
+
     private func fallBackToPlainText() {
         webEditorIsUnusable = true
         appState.reportError(L.editorShownAsPlainText)
@@ -74,19 +77,21 @@ struct NoteEditorView: View {
             }
 
             // Word wrap toggle
-            Button {
-                wordWrap.toggle()
-                scheduleSave()
-            } label: {
-                Label(
-                    wordWrap ? L.editorDisableWordWrap : L.editorEnableWordWrap,
-                    systemImage: wordWrap ? "arrow.right.to.line" : "text.word.spacing"
-                )
+            if !isDrawing {
+                Button {
+                    wordWrap.toggle()
+                    scheduleSave()
+                } label: {
+                    Label(
+                        wordWrap ? L.editorDisableWordWrap : L.editorEnableWordWrap,
+                        systemImage: wordWrap ? "arrow.right.to.line" : "text.word.spacing"
+                    )
+                }
+                .disabled(isReadOnly)
             }
-            .disabled(isReadOnly)
 
             // Reset text size
-            if appState.editorFontScale != 1.0 {
+            if appState.editorFontScale != 1.0, !isDrawing {
                 Button {
                     appState.editorFontScale = 1.0
                     pinchBaseScale = 1.0
@@ -96,33 +101,34 @@ struct NoteEditorView: View {
             }
 
             // Preview toggle
-            Button {
-                showPreview.toggle()
-                scheduleSave()
-            } label: {
-                Label(
-                    showPreview ? L.editorHidePreview : L.editorShowPreview,
-                    systemImage: showPreview ? "eye.slash" : "eye"
-                )
+            if !isDrawing {
+                Button {
+                    showPreview.toggle()
+                    scheduleSave()
+                } label: {
+                    Label(
+                        showPreview ? L.editorHidePreview : L.editorShowPreview,
+                        systemImage: showPreview ? "eye.slash" : "eye"
+                    )
+                }
+                .disabled(isReadOnly)
             }
-            .disabled(isReadOnly)
 
             // Language picker
             Menu {
                 ForEach(syntaxLanguages, id: \.self) { lang in
                     Button {
-                        syntaxLanguage = lang
-                        scheduleSave()
+                        changeType(to: lang)
                     } label: {
                         if lang == syntaxLanguage {
-                            Label(lang.capitalized, systemImage: "checkmark")
+                            Label(NoteType.name(of: lang), systemImage: "checkmark")
                         } else {
-                            Text(lang.capitalized)
+                            Text(NoteType.name(of: lang))
                         }
                     }
                 }
             } label: {
-                Label(L.editorLanguage(syntaxLanguage.capitalized), systemImage: "chevron.left.forwardslash.chevron.right")
+                Label(L.editorLanguage(NoteType.name(of: syntaxLanguage)), systemImage: "chevron.left.forwardslash.chevron.right")
             }
             .disabled(isReadOnly)
 
@@ -282,7 +288,10 @@ struct NoteEditorView: View {
 
             // Editor or Markdown Preview
             Group {
-                if showPreview && syntaxLanguage != "calc" && syntaxLanguage != "outliner" {
+                if isDrawing {
+                    DrawingNoteView(note: note, pages: appState.drawingPages(ofNote: note.id))
+                        .id(note.id)
+                } else if showPreview && syntaxLanguage != "calc" && syntaxLanguage != "outliner" {
                     MarkdownPreviewView(
                         content: content,
                         fontSize: appState.editorFontSize,
@@ -316,7 +325,8 @@ struct NoteEditorView: View {
                     )
                 }
             }
-            .id(editorGeneration)
+            // A drawing's pages follow the note themselves
+            .id(isDrawing ? -1 : editorGeneration)
             // Attached once here (not per-branch) so tag/content edits made while in
             // preview mode — which has no editor of its own — still trigger a save.
             .onChange(of: content) { _, _ in
@@ -327,11 +337,11 @@ struct NoteEditorView: View {
             }
 
             // Attachments
-            if !note.attachments.isEmpty, let attachmentRepo = appState.attachmentRepo,
+            if !listedAttachments.isEmpty, let attachmentRepo = appState.attachmentRepo,
                let key = appState.keyManager.masterKey {
                 Divider()
                 AttachmentListView(
-                    attachments: note.attachments,
+                    attachments: listedAttachments,
                     attachmentRepo: attachmentRepo,
                     encryptionKey: key,
                     editableIds: isReadOnly ? [] : editableDrawings,
@@ -371,7 +381,9 @@ struct NoteEditorView: View {
                 }
                 .onEnded { _ in
                     pinchBaseScale = appState.editorFontScale
-                }
+                },
+            // There's no text to make larger
+            including: isDrawing ? .subviews : .all
         )
         .onAppear {
             pinchBaseScale = appState.editorFontScale
@@ -434,7 +446,7 @@ struct NoteEditorView: View {
 
     /// For the menus and their shortcuts, which do what this view's own menu does.
     private var editorCommands: NoteEditorCommands? {
-        guard !isReadOnly else { return nil }
+        guard !isReadOnly, !isDrawing else { return nil }
         return NoteEditorCommands(
             isPreviewing: showPreview,
             wrapsWords: wordWrap,
@@ -447,6 +459,23 @@ struct NoteEditorView: View {
                 scheduleSave()
             }
         )
+    }
+
+    private func changeType(to type: String) {
+        guard type != syntaxLanguage else { return }
+        guard NoteType.canChange(content, to: type) else {
+            appState.reportError(L.drawingCannotConvert)
+            return
+        }
+        // The text to go on with is what the pages have made of it
+        if isDrawing {
+            guard appState.drawingPages(ofNote: note.id).saveName() else { return }
+            content = appState.displayedNote(id: note.id)?.content ?? content
+            baseline.content = content
+        }
+        syntaxLanguage = type
+        // Now, as what follows is saved in another way
+        saveImmediately()
     }
 
     // MARK: - Auto-Save
@@ -529,6 +558,10 @@ struct NoteEditorView: View {
     /// The stored note changed while it's open: a sync, a version restore, or the
     /// editor's own save coming back.
     private func noteChanged(to incoming: NoteEditorFields) {
+        if isDrawing && incoming.syntaxLanguage == NoteType.drawing {
+            content = incoming.content
+            baseline.content = incoming.content
+        }
         // The very text on screen may have been saved and had a drawing put in it, in
         // one go. It holds nothing the note lacks then, and would lose the drawing's line.
         let hasNoEdits = appState.textBeforeDrawing[incoming.noteId] == fields
@@ -626,6 +659,13 @@ struct NoteEditorView: View {
         Set(note.attachments.filter(appState.offersEditing).map(\.id))
     }
 
+    /// Those that aren't shown already, as a drawing's pages are.
+    private var listedAttachments: [AttachmentRef] {
+        guard isDrawing else { return note.attachments }
+        let pages = Set(DrawingNoteText.read(note.content).pages.map { $0.attachmentId.lowercased() })
+        return note.attachments.filter { !pages.contains($0.id.lowercased()) }
+    }
+
     private func insertDrawing() {
         saveImmediately()
         // The preview has no cursor.
@@ -670,6 +710,8 @@ struct NoteEditorView: View {
     }
 
     private func insertReferences(to attachments: [AttachmentRef], replacingSelection: Bool) {
+        // A drawing's text is its pages: what is added is in the list below them.
+        guard !isDrawing else { return }
         let markdown = AttachmentMarkdown.references(to: attachments)
         if editorCursor.insert(markdown, replacingSelection: replacingSelection) { return }
         // Calc and outliner notes hold data of their own, which a link would break.

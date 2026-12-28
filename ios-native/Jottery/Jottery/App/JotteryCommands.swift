@@ -75,6 +75,11 @@ private struct FileCommandItems: View {
         .keyboardShortcut(CommandShortcut.newNote)
         .disabled(!appState.acceptsCommands || appState.isSelectingNotes)
 
+        Button(L.drawingNew) {
+            appState.createDrawingFromBar()
+        }
+        .disabled(!appState.acceptsCommands || appState.isSelectingNotes)
+
         Button(L.editorPreviousNote) {
             appState.openAdjacentNote(-1)
         }

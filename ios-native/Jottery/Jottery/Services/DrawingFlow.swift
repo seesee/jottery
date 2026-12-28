@@ -19,6 +19,21 @@ final class OpenDrawing {
         case textNotSaved
     }
 
+    /// What differs for a page of a Drawing note, which isn't an image somewhere in a text.
+    struct PageRules {
+        /// The attachments that the page was found among.
+        let listed: [AttachmentRef]
+        /// The note is this now: before it's changed, and after.
+        let follow: (DecryptedNote) -> Void
+        /// Have the text name this attachment as the note lists it.
+        let nameAsListed: (_ attachmentId: String) throws -> Void
+        /// The text with the page added. `beside` is the page it had been opened from,
+        /// or what has taken that one's place.
+        let insert: (_ content: String, _ attachmentId: String, _ beside: String?) -> String
+        /// What it's called in a note of its own.
+        let label: () -> String
+    }
+
     /// How often to look at a note again that keeps changing.
     private static let attempts = 5
 
@@ -33,6 +48,7 @@ final class OpenDrawing {
     private let openedTags: [String]
     /// Where the cursor was, in UTF-16 units of `openedText`.
     private let insertAt: Int?
+    private let page: PageRules?
     /// Whether its note is one made for it, and not the one it was opened in.
     private var isElsewhere = false
     /// If the note got it from here, and not only another in its place: the text
@@ -41,17 +57,18 @@ final class OpenDrawing {
 
     init(
         appState: AppState, noteId: String, opened: AttachmentRef?, insertAt: Int?,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init, page: PageRules? = nil
     ) {
         self.appState = appState
         self.noteId = noteId
         self.insertAt = insertAt
         self.now = now
+        self.page = page
         attachment = opened
         // What is typed but not yet saved is what the user sees.
         let note = appState.displayedNote(id: noteId)
         let typed = appState.pendingEditorNote.flatMap { $0.id == noteId ? $0 : nil }
-        listed = note?.attachments ?? []
+        listed = page?.listed ?? note?.attachments ?? []
         openedText = (typed ?? note)?.content ?? ""
         openedTags = (typed ?? note)?.tags ?? []
     }
@@ -78,7 +95,9 @@ final class OpenDrawing {
         guard let note = try currentNote(), !note.deleted, !note.locked, !note.archived else {
             return try saveInNewNote(png)
         }
+        if !isElsewhere { page?.follow(note) }
         if let current = stillListed(in: note) {
+            if !isElsewhere { try page?.nameAsListed(current.id) }
             attachment = try appState.replaceAttachment(
                 in: noteId, attachmentId: current.id, data: png, filename: current.filename,
                 mimeType: DrawingFile.mimeType
@@ -89,6 +108,12 @@ final class OpenDrawing {
 
         let replaced = attachment
         let result = try appState.addDrawing(png, named: newName(), to: noteId) { content, nowListed, new in
+            if let page {
+                let successor = replaced.flatMap {
+                    DrawingText.successor(of: $0.id, listedIn: listed, now: nowListed, content: content)
+                }
+                return page.insert(content, new.id, (successor ?? replaced)?.id)
+            }
             let markdown = AttachmentMarkdown.reference(to: new)
             guard let replaced else {
                 return DrawingText.inserting(markdown, at: insertAt, of: openedText, in: content)
@@ -104,7 +129,13 @@ final class OpenDrawing {
 
     private func saveInNewNote(_ png: Data) throws -> SavedAs {
         let tags = try appState.storedNote(id: noteId)?.tags ?? openedTags
-        let made = try appState.createNote(forDrawing: png, named: newName(), tags: tags)
+        let made = try appState.createNote(
+            forDrawing: png, named: newName(), tags: tags,
+            type: page == nil ? NoteType.fallback : NoteType.drawing
+        ) { new in
+            page.map { DrawingNoteText.pageLine(label: $0.label(), attachmentId: new.id) }
+                ?? AttachmentMarkdown.reference(to: new)
+        }
         noteId = made.noteId
         isElsewhere = true
         added = ("", AttachmentMarkdown.reference(to: made.attachment), made.attachment.id)
@@ -133,7 +164,9 @@ final class OpenDrawing {
     }
 
     private func settle() {
-        listed = appState.displayedNote(id: noteId)?.attachments ?? listed
+        guard let note = appState.displayedNote(id: noteId) else { return }
+        listed = note.attachments
+        if !isElsewhere { page?.follow(note) }
     }
 
     // MARK: - Taking it back

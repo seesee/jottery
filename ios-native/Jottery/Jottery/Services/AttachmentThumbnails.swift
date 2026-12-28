@@ -19,6 +19,7 @@ final class AttachmentThumbnails {
 
     /// The longest side, in pixels. Enough for the list at any text size.
     nonisolated static let maxPixels = 192
+    private let longestSide: Int
     /// Opening a note shouldn't mean decrypting all of something bigger than this.
     /// Older builds had no limit, so it's above the one for new attachments.
     nonisolated static let maxSourceBytes = 32 * 1024 * 1024
@@ -30,8 +31,9 @@ final class AttachmentThumbnails {
     /// One at a time, because each holds a whole decrypted file.
     private var lastJob: Task<UIImage?, Never>?
 
-    init() {
-        images.countLimit = 200
+    init(maxPixels: Int = AttachmentThumbnails.maxPixels, countLimit: Int = 200) {
+        longestSide = maxPixels
+        images.countLimit = countLimit
     }
 
     /// What's already been drawn for an attachment.
@@ -51,12 +53,13 @@ final class AttachmentThumbnails {
         let mimeType = attachment.mimeType
         guard Self.canDraw(mimeType), attachment.size <= Self.maxSourceBytes else { return nil }
 
+        let maxPixels = longestSide
         let started = generation
         let previous = lastJob
         let job = Task.detached(priority: .utility) { () -> UIImage? in
             await previous?.value
             guard !Task.isCancelled, let data = try? await contents() else { return nil }
-            return Self.draw(data, mimeType: mimeType)
+            return Self.draw(data, mimeType: mimeType, maxPixels: maxPixels)
         }
         lastJob = job
 
@@ -86,11 +89,11 @@ final class AttachmentThumbnails {
         mimeType.hasPrefix("image/") || mimeType == "application/pdf"
     }
 
-    nonisolated static func draw(_ data: Data, mimeType: String) -> UIImage? {
-        mimeType == "application/pdf" ? drawPDF(data) : drawImage(data)
+    nonisolated static func draw(_ data: Data, mimeType: String, maxPixels: Int = maxPixels) -> UIImage? {
+        mimeType == "application/pdf" ? drawPDF(data, maxPixels) : drawImage(data, maxPixels)
     }
 
-    private nonisolated static func drawImage(_ data: Data) -> UIImage? {
+    private nonisolated static func drawImage(_ data: Data, _ maxPixels: Int) -> UIImage? {
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
@@ -105,7 +108,7 @@ final class AttachmentThumbnails {
     }
 
     /// The first page. A password-protected file has nothing to show.
-    private nonisolated static func drawPDF(_ data: Data) -> UIImage? {
+    private nonisolated static func drawPDF(_ data: Data, _ maxPixels: Int) -> UIImage? {
         guard let provider = CGDataProvider(data: data as CFData),
               let document = CGPDFDocument(provider),
               document.isUnlocked,

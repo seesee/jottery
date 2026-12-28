@@ -116,4 +116,77 @@ struct DrawingSnapshots {
         }
         try shoot(window, "note-\(name)")
     }
+
+    private struct Editor: View {
+        @Environment(AppState.self) private var appState
+        let id: String
+
+        var body: some View {
+            if let note = appState.displayedNote(id: id) {
+                NavigationStack { NoteEditorView(note: note) }
+            }
+        }
+    }
+
+    /// The canvas with its page bar, and the pages that it leaves.
+    @Test(arguments: [false, true])
+    func theDrawingNote(isDark: Bool) async throws {
+        let theme = isDark ? "dark" : "light"
+        let style: UIUserInterfaceStyle = isDark ? .dark : .light
+        let state = try makeState()
+        let id = try #require(try state.createDrawingNote()).id
+        let pages = state.drawingPages(ofNote: id)
+        await state.draw(on: pages.pages[0].id, of: pages)
+        let session = try #require(state.openDrawing)
+        let host = try await DrawingPageHost.show(session, in: state)
+        host.window.overrideUserInterfaceStyle = style
+        for number in 1...3 {
+            for line in 0..<number { try await host.stroke(at: 0.15 + 0.1 * Double(line)) }
+            if number < 3 {
+                await waitUntil { session.isDirty }
+                session.turn(.add)
+                await waitUntil { !session.isTurning }
+            }
+        }
+        session.turn(.previous)
+        await waitUntil { !session.isTurning }
+        let sizes = [("portrait", Self.phone), ("small", Self.small),
+                     ("landscape", CGSize(width: Self.phone.height, height: Self.phone.width))]
+        for (name, size) in sizes {
+            host.window.frame = CGRect(origin: .zero, size: size)
+            host.window.layoutIfNeeded()
+            await waitUntil { (try? await host.run("innerWidth")) == "\(Int(size.width))" }
+            try await settle(host)
+            try shoot(host.window, "pages-canvas-\(name)-\(theme)")
+        }
+        session.errorMessage = L.inkSaveFailed
+        host.window.frame = CGRect(origin: .zero, size: Self.small)
+        try await settle(host)
+        try shoot(host.window, "pages-canvas-error-\(theme)")
+        session.errorMessage = nil
+        await session.done()
+        host.close()
+
+        try pages.renamePage(at: 1, label: "Vegetable beds and the shed")
+        func shootNote(_ name: String, text: Bool = false) async throws {
+            state.pageThumbnails.removeAll()
+            let window = try DrawingPageHost.window(showing: UIHostingController(rootView: Editor(id: id).environment(state)))
+            defer { window.isHidden = true }
+            window.overrideUserInterfaceStyle = style
+            window.frame = CGRect(origin: .zero, size: Self.phone)
+            window.layoutIfNeeded()
+            let shown = pages.pages.filter { $0.status == .drawing }.compactMap(\.attachmentId)
+            await waitUntil { shown.allSatisfy { state.pageThumbnails.cached($0) != nil } }
+            // The pictures are there; now for SwiftUI to have put them on the screen
+            for _ in 0..<20 { await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } } }
+            try shoot(window, "pages-note-\(name)-\(theme)")
+        }
+        try await shootNote("list")
+        let listed = try #require(state.displayedNote(id: id)).attachments
+        try state.attachmentRepo?.deleteBlob(id: listed[2].data)
+        try state.editDrawingNote(id) { ($0 + "\nSome text", $1) }
+        try await shootNote("missing")
+        try state.toggleLock(id: id)
+        try await shootNote("locked")
+    }
 }

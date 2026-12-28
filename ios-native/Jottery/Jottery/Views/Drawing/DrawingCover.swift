@@ -18,7 +18,7 @@ private struct DrawingCover: ViewModifier {
     private struct Showing: Identifiable {
         let session: DrawingSession
         let attempt: Int
-        var id: String { "\(session.token) \(attempt)" }
+        var id: String { "\(session.id) \(attempt)" }
     }
 
     private static let interval = Duration.milliseconds(250)
@@ -34,7 +34,7 @@ private struct DrawingCover: ViewModifier {
                 // Closing the session is what ends it, and that has been seen by `get`
                 set: { _ in }
             )) { DrawingCanvasScreen(session: $0.session) }
-            .task(id: appState.openDrawing?.token) {
+            .task(id: appState.openDrawing?.id) {
                 if let session = appState.openDrawing { await keepOnScreen(session) }
             }
     }

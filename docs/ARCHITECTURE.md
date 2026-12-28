@@ -88,12 +88,13 @@ Settings (themes, colour names, shortcuts) are not synced.
 
 ## Shared contracts
 
-Four contracts in `docs/` define behaviour clients must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
+The contracts in `docs/` define behaviour clients must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
 
 | Contract | What it fixes | Run by |
 |---|---|---|
 | [search-query-fixture.json](search-query-fixture.json) | The search language: text, tags, `\|`, exclusions, wildcards and every modifier | web `searchService.query.test.ts`, TUI `src/search.rs`, iOS `SearchQueryFixtureTests.swift`, Android `SearchFixtureTest.kt` |
 | [note-title-fixture.json](note-title-fixture.json) | A note's title | web `noteTitle.fixture.test.ts`, TUI `src/models/virtual_tags.rs`, iOS `NoteTitleFixtureTests.swift` |
+| [drawing-note-fixture.json](drawing-note-fixture.json) | The page lines of a Drawing note: reading, adding, removing, moving and renaming them | web `drawingNote.fixture.test.ts`, iOS `DrawingNoteFixtureTests.swift` |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
@@ -146,7 +147,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | HTML/XML preview | ✓ | partial: as Markdown | ✗ source only | By design |
 | Calc notes | ✓ math.js | ✓ shared bundle | partial: `evalexpr` | By design |
 | Outliner | ✓ | ✓ | partial: tree view, edited as text | By design |
-| Drawing notes, drawings in Markdown notes | ✓ | partial: drawings in Markdown notes can be added and edited; no Drawing note editor yet | partial: PNG attachments, not editable | A Drawing note is text with an image line for each page. No print or single-file export of a Drawing note on web yet |
+| Drawing notes, drawings in Markdown notes | ✓ | ✓ | partial: PNG attachments, not editable | A Drawing note is text with an image line for each page. No print or single-file export of a Drawing note yet, on either |
 | **Tags and organisation** | | | | |
 | Add, remove, autocomplete | ✓ | ✓ | ✓ | Case kept; duplicates compared ignoring case |
 | Filter by a tag | ✓ | ✓ | ✓ | |

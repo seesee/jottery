@@ -162,6 +162,20 @@ struct AttachmentRepository: Sendable {
         }
     }
 
+    /// Those of these that are stored.
+    func heldBlobs(among ids: [String]) throws -> Set<String> {
+        // SQLite takes only so many values at once
+        let chunks = stride(from: 0, to: ids.count, by: 500).map { ids[$0..<min($0 + 500, ids.count)] }
+        return try db.dbPool.read { db in
+            try chunks.reduce(into: []) { held, chunk in
+                let marks = databaseQuestionMarks(count: chunk.count)
+                held.formUnion(try String.fetchAll(
+                    db, sql: "SELECT id FROM attachments WHERE id IN (\(marks))", arguments: StatementArguments(chunk)
+                ))
+            }
+        }
+    }
+
     /// List all stored attachment blob IDs.
     func listBlobIds() throws -> [String] {
         try db.dbPool.read { db in

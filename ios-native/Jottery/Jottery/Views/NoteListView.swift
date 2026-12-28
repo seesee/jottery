@@ -76,11 +76,7 @@ struct NoteListView: View {
                 } else {
                     // Beside the note, new note is in the note's bar.
                     if hideList == nil {
-                        Button {
-                            appState.createNoteFromBar()
-                        } label: {
-                            Label(L.noteListNewNote, systemImage: "square.and.pencil")
-                        }
+                        NewNoteButton()
                     }
 
                     Button {
@@ -114,6 +110,15 @@ struct NoteListView: View {
             }
 
             ToolbarItemGroup(placement: .secondaryAction) {
+                // Also under New note, but only for those who think of holding that
+                if !isSelectMode {
+                    Button {
+                        appState.createDrawingFromBar()
+                    } label: {
+                        Label(L.drawingNew, systemImage: "scribble.variable")
+                    }
+                }
+
                 if !isSelectMode && !appState.filteredNotes.isEmpty {
                     Button {
                         isSelectMode = true

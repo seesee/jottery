@@ -32,9 +32,27 @@ export type DrawToSwift =
   | { type: 'saveFailed'; token: string; reason: SaveReason; error: 'tooLarge' | 'failed' }
   /** The toolbar's buttons. The page neither saves nor closes by itself. */
   | { type: 'done'; token: string }
-  | { type: 'cancel'; token: string };
+  | { type: 'cancel'; token: string }
+  /** Something was written on past the bottom of the page. Said once for each `open`. */
+  | { type: 'overflow'; token: string; edge: 'bottom' }
+  /** For a page of a note: what the next one should be opened with. Sent when it changes. */
+  | { type: 'tools'; token: string; carry: ToolCarry; paper: string }
+  /**
+   * In place of `opened`, with the token of the page that Swift wanted to open: there are
+   * strokes on the one before that aren't saved, and it stays. Not sent before a stroke in
+   * progress has ended. Save again, and then open again.
+   */
+  | { type: 'busy'; token: string };
 
-export type SaveReason = 'done' | 'background' | 'lock';
+/** `page` is before another page is opened */
+export type SaveReason = 'done' | 'background' | 'lock' | 'page';
+
+/** What is in the user's hand. Swift only keeps it, and hands it back. */
+export interface ToolCarry {
+  tool: string;
+  styles: Record<string, { colour: string; width: number; opacity: number }>;
+  fingerDraws: boolean;
+}
 
 export interface SaveRequest {
   token: string;
@@ -61,6 +79,14 @@ export interface OpenDrawingRequest {
   readOnly: boolean;
   /** Whether fingers are all there is to draw with, as far as is known */
   touchOnly: boolean;
+  /**
+   * Whether it is a page of a note, which has a bar with Done of its own, and may be
+   * opened while another page still has strokes that nobody has saved: see `busy`.
+   */
+  isPage?: boolean;
+  /** For a new drawing: that of the page before it. Plain without one. */
+  paper?: string | null;
+  carry?: ToolCarry | null;
 }
 
 /** What Swift calls on draw.html */

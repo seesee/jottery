@@ -32,6 +32,15 @@ enum DrawingFile {
         return String(format: "Drawing %04d-%02d-%02d.ink.png", day.year ?? 0, day.month ?? 0, day.day ?? 0)
     }
 
+    /// A drawing with nothing on it: a plain page, as the drawing page itself saves one. Its
+    /// name doesn't end in png, as Xcode may drop the ink of a picture it makes smaller.
+    static func blank() throws -> Data {
+        guard let url = Bundle.main.url(forResource: "BlankDrawing", withExtension: "ink") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return try Data(contentsOf: url)
+    }
+
     /// The attachment with this id in whatever case, though the exact one if there are both.
     static func attachment(_ id: String, in listed: [AttachmentRef]) -> AttachmentRef? {
         listed.first { $0.id == id } ?? listed.first { $0.id.lowercased() == id.lowercased() }

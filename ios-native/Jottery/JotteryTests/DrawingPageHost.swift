@@ -33,6 +33,14 @@ struct DrawingPageHost {
         await waitUntil { findWebView(in: window) != nil }
         let host = DrawingPageHost(window: window, webView: try #require(findWebView(in: window)))
         if await !waitUntil({ session.isOpen || session.isClosed }) { Issue.record("The page never opened") }
+        // The room for the home indicator comes some 50 ms later, and moves the paper: a
+        // stroke that is under way then has a step in it
+        let bottom = window.safeAreaInsets.bottom
+        await waitUntil {
+            if session.isClosed { return true }
+            let below = "innerHeight - document.getElementById('canvas').getBoundingClientRect().bottom"
+            return (try? await host.run("Math.abs(\(below) - \(bottom)) < 1")) == "true"
+        }
         return host
     }
 
@@ -98,12 +106,80 @@ struct DrawingPageHost {
         try #require(Double(try await run("document.querySelector('canvas').getBoundingClientRect().width * 1.414")))
     }
 
-    /// Draws with a pen. Without lifting it, the stroke is still in progress.
-    func stroke(at y: Double = 0.3, lifting: Bool = true) async throws {
+    /// Runs a script that draws, and returns false as long as the canvas isn't laid out.
+    /// When the insets change, its box has its new size a moment before the page hears of
+    /// it, and a stroke in between lands elsewhere. So the check is in the same script.
+    private func onceLaidOut(_ script: String) async throws {
         try await run("""
+        window.isLaidOut = (canvas, box) =>
+          box.width > 0 && Math.abs(canvas.height / box.height - canvas.width / box.width) < 0.05
+        """)
+        let hasRun = await waitUntil { (try? await run(script)) == "true" }
+        try #require(hasRun, "The canvas was never laid out")
+    }
+
+    /// Writes on with a pen past the bottom of the paper, which is as wide as the canvas.
+    func strokeOffTheBottom() async throws {
+        try await onceLaidOut(Self.offTheBottom)
+    }
+
+    /// The same, with the pen down again for part of a `longStroke` before the app can
+    /// have heard of it.
+    func strokeOffTheBottom(thenLongStroke range: Range<Int>) async throws {
+        try await onceLaidOut("\(Self.offTheBottom) && \(Self.long(range))")
+    }
+
+    /// A stroke of 41 points, of which this draws those in `range`. The pen comes down
+    /// with the first and lifts with the last.
+    func longStroke(_ range: Range<Int>) async throws {
+        try await onceLaidOut(Self.long(range))
+    }
+
+    private static let offTheBottom = """
         (() => {
           const canvas = document.querySelector('.ink-top');
           const box = canvas.getBoundingClientRect();
+          if (!isLaidOut(canvas, box)) return false;
+          const bottom = box.top + box.width * 1.414;
+          const send = (type, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
+            pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
+            clientX: box.left + box.width / 2, clientY: y,
+            button: type === 'pointermove' ? -1 : 0, buttons, pressure: buttons ? 0.5 : 0,
+          }));
+          send('pointerdown', bottom - 60, 1);
+          for (let y = bottom - 50; y <= bottom + 40; y += 10) send('pointermove', y, 1);
+          send('pointerup', bottom + 40, 0);
+          return true;
+        })()
+        """
+
+    private static func long(_ range: Range<Int>) -> String {
+        """
+        (() => {
+          const canvas = document.querySelector('.ink-top');
+          const box = canvas.getBoundingClientRect();
+          if (!isLaidOut(canvas, box)) return false;
+          for (let i = \(range.lowerBound); i < \(range.upperBound); i++) {
+            const isLast = i === 40;
+            const type = i === 0 ? 'pointerdown' : isLast ? 'pointerup' : 'pointermove';
+            canvas.dispatchEvent(new PointerEvent(type, {
+              pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
+              clientX: box.left + 40 + i * 6, clientY: box.top + 100 + (i % 2) * 12,
+              button: type === 'pointermove' ? -1 : 0, buttons: isLast ? 0 : 1, pressure: isLast ? 0 : 0.5,
+            }));
+          }
+          return true;
+        })()
+        """
+    }
+
+    /// Draws with a pen. Without lifting it, the stroke is still in progress.
+    func stroke(at y: Double = 0.3, lifting: Bool = true) async throws {
+        try await onceLaidOut("""
+        (() => {
+          const canvas = document.querySelector('.ink-top');
+          const box = canvas.getBoundingClientRect();
+          if (!isLaidOut(canvas, box)) return false;
           const send = (type, x, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
             pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
             clientX: box.left + box.width * x, clientY: box.top + box.height * y,
@@ -112,6 +188,7 @@ struct DrawingPageHost {
           send('pointerdown', 0.3, \(y), 1);
           for (let i = 1; i <= 10; i++) send('pointermove', 0.3 + i * 0.03, \(y) + (i % 3) * 0.02, 1);
           if (\(lifting)) send('pointerup', 0.6, \(y) + 0.02, 0);
+          return true;
         })()
         """)
     }
@@ -123,6 +200,8 @@ struct DrawingPageHost {
 final class RawDrawingPage: NSObject, WKScriptMessageHandler {
     let host: DrawingPageHost
     private(set) var messages: [DrawingMessage] = []
+    /// It also speaks of them when a pen first touches it, as fingers don't draw then.
+    var leavesOutTools = false
 
     static func load() async throws -> RawDrawingPage {
         let controller = UIViewController()
@@ -149,6 +228,7 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if let message = DrawingMessage(message.body) {
+            if leavesOutTools, case .tools = message { return }
             messages.append(message)
         } else {
             Issue.record("The app doesn't know this message: \(message.body)")
@@ -162,18 +242,32 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
         return messages
     }
 
-    func open(_ token: String, bytes: Data?) async throws {
+    /// What has come so far.
+    func takeMessages() -> [DrawingMessage] {
+        defer { messages.removeAll() }
+        return messages
+    }
+
+    func open(
+        _ token: String, bytes: Data?, isPage: Bool = false, paper: String? = nil, carry: String = "null"
+    ) async throws {
         let base64 = bytes.map { "'\($0.base64EncodedString())'" } ?? "null"
         try await host.run("""
         bridge.open({token:'\(token)',bytes:\(base64),parentId:null,labels:{},locale:'en-GB',dark:false,\
-        readOnly:false,touchOnly:true})
+        readOnly:false,touchOnly:true,isPage:\(isPage),paper:\(paper.map { "'\($0)'" } ?? "null"),carry:\(carry)})
         """)
     }
 }
 
 /// The strokes in a drawing's file, read here and not by the page (docs/ink-format.md).
 struct InkInFile: Decodable {
-    struct Stroke: Decodable { let id: String }
+    struct Stroke: Decodable {
+        let id: String
+        let pts: [Int]
+        var points: Int { pts.count / 4 }
+    }
+    struct Page: Decodable { let paper: String }
+    let page: Page
     let strokes: [Stroke]
     let parent: String?
 

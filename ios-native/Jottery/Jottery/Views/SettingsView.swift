@@ -41,7 +41,7 @@ struct SettingsView: View {
                     }
 
                     Picker(L.settingsDefaultNoteType, selection: defaultNoteType) {
-                        ForEach(NoteType.all, id: \.self) { type in
+                        ForEach(NoteType.forNewNotes, id: \.self) { type in
                             Text(type.capitalized).tag(type)
                         }
                     }
