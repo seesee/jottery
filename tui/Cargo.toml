@@ -16,17 +16,6 @@ path = "src/main.rs"
 name = "find-untranslated"
 path = "scripts/find-untranslated.rs"
 
-# Both try the system keychain by hand, so they need the feature that brings it in.
-# Without this, `cargo test --no-default-features --features sqlite` (the Windows
-# release's features) cannot compile.
-[[example]]
-name = "keyring_test"
-required-features = ["keychain"]
-
-[[example]]
-name = "keyring_persist"
-required-features = ["keychain"]
-
 [features]
 default = ["sqlite", "keychain"]
 sqlite = ["rusqlite/bundled"]              # normal SQLite
@@ -34,7 +23,14 @@ sqlcipher = ["rusqlite/sqlcipher", "native-tls", "openssl", "openssl-sys"]
 # SQLCipher and OpenSSL compiled in, for release binaries that have to run on a
 # machine without Homebrew. Plain `sqlcipher` links the system library instead.
 sqlcipher-vendored = ["sqlcipher", "rusqlite/bundled-sqlcipher-vendored-openssl"]
-keychain = ["keyring"]                     # OS keychain for secure password storage
+# OS keychain for secure password storage. Each store is only built for its own platform.
+keychain = [
+    "dep:keyring-core",
+    "dep:apple-native-keyring-store",
+    "dep:windows-native-keyring-store",
+    "dep:zbus-secret-service-keyring-store",
+    "dep:secret-service",
+]
 
 [dependencies]
 # TUI Framework
@@ -96,10 +92,9 @@ rpassword = "7.5"
 # Config management
 dirs = "7"
 
-# OS keychain for secure password storage (optional)
-# Without a store chosen here, keyring uses a mock that forgets everything at exit. The
-# Secret Service one is the pure Rust kind, so builds don't need libdbus.
-keyring = { version = "3", optional = true, features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+# OS keychain for secure password storage (optional). This is only the interface; the
+# stores that do the work are per platform, further down.
+keyring-core = { version = "1.1", optional = true }
 
 # Hostname detection
 hostname = "0.4"
@@ -134,6 +129,23 @@ flate2 = "1"
 # Clearing decrypted temporary files when the process is told to stop
 signal-hook = "0.4"
 libc = "0.2"
+
+# The stores behind the `keychain` feature. They find what keyring 3 stored (releases up
+# to 1.5.0): see src/password_storage/keychain.rs before changing any of them.
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1", optional = true, features = ["keychain"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = { version = "1", optional = true }
+
+# Secret Service over D-Bus, in pure Rust, so builds don't need libdbus or OpenSSL. Keep the
+# default `rt-default`: under `rt-tokio` the blocking calls have no Tokio runtime to run on,
+# every one fails with "Unsupported", and the password silently goes to the file instead.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2", optional = true, features = ["crypto-rust"] }
+# The version the store above uses, for a question it has no call for (is there a default
+# collection?)
+secret-service = { version = "6", optional = true, features = ["crypto-rust"] }
 
 [dev-dependencies]
 # Only a test uses it. The program's random values come from the operating system
