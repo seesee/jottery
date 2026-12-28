@@ -98,12 +98,25 @@ struct DrawingPageHost {
         try #require(Double(try await run("document.querySelector('canvas').getBoundingClientRect().width * 1.414")))
     }
 
+    /// Runs a script that draws, and returns false as long as the canvas isn't laid out.
+    /// When the insets change, its box has its new size a moment before the page hears of
+    /// it, and a stroke in between lands elsewhere. So the check is in the same script.
+    private func onceLaidOut(_ script: String) async throws {
+        try await run("""
+        window.isLaidOut = (canvas, box) =>
+          box.width > 0 && Math.abs(canvas.height / box.height - canvas.width / box.width) < 0.05
+        """)
+        let hasRun = await waitUntil { (try? await run(script)) == "true" }
+        try #require(hasRun, "The canvas was never laid out")
+    }
+
     /// Writes on with a pen past the bottom of the paper, which is as wide as the canvas.
     func strokeOffTheBottom() async throws {
-        try await run("""
+        try await onceLaidOut("""
         (() => {
           const canvas = document.querySelector('.ink-top');
           const box = canvas.getBoundingClientRect();
+          if (!isLaidOut(canvas, box)) return false;
           const bottom = box.top + box.width * 1.414;
           const send = (type, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
             pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
@@ -113,16 +126,18 @@ struct DrawingPageHost {
           send('pointerdown', bottom - 60, 1);
           for (let y = bottom - 50; y <= bottom + 40; y += 10) send('pointermove', y, 1);
           send('pointerup', bottom + 40, 0);
+          return true;
         })()
         """)
     }
 
     /// Draws with a pen. Without lifting it, the stroke is still in progress.
     func stroke(at y: Double = 0.3, lifting: Bool = true) async throws {
-        try await run("""
+        try await onceLaidOut("""
         (() => {
           const canvas = document.querySelector('.ink-top');
           const box = canvas.getBoundingClientRect();
+          if (!isLaidOut(canvas, box)) return false;
           const send = (type, x, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
             pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
             clientX: box.left + box.width * x, clientY: box.top + box.height * y,
@@ -131,6 +146,7 @@ struct DrawingPageHost {
           send('pointerdown', 0.3, \(y), 1);
           for (let i = 1; i <= 10; i++) send('pointermove', 0.3 + i * 0.03, \(y) + (i % 3) * 0.02, 1);
           if (\(lifting)) send('pointerup', 0.6, \(y) + 0.02, 0);
+          return true;
         })()
         """)
     }
