@@ -3,14 +3,16 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
-import { raiseConflictWithStoredNote, storeConflict, getConflicts, getConflictInfo, resolveKeepMine, resolveMerge, resolveKeepServer, resolveKeepBoth } from './conflictService';
+import { raiseConflictWithStoredNote, storeConflict, getConflicts, getConflictInfo, resolveKeepMine, resolveMerge, resolveKeepServer, resolveKeepBoth, resolveKeepBothDrawings } from './conflictService';
 import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { syncRepository } from './syncRepository';
 import { keyManager } from './keyManager';
 import { cryptoService, decryptStringArray } from './crypto';
-import { CryptoError } from '../errors';
+import { ApplicationLockedError, CryptoError, NotFoundError } from '../errors';
 import { attachmentRepository } from './attachmentRepository';
 import { storageToSync } from './tagConversionService';
 import * as vaultHealthService from './vaultHealthService';
@@ -823,6 +825,298 @@ describe('what a resolved conflict does to tags and attachments', () => {
 
       expect((await noteRepository.getAll()).length).toBe(before);
       expect((await syncRepository.getNoteSyncMetadata(noteId))?.lastSyncStatus).toBe('conflict');
+    });
+  });
+});
+
+describe('keeping both drawings', () => {
+  const noteId = 'a0000000-0000-4000-8000-000000000050';
+  const serverHash = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb=';
+  const olderHash = 'ccccccccccccccccccccccccccccccccccccccccccc=';
+  const [ONE, OLD, THREE, MINE, THEIRS, PHOTO] = [
+    '6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11', '7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22', '8b302c74-5e3f-4d80-9c92-2e7f419da033',
+    '9c413d85-6f40-4e91-8da3-3f80520eb144', 'ad524e96-7051-4fa2-9eb4-409163fc5255', 'be635fa7-8162-4ab3-8fc5-51a274ad6366',
+  ];
+  const page = (label: string, id: string) => `![${label}](attachment:${id})`;
+  const fixture = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../../docs/drawing-merge-fixture.json'), 'utf-8')) as {
+    merge: { name: string; ancestor: string; local: string; server: string; expected: string }[];
+  };
+  const redrawnOnBoth = fixture.merge.find(({ name }) => name.startsWith('a page redrawn on both'))!;
+  const textNote = fixture.merge.find(({ name }) => name.startsWith('text that only the server changed, beside a drawing'))!;
+
+  let masterKey: CryptoKey;
+
+  beforeEach(async () => {
+    masterKey = (await initTestDB()).masterKey;
+    keyManager.setMasterKey({ key: masterKey, keyBytes: new Uint8Array(32), derivedAt: Date.now() });
+  });
+
+  afterEach(async () => {
+    keyManager.clearMasterKey();
+    vi.restoreAllMocks();
+    await cleanupTestDB();
+  });
+
+  const encrypted = async (text: string) => JSON.stringify(await cryptoService.encryptText(text, masterKey));
+  const attached = async (id: string, filename = 'Drawing.ink.png'): Promise<Attachment> =>
+    ({ id, filename: await encrypted(filename), mimeType: 'image/png', size: 3, data: id });
+  const allAttached = (ids: string[]) => Promise.all(ids.map(id => attached(id)));
+
+  interface Sides {
+    local: string;
+    server: string;
+    ancestor?: string;
+    localAttachments: Attachment[];
+    serverAttachments: Attachment[];
+    localType?: Note['syntaxLanguage'];
+    serverType?: string;
+  }
+
+  async function conflictOver(sides: Sides, overrides: Partial<Parameters<typeof storeConflict>[1]> = {}): Promise<void> {
+    await noteRepository.create(createTestNote({
+      id: noteId, content: await encrypted(sides.local), attachments: sides.localAttachments, needsSync: false,
+      syntaxLanguage: sides.localType ?? 'drawing', modifiedAt: '2026-11-05T01:02:03.000Z',
+      tags: [await encrypted(JSON.stringify(['mine']))],
+    }));
+    await storeConflict(noteId, {
+      serverContent: await encrypted(sides.server), serverTags: [], serverModifiedAt: '2026-11-05T01:02:03.000Z',
+      serverVersion: 2, serverAttachments: sides.serverAttachments, serverPinned: false,
+      serverSyntaxLanguage: sides.serverType ?? 'drawing',
+      serverContentHash: serverHash, serverParentHash: olderHash, serverHashChain: [olderHash],
+      ancestorHash: olderHash,
+      ancestorContent: sides.ancestor === undefined ? undefined : await encrypted(sides.ancestor),
+      ...overrides,
+    });
+  }
+
+  const redrawn = async (): Promise<Sides> => ({
+    ...redrawnOnBoth,
+    localAttachments: await allAttached([ONE, MINE, THREE]),
+    serverAttachments: await allAttached([ONE, THEIRS, THREE]),
+  });
+
+  const stored = async () => await noteRepository.getById(noteId) as Note;
+  const textOf = async (note: Note) => cryptoService.decryptText(JSON.parse(note.content), masterKey);
+  const idsOf = (note: Note) => note.attachments.map(({ id }) => id);
+
+  it('keeps both versions of a page that was redrawn on both sides', async () => {
+    const sides = await redrawn();
+    await conflictOver(sides);
+
+    await resolveKeepBothDrawings(noteId);
+
+    const note = await stored();
+    expect(await textOf(note)).toBe(redrawnOnBoth.expected);
+    expect(idsOf(note)).toEqual([ONE, MINE, THREE, THEIRS]);
+    expect(note.attachments[3]).toEqual(sides.serverAttachments[1]);
+    expect(note.syntaxLanguage).toBe('drawing');
+    expect(await decryptStringArray(JSON.parse(note.tags[0]), masterKey)).toEqual(['mine']);
+  });
+
+  it('builds on the server\'s version, and clears the conflict', async () => {
+    await conflictOver(await redrawn());
+
+    await resolveKeepBothDrawings(noteId);
+
+    const note = await stored();
+    expect(note.contentHash).toBe(await cryptoService.computeContentHash(note));
+    expect(note.parentHash).toBe(serverHash);
+    expect(note.hashChain).toEqual([note.contentHash, serverHash, olderHash]);
+    expect(note.needsSync).toBe(true);
+    const metadata = await syncRepository.getNoteSyncMetadata(noteId);
+    expect(metadata?.lastSyncStatus).toBe('pending');
+    expect(metadata?.conflictData).toBeUndefined();
+    expect(metadata?.errorMessage).toBeUndefined();
+  });
+
+  it('dates the note to outlast a deletion on the server', async () => {
+    await conflictOver(await redrawn());
+    const serverDeletedAt = new Date(Date.now() + 3_600_000).toISOString();
+    const metadata = await syncRepository.getNoteSyncMetadata(noteId);
+    await syncRepository.updateNoteSyncMetadata(noteId, {
+      noteId, conflictData: { ...metadata!.conflictData!, serverDeletedAt },
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    expect(Date.parse((await stored()).modifiedAt)).toBeGreaterThan(Date.parse(serverDeletedAt));
+  });
+
+  it('merges the note as it is now, not as it was when the conflict was found', async () => {
+    await conflictOver(await redrawn());
+    await getConflictInfo(noteId);
+    const added = 'cf7460b8-9273-4bc4-90d6-62b385be7477';
+    const before = await stored();
+    await noteRepository.update({
+      ...before,
+      content: await encrypted(`${redrawnOnBoth.local}\n${page('Four', added)}`),
+      attachments: [...before.attachments, await attached(added)],
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    const note = await stored();
+    expect(await textOf(note)).toBe(`${redrawnOnBoth.expected}\n${page('Four', added)}`);
+    expect(idsOf(note)).toEqual([ONE, MINE, THREE, added, THEIRS]);
+  });
+
+  it('lists a page whose file is only on the server, without fetching it', async () => {
+    const repair = vi.spyOn(vaultHealthService, 'repairAttachment');
+    await conflictOver(await redrawn());
+    for (const id of [ONE, MINE, THREE]) await attachmentRepository.storeBlob(id, new Uint8Array([1]).buffer);
+
+    await resolveKeepBothDrawings(noteId);
+
+    expect(idsOf(await stored())).toContain(THEIRS);
+    expect(await attachmentRepository.getBlob(THEIRS)).toBeNull();
+    expect(repair).not.toHaveBeenCalled();
+  });
+
+  it('drops a drawing that the server replaced, whatever the case of its id', async () => {
+    await conflictOver({
+      ancestor: page('One', OLD), local: page('One', OLD), server: page('One', THEIRS),
+      localAttachments: await allAttached([OLD.toUpperCase()]), serverAttachments: await allAttached([THEIRS]),
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    const note = await stored();
+    expect(await textOf(note)).toBe(page('One', THEIRS));
+    expect(idsOf(note)).toEqual([THEIRS]);
+  });
+
+  it('lists an attachment once when the sides write its id in different cases', async () => {
+    await conflictOver({
+      ancestor: page('One', ONE), local: page('One', ONE), server: `${page('One', ONE)}\n${page('Two', THEIRS)}`,
+      localAttachments: await allAttached([ONE]), serverAttachments: await allAttached([ONE.toUpperCase(), THEIRS]),
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    expect(idsOf(await stored())).toEqual([ONE, THEIRS]);
+  });
+
+  it('in a text note, merges the drawings, and keeps the local text and every other file', async () => {
+    const photos = `${textNote.local}\n${page('Photo', PHOTO)}`;
+    await conflictOver({
+      ancestor: textNote.ancestor, local: photos, server: textNote.server, localType: 'markdown', serverType: 'markdown',
+      localAttachments: [await attached(ONE), await attached(PHOTO, 'photo.png')],
+      serverAttachments: [await attached(THEIRS, 'Sketch.INK.PNG')],
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    const note = await stored();
+    expect(await textOf(note)).toBe(`${textNote.expected}\n${page('Photo', PHOTO)}`);
+    expect(idsOf(note)).toEqual([PHOTO, THEIRS]);
+    expect(note.syntaxLanguage).toBe('markdown');
+  });
+
+  it('in a text note, keeps both versions of a drawing that was redrawn on both sides', async () => {
+    await conflictOver({
+      ancestor: page('One', OLD), local: page('One', MINE), server: page('One', THEIRS), localType: 'markdown', serverType: 'markdown',
+      localAttachments: await allAttached([MINE]), serverAttachments: await allAttached([THEIRS]),
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    // Not their order: no side lists the old drawing, so nothing says that these replaced it
+    const note = await stored();
+    expect((await textOf(note)).split('\n').sort()).toEqual([page('One', MINE), page('One', THEIRS)]);
+    expect(idsOf(note)).toEqual([MINE, THEIRS]);
+  });
+
+  it.each([
+    ['is unknown', undefined],
+    ['cannot be read', 'not a ciphertext'],
+  ])('keeps every page of either side when the ancestor %s', async (_, ancestorContent) => {
+    await conflictOver(await redrawn(), { ancestorContent });
+
+    await resolveKeepBothDrawings(noteId);
+
+    expect(await textOf(await stored())).toBe(`${redrawnOnBoth.local}\n${page('Two', THEIRS)}`);
+  });
+
+  it('takes an empty ancestor as one, so that all pages are new', async () => {
+    await conflictOver({
+      ancestor: '', local: page('Mine', MINE), server: page('Theirs', THEIRS),
+      localAttachments: await allAttached([MINE]), serverAttachments: await allAttached([THEIRS]),
+    });
+
+    await resolveKeepBothDrawings(noteId);
+
+    // Without an ancestor the server's would be last
+    expect(await textOf(await stored())).toBe(`${page('Theirs', THEIRS)}\n${page('Mine', MINE)}`);
+  });
+
+  describe('changes nothing', () => {
+    async function expectRefusal(error: new (...args: never[]) => Error): Promise<void> {
+      const [note, metadata] = [await stored(), await syncRepository.getNoteSyncMetadata(noteId)];
+
+      await expect(resolveKeepBothDrawings(noteId)).rejects.toThrow(error);
+
+      expect(await stored()).toEqual(note);
+      expect(await syncRepository.getNoteSyncMetadata(noteId)).toEqual(metadata);
+    }
+
+    it('if the server\'s copy cannot be read', async () => {
+      await conflictOver(await redrawn(), { serverContent: redrawnOnBoth.server });
+      await expectRefusal(CryptoError);
+    });
+
+    it('if the local copy cannot be read', async () => {
+      await conflictOver(await redrawn());
+      await noteRepository.update({ ...await stored(), content: redrawnOnBoth.local });
+      await expectRefusal(CryptoError);
+    });
+
+    it('if the conflict has gone', async () => {
+      await conflictOver(await redrawn());
+      await syncRepository.updateNoteSyncMetadata(noteId, { noteId, lastSyncStatus: 'synced', conflictData: undefined });
+      await expectRefusal(NotFoundError);
+    });
+
+    it('while the application is locked', async () => {
+      await conflictOver(await redrawn());
+      keyManager.clearMasterKey();
+      await expectRefusal(ApplicationLockedError);
+    });
+  });
+
+  describe('is offered', () => {
+    const offered = async () => (await getConflictInfo(noteId))?.offersBothDrawings;
+
+    it('when the sides have different drawings', async () => {
+      await conflictOver(await redrawn());
+      expect(await offered()).toBe(true);
+    });
+
+    it('in a text note with different drawings', async () => {
+      await conflictOver({
+        ...textNote, localType: 'markdown', serverType: 'markdown',
+        localAttachments: await allAttached([ONE]), serverAttachments: await allAttached([THEIRS]),
+      });
+      expect(await offered()).toBe(true);
+    });
+
+    it('not when only other pictures or the text differ', async () => {
+      await conflictOver({
+        local: `mine\n${page('Photo', PHOTO)}\n${page('One', ONE)}`, server: `theirs\n${page('One', ONE.toUpperCase())}`,
+        localType: 'markdown', serverType: 'markdown',
+        localAttachments: [await attached(PHOTO, 'photo.png'), await attached(ONE)], serverAttachments: await allAttached([ONE]),
+      });
+      expect(await offered()).toBe(false);
+    });
+
+    it('not when the server\'s copy cannot be read', async () => {
+      await conflictOver(await redrawn(), { serverContent: redrawnOnBoth.server });
+      expect(await offered()).toBe(false);
+    });
+
+    it('not when the local copy cannot be read', async () => {
+      await conflictOver(await redrawn());
+      await noteRepository.update({ ...await stored(), content: redrawnOnBoth.local });
+      expect(await offered()).toBe(false);
     });
   });
 });

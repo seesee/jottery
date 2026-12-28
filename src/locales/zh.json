@@ -1243,6 +1243,8 @@
     "chooseAction": "选择如何解决此冲突:",
     "keepMine": "保留我的",
     "keepServer": "保留服务器",
+    "keepBothDrawings": "保留两份绘图",
+    "keepBothDrawingsDescription": "保留您的文本；在两台设备上都更改过的页面会保留两个版本，您的在前",
     "keepBoth": "两者都保留",
     "merge": "合并",
     "resolved": "冲突已解决",
