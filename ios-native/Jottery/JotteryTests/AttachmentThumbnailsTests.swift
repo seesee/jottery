@@ -184,6 +184,55 @@ struct AttachmentThumbnailsTests {
         #expect(await !fetched.value)
     }
 
+    // MARK: - From Bytes That Are Here
+
+    @Test func onePrimedIsNotReadBack() async throws {
+        let thumbnails = AttachmentThumbnails()
+        let attachment = ref()
+        let gate = AsyncGate()
+        let other = Task { await thumbnails.image(for: ref()) { await gate.wait(); return nil } }
+        await waitUntil { await gate.waitingCount == 1 }
+
+        thumbnails.prime(attachment, with: try png())
+        // Asked for before it's drawn, and behind one that never ends
+        let fetched = Flag()
+        #expect(await thumbnails.image(for: attachment) { await fetched.set(); return nil } != nil)
+        #expect(await !fetched.value)
+        await waitUntil { thumbnails.cached(attachment.id) != nil }
+        #expect(thumbnails.cached(attachment.id) != nil)
+
+        await gate.open()
+        _ = await other.value
+    }
+
+    @Test func onePrimedAndThenForgottenIsNotKept() async throws {
+        let thumbnails = AttachmentThumbnails()
+        let (replaced, locked, last) = (ref(), ref(), ref())
+        let data = try png()
+        thumbnails.prime(replaced, with: data)
+        thumbnails.remove(replaced.id)
+        thumbnails.prime(locked, with: data)
+        thumbnails.removeAll()
+        thumbnails.prime(last, with: data)
+        await waitUntil { thumbnails.cached(last.id) != nil }
+        #expect(thumbnails.cached(replaced.id) == nil)
+        #expect(thumbnails.cached(locked.id) == nil)
+    }
+
+    @Test func onlyAFileThatWasNotReadIsWorthAnotherTry() async throws {
+        let thumbnails = AttachmentThumbnails()
+        let (failing, missing, broken) = (ref(), ref(), ref())
+        struct Failure: Error {}
+        _ = await thumbnails.image(for: failing) { throw Failure() }
+        _ = await thumbnails.image(for: missing) { nil }
+        _ = await thumbnails.image(for: broken) { Data("not a picture".utf8) }
+        #expect(thumbnails.unread == [failing.id, missing.id])
+
+        let data = try png()
+        #expect(await thumbnails.image(for: failing) { data } != nil)
+        #expect(thumbnails.unread == [missing.id])
+    }
+
     // MARK: - The Lock
 
     @Test func lockingTheVaultClearsThem() async throws {

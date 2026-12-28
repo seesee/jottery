@@ -1,4 +1,5 @@
 import ImageIO
+import Observation
 import UIKit
 
 /// Small pictures of a note's attachments, for the list under the editor.
@@ -12,7 +13,7 @@ import UIKit
 /// for a file in `TemporaryFiles` and removing the file, every pixel was still in
 /// `Library/Caches/com.apple.QuickLook.thumbnailcache/thumbnails.data`, outside
 /// the app and unencrypted, where a lock can't reach it.
-@MainActor
+@MainActor @Observable
 final class AttachmentThumbnails {
 
     static let shared = AttachmentThumbnails()
@@ -24,12 +25,23 @@ final class AttachmentThumbnails {
     /// Older builds had no limit, so it's above the one for new attachments.
     nonisolated static let maxSourceBytes = 32 * 1024 * 1024
 
-    private let images = NSCache<NSString, UIImage>()
+    @ObservationIgnored private let images = NSCache<NSString, UIImage>()
+    /// Being drawn from bytes that were here already, by attachment id.
+    @ObservationIgnored private var priming: [String: Task<UIImage?, Never>] = [:]
+    /// Goes up with every picture that no view asked for, so that they look again.
+    private var primed = 0
+    /// Attachments whose file couldn't be read, or wasn't here, when last tried. Worth
+    /// another try, unlike one that was read and holds no picture.
+    private(set) var unread: Set<String> = []
     /// Moves on when everything is cleared, so a picture still being drawn then
     /// isn't kept.
-    private var generation = 0
+    @ObservationIgnored private var generation = 0
     /// One at a time, because each holds a whole decrypted file.
-    private var lastJob: Task<UIImage?, Never>?
+    @ObservationIgnored private var lastJob: Task<Outcome, Never>?
+
+    private enum Outcome: Sendable {
+        case drawn(UIImage), noPicture, unread
+    }
 
     init(maxPixels: Int = AttachmentThumbnails.maxPixels, countLimit: Int = 200) {
         longestSide = maxPixels
@@ -38,7 +50,30 @@ final class AttachmentThumbnails {
 
     /// What's already been drawn for an attachment.
     func cached(_ id: String) -> UIImage? {
-        images.object(forKey: id as NSString)
+        // So that a view which finds nothing hears of one drawn since
+        _ = primed
+        return images.object(forKey: id as NSString)
+    }
+
+    /// Draw one from a file that has just been stored, so that it needn't be read back
+    /// and decrypted. Not in turn with the others: the bytes are in memory already.
+    func prime(_ attachment: AttachmentRef, with data: Data) {
+        let id = attachment.id
+        let (mimeType, maxPixels) = (attachment.mimeType, longestSide)
+        guard Self.canDraw(mimeType) else { return }
+        let job = Task.detached(priority: .userInitiated) {
+            Self.draw(data, mimeType: mimeType, maxPixels: maxPixels)
+        }
+        priming[id] = job
+        Task {
+            let image = await job.value
+            // Replaced since, or the vault has locked
+            guard priming[id] == job else { return }
+            priming[id] = nil
+            guard let image else { return }
+            images.setObject(image, forKey: id as NSString)
+            primed += 1
+        }
     }
 
     /// A thumbnail, or nil if there's no picture to be had, in which case the
@@ -55,31 +90,48 @@ final class AttachmentThumbnails {
 
         let maxPixels = longestSide
         let started = generation
+        if let image = await priming[id]?.value { return generation == started ? image : nil }
+        guard generation == started, !Task.isCancelled else { return nil }
+
         let previous = lastJob
-        let job = Task.detached(priority: .utility) { () -> UIImage? in
-            await previous?.value
-            guard !Task.isCancelled, let data = try? await contents() else { return nil }
-            return Self.draw(data, mimeType: mimeType, maxPixels: maxPixels)
+        let job = Task.detached(priority: .utility) { () -> Outcome in
+            _ = await previous?.value
+            guard !Task.isCancelled, let data = try? await contents() else { return .unread }
+            return Self.draw(data, mimeType: mimeType, maxPixels: maxPixels).map(Outcome.drawn) ?? .noPicture
         }
         lastJob = job
 
-        let image = await withTaskCancellationHandler {
+        let outcome = await withTaskCancellationHandler {
             await job.value
         } onCancel: {
             job.cancel()
         }
-        guard generation == started, let image else { return nil }
-        images.setObject(image, forKey: id as NSString)
-        return image
+        guard generation == started else { return nil }
+        switch outcome {
+        case .drawn(let image):
+            unread.remove(id)
+            images.setObject(image, forKey: id as NSString)
+            return image
+        case .noPicture:
+            unread.remove(id)
+            return nil
+        case .unread:
+            if !Task.isCancelled { unread.insert(id) }
+            return nil
+        }
     }
 
     func remove(_ id: String) {
+        priming[id] = nil
+        unread.remove(id)
         images.removeObject(forKey: id as NSString)
     }
 
     /// Forget every picture, including any still being drawn.
     func removeAll() {
         generation += 1
+        priming = [:]
+        unread = []
         images.removeAllObjects()
     }
 

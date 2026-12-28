@@ -60,6 +60,10 @@ final class DrawingPages {
     /// For a note that is locked or archived. A page opened before can still be saved.
     private(set) var isReadOnly = false
 
+    /// Goes up whenever the note is read again, which is when to try once more for a
+    /// picture that couldn't be read.
+    private(set) var timesRead = 0
+
     @ObservationIgnored private let appState: AppState
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var attachments: [AttachmentRef] = []
@@ -307,6 +311,7 @@ final class DrawingPages {
 
     /// Read the note again, as stored.
     func refresh() {
+        timesRead += 1
         guard let note = (try? appState.storedNote(id: noteId)) ?? appState.displayedNote(id: noteId) else { return }
         follow(note)
     }

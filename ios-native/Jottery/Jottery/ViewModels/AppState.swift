@@ -84,6 +84,9 @@ final class AppState {
     @ObservationIgnored var drawingPages: [String: DrawingPages] = [:]
     /// Pictures of whole pages, larger than those of the attachment list.
     @ObservationIgnored var pageThumbnails = AttachmentThumbnails(maxPixels: 640, countLimit: 60)
+    /// The drawing that was stored last in a text note, decrypted, for a preview to show
+    /// without reading it back. Only the one, and gone at lock.
+    @ObservationIgnored var lastDrawing: (id: String, png: Data)?
     /// What a note held just before a drawing was put in its text, by note. If an open
     /// editor still shows that, it has nothing the note lacks.
     @ObservationIgnored var textBeforeDrawing: [String: NoteEditorFields] = [:]
@@ -434,6 +437,7 @@ final class AppState {
         TemporaryFiles.removeLeftovers()
         attachmentThumbnails.removeAll()
         pageThumbnails.removeAll()
+        lastDrawing = nil
     }
 
     /// Wire repositories to a specific database. Internal so tests can
@@ -1850,6 +1854,8 @@ final class AppState {
             noteId: noteId, attachmentId: attachmentId, data: data, filename: filename, mimeType: mimeType, key: key
         )
         attachmentThumbnails.remove(replacedId)
+        pageThumbnails.remove(replacedId)
+        if DrawingFile.isDrawing(filename) { primePictures(of: new, png: data, in: noteId) }
         refreshNoteFromStore(id: noteId)
 
         // Text that isn't saved yet names the old one, and would put it back.

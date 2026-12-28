@@ -90,8 +90,10 @@ final class PreviewAttachmentLoader {
     var key: SymmetricKey?
     /// The drawings whose pictures get an edit button, by attachment id.
     var editableDrawings: Set<String> = []
+    /// The drawing that was stored last, which needn't be read back.
+    var lastDrawing: (id: String, png: Data)?
     private var requested = Set<String>()
-    /// What was asked for, but whose file isn't on this device.
+    /// What was asked for, but whose file isn't on this device or couldn't be read.
     private var missing = Set<String>()
     /// Goes up with every `loadMissing`, for those still being looked for then.
     private var round = 0
@@ -103,7 +105,7 @@ final class PreviewAttachmentLoader {
         missing = []
     }
 
-    /// Look again for the files that weren't here: one can come after its note. The
+    /// Look again for the files that couldn't be had: one can come after its note. The
     /// page still waits for them.
     func loadMissing(into webView: WKWebView?) {
         round += 1
@@ -123,31 +125,37 @@ final class PreviewAttachmentLoader {
         let blobId = ref.data
         let mimeType = ref.mimeType
         let editLabel = editableDrawings.contains(ref.id) ? ", \(escapeForJS(L.inkEdit))" : ""
+        let held = lastDrawing?.id == ref.id ? lastDrawing?.png : nil
         let previous = lastLoad
         let started = round
         lastLoad = Task { [weak webView] in
             await previous?.value
             do {
-                let (isHere, dataUrl) = try await Task.detached(priority: .userInitiated) {
+                let dataUrl = try await Task.detached(priority: .userInitiated) { () -> String? in
+                    if let held { return PreviewAttachments.dataURL(for: held, mimeType: mimeType) }
                     // A blob that's missing or isn't text fails quietly.
-                    guard let blobData = try repo.getBlob(id: blobId) else { return (false, String?.none) }
-                    guard let blobString = String(data: blobData, encoding: .utf8) else { return (true, nil) }
+                    guard let blobData = try repo.getBlob(id: blobId),
+                          let blobString = String(data: blobData, encoding: .utf8) else { return nil }
                     let encrypted = try CryptoService.parseEncryptedJSON(blobString)
                     let decryptedData = try CryptoService.decrypt(encrypted, key: key)
-                    return (true, PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType))
+                    return PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType)
                 }.value
-                // Not if the page has started again since, and asks for itself
-                if !isHere, requested.contains(reference) {
-                    missing.insert(reference)
-                    if started != round { loadMissing(into: webView) }
-                }
+                if dataUrl == nil { failed(reference, since: started, in: webView) }
                 if let dataUrl, let webView {
                     callJS(webView, "bridge.resolveAttachment(\(escapeForJS(reference)), \(escapeForJS(dataUrl))\(editLabel))")
                 }
             } catch {
                 Log.debug("[MarkdownPreview] Failed to resolve attachment \(reference): \(error)")
+                failed(reference, since: started, in: webView)
             }
         }
+    }
+
+    private func failed(_ reference: String, since started: Int, in webView: WKWebView?) {
+        // Not if the page has started again since, and asks for itself
+        guard requested.contains(reference) else { return }
+        missing.insert(reference)
+        if started != round { loadMissing(into: webView) }
     }
 }
 
@@ -170,6 +178,8 @@ struct MarkdownPreviewView: UIViewRepresentable {
     var onEditDrawing: ((String) -> Void)?
     /// When the last sync ended, which may have brought an image that was missing.
     var lastSyncAt: Date?
+    /// The drawing that was stored last.
+    var lastDrawing: (id: String, png: Data)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -232,6 +242,7 @@ struct MarkdownPreviewView: UIViewRepresentable {
         coordinator.loader.attachments = attachments
         coordinator.loader.repo = attachmentRepo
         coordinator.loader.key = encryptionKey
+        coordinator.loader.lastDrawing = lastDrawing
         let editableChanged = coordinator.loader.editableDrawings != editableDrawings
         coordinator.loader.editableDrawings = editableDrawings
 
@@ -275,6 +286,7 @@ struct MarkdownPreviewView: UIViewRepresentable {
             loader.attachments = parent.attachments
             loader.repo = parent.attachmentRepo
             loader.key = parent.encryptionKey
+            loader.lastDrawing = parent.lastDrawing
             loader.editableDrawings = parent.editableDrawings
         }
 

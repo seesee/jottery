@@ -203,8 +203,21 @@ extension AppState {
             return (after, listed + [sealed.ref])
         }
         textBeforeDrawing[noteId] = note.map(NoteEditorFields.init(note:))
+        primePictures(of: added, png: png, in: noteId)
         refreshNoteFromStore(id: noteId)
         return (added, before, after)
+    }
+
+    /// Have the pictures of a drawing made from the file that was just stored. The user is
+    /// about to look at them, and reading it back can take a while with a sync under way.
+    /// Called before the note is shown with the new attachment.
+    func primePictures(of new: AttachmentRef, png: Data, in noteId: String) {
+        if displayedNote(id: noteId)?.syntaxLanguage == NoteType.drawing {
+            pageThumbnails.prime(new, with: png)
+        } else {
+            attachmentThumbnails.prime(new, with: png)
+            lastDrawing = (new.id, png)
+        }
     }
 
     /// Take a drawing out of a note and its text, in one write. History keeps it.

@@ -8,6 +8,7 @@ struct DrawingPageThumbnail: View {
     /// Nil for a page that has no file yet, or that the note doesn't list.
     let attachment: AttachmentRef?
     let status: DrawingPages.Page.Status
+    let pages: DrawingPages
 
     /// A page's width and height, as in `ink/`.
     static let aspectRatio: CGFloat = 1000 / 1414
@@ -17,6 +18,18 @@ struct DrawingPageThumbnail: View {
     private struct Source: Equatable {
         let id: String?
         let isMissing: Bool
+        /// If the file couldn't be read, when to try again.
+        let attempt: Int?
+    }
+
+    private var source: Source {
+        let failed = attachment.map { appState.pageThumbnails.unread.contains($0.id) } ?? false
+        return Source(id: attachment?.id, isMissing: status == .missing, attempt: failed ? pages.timesRead : nil)
+    }
+
+    /// What there is of this very file, or else what was here before it.
+    private var picture: UIImage? {
+        attachment.flatMap { appState.pageThumbnails.cached($0.id) } ?? image
     }
 
     var body: some View {
@@ -38,8 +51,8 @@ struct DrawingPageThumbnail: View {
                     Image(systemName: "scribble.variable")
                         .font(.title)
                         .foregroundStyle(Color(white: 0.55))
-                } else if let image {
-                    Image(uiImage: image)
+                } else if let picture {
+                    Image(uiImage: picture)
                         .resizable()
                         .scaledToFit()
                         .padding(6)
@@ -49,7 +62,7 @@ struct DrawingPageThumbnail: View {
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(Color(.separator)) }
             .accessibilityHidden(true)
             // The old picture stays until there's another, or it would flicker with every save
-            .task(id: Source(id: attachment?.id, isMissing: status == .missing)) { await load() }
+            .task(id: source) { await load() }
     }
 
     private func load() async {
@@ -65,6 +78,7 @@ struct DrawingPageThumbnail: View {
                 CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self)), key: key
             )
         }
-        if !Task.isCancelled { image = drawn }
+        // Not nil for a file that couldn't be read, or the page would look empty
+        if !Task.isCancelled, drawn != nil || !appState.pageThumbnails.unread.contains(attachment.id) { image = drawn }
     }
 }

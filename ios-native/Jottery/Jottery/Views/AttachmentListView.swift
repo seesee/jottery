@@ -287,18 +287,22 @@ private struct AttachmentThumbnailView: View {
 
     @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 40
     @State private var image: UIImage?
-    /// Whether its file isn't on this device.
-    @State private var isMissing = false
 
     private struct Source: Equatable {
         let id: String
-        /// For a missing file, the last sync: it can come after its note.
+        /// For a file that isn't here or couldn't be read, the last sync: it can come
+        /// after its note.
         let lookedAfter: Date?
+    }
+
+    private var source: Source {
+        let failed = appState.attachmentThumbnails.unread.contains(attachment.id)
+        return Source(id: attachment.id, lookedAfter: failed ? appState.lastSyncAt : nil)
     }
 
     var body: some View {
         Group {
-            if let image {
+            if let image = appState.attachmentThumbnails.cached(attachment.id) ?? image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -311,13 +315,11 @@ private struct AttachmentThumbnailView: View {
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityHidden(true)
-        .task(id: Source(id: attachment.id, lookedAfter: isMissing ? appState.lastSyncAt : nil)) {
+        .task(id: source) {
             let repo = attachmentRepo
             let key = encryptionKey
             let blobId = attachment.data
-            // Before it's read, or one that came in between would be missed
-            isMissing = (try? repo.hasBlob(id: blobId)) == false
-            let drawn = await AttachmentThumbnails.shared.image(for: attachment) {
+            let drawn = await appState.attachmentThumbnails.image(for: attachment) {
                 guard let blob = try repo.getBlob(id: blobId),
                       let json = String(data: blob, encoding: .utf8) else { return nil }
                 return try CryptoService.decrypt(CryptoService.parseEncryptedJSON(json), key: key)

@@ -302,7 +302,8 @@ struct NoteEditorView: View {
                         onOpenNote: { appState.openLinkedNote(id: $0) },
                         editableDrawings: isReadOnly ? [] : editableDrawings,
                         onEditDrawing: editDrawing,
-                        lastSyncAt: appState.lastSyncAt
+                        lastSyncAt: appState.lastSyncAt,
+                        lastDrawing: appState.lastDrawing
                     )
                 } else if syntaxLanguage == "calc" && !webEditorIsUnusable {
                     WebCalcEditorView(

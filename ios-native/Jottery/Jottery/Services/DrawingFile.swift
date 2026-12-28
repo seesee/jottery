@@ -20,7 +20,11 @@ enum DrawingFile {
 
     /// Whether an attachment is named as a drawing. Only the page can say that it is one.
     static func isDrawing(_ ref: AttachmentRef) -> Bool {
-        ref.filename.lowercased().hasSuffix(".ink.png")
+        isDrawing(ref.filename)
+    }
+
+    static func isDrawing(_ filename: String) -> Bool {
+        filename.lowercased().hasSuffix(".ink.png")
     }
 
     /// `Drawing YYYY-MM-DD.ink.png`, by the user's own day. The year is the Gregorian

@@ -19,6 +19,7 @@ struct DrawingPreviewRefreshTests {
     @MainActor
     private struct Opened {
         let state: AppState
+        let place: Place
         let noteId: String
         let window: UIWindow
 
@@ -29,7 +30,8 @@ struct DrawingPreviewRefreshTests {
 
         var note: DecryptedNote? { state.displayedNote(id: noteId) }
 
-        /// Whether the screen has a patch of this colour.
+        /// Whether the screen has a patch of this colour: for the preview, one larger than
+        /// the thumbnail in the list below it.
         func shows(_ colour: InkColour) -> Bool {
             guard window.rootViewController?.presentedViewController == nil else { return false }
             let format = UIGraphicsImageRendererFormat()
@@ -37,7 +39,7 @@ struct DrawingPreviewRefreshTests {
             let image = UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
-            return colour.count(in: image) > 200
+            return colour.count(in: image) > (place == .preview ? 10_000 : 200)
         }
 
         /// Open the drawing on the canvas, with a page behind it that says what the test says.
@@ -61,12 +63,16 @@ struct DrawingPreviewRefreshTests {
         }
     }
 
-    private func open(_ place: Place, _ colours: [InkColour]) async throws -> Opened {
+    private func open(
+        _ place: Place, _ colours: [InkColour], beforeShowing change: (AppState, AttachmentRef) throws -> Void = { _, _ in }
+    ) async throws -> Opened {
         let state = try TestVaults.makeState()
         state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
         state.isLocked = false
         state.isFirstLaunch = false
         state.holdBackgroundTime = { {} }
+        // Its own: other suites' vaults lock while this runs, and clear the shared one
+        state.attachmentThumbnails = AttachmentThumbnails()
         let type = place == .drawingNote ? NoteType.drawing : "markdown"
         let id = try #require(try state.createNote(syntaxLanguage: type)).id
         var lines: [String] = []
@@ -74,6 +80,7 @@ struct DrawingPreviewRefreshTests {
             let ref = try #require(try state.addAttachment(
                 to: id, data: try colour.drawing(), filename: "a.ink.png", mimeType: "image/png"
             ))
+            try change(state, ref)
             lines.append(DrawingNoteText.pageLine(label: "a", attachmentId: ref.id))
         }
         try state.editDrawingNote(id) { _, listed in (lines.joined(separator: "\n"), listed) }
@@ -84,7 +91,7 @@ struct DrawingPreviewRefreshTests {
         }
         state.selectedNoteId = id
         let window = try DrawingPageHost.window(showing: UIHostingController(rootView: MainView().environment(state)))
-        return Opened(state: state, noteId: id, window: window)
+        return Opened(state: state, place: place, noteId: id, window: window)
     }
 
     @Test("closing the canvas shows what was saved last", arguments: Place.allCases)
@@ -126,6 +133,99 @@ struct DrawingPreviewRefreshTests {
         #expect(!opened.shows(.red) && !opened.shows(.yellow))
     }
 
+    /// The file is in the app's hands as it's stored. Reading it back can take a phone
+    /// seconds, and until then the page would be blank, or as it was before.
+    @Test("the new picture doesn't wait for others to be read", arguments: [Place.drawingNote, .attachmentList])
+    func notWaiting(place: Place) async throws {
+        let opened = try await open(place, [.red])
+        defer { opened.close() }
+        #expect(await soon { opened.shows(.red) })
+        let gate = AsyncGate()
+        defer { Task { await gate.open() } }
+        let other = AttachmentRef(id: "other", filename: "x", mimeType: "image/png", size: 1, data: "x", thumbnailData: nil)
+        let thumbnails = place == .drawingNote ? opened.state.pageThumbnails : opened.state.attachmentThumbnails
+        Task { _ = await thumbnails.image(for: other) { await gate.wait(); return nil } }
+        await waitUntil { await gate.waitingCount == 1 }
+
+        let (session, page) = try await opened.edit()
+        page.draw(try InkColour.blue.drawing())
+        await session.done()
+        #expect(await soon { opened.shows(.blue) })
+        #expect(!opened.shows(.red))
+        #expect(await gate.waitingCount == 1)
+    }
+
+    @Test("a saved drawing shows even if its file can't be read back", arguments: Place.allCases)
+    func notReadingBack(place: Place) async throws {
+        let opened = try await open(place, [.red])
+        defer { opened.close() }
+        #expect(await soon { opened.shows(.red) })
+        let old = try #require(opened.note?.attachments.first)
+        let (session, page) = try await opened.edit()
+        page.draw(try InkColour.blue.drawing())
+        #expect(await session.save(.background))
+        let new = try #require(opened.note?.attachments.first)
+        try spoil(new, in: opened.state)
+        await session.done()
+        #expect(await soon { opened.shows(.blue) })
+        #expect(opened.state.pageThumbnails.cached(old.id) == nil)
+        #expect(opened.state.attachmentThumbnails.cached(old.id) == nil)
+    }
+
+    @Test func aNewPageShowsWhatWasDrawnOnIt() async throws {
+        let opened = try await open(.drawingNote, [])
+        defer { opened.close() }
+        let (session, page) = try await opened.edit()
+        page.draw(try InkColour.blue.drawing())
+        #expect(await session.save(.background))
+        try spoil(try #require(opened.note?.attachments.first), in: opened.state)
+        await session.done()
+        #expect(await soon { opened.shows(.blue) })
+    }
+
+    /// As when the database is busy.
+    @Test("a file that couldn't be read is read again after a sync", arguments: Place.allCases)
+    func readingAgain(place: Place) async throws {
+        var file: Data?
+        let opened = try await open(place, [.red]) { state, ref in
+            file = try state.attachmentRepo?.getBlob(id: ref.data)
+            try spoil(ref, in: state)
+        }
+        defer { opened.close() }
+        let state = opened.state
+        let ref = try #require(opened.note?.attachments.first)
+        // The preview has the list below it, which tries at the same time
+        let thumbnails = place == .drawingNote ? state.pageThumbnails : state.attachmentThumbnails
+        #expect(await soon { thumbnails.unread.contains(ref.id) })
+        if place == .preview { try await previewHasAsked(for: ref.id, in: opened) }
+        #expect(!opened.shows(.red))
+
+        try write(try #require(file), to: ref, in: state)
+        state.lastSyncAt = Date(timeIntervalSince1970: 1)
+        #expect(await soon { opened.shows(.red) })
+        #expect(!thumbnails.unread.contains(ref.id))
+    }
+
+    /// Have a file read as something that doesn't decrypt.
+    private func spoil(_ ref: AttachmentRef, in state: AppState) throws {
+        try write(Data("spoiled".utf8), to: ref, in: state)
+    }
+
+    private func write(_ data: Data, to ref: AttachmentRef, in state: AppState) throws {
+        try TestVaults.execute(state, "UPDATE attachments SET data = ? WHERE id = ?", [data, ref.data])
+    }
+
+    /// Until the page that is there now has asked for the picture.
+    private func previewHasAsked(for id: String, in opened: Opened) async throws {
+        await waitUntil {
+            guard let web = DrawingPageHost.findWebView(in: opened.window) else { return false }
+            let page = DrawingPageHost(window: opened.window, webView: web)
+            return (try? await page.run("document.querySelector('img').dataset.attachmentId")) == id
+        }
+        let web = try #require(DrawingPageHost.findWebView(in: opened.window))
+        try await DrawingPageHost(window: opened.window, webView: web).frames(30)
+    }
+
     /// Another device replaced the drawing: a note that names a new file, which the server
     /// may only have later (docs/sync-protocol.md).
     @Test("a drawing changed elsewhere shows as it is now", arguments: Place.allCases, [false, true])
@@ -146,16 +246,7 @@ struct DrawingPreviewRefreshTests {
         state.lastSyncAt = Date(timeIntervalSince1970: 1)
         if fileComesLater {
             #expect(await soon { !opened.shows(.red) })
-            if place == .preview {
-                // Until the page that is there now has asked for the picture
-                await waitUntil {
-                    guard let web = DrawingPageHost.findWebView(in: opened.window) else { return false }
-                    let page = DrawingPageHost(window: opened.window, webView: web)
-                    return (try? await page.run("document.querySelector('img').dataset.attachmentId")) == new.id
-                }
-                let web = try #require(DrawingPageHost.findWebView(in: opened.window))
-                try await DrawingPageHost(window: opened.window, webView: web).frames(30)
-            }
+            if place == .preview { try await previewHasAsked(for: new.id, in: opened) }
             try state.attachmentRepo?.storeBlob(
                 id: new.data, mimeType: "image/png", size: new.size, data: blob, uploaded: true
             )

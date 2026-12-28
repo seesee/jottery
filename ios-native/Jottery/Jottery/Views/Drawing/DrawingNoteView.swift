@@ -105,7 +105,7 @@ struct DrawingNoteView: View {
             open(page)
         } label: {
             VStack(spacing: 6) {
-                DrawingPageThumbnail(attachment: pages.attachment(of: page), status: page.status)
+                DrawingPageThumbnail(attachment: pages.attachment(of: page), status: page.status, pages: pages)
                 Text(label.isEmpty ? L.drawingPageLabel(number) : label)
                     .font(.subheadline)
                     .lineLimit(1)
