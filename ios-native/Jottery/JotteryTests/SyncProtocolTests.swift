@@ -111,6 +111,18 @@ private func page(
     return ScriptedServerProtocol.Reply(body: (try? JSONEncoder().encode(response)) ?? Data())
 }
 
+private extension ConflictResolutionStrategy {
+    static let everyOne: [Self] = [.keepLocal, .keepServer, .keepBoth, .keepBothDrawings]
+
+    /// Whether the note itself has the local side's text afterwards.
+    var keepsLocalText: Bool {
+        switch self {
+        case .keepLocal, .keepBothDrawings: true
+        case .keepServer, .keepBoth: false
+        }
+    }
+}
+
 /// The additions in docs/sync-protocol.md, against servers with and without them.
 @Suite(.serialized)
 struct SyncProtocolTests {
@@ -1760,7 +1772,7 @@ struct SyncProtocolTests {
         #expect(Date.isLater("2101-01-01T12:00:01Z", than: kept.modifiedAt))
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepServer, .keepLocal, .keepBoth])
+    @Test(arguments: ConflictResolutionStrategy.everyOne)
     func resolvingAConflictOverADeletedNoteDatesItAfterTheDeletion(strategy: ConflictResolutionStrategy) async throws {
         let fixture = try makeFixture()
         let record = try outrankedNote(fixture)
@@ -2273,22 +2285,23 @@ struct SyncProtocolTests {
     }
 
     private func refuseWith(
-        serverContent: String, serverTags: [String] = [], serverAttachments: [AttachmentRef] = []
+        serverContent: String, serverTags: [String] = [], serverAttachments: [AttachmentRef] = [],
+        serverLanguage: String? = nil, ancestorContent: String? = nil
     ) {
         ScriptedServerProtocol.pushHandler = { request in
             let rejected = request.notes.map { note in
                 SyncRejected(
                     id: note.id, reason: "conflict", serverModifiedAt: "2026-11-05T09:00:00Z",
                     serverContent: serverContent, serverTags: serverTags, serverVersion: 9,
-                    serverAttachments: serverAttachments, serverPinned: false,
-                    serverContentHash: "server-hash", serverHashChain: ["server-hash"]
+                    serverAttachments: serverAttachments, serverPinned: false, serverSyntaxLanguage: serverLanguage,
+                    serverContentHash: "server-hash", serverHashChain: ["server-hash"], ancestorContent: ancestorContent
                 )
             }
             return .init(body: (try? JSONEncoder().encode(SyncPushResponse(accepted: [], rejected: rejected))) ?? Data())
         }
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepServer, .keepBoth])
+    @Test(arguments: [ConflictResolutionStrategy.keepServer, .keepBoth, .keepBothDrawings])
     func aServerCopyThatWontDecryptCantBeTaken(strategy: ConflictResolutionStrategy) async throws {
         let fixture = try makeFixture()
         let note = try fixture.repo.create(content: "the only readable copy", key: key)
@@ -2848,7 +2861,7 @@ struct SyncProtocolTests {
 
     /// After disconnecting and connecting again, or a change of key, the list can
     /// show a conflict the new service has never heard of.
-    @Test(arguments: [false, true], [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    @Test(arguments: [false, true], ConflictResolutionStrategy.everyOne)
     @MainActor func aConflictTheServiceDoesntHoldChangesNothing(
         locked: Bool, strategy: ConflictResolutionStrategy
     ) async throws {
@@ -3357,7 +3370,7 @@ struct SyncProtocolTests {
     enum DeletionState: CaseIterable { case queued, sent }
 
     /// The choice comes after the deletion, and all three are to keep the note.
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth], DeletionState.allCases)
+    @Test(arguments: ConflictResolutionStrategy.everyOne, DeletionState.allCases)
     func resolvingAConflictKeepsANoteDeletedForGood(
         strategy: ConflictResolutionStrategy, deletion: DeletionState
     ) async throws {
@@ -3382,7 +3395,7 @@ struct SyncProtocolTests {
         try await fixture.service.sync()
         try await fixture.service.sync()
 
-        try await expectKept(on: server, in: fixture, saying: strategy == .keepLocal ? "mine" : "theirs")
+        try await expectKept(on: server, in: fixture, saying: strategy.keepsLocalText ? "mine" : "theirs")
     }
 
     /// The note is in use here and on the server, saying `expected`, after going
@@ -3445,7 +3458,7 @@ struct SyncProtocolTests {
 
     /// The conflict screen shows both sides and doesn't mention the deletion, so
     /// every choice is to keep a note.
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth], [DeletionNews.push, .pull])
+    @Test(arguments: ConflictResolutionStrategy.everyOne, [DeletionNews.push, .pull])
     func resolvingAConflictKeepsANoteAnotherDeviceDeleted(
         strategy: ConflictResolutionStrategy, news: DeletionNews
     ) async throws {
@@ -3455,7 +3468,7 @@ struct SyncProtocolTests {
         try await fixture.service.sync()
         try await fixture.service.sync()
 
-        try await expectKept(on: server, in: fixture, saying: strategy == .keepLocal ? "mine" : "theirs")
+        try await expectKept(on: server, in: fixture, saying: strategy.keepsLocalText ? "mine" : "theirs")
         #expect(Date.isLater(try #require(server.note).modifiedAt, than: Self.deletedElsewhereAt))
         let copies = try fixture.repo.listActive(key: key).filter { $0.id != server.id }
         #expect(copies.map(\.content) == (strategy == .keepBoth ? ["mine"] : []))
@@ -3536,7 +3549,7 @@ struct SyncProtocolTests {
     }
 
     /// All or nothing: a resolution that fails leaves the deletion queued.
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    @Test(arguments: ConflictResolutionStrategy.everyOne)
     func aFailedResolutionLeavesTheDeletionQueued(strategy: ConflictResolutionStrategy) async throws {
         let fixture = try makeFixture()
         let note = try fixture.repo.create(content: "mine", key: key)
@@ -3553,6 +3566,374 @@ struct SyncProtocolTests {
 
         #expect(try fixture.syncRepo.getPendingDeletions().map(\.id) == [note.id])
         #expect(await fixture.service.pendingConflicts.count == 1)
+    }
+
+    // MARK: - Keep both drawings: Keep Mine, with the server's changes to the pages
+
+    /// The first case of docs/drawing-merge-fixture.json whose name starts so.
+    private func mergeCase(_ name: String) throws -> DrawingMergeFixture.Merge {
+        try #require(DrawingMergeFixture.file?.merge.first { $0.name.hasPrefix(name) })
+    }
+
+    private static let redrawnOnBoth = "a page redrawn on both"
+    private static let redrawnAndAddedTo = "the last page redrawn on both and a page added below it on the server"
+    private static let redrawnInATextNote = "a text note with a drawing redrawn on both, with text above and below it"
+
+    /// A file with this id, as either device would have made it.
+    private func drawing(_ id: String, named filename: String = "Drawing 2026-01-02.ink.png") throws -> AttachmentRef {
+        AttachmentRef(
+            id: id, filename: try AttachmentFilename.encrypted(filename, key: key),
+            mimeType: "image/png", size: 1, data: id
+        )
+    }
+
+    /// The drawings that a text has as pages.
+    private func drawings(in text: String) throws -> [AttachmentRef] {
+        try DrawingNoteText.read(text).pages.map { try drawing($0.attachmentId) }
+    }
+
+    /// The server has refused `sides.local`, and has `sides.server`.
+    private func refuse(_ sides: DrawingMergeFixture.Merge, language: String) throws {
+        refuseWith(
+            serverContent: try serverCopy(sides.server), serverAttachments: try drawings(in: sides.server),
+            serverLanguage: language, ancestorContent: try sides.ancestor.map(serverCopy)
+        )
+    }
+
+    private func conflict(
+        over sides: DrawingMergeFixture.Merge, language: String, in fixture: Fixture
+    ) async throws -> DecryptedNote {
+        let note = try fixture.repo.create(
+            content: sides.local, tags: ["mine"], attachments: drawings(in: sides.local),
+            syntaxLanguage: language, key: key
+        )
+        try refuse(sides, language: language)
+        try await fixture.service.sync()
+        return note
+    }
+
+    private func attachmentIds(_ record: NoteRecord) throws -> [String] {
+        try JSONDecoder().decode([AttachmentRef].self, from: Data(record.attachments.utf8)).map(\.id)
+    }
+
+    private func isExactly(_ text: String?, _ expected: String) -> Bool {
+        text?.unicodeScalars.elementsEqual(expected.unicodeScalars) == true
+    }
+
+    @Test(arguments: [
+        (redrawnOnBoth, NoteType.drawing), (redrawnAndAddedTo, NoteType.drawing), (redrawnInATextNote, "markdown"),
+    ])
+    func bothDrawingsAreKeptInTheOneNote(name: String, language: String) async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(name)
+        let note = try await conflict(over: sides, language: language, in: fixture)
+        #expect(await fixture.service.pendingConflicts.first?.offersBothDrawings == true)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        let notes = try fixture.repo.listActive(key: key)
+        #expect(notes.map(\.id) == [note.id])
+        let merged = try #require(notes.first)
+        #expect(isExactly(merged.content, sides.expected), "gave \(merged.content.debugDescription)")
+        #expect(merged.syntaxLanguage == language)
+        #expect(merged.tags == ["mine"])
+        let mine = try drawings(in: sides.local).map(\.id)
+        let theirs = try drawings(in: sides.server).map(\.id).filter { !mine.contains($0) }
+        #expect(merged.attachments.map(\.id) == mine + theirs)
+        #expect(merged.attachments.allSatisfy(DrawingFile.isDrawing), "and their names can still be read")
+        #expect(await fixture.service.pendingConflicts.isEmpty)
+    }
+
+    /// The server takes it as the next state after its own.
+    @Test func theNoteWithBothDrawingsGoesUpOverTheServers() async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let note = try await conflict(over: sides, language: NoteType.drawing, in: fixture)
+        let before = try #require(try fixture.repo.getRaw(id: note.id))
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        let record = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(record.needsSync)
+        #expect(record.version == 10)
+        #expect(record.parentHash == "server-hash")
+        #expect(record.syncHash == "server-hash")
+        #expect(!Date.isLater(before.modifiedAt, than: record.modifiedAt))
+        let hash = try #require(record.contentHash)
+        #expect(hash != before.contentHash, "it's neither side's text")
+        let chain = try JSONDecoder().decode([String].self, from: Data(#require(record.hashChain).utf8))
+        #expect(chain == [hash, "server-hash", try #require(before.contentHash)])
+
+        acceptAsVersion(10)
+        try await fixture.service.sync()
+        let sent = try #require(ScriptedServerProtocol.pushRequests.first?.notes.first)
+        #expect(isExactly(
+            try CryptoService.decryptText(CryptoService.parseEncryptedJSON(sent.content), key: key), sides.expected
+        ))
+        #expect(sent.contentHash == hash)
+        #expect(sent.parentHash == "server-hash")
+        #expect(try sent.attachments.map(\.id) == attachmentIds(record))
+        #expect(try fixture.repo.getRaw(id: note.id)?.needsSync == false)
+    }
+
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepBothDrawings])
+    func theServersDrawingsAreInHistoryAsKeepMineLeavesThem(strategy: ConflictResolutionStrategy) async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let note = try await conflict(over: sides, language: NoteType.drawing, in: fixture)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: strategy)
+
+        #expect(try fixture.versionRepo.getVersions(noteId: note.id).count == 1)
+        let kept = try onlyVersion(saying: sides.server, of: note.id, in: fixture.versionRepo)
+        #expect(kept.versionKey == "\(note.id):9")
+        #expect(kept.version == 9)
+        #expect(kept.contentHash == "server-hash")
+        #expect(kept.createdAt == "2026-11-05T09:00:00Z")
+        #expect(kept.reason == "pre-overwrite")
+        #expect(try JSONDecoder().decode([AttachmentRef].self, from: Data(kept.attachments.utf8)).map(\.id)
+            == drawings(in: sides.server).map(\.id))
+    }
+
+    /// The conflict holds the note as it was when the push was refused.
+    @Test func aPageDrawnAfterTheConflictIsKeptToo() async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        var note = try await conflict(over: sides, language: NoteType.drawing, in: fixture)
+        let later = try drawing("d085716c-a384-4cd5-81e7-73c496cf8588")
+        try fixture.repo.addAttachment(noteId: note.id, ref: later, key: key)
+        let line = "\n" + DrawingNoteText.pageLine(label: "Four", attachmentId: later.id)
+        note.content += line
+        note.color = "red"
+        try fixture.repo.update(note, key: key)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        let merged = try #require(try fixture.repo.get(id: note.id, key: key))
+        #expect(isExactly(merged.content, sides.expected + line))
+        #expect(merged.attachments.map(\.id).contains(later.id))
+        #expect(merged.color == "red")
+    }
+
+    /// Every page is a drawing if either side is a Drawing note, whatever its file is called.
+    @Test(arguments: [(NoteType.drawing, "markdown"), ("markdown", NoteType.drawing)])
+    func oneSideThatIsADrawingMakesEveryPageOne(local: String, server: String) async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let note = try fixture.repo.create(
+            content: sides.local,
+            attachments: DrawingNoteText.read(sides.local).pages.map { try drawing($0.attachmentId, named: "photo.png") },
+            syntaxLanguage: local, key: key
+        )
+        refuseWith(
+            serverContent: try serverCopy(sides.server),
+            serverAttachments: try DrawingNoteText.read(sides.server).pages.map { try drawing($0.attachmentId, named: "photo.png") },
+            serverLanguage: server, ancestorContent: try serverCopy(#require(sides.ancestor))
+        )
+        try await fixture.service.sync()
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        #expect(isExactly(try fixture.repo.get(id: note.id, key: key)?.content, sides.expected))
+    }
+
+    /// In a text note only a file with a drawing's name is one. A name that isn't
+    /// encrypted with this key says nothing, as the server could have written it.
+    @Test func aFileWhoseNameCannotBeReadIsNotADrawing() async throws {
+        let fixture = try makeFixture()
+        let ids = ["6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11", "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22", "8b302c74-5e3f-4d80-9c92-2e7f419da033"]
+        let mine = try drawing(ids[0])
+        let otherKey = SymmetricKey(data: Data(repeating: 9, count: 32))
+        var unreadable = try drawing(ids[1])
+        unreadable.filename = try AttachmentFilename.encrypted("a.ink.png", key: otherKey)
+        var plain = try drawing(ids[2])
+        plain.filename = "b.ink.png"
+        let lines = ids.map { DrawingNoteText.pageLine(label: "One", attachmentId: $0) }
+        let note = try fixture.repo.create(
+            content: lines[0], attachments: [mine], syntaxLanguage: "markdown", key: key
+        )
+        refuseWith(
+            serverContent: try serverCopy(lines.joined(separator: "\n")),
+            serverAttachments: [mine, unreadable, plain], serverLanguage: "markdown"
+        )
+        try await fixture.service.sync()
+        #expect(await fixture.service.pendingConflicts.first?.offersBothDrawings == false)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        let merged = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(isExactly(try fixture.repo.decrypt(merged, key: key).content, lines[0]))
+        #expect(try attachmentIds(merged) == ids, "its line is text, but the file stays")
+    }
+
+    @Test func bothDrawingsAreOfferedOnlyIfTheSidesHaveDifferentOnes() async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        _ = try fixture.repo.create(
+            content: sides.server, attachments: drawings(in: sides.server), syntaxLanguage: NoteType.drawing, key: key
+        )
+        try refuse(sides, language: NoteType.drawing)
+        try await fixture.service.sync()
+
+        let waiting = try #require(await fixture.service.pendingConflicts.first)
+        #expect(!waiting.offersBothDrawings)
+        #expect(waiting.allows(.keepBothDrawings))
+    }
+
+    @Test func aConflictFoundByAPullOffersBothDrawings() async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let note = try fixture.repo.create(
+            content: sides.local, attachments: drawings(in: sides.local), syntaxLanguage: NoteType.drawing, key: key
+        )
+        ScriptedServerProtocol.pullReplies = [page(notes: [
+            try remoteNote(id: note.id, content: sides.server, contentHash: "server-hash"),
+        ])]
+
+        try await fixture.service.pull()
+
+        #expect(await fixture.service.pendingConflicts.first?.offersBothDrawings == true)
+        // A pull brings no ancestor, so no page of either side is taken for a deleted one
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+        let added = DrawingNoteText.read(sides.server).pages[1]
+        #expect(isExactly(
+            try fixture.repo.get(id: note.id, key: key)?.content,
+            sides.local + "\n" + DrawingNoteText.pageLine(label: added.label, attachmentId: added.attachmentId)
+        ))
+    }
+
+    @Test(arguments: [true, false])
+    func bothDrawingsAreNotKeptIfTheLocalSideCannotBeRead(knownAtOnce: Bool) async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let note = try fixture.repo.create(content: sides.local, syntaxLanguage: NoteType.drawing, key: key)
+        func damage() throws {
+            var record = try #require(try fixture.repo.getRaw(id: note.id))
+            record.content = try undecryptable()
+            try fixture.repo.updateRaw(record)
+        }
+        try refuse(sides, language: NoteType.drawing)
+        if knownAtOnce { try damage() }
+        try await fixture.service.sync()
+        if !knownAtOnce { try damage() }
+        let before = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(await fixture.service.pendingConflicts.first?.offersBothDrawings == !knownAtOnce)
+        #expect(await fixture.service.pendingConflicts.first?.allows(.keepBothDrawings) == !knownAtOnce)
+
+        await #expect(throws: ConflictResolutionError.unreadable) {
+            try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+        }
+
+        let after = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(after.content == before.content)
+        #expect(after.modifiedAt == before.modifiedAt)
+        #expect(after.parentHash == before.parentHash)
+        #expect(try fixture.versionRepo.getVersions(noteId: note.id).isEmpty)
+        #expect(await fixture.service.pendingConflicts.count == 1)
+    }
+
+    /// The conflict doesn't say what type the local side was, and as text it would show
+    /// its pages as lines.
+    @Test func aDrawingThatHasGoneComesBackAsOne() async throws {
+        let fixture = try makeFixture()
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let note = try await conflict(over: sides, language: NoteType.drawing, in: fixture)
+        try fixture.repo.permanentlyDelete(id: note.id)
+
+        try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        let back = try #require(try fixture.repo.get(id: note.id, key: key))
+        #expect(isExactly(back.content, sides.expected))
+        #expect(back.syntaxLanguage == NoteType.drawing)
+        #expect(back.needsSync)
+        #expect(try fixture.syncRepo.getPendingDeletions().isEmpty)
+    }
+
+    /// A Drawing note with the local side of `sides`, whose files are here, in an
+    /// unlocked app whose push the server has refused.
+    @MainActor private func stateWithAConflict(
+        over sides: DrawingMergeFixture.Merge
+    ) async throws -> (AppState, DecryptedNote) {
+        ScriptedServerProtocol.reset()
+        let state = try TestVaults.makeState()
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        let created = try #require(try state.createNote(content: sides.local, syntaxLanguage: NoteType.drawing))
+        for ref in try drawings(in: sides.local) {
+            try #require(state.attachmentRepo).storeBlob(
+                id: ref.data, mimeType: ref.mimeType, size: ref.size, data: try blob(of: ref.id)
+            )
+            try #require(state.noteRepo).addAttachment(noteId: created.id, ref: ref, key: key)
+        }
+        try await state.loadNotes()
+        let service = try scriptedService(for: state)
+        state.syncService = service
+        try refuse(sides, language: NoteType.drawing)
+        try await service.sync()
+        return (state, try #require(state.displayedNote(id: created.id)))
+    }
+
+    /// The file of a drawing, as it's stored and synced.
+    private func blob(of id: String) throws -> Data {
+        try AttachmentRepository.seal(testPNG(id), filename: "a", mimeType: "image/png", key: key).blob
+    }
+
+    /// What's staged is part of the user's own side, as for Keep Mine.
+    @Test @MainActor func bothDrawingsAreKeptWithAnEditTheEditorCouldNotSave() async throws {
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let (state, note) = try await stateWithAConflict(over: sides)
+        let repo = try #require(state.noteRepo)
+        var staged = note
+        staged.content = "not saved yet\n" + note.content
+        staged.tags = ["staged"]
+        // The note can't take it any more, so it can only go with the resolution
+        try repo.toggleLock(id: note.id)
+        try await state.loadNotes()
+        state.pendingEditorNote = staged
+        acceptAsVersion(10)
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        #expect(state.pendingEditorNote == nil)
+        let merged = try #require(try repo.get(id: note.id, key: key))
+        #expect(isExactly(merged.content, "not saved yet\n" + sides.expected))
+        #expect(merged.tags == ["staged"])
+        let versionRepo = try #require(state.versionRepo)
+        #expect(try onlyVersion(saying: sides.local, of: note.id, in: versionRepo).isDeviceLocal, "what the edit replaced")
+        _ = try onlyVersion(saying: sides.server, of: note.id, in: versionRepo)
+    }
+
+    /// Resolving neither waits for the file nor drops the page. The next pull brings it,
+    /// as the server sends a note again once it has been pushed.
+    @Test @MainActor func aPageWhoseFileIsNotHereIsListedAndItsFileComesWithAPull() async throws {
+        let sides = try mergeCase(Self.redrawnOnBoth)
+        let (state, note) = try await stateWithAConflict(over: sides)
+        let theirs = DrawingNoteText.read(sides.server).pages[1].attachmentId
+        acceptAsVersion(10)
+
+        try await state.resolveConflict(noteId: note.id, strategy: .keepBothDrawings)
+
+        #expect(ScriptedServerProtocol.attachmentRequests.isEmpty)
+        let shown = DrawingPages(appState: state, noteId: note.id)
+        #expect(shown.pages.map(\.label) == ["One", "Two", "Two", "Three"])
+        #expect(shown.pages.map(\.status) == [.drawing, .drawing, .missing, .drawing])
+        #expect(shown.pages[2].attachmentId == theirs)
+        #expect(shown.pages[2].status.message == L.inkNotSynced)
+
+        let service = try #require(state.syncService)
+        try await service.sync()
+        let push = try #require(ScriptedServerProtocol.pushRequests.first { !$0.notes.isEmpty })
+        let sent = try #require(push.notes.first)
+        #expect(sent.attachments.map(\.id).contains(theirs))
+        #expect(!push.attachments.map(\.id).contains(theirs), "there's nothing here to send")
+
+        ScriptedServerProtocol.pullReplies = [
+            page(notes: [sent], attachments: [SyncAttachment(id: theirs, data: try blob(of: theirs).base64EncodedString())]),
+        ]
+        try await service.sync()
+        #expect(ScriptedServerProtocol.pullRequests.last?.knownAttachmentIds.contains(theirs) == false)
+        shown.refresh()
+        #expect(shown.pages.map(\.status) == [.drawing, .drawing, .drawing, .drawing])
     }
 
     // MARK: - An edit handed to a resolution that fails
@@ -3603,7 +3984,7 @@ struct SyncProtocolTests {
         return (state, note.id, other.id)
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    @Test(arguments: ConflictResolutionStrategy.everyOne)
     @MainActor func anEditHandedToAFailedResolutionIsSavedIfAnotherIsStaged(
         strategy: ConflictResolutionStrategy
     ) async throws {
@@ -3619,7 +4000,7 @@ struct SyncProtocolTests {
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
     }
 
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    @Test(arguments: ConflictResolutionStrategy.everyOne)
     @MainActor func anEditHandedToAFailedResolutionWaitsUntilItCanBeSaved(
         strategy: ConflictResolutionStrategy
     ) async throws {
@@ -3781,7 +4162,7 @@ struct SyncProtocolTests {
 
     /// An edit another attempt at the same conflict couldn't save, held just as this
     /// one goes through. The user chose after typing it.
-    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer])
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBothDrawings])
     @MainActor func anEditHeldWhileItsConflictWasResolvedStaysOffTheNote(
         strategy: ConflictResolutionStrategy
     ) async throws {

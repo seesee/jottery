@@ -184,6 +184,23 @@ struct ConflictDetailView: View {
                 .buttonStyle(.bordered)
                 .disabled(!conflict.allows(.keepServer))
 
+                if conflict.offersBothDrawings {
+                    Button {
+                        resolveConflict(strategy: .keepBothDrawings)
+                    } label: {
+                        Label(L.conflictKeepBothDrawings, systemImage: "scribble.variable")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(!conflict.allows(.keepBothDrawings))
+
+                    Text(L.conflictKeepBothDrawingsDescription)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
                 Button {
                     resolveConflict(strategy: .keepBoth)
                 } label: {

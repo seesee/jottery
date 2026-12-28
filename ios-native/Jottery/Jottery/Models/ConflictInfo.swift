@@ -42,6 +42,10 @@ struct ConflictInfo: Identifiable, Sendable {
     /// The version both sides came from, if the server found one that opens.
     var ancestor: ConflictAncestor?
 
+    /// Whether the two sides have different drawings, and both can be read, so that
+    /// keeping the drawings of both is worth offering.
+    var offersBothDrawings = false
+
     // A side that failed to decrypt. Its content above is empty, and is never
     // to be shown, kept or copied as if it were the note.
     var localUnreadable = false
@@ -52,7 +56,7 @@ struct ConflictInfo: Identifiable, Sendable {
         switch strategy {
         case .keepLocal: return !localUnreadable || serverUnreadable
         case .keepServer: return !serverUnreadable
-        case .keepBoth: return !localUnreadable && !serverUnreadable
+        case .keepBoth, .keepBothDrawings: return !localUnreadable && !serverUnreadable
         }
     }
 }
@@ -68,4 +72,6 @@ enum ConflictResolutionStrategy: Sendable {
     case keepLocal
     case keepServer
     case keepBoth
+    /// Keep Mine, with what the server did to the note's drawings applied to it.
+    case keepBothDrawings
 }

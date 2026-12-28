@@ -16694,6 +16694,196 @@
         }
       }
     },
+    "conflict.keepBothDrawings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beide Zeichnungen behalten"
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Διατήρηση και των δύο σχεδίων"
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep both drawings"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keep both drawings"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantener ambos dibujos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Garder les deux dessins"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantieni entrambi i disegni"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "両方の描画を保持"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "두 그림 모두 유지"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Beide tekeningen behouden"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zachowaj oba rysunki"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Manter ambos os desenhos"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Оставить оба рисунка"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Her iki çizimi de koru"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留两份绘图"
+          }
+        }
+      }
+    },
+    "conflict.keepBothDrawingsDescription": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Behält Ihren Text und jede auf beiden Geräten geänderte Seite doppelt: Ihre zuerst"
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Διατηρεί το κείμενό σας και, δύο φορές, κάθε σελίδα που άλλαξε και στις δύο συσκευές: πρώτα τη δική σας"
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeps your text, and every page that changed on both devices twice: yours first"
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keeps your text, and every page that changed on both devices twice: yours first"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantiene su texto y, por duplicado, cada página que cambió en ambos dispositivos: primero la suya"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Garde votre texte et, en double, chaque page modifiée sur les deux appareils : la vôtre d'abord"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantiene il tuo testo e, in doppia copia, ogni pagina modificata su entrambi i dispositivi: prima la tua"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あなたのテキストを保持し、両方のデバイスで変更されたページは両方の版を残します（あなたの版が先）"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "내 텍스트를 유지하고, 두 기기에서 모두 변경된 페이지는 두 버전을 모두 남깁니다(내 버전이 먼저)"
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Behoudt uw tekst, en elke pagina die op beide apparaten is gewijzigd tweemaal: die van u eerst"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zachowuje Twój tekst oraz, w dwóch wersjach, każdą stronę zmienioną na obu urządzeniach: najpierw Twoją"
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mantém o seu texto e, em duas versões, cada página alterada nos dois dispositivos: a sua primeiro"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохраняет ваш текст и обе версии каждой страницы, изменённой на обоих устройствах: сначала вашу"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Metninizi korur; her iki cihazda da değişen her sayfanın iki sürümünü de tutar: önce sizinki"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保留您的文本；在两台设备上都更改过的页面会保留两个版本，您的在前"
+          }
+        }
+      }
+    },
     "conflict.keepLocal": {
       "extractionState": "manual",
       "localizations": {
