@@ -136,7 +136,7 @@ extension AppState {
 
     /// What a new blank note is, if it's something this build knows.
     var defaultNoteType: String? {
-        settings.defaultSyntaxLanguage.flatMap { NoteType.all.contains($0) ? $0 : nil }
+        settings.defaultSyntaxLanguage.flatMap { NoteType.forNewNotes.contains($0) ? $0 : nil }
     }
 
     /// Load category names and tag colours, which need the key.

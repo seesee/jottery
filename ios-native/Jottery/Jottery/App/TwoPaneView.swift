@@ -167,16 +167,36 @@ struct NoteBarItems: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            NewNoteButton()
+                .disabled(appState.isSelectingNotes)
+
+            if alwaysShowsSteps || !stepsInMenu {
+                NoteStepButtons()
+            }
+        }
+    }
+}
+
+/// A tap makes a note, and holding it offers a drawing as well.
+struct NewNoteButton: View {
+    @Environment(AppState.self) private var appState
+
+    var body: some View {
+        Menu {
             Button {
                 appState.createNoteFromBar()
             } label: {
                 Label(L.noteListNewNote, systemImage: "square.and.pencil")
             }
-            .disabled(appState.isSelectingNotes)
-
-            if alwaysShowsSteps || !stepsInMenu {
-                NoteStepButtons()
+            Button {
+                appState.createDrawingFromBar()
+            } label: {
+                Label(L.drawingNew, systemImage: "scribble.variable")
             }
+        } label: {
+            Label(L.noteListNewNote, systemImage: "square.and.pencil")
+        } primaryAction: {
+            appState.createNoteFromBar()
         }
     }
 }

@@ -35,8 +35,37 @@ extension AppState {
             guard let note = displayedNote(id: noteId), canDraw(in: note) else { return nil }
             return DrawingFile.attachment(attachmentId, in: note.attachments)
         }
-        guard let ref = listed(), offersEditing(ref), let attachmentRepo, let key = keyManager.masterKey else { return }
+        guard let ref = listed(), offersEditing(ref) else { return }
 
+        let file = await readDrawing(ref)
+        // Reading it takes a moment, in which any of this may have changed.
+        guard listed() == ref else { return }
+        switch file {
+        case .success(let bytes):
+            openDrawing = DrawingSession(
+                appState: self, noteId: noteId, attachment: ref, bytes: bytes, insertAt: nil
+            )
+        case .failure(let problem): reportError(problem.message)
+        }
+    }
+
+    /// Why a drawing's file can't go on the canvas.
+    enum UnreadableDrawing: Error {
+        case notHere, tooLong, failed
+
+        var message: String {
+            switch self {
+            case .notHere: L.inkNotSynced
+            case .tooLong: L.inkOnlyPicture
+            case .failed: L.attachmentsDecryptFailed
+            }
+        }
+    }
+
+    /// Read a drawing's file off the main actor. One that is too long to be a drawing is
+    /// remembered as none.
+    func readDrawing(_ ref: AttachmentRef) async -> Result<Data, UnreadableDrawing> {
+        guard let attachmentRepo, let key = keyManager.masterKey else { return .failure(.failed) }
         let blobId = ref.data
         let file: Result<Data?, any Error> = await Task.detached(priority: .userInitiated) {
             Result {
@@ -47,22 +76,96 @@ extension AppState {
                 }
             }
         }.value
-
-        // Reading it takes a moment, in which any of this may have changed.
-        guard listed() == ref else { return }
         switch file {
-        case .success(let bytes?) where bytes.count <= DrawingFile.maxBytesToOpen:
-            openDrawing = DrawingSession(
-                appState: self, noteId: noteId, attachment: ref, bytes: bytes, insertAt: nil
-            )
+        case .success(let bytes?) where bytes.count <= DrawingFile.maxBytesToOpen: return .success(bytes)
         case .success(.some):
             notDrawings.insert(ref.id)
-            reportError(L.inkOnlyPicture)
-        case .success(nil): reportError(L.inkNotSynced)
+            return .failure(.tooLong)
+        case .success(nil): return .failure(.notHere)
         case .failure(let error):
-            Log.debug("[Drawing] not opened: \(error)")
-            reportError(L.attachmentsDecryptFailed)
+            Log.debug("[Drawing] not read: \(error)")
+            return .failure(.failed)
         }
+    }
+
+    // MARK: - Drawing notes
+
+    /// The pages of a note, the same ones for as long as the vault is open: a page that
+    /// has only a name so far is nowhere else.
+    func drawingPages(ofNote id: String) -> DrawingPages {
+        if let pages = drawingPages[id] { return pages }
+        let pages = DrawingPages(appState: self, noteId: id)
+        drawingPages[id] = pages
+        return pages
+    }
+
+    /// Open a page of a Drawing note on the canvas, or say why not.
+    func draw(on pageId: String, of pages: DrawingPages) async {
+        guard canDraw(in: displayedNote(id: pages.noteId)) else { return }
+        pages.saveName()
+        pages.refresh()
+        func page() -> DrawingPages.Page? {
+            pages.index(of: pageId).map { pages.pages[$0] }
+        }
+        guard let asked = page() else { return }
+        if let problem = asked.status.message {
+            reportError(problem)
+            return
+        }
+
+        var bytes: Data?
+        if let ref = pages.attachment(of: asked) {
+            switch await readDrawing(ref) {
+            case .success(let read): bytes = read
+            case .failure(let problem):
+                pages.refresh()
+                reportError(problem.message)
+                return
+            }
+        }
+        // Reading it takes a moment, in which any of this may have changed.
+        guard canDraw(in: displayedNote(id: pages.noteId)), let index = pages.index(of: pageId),
+              pages.pages[index].attachmentId == asked.attachmentId,
+              let target = pages.target(for: index) else { return }
+        openDrawing = DrawingSession(appState: self, pages: pages, target: target, bytes: bytes)
+    }
+
+    /// Those of these files that are on this device.
+    func heldFiles(among ids: [String]) -> Set<String> {
+        guard let attachmentRepo else { return [] }
+        do {
+            return try attachmentRepo.heldBlobs(among: ids)
+        } catch {
+            Log.debug("[Drawing] couldn't look for files: \(error)")
+            return []
+        }
+    }
+
+    /// Change the text and files of a Drawing note in one write. History keeps it as it was.
+    func editDrawingNote(
+        _ noteId: String,
+        _ change: (_ content: String, _ listed: [AttachmentRef]) -> (content: String, attachments: [AttachmentRef])
+    ) throws {
+        let store = try drawingStore()
+        try store.notes.editTextAndAttachments(noteId: noteId, key: store.key, change)
+        refreshNoteFromStore(id: noteId)
+    }
+
+    /// Make a Drawing note and open it. One that is still blank will do.
+    func createDrawingNote() throws -> DecryptedNote? {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        func isBlank(_ note: DecryptedNote) -> Bool {
+            note.syntaxLanguage == NoteType.drawing && !note.deleted && !note.locked && !note.archived
+                && note.tags.isEmpty && note.attachments.isEmpty && note.content.allSatisfy(\.isWhitespace)
+                && drawingPages[note.id]?.hasUnsavedName != true
+        }
+        for listed in notes where isBlank(listed) && pendingEditorNote?.id != listed.id {
+            // As it is now, which the list may not have heard of
+            guard let note = try storedNote(id: listed.id), isBlank(note) else { continue }
+            selectedNoteId = note.id
+            return note
+        }
+        return try createNote(syntaxLanguage: NoteType.drawing)
     }
 
     // MARK: - Storing
@@ -118,7 +221,8 @@ extension AppState {
 
     /// Make a note that holds only a drawing. It isn't opened: the user is elsewhere.
     func createNote(
-        forDrawing png: Data, named filename: String, tags: [String]
+        forDrawing png: Data, named filename: String, tags: [String], type: String,
+        text: (_ new: AttachmentRef) -> String
     ) throws -> (noteId: String, attachment: AttachmentRef) {
         let store = try drawingStore()
         let ref = try Self.storeEncryptedAttachment(
@@ -128,8 +232,7 @@ extension AppState {
         shown.filename = filename
         do {
             let note = try store.notes.create(
-                content: AttachmentMarkdown.reference(to: shown), tags: tags, attachments: [ref],
-                syntaxLanguage: "markdown", key: store.key
+                content: text(shown), tags: tags, attachments: [ref], syntaxLanguage: type, key: store.key
             )
             changeLists { notes.insert(note, at: 0) }
             scheduleAutoSync()

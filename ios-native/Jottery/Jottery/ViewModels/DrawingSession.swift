@@ -100,6 +100,8 @@ final class DrawingSession: Identifiable {
     var hasUnsaved: Bool { isDirty || unstored != nil }
     @ObservationIgnored private let appState: AppState
     @ObservationIgnored private let drawing: OpenDrawing
+    /// Of the Drawing note, if it is one.
+    @ObservationIgnored let pages: DrawingPages?
     /// The file as it was opened. Nil for a new drawing.
     @ObservationIgnored private let opening: Data?
     @ObservationIgnored private var registration: PendingSaves.Cancellation?
@@ -116,10 +118,20 @@ final class DrawingSession: Identifiable {
     @ObservationIgnored private var requests: [(reason: SaveReason, answer: CheckedContinuation<Bool, Never>)] = []
     @ObservationIgnored private var isAsking = false
 
-    init(appState: AppState, noteId: String, attachment: AttachmentRef?, bytes: Data?, insertAt: Int?) {
+    convenience init(appState: AppState, noteId: String, attachment: AttachmentRef?, bytes: Data?, insertAt: Int?) {
+        self.init(
+            appState: appState, pages: nil,
+            target: OpenDrawing(appState: appState, noteId: noteId, opened: attachment, insertAt: insertAt),
+            bytes: bytes
+        )
+    }
+
+    /// `pages` are those of a Drawing note, if `target` is one of them.
+    init(appState: AppState, pages: DrawingPages?, target: OpenDrawing, bytes: Data?) {
         self.appState = appState
+        self.pages = pages
         opening = bytes
-        drawing = OpenDrawing(appState: appState, noteId: noteId, opened: attachment, insertAt: insertAt)
+        drawing = target
         registration = appState.pendingSaves.register { [weak self] in
             guard let self else { return true }
             return await self.save(self.appState.isLocking ? .lock : .background)
@@ -165,8 +177,12 @@ final class DrawingSession: Identifiable {
         case .new where isNew, .drawing where !isNew:
             phase = .drawing
             return
-        case .newer: appState.reportWhenSeen(L.inkNewer)
-        case .tooDetailed: appState.reportWhenSeen(L.inkTooDetailed)
+        case .newer:
+            if let attachment = drawing.attachment { appState.closedDrawings[attachment.id] = .newer }
+            appState.reportWhenSeen(L.inkNewer)
+        case .tooDetailed:
+            if let attachment = drawing.attachment { appState.closedDrawings[attachment.id] = .tooDetailed }
+            appState.reportWhenSeen(L.inkTooDetailed)
         case .plain, .new, .drawing:
             if let attachment = drawing.attachment { appState.notDrawings.insert(attachment.id) }
             appState.reportWhenSeen(L.inkOnlyPicture)
@@ -314,5 +330,6 @@ final class DrawingSession: Identifiable {
         requests = []
         waiting.forEach { $0.answer.resume(returning: savedAll) }
         if appState.openDrawing === self { appState.openDrawing = nil }
+        pages?.closePage()
     }
 }

@@ -78,6 +78,12 @@ final class AppState {
     var openDrawing: DrawingSession?
     /// Attachments named as drawings that turned out to be ordinary pictures.
     var notDrawings: Set<String> = []
+    /// Drawings that turned out to be too new or too detailed to edit, by attachment.
+    var closedDrawings: [String: DrawingPages.Page.Status] = [:]
+    /// By note (see `drawingPages(ofNote:)`).
+    @ObservationIgnored var drawingPages: [String: DrawingPages] = [:]
+    /// Pictures of whole pages, larger than those of the attachment list.
+    @ObservationIgnored var pageThumbnails = AttachmentThumbnails(maxPixels: 640, countLimit: 60)
     /// What a note held just before a drawing was put in its text, by note. If an open
     /// editor still shows that, it has nothing the note lacks.
     @ObservationIgnored var textBeforeDrawing: [String: NoteEditorFields] = [:]
@@ -427,6 +433,7 @@ final class AppState {
         temporaryFiles.removeAll()
         TemporaryFiles.removeLeftovers()
         attachmentThumbnails.removeAll()
+        pageThumbnails.removeAll()
     }
 
     /// Wire repositories to a specific database. Internal so tests can
@@ -892,7 +899,9 @@ final class AppState {
         guard let pending = pendingEditorNote else { return true }
         guard !isReKeying, let noteRepo, let key = keyManager.masterKey else { return false }
         do {
-            try noteRepo.update(pending, key: key)
+            // The pages of a drawing may have changed since the editor handed this over.
+            let latest = pending.syntaxLanguage == NoteType.drawing ? try noteRepo.get(id: pending.id, key: key) : nil
+            try noteRepo.update(latest.map(NoteEditorFields(note: pending).applied) ?? pending, key: key)
             pendingEditorNote = nil
             return true
         } catch {
@@ -1005,6 +1014,8 @@ final class AppState {
         openDrawing?.close(savedAll: false)
         openDrawing = nil
         notDrawings = []
+        closedDrawings = [:]
+        drawingPages = [:]
         textBeforeDrawing = [:]
         presentedSheet = nil
         needsNotesPasswordForAccountKey = false
@@ -1333,7 +1344,9 @@ final class AppState {
         }
     }
 
-    func createNote(content: String = "", tags: [String] = []) throws -> DecryptedNote? {
+    func createNote(
+        content: String = "", tags: [String] = [], syntaxLanguage: String? = nil
+    ) throws -> DecryptedNote? {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { return nil }
         let note = try noteRepo.create(
@@ -1341,7 +1354,7 @@ final class AppState {
             tags: tags,
             // Text that came from somewhere else isn't a calculation because
             // new notes are, so this is only for a blank note.
-            syntaxLanguage: content.isEmpty ? defaultNoteType : nil,
+            syntaxLanguage: syntaxLanguage ?? (content.isEmpty ? defaultNoteType : nil),
             key: key
         )
         changeLists { notes.insert(note, at: 0) }

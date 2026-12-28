@@ -136,7 +136,13 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
     }
 
     /// Preview snippet: second non-empty line (or continuation of first), truncated.
+    /// Of a drawing, how many pages it has, and any other text.
     var preview: String {
+        if syntaxLanguage == NoteType.drawing {
+            let (pages, text) = DrawingNoteText.summary(content, length: 120)
+            let count = pages == 0 ? L.drawingNoPages : L.drawingPageCount(pages)
+            return text.isEmpty ? count : "\(count) · \(text)"
+        }
         let lines = content.split(separator: "\n", omittingEmptySubsequences: true)
         guard lines.count > 1 else { return "" }
         let line = lines[1].trimmingCharacters(in: .whitespaces)

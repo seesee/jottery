@@ -76,11 +76,7 @@ struct NoteListView: View {
                 } else {
                     // Beside the note, new note is in the note's bar.
                     if hideList == nil {
-                        Button {
-                            appState.createNoteFromBar()
-                        } label: {
-                            Label(L.noteListNewNote, systemImage: "square.and.pencil")
-                        }
+                        NewNoteButton()
                     }
 
                     Button {

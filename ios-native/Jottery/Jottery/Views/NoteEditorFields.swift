@@ -24,7 +24,10 @@ struct NoteEditorFields: Equatable {
 
     func applied(to note: DecryptedNote) -> DecryptedNote {
         var updated = note
-        updated.content = content
+        // The pages of a drawing are saved by themselves (see `DrawingPages`), and the
+        // editor may not have heard of the last change.
+        let isDrawing = syntaxLanguage == NoteType.drawing && note.syntaxLanguage == NoteType.drawing
+        if !isDrawing { updated.content = content }
         updated.tags = tags
         updated.syntaxLanguage = syntaxLanguage
         updated.wordWrap = wordWrap
