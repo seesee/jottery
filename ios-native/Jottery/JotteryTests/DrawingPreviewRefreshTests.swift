@@ -265,7 +265,9 @@ struct DrawingPreviewRefreshTests {
         try write(try #require(file), to: ref, in: state)
         state.lastSyncAt = Date(timeIntervalSince1970: 1)
         #expect(await soon { opened.shows(.red) })
-        #expect(thumbnails.unread[ref.id] == nil)
+        // In the preview the picture and the list's thumbnail are read separately, so one
+        // can be showing before the other has finished
+        #expect(await soon { thumbnails.unread[ref.id] == nil })
     }
 
     /// Have a file read as something that doesn't decrypt.
