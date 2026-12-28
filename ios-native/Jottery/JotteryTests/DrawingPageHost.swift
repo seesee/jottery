@@ -33,6 +33,14 @@ struct DrawingPageHost {
         await waitUntil { findWebView(in: window) != nil }
         let host = DrawingPageHost(window: window, webView: try #require(findWebView(in: window)))
         if await !waitUntil({ session.isOpen || session.isClosed }) { Issue.record("The page never opened") }
+        // The room for the home indicator comes some 50 ms later, and moves the paper: a
+        // stroke that is under way then has a step in it
+        let bottom = window.safeAreaInsets.bottom
+        await waitUntil {
+            if session.isClosed { return true }
+            let below = "innerHeight - document.getElementById('canvas').getBoundingClientRect().bottom"
+            return (try? await host.run("Math.abs(\(below) - \(bottom)) < 1")) == "true"
+        }
         return host
     }
 
@@ -256,11 +264,7 @@ struct InkInFile: Decodable {
     struct Stroke: Decodable {
         let id: String
         let pts: [Int]
-        /// How many places the pen went to. One that rests for a while sends the last again,
-        /// which is a step of nothing.
-        var points: Int {
-            1 + stride(from: 4, to: pts.count, by: 4).count { pts[$0] != 0 || pts[$0 + 1] != 0 }
-        }
+        var points: Int { pts.count / 4 }
     }
     struct Page: Decodable { let paper: String }
     let page: Page
