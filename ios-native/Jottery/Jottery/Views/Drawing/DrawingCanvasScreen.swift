@@ -11,10 +11,13 @@ struct DrawingCanvasScreen: View {
 
     var body: some View {
         ZStack {
-            DrawingCanvasView(session: session)
-                .ignoresSafeArea()
-                .disabled(isBusy)
-                .accessibilityHidden(isBusy)
+            VStack(spacing: 0) {
+                if let pages = session.pages { DrawingPageBar(session: session, pages: pages) }
+                DrawingCanvasView(session: session)
+                    .ignoresSafeArea(edges: session.pages == nil ? .all : [.horizontal, .bottom])
+            }
+            .disabled(isBusy)
+            .accessibilityHidden(isBusy)
 
             if !session.isOpen {
                 opening

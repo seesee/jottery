@@ -34,7 +34,7 @@ final class DrawingPages {
     }
 
     /// The page on the canvas.
-    private final class Shown {
+    fileprivate final class Shown {
         /// Of its page, which may be gone from the note.
         var id: String
         /// What it was opened from, or is saved as since.
@@ -107,9 +107,32 @@ final class DrawingPages {
 
     // MARK: - Drawing on a page
 
+    /// The tools and the paper as the canvas was left with, for the next page.
+    @ObservationIgnored var carry: Data?
+    @ObservationIgnored var paper: String?
+
+    /// A page that is about to be on the canvas.
+    struct Opening {
+        fileprivate let shown: Shown
+        let target: OpenDrawing
+    }
+
     /// Where what is drawn on a page is to be saved, or nil if it can't be drawn on. It's
     /// the open page from then on, until another is, or `closePage()`.
     func target(for index: Int) -> OpenDrawing? {
+        guard let opening = opening(of: index) else { return nil }
+        show(opening)
+        return opening.target
+    }
+
+    /// The canvas shows this one now.
+    func show(_ opening: Opening) {
+        shown = opening.shown
+        currentId = opening.shown.id
+    }
+
+    /// The same as `target(for:)`, but the page on the canvas is still the open one.
+    func opening(of index: Int) -> Opening? {
         guard !isReadOnly, pages.indices.contains(index), pages[index].canBeDrawnOn else { return nil }
         let page = pages[index]
         let attachment = attachment(of: page)
@@ -127,9 +150,7 @@ final class DrawingPages {
             )
         )
         shown.target = target
-        self.shown = shown
-        currentId = page.id
-        return target
+        return Opening(shown: shown, target: target)
     }
 
     func attachment(of page: Page) -> AttachmentRef? {

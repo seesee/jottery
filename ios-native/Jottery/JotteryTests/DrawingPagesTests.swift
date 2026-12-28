@@ -183,7 +183,7 @@ struct DrawingPagesTests {
         let state = try makeState()
         let (id, files) = try three(in: state)
         let pages = open(id, in: state)
-        try #require(pages.target(for: 1)).save(png(9))
+        _ = try #require(pages.target(for: 1)).save(png(9))
 
         let now = try lines(of: id, in: state)
         #expect(now[0] == line("One", files[0]))
@@ -210,8 +210,8 @@ struct DrawingPagesTests {
         #expect(try TestVaults.snapshot(state) == before)
 
         // The others can still be drawn on, and its line stays
-        try #require(pages.target(for: 2)).save(png(8))
-        try #require(pages.target(for: 0)).save(png(7))
+        _ = try #require(pages.target(for: 2)).save(png(8))
+        _ = try #require(pages.target(for: 0)).save(png(7))
         #expect(try lines(of: id, in: state)[1] == line("Two", files[1]))
 
         // It may come later
@@ -264,7 +264,7 @@ struct DrawingPagesTests {
         #expect(try TestVaults.snapshot(state) == before)
 
         let writes = try countWrites(in: state)
-        try target.save(png(4))
+        _ = try target.save(png(4))
         #expect(try writes() == 1)
         let content = try stored(id, in: state).content
         #expect(content.components(separatedBy: "\n").count == 4)
@@ -281,12 +281,12 @@ struct DrawingPagesTests {
         pages.addPage()
         try pages.movePage(from: 3, to: 1)
         #expect(pages.pages.map(\.status) == [.drawing, .new, .drawing, .drawing])
-        try #require(pages.target(for: 1)).save(png(4))
+        _ = try #require(pages.target(for: 1)).save(png(4))
         #expect(try inked(id, in: state) == [png(1), png(4), png(2), png(3)])
 
         pages.addPage()
         try pages.movePage(from: 4, to: 0)
-        try #require(pages.target(for: 0)).save(png(5))
+        _ = try #require(pages.target(for: 0)).save(png(5))
         #expect(try inked(id, in: state) == [png(5), png(1), png(4), png(2), png(3)])
     }
 
@@ -382,7 +382,7 @@ struct DrawingPagesTests {
         // Also if another note is opened in between
         let again = state.drawingPages(ofNote: id)
         #expect(again.pages[0].label == "Shed")
-        try #require(again.target(for: 0)).save(png(1))
+        _ = try #require(again.target(for: 0)).save(png(1))
         #expect(try stored(id, in: state).linkTitle == "Shed")
         #expect(try inked(id, in: state) == [png(1)])
     }
@@ -416,13 +416,13 @@ struct DrawingPagesTests {
         let texts = ["Title", "![x](https://example.org/a.png)", "```", "```", "end"]
         func isKept() throws -> Bool { try lines(of: id, in: state).filter(texts.contains) == texts }
 
-        try #require(pages.target(for: 0)).save(png(8))
+        _ = try #require(pages.target(for: 0)).save(png(8))
         #expect(try isKept())
         try pages.movePage(from: 0, to: 1)
         #expect(try isKept())
         try pages.renamePage(at: 0, label: "New")
         #expect(try isKept())
-        try #require(pages.target(for: pages.addPage())).save(png(9))
+        _ = try #require(pages.target(for: pages.addPage())).save(png(9))
         #expect(try isKept())
         try pages.removePage(at: 0)
         #expect(try isKept())
@@ -470,7 +470,7 @@ struct DrawingPagesTests {
         try write([line("One", files[0]), line("Three", files[2])].joined(separator: "\n"), [files[0], files[2]], to: id, in: state)
         try follow(pages, in: state)
         #expect(pages.isReplaced)
-        try target.save(png(9))
+        _ = try target.save(png(9))
         #expect(try inked(id, in: state) == [png(1), png(9), png(3)])
         #expect(pages.current == 1)
     }
@@ -490,7 +490,7 @@ struct DrawingPagesTests {
         #expect(pages.current == 3)
         #expect(pages.pages[3].id == key)
         #expect(!pages.isReplaced)
-        try target.save(png(9))
+        _ = try target.save(png(9))
         #expect(try inked(id, in: state) == [png(3), png(4), png(1), png(9)])
     }
 
@@ -505,7 +505,7 @@ struct DrawingPagesTests {
         #expect(pages.isReplaced)
 
         // But not if there's a stroke on it
-        try target.save(png(9))
+        _ = try target.save(png(9))
         #expect(try inked(id, in: state) == [png(1), png(2), png(9)])
 
         // Without one, it goes
@@ -607,7 +607,7 @@ struct DrawingPagesTests {
         let pages = open(id, in: state)
         #expect(pages.pages.count == 300)
         #expect(pages.pages.filter { $0.status == .missing }.count == 297)
-        try #require(pages.target(for: 1)).save(png(9))
+        _ = try #require(pages.target(for: 1)).save(png(9))
         #expect(try lines(of: id, in: state).suffix(297) == gone[...])
     }
 
@@ -618,7 +618,7 @@ struct DrawingPagesTests {
         try write([line("a", only), line("b", only)].joined(separator: "\n"), [only], to: id, in: state)
         let pages = open(id, in: state)
         #expect(Set(pages.pages.map(\.id)).count == 2)
-        try #require(pages.target(for: 1)).save(png(9))
+        _ = try #require(pages.target(for: 1)).save(png(9))
         #expect(try inked(id, in: state) == [png(9), png(9)])
         #expect(pages.current == 1)
     }
@@ -630,7 +630,7 @@ struct DrawingPagesTests {
         try write("![a](attachment:\(only.id.uppercased()))", [only], to: id, in: state)
         let pages = open(id, in: state)
         #expect(pages.pages.map(\.status) == [.drawing])
-        try #require(pages.target(for: 0)).save(png(9))
+        _ = try #require(pages.target(for: 0)).save(png(9))
         #expect(try inked(id, in: state) == [png(9)])
         #expect(pages.pages.map(\.status) == [.drawing])
     }

@@ -240,6 +240,131 @@ struct DrawingCanvasBridgeTests {
         #expect(await page.next() == [.unchanged(token: "a")])
     }
 
+    // MARK: - Pages of a note
+
+    @Test("a stroke past the bottom says so once")
+    func overflow() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        try await page.open("a", bytes: nil)
+        _ = await page.next()
+        try await page.host.stroke()
+        #expect(await page.next() == [.dirty(token: "a", true)])
+
+        try await page.host.strokeOffTheBottom()
+        #expect(await page.next() == [.overflow(token: "a")])
+        try await page.host.strokeOffTheBottom()
+        try await page.host.run("bridge.requestSave({token:'a',reason:'page'})")
+        let answers = await page.next()
+        #expect(answers.count == 1, "and not again")
+        guard case .saved(_, let bytes) = answers.first else {
+            Issue.record("\(answers)")
+            return
+        }
+        #expect(try InkInFile.read(DrawingFile.decode(bytes)).strokes.count == 3)
+    }
+
+    @Test("the pen and its style carry to the next page")
+    func carry() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        func tools(_ messages: [DrawingMessage]) throws -> String {
+            guard case .tools(_, let carry, _) = try #require(messages.last) else {
+                Issue.record("\(messages)")
+                return "null"
+            }
+            return String(decoding: carry, as: UTF8.self)
+        }
+        func isChosen(_ tool: String) async throws -> Bool {
+            try await page.host.run("document.querySelector('[aria-label=\"\(tool)\"]').getAttribute('aria-pressed')") == "true"
+        }
+        try await page.open("a", bytes: nil, isPage: true)
+        let first = await page.next(2)
+        #expect(first.first == .opened(token: "a", kind: .new))
+        #expect(try tools(first).contains("\"tool\":\"pen\""))
+        try await page.host.run("document.querySelector('[aria-label=\"pencil\"]').click()")
+        let pencil = try tools(await page.next())
+        #expect(pencil.contains("\"tool\":\"pencil\""))
+
+        try await page.open("b", bytes: nil, isPage: true, carry: pencil)
+        #expect(await page.next() == [.opened(token: "b", kind: .new)], "nothing has changed")
+        #expect(try await isChosen("pencil"))
+
+        let styled = """
+        {"tool":"pencil","fingerDraws":false,"styles":{"pen":{"colour":"#123456","width":77,"opacity":100}}}
+        """
+        try await page.open("c", bytes: nil, isPage: true, carry: styled)
+        let third = try tools(await page.next(2))
+        #expect(third.contains("#123456") && third.contains("77") && third.contains("\"fingerDraws\":false"))
+
+        // What isn't a tool or a style is passed over
+        let odd = "{tool:'hammer',fingerDraws:3,styles:{pen:{colour:7},pencil:null,shade:{colour:'x',width:-1,opacity:9}}}"
+        for carry in [odd, "7", "[]", "{styles:4}"] {
+            try await page.open("d", bytes: nil, isPage: true, carry: carry)
+            #expect(await page.next().first == .opened(token: "d", kind: .new))
+            // Its own message about the tools, if any
+            try await page.host.frames()
+            _ = page.takeMessages()
+        }
+    }
+
+    @Test("a new page takes the paper of the one before")
+    func paper() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        page.leavesOutTools = true
+        for (paper, expected) in [("grid", "grid"), ("cardboard", "plain")] {
+            try await page.open(paper, bytes: nil, isPage: true, paper: paper)
+            _ = await page.next()
+            try await page.host.stroke()
+            #expect(await page.next() == [.dirty(token: paper, true)])
+            try await page.host.run("bridge.requestSave({token:'\(paper)',reason:'page'})")
+            guard case .saved(_, let bytes) = await page.next().first else {
+                Issue.record("not saved")
+                return
+            }
+            #expect(try InkInFile.read(DrawingFile.decode(bytes)).page.paper == expected)
+            try await page.host.run("bridge.stored({token:'\(paper)',parentId:'11111111-2222-4333-8444-555555555555'})")
+            _ = await page.next()
+        }
+    }
+
+    /// The last way for a stroke to be lost, or to go on the wrong page.
+    @Test("a page with unsaved strokes stays until they are saved")
+    func unsavedStrokesStay() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        page.leavesOutTools = true
+        try await page.open("a", bytes: nil, isPage: true)
+        _ = await page.next()
+        try await page.host.stroke(lifting: false)
+        #expect(await page.next() == [.dirty(token: "a", true)])
+
+        try await page.open("b", bytes: nil, isPage: true)
+        try await page.host.frames()
+        #expect(page.messages.isEmpty, "the stroke is still being drawn")
+        try await page.host.run("""
+        document.querySelector('.ink-top').dispatchEvent(new PointerEvent('pointerup', {
+          pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, clientX: 200, clientY: 400,
+        }))
+        """)
+        #expect(await page.next() == [.busy(token: "b")])
+
+        try await page.host.run("bridge.requestSave({token:'a',reason:'page'})")
+        guard case .saved("a", let bytes) = await page.next().first else {
+            Issue.record("not saved")
+            return
+        }
+        #expect(try InkInFile.read(DrawingFile.decode(bytes)).strokes.count == 1)
+        // Nobody has stored it yet
+        try await page.open("b", bytes: nil, isPage: true)
+        #expect(await page.next() == [.busy(token: "b")])
+        try await page.host.run("bridge.stored({token:'a',parentId:'11111111-2222-4333-8444-555555555555'})")
+        _ = await page.next()
+        try await page.open("b", bytes: nil, isPage: true)
+        #expect(await page.next() == [.opened(token: "b", kind: .new)])
+    }
+
     /// Makes the canvas shorter or longer, as insets that come late do.
     private func setInset(_ height: Int, on page: DrawingPageHost) async throws {
         try await page.run("document.getElementById('toolbar-frame').style.paddingTop = '\(height)px'")

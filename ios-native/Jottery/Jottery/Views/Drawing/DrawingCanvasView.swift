@@ -121,11 +121,14 @@ struct DrawingCanvasView: UIViewRepresentable {
             if isReady, let webView { callJS(webView, "bridge.setTheme(\(isDark))") }
         }
 
-        func open(token: String, bytes: Data?, parentId: String?) {
+        func open(_ opening: DrawingOpening) {
             call("open", [
-                "token": token,
-                "bytes": bytes?.base64EncodedString() ?? NSNull(),
-                "parentId": parentId ?? NSNull(),
+                "token": opening.token,
+                "bytes": opening.bytes?.base64EncodedString() ?? NSNull(),
+                "parentId": opening.parentId ?? NSNull(),
+                "isPage": opening.isPage,
+                "paper": opening.paper ?? NSNull(),
+                "carry": opening.carry.flatMap { try? JSONSerialization.jsonObject(with: $0) } ?? NSNull(),
                 "labels": L.inkPageLabels,
                 "locale": Locale.current.identifier(.bcp47),
                 "dark": isDark,

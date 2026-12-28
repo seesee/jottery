@@ -98,6 +98,25 @@ struct DrawingPageHost {
         try #require(Double(try await run("document.querySelector('canvas').getBoundingClientRect().width * 1.414")))
     }
 
+    /// Writes on with a pen past the bottom of the paper, which is as wide as the canvas.
+    func strokeOffTheBottom() async throws {
+        try await run("""
+        (() => {
+          const canvas = document.querySelector('.ink-top');
+          const box = canvas.getBoundingClientRect();
+          const bottom = box.top + box.width * 1.414;
+          const send = (type, y, buttons) => canvas.dispatchEvent(new PointerEvent(type, {
+            pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
+            clientX: box.left + box.width / 2, clientY: y,
+            button: type === 'pointermove' ? -1 : 0, buttons, pressure: buttons ? 0.5 : 0,
+          }));
+          send('pointerdown', bottom - 60, 1);
+          for (let y = bottom - 50; y <= bottom + 40; y += 10) send('pointermove', y, 1);
+          send('pointerup', bottom + 40, 0);
+        })()
+        """)
+    }
+
     /// Draws with a pen. Without lifting it, the stroke is still in progress.
     func stroke(at y: Double = 0.3, lifting: Bool = true) async throws {
         try await run("""
@@ -123,6 +142,8 @@ struct DrawingPageHost {
 final class RawDrawingPage: NSObject, WKScriptMessageHandler {
     let host: DrawingPageHost
     private(set) var messages: [DrawingMessage] = []
+    /// It also speaks of them when a pen first touches it, as fingers don't draw then.
+    var leavesOutTools = false
 
     static func load() async throws -> RawDrawingPage {
         let controller = UIViewController()
@@ -149,6 +170,7 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         if let message = DrawingMessage(message.body) {
+            if leavesOutTools, case .tools = message { return }
             messages.append(message)
         } else {
             Issue.record("The app doesn't know this message: \(message.body)")
@@ -162,11 +184,19 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
         return messages
     }
 
-    func open(_ token: String, bytes: Data?) async throws {
+    /// What has come so far.
+    func takeMessages() -> [DrawingMessage] {
+        defer { messages.removeAll() }
+        return messages
+    }
+
+    func open(
+        _ token: String, bytes: Data?, isPage: Bool = false, paper: String? = nil, carry: String = "null"
+    ) async throws {
         let base64 = bytes.map { "'\($0.base64EncodedString())'" } ?? "null"
         try await host.run("""
         bridge.open({token:'\(token)',bytes:\(base64),parentId:null,labels:{},locale:'en-GB',dark:false,\
-        readOnly:false,touchOnly:true})
+        readOnly:false,touchOnly:true,isPage:\(isPage),paper:\(paper.map { "'\($0)'" } ?? "null"),carry:\(carry)})
         """)
     }
 }
@@ -174,6 +204,8 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
 /// The strokes in a drawing's file, read here and not by the page (docs/ink-format.md).
 struct InkInFile: Decodable {
     struct Stroke: Decodable { let id: String }
+    struct Page: Decodable { let paper: String }
+    let page: Page
     let strokes: [Stroke]
     let parent: String?
 

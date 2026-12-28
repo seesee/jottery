@@ -110,6 +110,15 @@ struct NoteListView: View {
             }
 
             ToolbarItemGroup(placement: .secondaryAction) {
+                // Also under New note, but only for those who think of holding that
+                if !isSelectMode {
+                    Button {
+                        appState.createDrawingFromBar()
+                    } label: {
+                        Label(L.drawingNew, systemImage: "scribble.variable")
+                    }
+                }
+
                 if !isSelectMode && !appState.filteredNotes.isEmpty {
                     Button {
                         isSelectMode = true
