@@ -72,7 +72,7 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
 
     /// Trims whitespace as the title rule has it, which is JavaScript's: a byte
     /// order mark is whitespace, U+0085 and a zero width space aren't.
-    private static func trimmedForTitle(_ text: Substring.UnicodeScalarView) -> Substring.UnicodeScalarView {
+    static func trimmedForTitle(_ text: Substring.UnicodeScalarView) -> Substring.UnicodeScalarView {
         func isSpace(_ scalar: Unicode.Scalar) -> Bool {
             scalar == "\u{FEFF}" || (scalar.properties.isWhitespace && scalar != "\u{85}")
         }
@@ -90,16 +90,9 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
 
         let scalars = Array(line)
         let last = scalars.count - 1
-        let start = isImage ? 2 : 1
-        var end = start
-        while end < last, scalars[end] != "]" {
-            // A bracket in a label has to be escaped.
-            if scalars[end] == "[" { return nil }
-            end += scalars[end] == "\\" ? 2 : 1
-        }
-        guard end < last, scalars[end + 1] == "(" else { return nil }
+        guard let read = readLabel(scalars, from: isImage ? 2 : 1), scalars[read.end + 1] == "(" else { return nil }
 
-        let target = end + 2
+        let target = read.end + 2
         guard isImage || scalars[target...].starts(with: "attachment:".unicodeScalars) else { return nil }
 
         // The last bracket closes the target, unless something closed it earlier.
@@ -112,7 +105,7 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
             case "(":
                 depth += 1
             case ")":
-                if index == last { return unescapedLabel(scalars[start..<end]) }
+                if index == last { return String(trimmedForTitle(read.label.unicodeScalars[...])) }
                 depth -= 1
                 if depth == 0 { return nil }
             default:
@@ -123,19 +116,23 @@ struct DecryptedNote: Identifiable, Equatable, Hashable {
         return nil
     }
 
-    /// A label with `\[`, `\]` and `\\` unescaped, trimmed.
-    private static func unescapedLabel(_ label: ArraySlice<Unicode.Scalar>) -> String {
+    /// The label that starts at `start`, with `\[`, `\]` and `\\` unescaped, and the
+    /// place of the bracket that closes it. Nil if there's none, or a bracket in it
+    /// that isn't escaped.
+    static func readLabel(_ scalars: [Unicode.Scalar], from start: Int) -> (label: String, end: Int)? {
         let escapable: Set<Unicode.Scalar> = ["[", "]", "\\"]
-        var text = String.UnicodeScalarView()
-        var index = label.startIndex
-        while index < label.endIndex {
-            if label[index] == "\\", index + 1 < label.endIndex, escapable.contains(label[index + 1]) {
+        var label = String.UnicodeScalarView()
+        var index = start
+        while index < scalars.count, scalars[index] != "]" {
+            if scalars[index] == "[" { return nil }
+            if scalars[index] == "\\", index + 1 < scalars.count {
+                if !escapable.contains(scalars[index + 1]) { label.append("\\") }
                 index += 1
             }
-            text.append(label[index])
+            label.append(scalars[index])
             index += 1
         }
-        return String(trimmedForTitle(text[...]))
+        return index < scalars.count ? (String(label), index) : nil
     }
 
     /// Preview snippet: second non-empty line (or continuation of first), truncated.
