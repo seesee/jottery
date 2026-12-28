@@ -21,7 +21,11 @@ const load = (file: string) => new Uint8Array(fs.readFileSync(path.join(DIRECTOR
 describe('ink fixture', () => {
   it('is loaded', () => {
     expect(fixture.version).toBe(1);
-    expect(fixture.cases.length).toBeGreaterThanOrEqual(20);
+    expect(fixture.cases.length).toBeGreaterThanOrEqual(23);
+  });
+
+  it.each(['trailing-stream.ink.png', 'preset-dictionary.ink.png', 'byte-order-mark.ink.png'])('has %s', file => {
+    expect(fixture.cases.map(entry => entry.file)).toContain(file);
   });
 
   it('names every picture in the directory, once', () => {

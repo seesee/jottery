@@ -11,6 +11,8 @@ on:
     paths:
       - 'webview-bundles/**'
       - 'ink/**'  # Shared with the web client; the drawing page is built from it
+      - 'src/lib/utils/inkCodec.ts'  # So are these two
+      - 'src/lib/utils/inkRaster.ts'
       - '.nvmrc'
       - '.github/workflows/webview-bundles.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml

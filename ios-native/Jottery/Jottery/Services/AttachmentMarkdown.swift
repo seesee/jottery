@@ -11,7 +11,10 @@ enum AttachmentMarkdown {
     static func reference(to attachment: AttachmentRef) -> String {
         let url = "attachment:\(attachment.id)"
         if attachment.mimeType.hasPrefix("image/") {
-            return "![\(escaped((attachment.filename as NSString).deletingPathExtension))](\(url))"
+            // A drawing keeps its whole name, as the web writes it.
+            let label = DrawingFile.isDrawing(attachment)
+                ? attachment.filename : (attachment.filename as NSString).deletingPathExtension
+            return "![\(escaped(label))](\(url))"
         }
         return "[Attachment: \(escaped(attachment.filename))](\(url))"
     }

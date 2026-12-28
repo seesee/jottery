@@ -21,7 +21,7 @@ exports and encrypted backups as the web client and the TUI.
 | `Jottery/Shared/` | Code built into both the app and the extension |
 | `Jottery/JotteryTests/` | Unit tests (Swift Testing), hosted in the app |
 | `app-store/` | The App Store listing, review notes and release notes |
-| `../webview-bundles/` | Source of the Markdown preview, calc and outliner pages the app shows in web views |
+| `../webview-bundles/` | Source of the Markdown preview, calc, outliner and drawing pages the app shows in web views |
 
 The groups in the project are synchronised with the file system: a new Swift file
 added under `Jottery/Jottery/` or `Jottery/JotteryTests/` is built without editing
@@ -116,7 +116,7 @@ The simulator needs none of this.
 
 ## The web-view pages
 
-The Markdown preview, the calc editor and the outliner are single HTML files built
+The Markdown preview, the calc editor, the outliner and the drawing canvas are single HTML files built
 from `webview-bundles/` and shipped as they are in `webview-bundles/dist/`: Xcode
 copies them into the app, it does not build them. After changing anything in
 `webview-bundles/` (its sources or its `package-lock.json`), rebuild and commit
@@ -128,6 +128,16 @@ npm ci
 npm run build        # writes dist/ and stamps each page's Content-Security-Policy
 npm run check:dist   # fails if dist/ is not what the sources build
 git add dist
+```
+
+`draw.html` is the canvas for a drawing in a Markdown note. The app opens it over the
+whole screen (`Views/Drawing/`), `DrawingSession` speaks with it, and `OpenDrawing`
+decides where a saved drawing goes. A lock, or going to the background, first asks the
+page for what is on it. `DrawingSnapshots` writes pictures of the canvas to a folder,
+and is skipped unless you name one:
+
+```sh
+TEST_RUNNER_INK_SHOTS=/some/folder xcodebuild test … -only-testing:JotteryTests/DrawingSnapshots
 ```
 
 The build stamps a hash of each page's script into its Content-Security-Policy, so a

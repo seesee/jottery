@@ -22,6 +22,7 @@
 		D2000001 /* preview.html in Resources */ = {isa = PBXBuildFile; fileRef = D1000001 /* preview.html */; };
 		D2000002 /* calc.html in Resources */ = {isa = PBXBuildFile; fileRef = D1000002 /* calc.html */; };
 		D2000003 /* outliner.html in Resources */ = {isa = PBXBuildFile; fileRef = D1000003 /* outliner.html */; };
+		D20000000000000000000004 /* draw.html in Resources */ = {isa = PBXBuildFile; fileRef = D10000000000000000000004 /* draw.html */; };
 		F0000001 /* JotteryShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = F3000001 /* JotteryShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -61,6 +62,7 @@
 		D1000001 /* preview.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = preview.html; path = "../../webview-bundles/dist/preview.html"; sourceTree = "<group>"; };
 		D1000002 /* calc.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = calc.html; path = "../../webview-bundles/dist/calc.html"; sourceTree = "<group>"; };
 		D1000003 /* outliner.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = outliner.html; path = "../../webview-bundles/dist/outliner.html"; sourceTree = "<group>"; };
+		D10000000000000000000004 /* draw.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; name = draw.html; path = "../../webview-bundles/dist/draw.html"; sourceTree = "<group>"; };
 		E3000001 /* JotteryTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = JotteryTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F3000001 /* JotteryShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = JotteryShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -139,6 +141,7 @@
 				D1000001 /* preview.html */,
 				D1000002 /* calc.html */,
 				D1000003 /* outliner.html */,
+				D10000000000000000000004 /* draw.html */,
 			);
 			name = WebViewBundles;
 			sourceTree = "<group>";
@@ -296,6 +299,7 @@
 				D2000001 /* preview.html in Resources */,
 				D2000002 /* calc.html in Resources */,
 				D2000003 /* outliner.html in Resources */,
+				D20000000000000000000004 /* draw.html in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -11,6 +11,10 @@ final class EditorCursor {
         self.textView = textView
     }
 
+    /// Where the cursor is, in UTF-16 units, or the end of what is selected. Nil if no
+    /// text view is showing.
+    var location: Int? { textView?.selectedRange.upperBound }
+
     /// Put `text` at the cursor, or if there isn't one, at the end. False if no
     /// text view is showing, as in the preview.
     @discardableResult

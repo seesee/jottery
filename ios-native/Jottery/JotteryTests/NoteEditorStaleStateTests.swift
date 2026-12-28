@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 import UIKit
+import WebKit
 
 @testable import Jottery
 
@@ -68,6 +69,13 @@ struct NoteEditorStaleStateTests {
             await settle()
         }
 
+        /// Puts `text` in place of all there is, as Select All and Paste would.
+        func replaceAll(with text: String) throws {
+            let input = try #require(firstTextInput(in: window) as? UITextInput)
+            let all = try #require(input.textRange(from: input.beginningOfDocument, to: input.endOfDocument))
+            input.replace(all, withText: text)
+        }
+
         /// What the text view holds.
         var shownText: String? {
             guard let input = firstTextInput(in: window) as? UITextInput,
@@ -75,6 +83,23 @@ struct NoteEditorStaleStateTests {
                 return nil
             }
             return input.text(in: all)
+        }
+
+        /// The page of a calc or outliner note.
+        var webView: WKWebView? { webView(in: window) }
+
+        func pageShows(_ text: String) async -> Bool {
+            guard let webView else { return false }
+            return await withCheckedContinuation { continuation in
+                webView.evaluateJavaScript("document.body.innerText") { shown, _ in
+                    continuation.resume(returning: (shown as? String)?.contains(text) == true)
+                }
+            }
+        }
+
+        private func webView(in view: UIView) -> WKWebView? {
+            if let webView = view as? WKWebView { return webView }
+            return view.subviews.lazy.compactMap { webView(in: $0) }.first
         }
 
         /// Waits for a change from outside to reach the text view.
@@ -110,7 +135,7 @@ struct NoteEditorStaleStateTests {
         )
         window.makeKeyAndVisible()
         let editor = OpenEditor(window: window, presence: presence)
-        await waitUntil { editor.shownText != nil }
+        await waitUntil { editor.shownText != nil || editor.webView != nil }
         return editor
     }
 
@@ -274,6 +299,105 @@ struct NoteEditorStaleStateTests {
         #expect(!stored.contains(old.id))
     }
 
+    /// The editor hears of both at once, with the id in between already gone.
+    @Test func typingSurvivesTwoReplacesInOneTurn() async throws {
+        let state = try await makeVault()
+        let (id, first) = try noteWithDrawing(in: state)
+        let editor = await open(id, in: state)
+        try await editor.typeText("typed ")
+
+        let second = try replace(first, on: id, in: state)
+        let third = try replace(second, on: id, in: state)
+        await waitUntil { editor.shownText?.contains(third.id) == true }
+        let shown = try #require(editor.shownText)
+        #expect(shown.contains("typed "))
+        #expect(!shown.contains(first.id))
+        #expect(!shown.contains(second.id))
+        await editor.leave()
+
+        #expect(try storedContent(of: id, in: state) == shown)
+        let versions = try #require(state.versionRepo).getVersions(noteId: id)
+        #expect(!versions.contains { $0.reason == "pre-overwrite" })
+    }
+
+    /// Their editors are web pages, which hand over the whole text at each change.
+    @Test(arguments: [("calc", "40 + 2\n# "), ("outliner", "- first\n- ")])
+    func typingInAWebEditorSurvivesAReplace(language: String, start: String) async throws {
+        let state = try await makeVault()
+        let (id, old) = try noteWithDrawing(in: state)
+        var note = try #require(state.displayedNote(id: id))
+        note.syntaxLanguage = language
+        note.content = "\(start)![a](attachment:\(old.id))"
+        try state.saveNote(note)
+        let editor = await open(id, in: state)
+        await waitUntil { await editor.pageShows(old.id) }
+        let page = try #require(editor.webView)
+        let coordinator = try #require(page.navigationDelegate as? WebEditorView.Coordinator)
+        let typed = note.content.replacingOccurrences(of: start, with: "\(start)typed ")
+        coordinator.receive(["type": "contentChanged", "content": typed], fromMainFrame: true)
+        await waitUntil { state.pendingEditorNote?.content == typed }
+
+        let new = try replace(old, on: id, in: state)
+        await waitUntil { await editor.pageShows(new.id) }
+        #expect(await editor.pageShows("typed "))
+        #expect(await !editor.pageShows(old.id))
+        await editor.leave()
+
+        #expect(try storedContent(of: id, in: state) == typed.replacingOccurrences(of: old.id, with: new.id))
+        let versions = try #require(state.versionRepo).getVersions(noteId: id)
+        #expect(!versions.contains { $0.reason == "pre-overwrite" })
+    }
+
+    /// A lock saves what is typed and adds the drawing in one turn, so the editor hears
+    /// of both at once. Taken for a change from elsewhere, its own text would win, and
+    /// the drawing's line would be gone.
+    @Test func aDrawingAddedWithTypingUnsavedShowsInTheEditor() async throws {
+        let state = try await makeVault()
+        let note = try editableNote(in: state)
+        let editor = await open(note.id, in: state)
+        try await editor.typeText("typed ")
+        await waitUntil { state.pendingEditorNote != nil }
+        let drawing = OpenDrawing(appState: state, noteId: note.id, opened: nil, insertAt: nil)
+
+        #expect(try drawing.save(testPNG("one")) == .same)
+        let line = AttachmentMarkdown.reference(to: try #require(drawing.attachment))
+        let saved = try #require(try storedContent(of: note.id, in: state))
+        await editor.waitToShow(saved)
+        #expect(editor.shownText == saved)
+        await editor.leave()
+
+        let stored = try #require(try storedContent(of: note.id, in: state))
+        #expect(stored.contains("typed"))
+        #expect(stored.contains(line))
+    }
+
+    /// Going back to the text from before a drawing is an edit like any other later on.
+    @Test func textGoneBackToAfterADrawingIsKeptOverAnArrivingChange() async throws {
+        let state = try await makeVault()
+        let note = try editableNote(in: state)
+        let versionRepo = try #require(state.versionRepo)
+        let editor = await open(note.id, in: state)
+        try await editor.typeText("typed ")
+        await waitUntil { state.pendingEditorNote != nil }
+        let before = try #require(editor.shownText)
+        let drawing = OpenDrawing(appState: state, noteId: note.id, opened: nil, insertAt: nil)
+        _ = try drawing.save(testPNG("one"))
+        let saved = try #require(try storedContent(of: note.id, in: state))
+        await editor.waitToShow(saved)
+
+        try editor.replaceAll(with: before)
+        await waitUntil { state.pendingEditorNote?.content == before }
+        var arriving = try #require(state.displayedNote(id: note.id))
+        arriving.content = "arrived from elsewhere"
+        try state.saveNote(arriving)
+        try await waitUntil {
+            try versionRepo.getVersions(noteId: note.id).contains { $0.reason == "pre-overwrite" }
+        }
+        await editor.leave()
+
+        #expect(try storedContent(of: note.id, in: state) == before)
+    }
+
     @Test func aPinMadeAfterTheEditorLoadedIsKeptWhenItSaves() async throws {
         let state = try await makeVault()
         var note = try #require(try state.createNote(content: "first"))
@@ -346,6 +470,38 @@ struct NoteEditorStaleStateTests {
         #expect(NoteEditorFields.reconcile(
             editor: editor.following([old: new]), baseline: baseline, incoming: incoming
         ) == .nothing)
+    }
+
+    /// The editor asks at every key press for the rest of the session, and going
+    /// through a long note for its references is slow.
+    @Test func textThatNamesNoReplacedAttachmentIsNotRewritten() throws {
+        let old = UUID().uuidString.lowercased()
+        let new = UUID().uuidString.lowercased()
+        var fields = NoteEditorFields(note: try sampleNote())
+        for text in ["", "no references", "![a](attachment:\(new)) and ![é](attachment:report.pdf)"] {
+            fields.content = text
+            let followed = fields.following([old: new], rewriting: { text, _ in
+                Issue.record("went through \(text)")
+                return text
+            })
+            #expect(followed == fields)
+        }
+    }
+
+    /// A combining mark straight after an id joins its last character.
+    @Test(arguments: ["ID", "BARE.png", "BARE\u{301}"])
+    func everyFormOfAReplacedIdIsStillFollowed(form: String) throws {
+        let old = UUID().uuidString.lowercased()
+        let new = UUID().uuidString.lowercased()
+        func text(_ id: String) -> String {
+            let reference = form.replacingOccurrences(of: "ID", with: id)
+                .replacingOccurrences(of: "BARE", with: id.replacingOccurrences(of: "-", with: ""))
+            return "é ![a](attachment:\(reference))"
+        }
+        var fields = NoteEditorFields(note: try sampleNote())
+        fields.content = text(old)
+
+        #expect(fields.following([UUID().uuidString: UUID().uuidString, old: new]).content == text(new))
     }
 
     @Test func onlyAnAttachmentTheNoteNoLongerListsIsFollowed() async throws {

@@ -162,6 +162,12 @@ struct NoteEditorView: View {
                     Label(L.editorAddPhoto, systemImage: "photo")
                 }
 
+                if syntaxLanguage == "markdown" {
+                    Button(action: insertDrawing) {
+                        Label(L.inkInsert, systemImage: "scribble.variable")
+                    }
+                }
+
                 // Runestone only pastes text, so images/PDFs on the
                 // clipboard are attached from here too.
                 if PasteboardService.hasAttachableContent {
@@ -284,7 +290,9 @@ struct NoteEditorView: View {
                         attachmentRepo: appState.attachmentRepo,
                         encryptionKey: appState.keyManager.masterKey,
                         noteTitles: appState.noteTitles(linkedFrom: content),
-                        onOpenNote: { appState.openLinkedNote(id: $0) }
+                        onOpenNote: { appState.openLinkedNote(id: $0) },
+                        editableDrawings: isReadOnly ? [] : editableDrawings,
+                        onEditDrawing: editDrawing
                     )
                 } else if syntaxLanguage == "calc" && !webEditorIsUnusable {
                     WebCalcEditorView(
@@ -326,6 +334,8 @@ struct NoteEditorView: View {
                     attachments: note.attachments,
                     attachmentRepo: attachmentRepo,
                     encryptionKey: key,
+                    editableIds: isReadOnly ? [] : editableDrawings,
+                    onEditDrawing: editDrawing,
                     onDelete: isReadOnly ? nil : { attachmentId in
                         do {
                             try appState.removeAttachment(from: note.id, attachmentId: attachmentId)
@@ -505,6 +515,7 @@ struct NoteEditorView: View {
     }
 
     private func load(_ incoming: NoteEditorFields) {
+        appState.textBeforeDrawing[incoming.noteId] = nil
         content = incoming.content
         tags = incoming.tags
         syntaxLanguage = incoming.syntaxLanguage
@@ -518,7 +529,14 @@ struct NoteEditorView: View {
     /// The stored note changed while it's open: a sync, a version restore, or the
     /// editor's own save coming back.
     private func noteChanged(to incoming: NoteEditorFields) {
-        switch NoteEditorFields.reconcile(editor: fields, baseline: followedBaseline, incoming: incoming) {
+        // The very text on screen may have been saved and had a drawing put in it, in
+        // one go. It holds nothing the note lacks then, and would lose the drawing's line.
+        let hasNoEdits = appState.textBeforeDrawing[incoming.noteId] == fields
+        let base = hasNoEdits ? fields : followedBaseline
+        // Only this once: later, the same text can be one the user went back to.
+        if hasNoEdits { appState.textBeforeDrawing[incoming.noteId] = nil }
+        // Only this once: later, the same text can be one the user went back to.
+        switch NoteEditorFields.reconcile(editor: fields, baseline: base, incoming: incoming) {
         case .nothing:
             baseline = incoming
         case .adopt:
@@ -599,6 +617,24 @@ struct NoteEditorView: View {
 
     private var syntaxLanguages: [String] {
         NoteType.all
+    }
+
+    // MARK: - Drawings
+
+    /// The ids of the attachments to offer editing for.
+    private var editableDrawings: Set<String> {
+        Set(note.attachments.filter(appState.offersEditing).map(\.id))
+    }
+
+    private func insertDrawing() {
+        saveImmediately()
+        // The preview has no cursor.
+        appState.insertDrawing(in: note.id, at: showPreview ? nil : editorCursor.location)
+    }
+
+    private func editDrawing(_ attachmentId: String) {
+        saveImmediately()
+        Task { await appState.editDrawing(attachmentId, in: note.id) }
     }
 
     // MARK: - Attachment Import

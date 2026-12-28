@@ -147,7 +147,7 @@ extension AppState {
 
     /// Whether there's a vault open to act on.
     var acceptsCommands: Bool {
-        !isLocked && !isFirstLaunch
+        !isLocked && !isFirstLaunch && openDrawing == nil
     }
 
     /// The note a keyboard command acts on: the open one.

@@ -7,6 +7,9 @@ struct AttachmentListView: View {
     let attachments: [AttachmentRef]
     let attachmentRepo: AttachmentRepository
     let encryptionKey: SymmetricKey
+    /// The drawings that can be edited, and what does that.
+    var editableIds: Set<String> = []
+    var onEditDrawing: (String) -> Void = { _ in }
     var onDelete: ((String) -> Void)?
 
     @State private var isExpanded = true
@@ -51,6 +54,7 @@ struct AttachmentListView: View {
                         onTap: { decryptAndPreview(attachment) },
                         onShare: { decryptAndShare(attachment) },
                         onCopyMarkdown: { copyMarkdown(attachment) },
+                        onEditDrawing: editableIds.contains(attachment.id) ? { onEditDrawing(attachment.id) } : nil,
                         onDelete: onDelete != nil ? { attachmentToDelete = attachment } : nil
                     )
 
@@ -178,6 +182,7 @@ private struct AttachmentRowView: View {
     let onTap: () -> Void
     let onShare: () -> Void
     let onCopyMarkdown: () -> Void
+    var onEditDrawing: (() -> Void)?
     var onDelete: (() -> Void)?
 
     var body: some View {
@@ -201,6 +206,18 @@ private struct AttachmentRowView: View {
                 }
 
                 Spacer()
+
+                if let onEditDrawing {
+                    Button(action: onEditDrawing) {
+                        Image(systemName: "pencil")
+                            .font(.subheadline)
+                            .foregroundStyle(.accent)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(L.inkEdit)
+                }
 
                 Button(action: onShare) {
                     Image(systemName: "square.and.arrow.up")
@@ -230,6 +247,11 @@ private struct AttachmentRowView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            if let onEditDrawing {
+                Button(action: onEditDrawing) {
+                    Label(L.inkEdit, systemImage: "pencil")
+                }
+            }
             Button(action: onCopyMarkdown) {
                 Label(L.attachmentsCopyMarkdown, systemImage: "doc.on.clipboard")
             }

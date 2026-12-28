@@ -207,6 +207,8 @@ struct MainView: View {
     @State private var accountKeyPasswordWasWrong = false
     /// Whether the system's bar runs down the side of the screen (iPhone Duo).
     @State private var hasVerticalBar = false
+    /// An alert from here would take the canvas off the screen, and can wait for it.
+    private var canAlert: Bool { appState.openDrawing == nil }
 
     var body: some View {
         @Bindable var state = appState
@@ -237,13 +239,14 @@ struct MainView: View {
             appState.keyManager.recordActivity()
         }
         .sheet(item: $state.presentedSheet) { AppSheetView(sheet: $0) }
+        .drawingCover()
         .overlay {
             ToastView()
         }
         // After a Face ID unlock, the account may be missing its server key,
         // which needs the notes password to publish (jottery-x40w).
         .alert(L.accountKeyPromptTitle, isPresented: Binding(
-            get: { appState.needsNotesPasswordForAccountKey },
+            get: { canAlert && appState.needsNotesPasswordForAccountKey },
             set: { appState.needsNotesPasswordForAccountKey = $0 }
         )) {
             SecureField(L.syncSetupNotesPassword, text: $accountKeyPassword)
@@ -258,7 +261,7 @@ struct MainView: View {
         // A legacy vault found a different key on the account. Moving onto it
         // uploads everything under that key, so it never happens unasked.
         .alert(L.syncMergeTitle, isPresented: Binding(
-            get: { appState.pendingAccountKeyMerge != nil },
+            get: { canAlert && appState.pendingAccountKeyMerge != nil },
             set: { if !$0 { appState.pendingAccountKeyMerge = nil } }
         ), presenting: appState.pendingAccountKeyMerge) { pending in
             Button(L.syncMergeConfirm, role: .destructive) {
@@ -274,7 +277,7 @@ struct MainView: View {
         // The server can't prove a deletion came from one of the user's devices.
         // The notes are safe in the bin, and a real clear-out wouldn't get here.
         .alert(L.syncServerRemovedTitle, isPresented: Binding(
-            get: { !appState.notesRemovedByServer.isEmpty },
+            get: { canAlert && !appState.notesRemovedByServer.isEmpty },
             set: { if !$0 { appState.notesRemovedByServer = [] } }
         )) {
             Button(L.syncServerRemovedRestore) {
@@ -285,7 +288,7 @@ struct MainView: View {
             Text(L.syncServerRemovedMessage(appState.notesRemovedByServer.count))
         }
         .alert(L.unlockEnableFaceIdTitle, isPresented: Binding(
-            get: { appState.offersFaceID },
+            get: { canAlert && appState.offersFaceID },
             set: { appState.offersFaceID = $0 }
         )) {
             Button(L.unlockEnableFaceIdAction) {
@@ -302,7 +305,7 @@ struct MainView: View {
             Text(L.unlockEnableFaceIdMessage)
         }
         .alert(accountKeyNoticeTitle, isPresented: Binding(
-            get: { appState.accountKeyNotice != nil },
+            get: { canAlert && appState.accountKeyNotice != nil },
             set: { if !$0 { appState.accountKeyNotice = nil } }
         ), presenting: appState.accountKeyNotice) { _ in
             Button(L.commonOK, role: .cancel) {}

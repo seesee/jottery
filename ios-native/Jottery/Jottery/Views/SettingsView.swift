@@ -173,7 +173,7 @@ struct SettingsView: View {
                 Section {
                     Button(L.settingsLockNow) {
                         dismiss()
-                        appState.lock()
+                        appState.startLock()
                     }
                     .foregroundStyle(.red)
                 }
