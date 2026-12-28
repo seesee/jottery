@@ -84,9 +84,7 @@ final class AppState {
     @ObservationIgnored var drawingPages: [String: DrawingPages] = [:]
     /// Pictures of whole pages, larger than those of the attachment list.
     @ObservationIgnored var pageThumbnails = AttachmentThumbnails(maxPixels: 640, countLimit: 60)
-    /// The drawing that was stored last in a text note, decrypted, for a preview to show
-    /// without reading it back. Only the one, and gone at lock.
-    @ObservationIgnored var lastDrawing: (id: String, png: Data)?
+    @ObservationIgnored let lastDrawing = LastDrawing()
     /// What a note held just before a drawing was put in its text, by note. If an open
     /// editor still shows that, it has nothing the note lacks.
     @ObservationIgnored var textBeforeDrawing: [String: NoteEditorFields] = [:]
@@ -437,7 +435,7 @@ final class AppState {
         TemporaryFiles.removeLeftovers()
         attachmentThumbnails.removeAll()
         pageThumbnails.removeAll()
-        lastDrawing = nil
+        lastDrawing.clear()
     }
 
     /// Wire repositories to a specific database. Internal so tests can
@@ -1832,6 +1830,7 @@ final class AppState {
         // Takes the blob too, unless something else still needs it.
         try noteRepo.removeAttachment(noteId: noteId, attachmentId: attachmentId, key: key)
         attachmentThumbnails.remove(attachmentId)
+        lastDrawing.clear(id: attachmentId)
 
         refreshNoteFromStore(id: noteId)
     }
@@ -2698,6 +2697,7 @@ final class AppState {
     /// Face ID stores the master key itself, so without the refresh the next
     /// Face ID unlock would load the old key and no note would decrypt.
     private func didChangeMasterKey(to newKey: SymmetricKey, restartSync: Bool) async {
+        lastDrawing.clear()
         // It may have locked while the vault was being re-encrypted. Unlocking
         // finds the new key, so there's nothing to load, and Face ID's copy is
         // refreshed by the next password unlock.

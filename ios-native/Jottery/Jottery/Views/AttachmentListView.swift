@@ -290,14 +290,15 @@ private struct AttachmentThumbnailView: View {
 
     private struct Source: Equatable {
         let id: String
-        /// For a file that isn't here or couldn't be read, the last sync: it can come
-        /// after its note.
+        /// Whether the file isn't here or couldn't be read: then it's tried once more, and
+        /// after each sync, as it can come after its note.
+        let hasFailed: Bool
         let lookedAfter: Date?
     }
 
     private var source: Source {
-        let failed = appState.attachmentThumbnails.unread.contains(attachment.id)
-        return Source(id: attachment.id, lookedAfter: failed ? appState.lastSyncAt : nil)
+        let failed = appState.attachmentThumbnails.unread[attachment.id] != nil
+        return Source(id: attachment.id, hasFailed: failed, lookedAfter: failed ? appState.lastSyncAt : nil)
     }
 
     var body: some View {

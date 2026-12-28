@@ -558,6 +558,8 @@ final class DrawingSession: Identifiable {
         moves = []
         // A page that never answers mustn't keep the user here
         let saved = await appState.pendingSaves.within(AppState.lastSaveLimit) { await self.save(.done) }
+        // The note is seen as the canvas goes, and is to have the new picture by then
+        if saved, !isClosed { await appState.finishPictures() }
         isSaving = false
         guard !isClosed else { return }
         if saved {

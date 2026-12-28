@@ -1,3 +1,4 @@
+import Observation
 import SwiftUI
 import Testing
 import UIKit
@@ -46,12 +47,20 @@ struct DrawingPreviewRefreshTests {
             return colour.count(in: image) > (place == .preview ? 10_000 : 200)
         }
 
+        /// Whether the picture of the note's first drawing is ready to be shown.
+        var hasPicture: Bool {
+            let thumbnails = place == .drawingNote ? state.pageThumbnails : state.attachmentThumbnails
+            return note?.attachments.first.map { thumbnails.cached($0.id) != nil } ?? false
+        }
+
         /// Open the drawing on the canvas, with a page behind it that says what the test says.
         func edit(_ index: Int = 0) async throws -> (session: DrawingSession, page: FakeDrawingPage) {
             let note = try #require(note)
             if note.syntaxLanguage == NoteType.drawing {
                 let pages = state.drawingPages(ofNote: noteId)
                 await state.draw(on: pages.pages[index].id, of: pages)
+            } else if note.attachments.isEmpty {
+                state.insertDrawing(in: noteId, at: nil)
             } else {
                 await state.editDrawing(note.attachments[index].id, in: noteId)
             }
@@ -137,6 +146,54 @@ struct DrawingPreviewRefreshTests {
         #expect(!opened.shows(.red) && !opened.shows(.yellow))
     }
 
+    /// Not a moment later, when the page could be seen as it was before, or blank.
+    @Test("the picture is there as the canvas closes", arguments: [Place.drawingNote, .attachmentList], [false, true])
+    func thereAsItCloses(place: Place, isFirst: Bool) async throws {
+        let opened = try await open(place, isFirst ? [] : [.red])
+        defer { opened.close() }
+        let state = opened.state
+        if !isFirst { #expect(await soon { opened.shows(.red) }) }
+        let (session, page) = try await opened.edit()
+        page.draw(try InkColour.blue.drawing())
+
+        let gate = AsyncGate()
+        for thumbnails in [state.pageThumbnails, state.attachmentThumbnails] {
+            thumbnails.willPrime = { await gate.wait() }
+        }
+        var wasThere: Bool?
+        withObservationTracking { _ = state.openDrawing } onChange: {
+            MainActor.assumeIsolated { wasThere = opened.hasPicture }
+        }
+        let closing = Task { await session.done() }
+        await waitUntil { await gate.waitingCount == 1 }
+        // Plenty of chances to close without it
+        for _ in 0..<200 { await Task.yield() }
+        #expect(!session.isClosed)
+        await gate.open()
+        await closing.value
+        #expect(session.isClosed)
+        #expect(wasThere == true)
+
+        await waitUntil { opened.window.rootViewController?.presentedViewController == nil }
+        #expect(opened.shows(.blue), "the first time that the note can be seen")
+    }
+
+    /// Its own note was locked meanwhile, so it's saved in one made for it.
+    @Test(arguments: [Place.drawingNote, .attachmentList])
+    func aDrawingInANoteMadeForItHasItsPicture(place: Place) async throws {
+        let opened = try await open(place, [.red])
+        defer { opened.close() }
+        let state = opened.state
+        let (session, page) = try await opened.edit()
+        try state.toggleLock(id: opened.noteId)
+        page.draw(try InkColour.blue.drawing())
+        await session.done()
+        let made = try #require(state.notes.first { $0.id != opened.noteId })
+        let ref = try #require(made.attachments.first)
+        let thumbnails = place == .drawingNote ? state.pageThumbnails : state.attachmentThumbnails
+        #expect(thumbnails.cached(ref.id) != nil)
+    }
+
     /// The file is in the app's hands as it's stored. Reading it back can take a phone
     /// seconds, and until then the page would be blank, or as it was before.
     @Test("the new picture doesn't wait for others to be read", arguments: [Place.drawingNote, .attachmentList])
@@ -200,14 +257,15 @@ struct DrawingPreviewRefreshTests {
         let ref = try #require(opened.note?.attachments.first)
         // The preview has the list below it, which tries at the same time
         let thumbnails = place == .drawingNote ? state.pageThumbnails : state.attachmentThumbnails
-        #expect(await soon { thumbnails.unread.contains(ref.id) })
+        // The second is the try that follows at once
+        #expect(await soon { thumbnails.unread[ref.id] == 2 })
         if place == .preview { try await previewHasAsked(for: ref.id, in: opened) }
         #expect(!opened.shows(.red))
 
         try write(try #require(file), to: ref, in: state)
         state.lastSyncAt = Date(timeIntervalSince1970: 1)
         #expect(await soon { opened.shows(.red) })
-        #expect(!thumbnails.unread.contains(ref.id))
+        #expect(thumbnails.unread[ref.id] == nil)
     }
 
     /// Have a file read as something that doesn't decrypt.

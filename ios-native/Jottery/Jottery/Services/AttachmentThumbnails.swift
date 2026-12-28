@@ -27,12 +27,15 @@ final class AttachmentThumbnails {
 
     @ObservationIgnored private let images = NSCache<NSString, UIImage>()
     /// Being drawn from bytes that were here already, by attachment id.
-    @ObservationIgnored private var priming: [String: Task<UIImage?, Never>] = [:]
+    @ObservationIgnored private var priming: [String: (number: Int, task: Task<UIImage?, Never>)] = [:]
+    @ObservationIgnored private var primings = 0
+    /// Replaced by tests, to hold a picture that is being primed.
+    @ObservationIgnored var willPrime: @Sendable () async -> Void = {}
     /// Goes up with every picture that no view asked for, so that they look again.
     private var primed = 0
     /// Attachments whose file couldn't be read, or wasn't here, when last tried. Worth
-    /// another try, unlike one that was read and holds no picture.
-    private(set) var unread: Set<String> = []
+    /// another try, unlike one that was read and holds no picture. With how often it failed.
+    private(set) var unread: [String: Int] = [:]
     /// Moves on when everything is cleared, so a picture still being drawn then
     /// isn't kept.
     @ObservationIgnored private var generation = 0
@@ -57,23 +60,35 @@ final class AttachmentThumbnails {
 
     /// Draw one from a file that has just been stored, so that it needn't be read back
     /// and decrypted. Not in turn with the others: the bytes are in memory already.
-    func prime(_ attachment: AttachmentRef, with data: Data) {
+    @discardableResult
+    func prime(_ attachment: AttachmentRef, with data: Data) -> Task<UIImage?, Never>? {
         let id = attachment.id
         let (mimeType, maxPixels) = (attachment.mimeType, longestSide)
-        guard Self.canDraw(mimeType) else { return }
-        let job = Task.detached(priority: .userInitiated) {
-            Self.draw(data, mimeType: mimeType, maxPixels: maxPixels)
+        guard Self.canDraw(mimeType) else { return nil }
+        let job = Task.detached(priority: .userInitiated) { [willPrime] in
+            await willPrime()
+            return Self.draw(data, mimeType: mimeType, maxPixels: maxPixels)
         }
-        priming[id] = job
-        Task {
+        primings += 1
+        let number = primings
+        let task = Task { () -> UIImage? in
             let image = await job.value
             // Replaced since, or the vault has locked
-            guard priming[id] == job else { return }
+            guard priming[id]?.number == number else { return image }
             priming[id] = nil
-            guard let image else { return }
-            images.setObject(image, forKey: id as NSString)
-            primed += 1
+            if let image {
+                images.setObject(image, forKey: id as NSString)
+                primed += 1
+            }
+            return image
         }
+        priming[id] = (number, task)
+        return task
+    }
+
+    /// Wait until every picture being primed is ready to be shown.
+    func finishPriming() async {
+        for (_, task) in priming.values { _ = await task.value }
     }
 
     /// A thumbnail, or nil if there's no picture to be had, in which case the
@@ -90,7 +105,7 @@ final class AttachmentThumbnails {
 
         let maxPixels = longestSide
         let started = generation
-        if let image = await priming[id]?.value { return generation == started ? image : nil }
+        if let image = await priming[id]?.task.value { return generation == started ? image : nil }
         guard generation == started, !Task.isCancelled else { return nil }
 
         let previous = lastJob
@@ -109,21 +124,21 @@ final class AttachmentThumbnails {
         guard generation == started else { return nil }
         switch outcome {
         case .drawn(let image):
-            unread.remove(id)
+            unread[id] = nil
             images.setObject(image, forKey: id as NSString)
             return image
         case .noPicture:
-            unread.remove(id)
+            unread[id] = nil
             return nil
         case .unread:
-            if !Task.isCancelled { unread.insert(id) }
+            if !Task.isCancelled { unread[id, default: 0] += 1 }
             return nil
         }
     }
 
     func remove(_ id: String) {
         priming[id] = nil
-        unread.remove(id)
+        unread[id] = nil
         images.removeObject(forKey: id as NSString)
     }
 
@@ -131,7 +146,7 @@ final class AttachmentThumbnails {
     func removeAll() {
         generation += 1
         priming = [:]
-        unread = []
+        unread = [:]
         images.removeAllObjects()
     }
 

@@ -198,7 +198,6 @@ struct AttachmentThumbnailsTests {
         let fetched = Flag()
         #expect(await thumbnails.image(for: attachment) { await fetched.set(); return nil } != nil)
         #expect(await !fetched.value)
-        await waitUntil { thumbnails.cached(attachment.id) != nil }
         #expect(thumbnails.cached(attachment.id) != nil)
 
         await gate.open()
@@ -209,12 +208,15 @@ struct AttachmentThumbnailsTests {
         let thumbnails = AttachmentThumbnails()
         let (replaced, locked, last) = (ref(), ref(), ref())
         let data = try png()
-        thumbnails.prime(replaced, with: data)
+        let first = thumbnails.prime(replaced, with: data)
         thumbnails.remove(replaced.id)
-        thumbnails.prime(locked, with: data)
+        let second = thumbnails.prime(locked, with: data)
         thumbnails.removeAll()
         thumbnails.prime(last, with: data)
-        await waitUntil { thumbnails.cached(last.id) != nil }
+        await thumbnails.finishPriming()
+        #expect(thumbnails.cached(last.id) != nil)
+        #expect(await first?.value != nil)
+        #expect(await second?.value != nil)
         #expect(thumbnails.cached(replaced.id) == nil)
         #expect(thumbnails.cached(locked.id) == nil)
     }
@@ -226,11 +228,11 @@ struct AttachmentThumbnailsTests {
         _ = await thumbnails.image(for: failing) { throw Failure() }
         _ = await thumbnails.image(for: missing) { nil }
         _ = await thumbnails.image(for: broken) { Data("not a picture".utf8) }
-        #expect(thumbnails.unread == [failing.id, missing.id])
+        #expect(thumbnails.unread == [failing.id: 1, missing.id: 1])
 
         let data = try png()
         #expect(await thumbnails.image(for: failing) { data } != nil)
-        #expect(thumbnails.unread == [missing.id])
+        #expect(thumbnails.unread == [missing.id: 1])
     }
 
     // MARK: - The Lock
@@ -249,6 +251,28 @@ struct AttachmentThumbnailsTests {
         state.lock()
 
         #expect(thumbnails.cached(attachment.id) == nil)
+    }
+
+    enum Ending: CaseIterable, Sendable { case lock, wipe, reKey, removal }
+
+    @Test("the drawing kept for a preview goes", arguments: Ending.allCases)
+    func theLastDrawingGoes(at ending: Ending) async throws {
+        let state = try TestVaults.makeState()
+        state.attachmentThumbnails = AttachmentThumbnails()
+        let password = "notes-password-correct-horse"
+        try await state.createVault(password: password)
+        let note = try #require(try state.createNote(content: "text"))
+        let (added, _, _) = try state.addDrawing(testPNG("x"), named: "a.ink.png", to: note.id) { text, _, _ in text }
+        let last = state.lastDrawing
+        #expect(last.png(of: added.id) == testPNG("x"))
+        switch ending {
+        case .lock: state.lock()
+        case .wipe:
+            state.wipeAllData(sharedInboxRoot: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        case .reKey: try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+        case .removal: try state.removeAttachment(from: note.id, attachmentId: added.id)
+        }
+        #expect(last.png(of: added.id) == nil)
     }
 
     @Test func removingAnAttachmentTakesItsPictureToo() async throws {

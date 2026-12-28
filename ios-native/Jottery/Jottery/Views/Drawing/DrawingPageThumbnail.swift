@@ -23,7 +23,7 @@ struct DrawingPageThumbnail: View {
     }
 
     private var source: Source {
-        let failed = attachment.map { appState.pageThumbnails.unread.contains($0.id) } ?? false
+        let failed = attachment.map { appState.pageThumbnails.unread[$0.id] != nil } ?? false
         return Source(id: attachment?.id, isMissing: status == .missing, attempt: failed ? pages.timesRead : nil)
     }
 
@@ -79,6 +79,6 @@ struct DrawingPageThumbnail: View {
             )
         }
         // Not nil for a file that couldn't be read, or the page would look empty
-        if !Task.isCancelled, drawn != nil || !appState.pageThumbnails.unread.contains(attachment.id) { image = drawn }
+        if !Task.isCancelled, drawn != nil || appState.pageThumbnails.unread[attachment.id] == nil { image = drawn }
     }
 }
