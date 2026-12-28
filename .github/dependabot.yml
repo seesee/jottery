@@ -74,12 +74,9 @@ updates:
       cargo-minor-and-patch:
         update-types: [minor, patch]
     ignore:
-      # The TUI's, put off in review round 3 (December 2026). keyring 4 moves the
-      # platform stores into keyring-core, which is a migration and not a bump.
+      # The TUI's, put off in review round 3 (December 2026)
       - dependency-name: reqwest
         versions: ['>=0.13.0']
-      - dependency-name: keyring
-        versions: ['>=4.0.0']
 
   # The compiler, in server/rust-toolchain.toml and tui/rust-toolchain.toml. The
   # Dockerfile's rust image has to say the same, and the docker entry below is what

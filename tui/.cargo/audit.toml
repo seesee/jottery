@@ -23,19 +23,4 @@ ignore = [
     # locale files (rust-i18n 4 no longer uses it). Goes with serde_yaml (jottery-zwr7).
     # Accepted 2026-12-13, review by 2027-06-30.
     "RUSTSEC-2024-0449",
-
-    # zbus_names, zvariant, zvariant_derive: unmaintained 4.x line, under keyring 3's
-    # Secret Service store (Linux only). They go when password storage moves to
-    # keyring-core (review round 3, tui-07). Accepted 2026-12-13, review by 2027-06-30.
-    "RUSTSEC-2026-0371",
-    "RUSTSEC-2026-0370",
-    "RUSTSEC-2026-0372",
-
-    # zbus 4.4.0: a D-Bus message with an unknown header field can cut a program off
-    # from D-Bus (medium, 5.5; a local denial of service). Linux only, under keyring 3's
-    # Secret Service store; the fix is zbus 6.9.0, which no stable keyring reaches yet.
-    # Unlike the entries above this is a vulnerability, not an "unmaintained" notice:
-    # it goes with the move to keyring-core (jottery-xgaz). Accepted by the owner
-    # 2026-12-28, review when keyring or secret-service releases, or by 2027-03-31.
-    "RUSTSEC-2026-0724",
 ]
