@@ -18,9 +18,9 @@ struct DrawingPageLine: Equatable {
 /// or a bracket and the combining mark after it, for one character.
 enum DrawingNoteText {
 
-    private typealias Scalars = Substring.UnicodeScalarView
+    typealias Scalars = Substring.UnicodeScalarView
 
-    private struct Line {
+    struct Line {
         var text: Scalars
         /// The line break after it, if any.
         var end: String
@@ -79,7 +79,8 @@ enum DrawingNoteText {
         return (lines.count { $0.page != nil }, String(text.prefix(length)))
     }
 
-    private static func lines(of content: Scalars) -> [Line] {
+    /// Every line, a page or not. An empty text has one, which is empty.
+    static func lines(of content: Scalars) -> [Line] {
         let parts = content.split(separator: "\n", omittingEmptySubsequences: false)
         var lines = parts.enumerated().map { index, part in
             if index == parts.count - 1 { return Line(text: part, end: "", page: page(on: part)) }
@@ -143,7 +144,7 @@ enum DrawingNoteText {
 
     // MARK: - Writing
 
-    private static func joined(_ lines: [Line]) -> String {
+    static func joined(_ lines: [Line]) -> String {
         var content = String.UnicodeScalarView()
         for line in lines {
             content.append(contentsOf: line.text)
