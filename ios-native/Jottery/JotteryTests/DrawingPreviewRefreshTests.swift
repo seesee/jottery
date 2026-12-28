@@ -8,6 +8,10 @@ import WebKit
 /// Whether each picture of a drawing in the app is the drawing as it is now, once the
 /// canvas over it has saved. By the colours on the screen: every version of a drawing
 /// here is one colour from edge to edge.
+///
+/// In the other suite so that they take turns: with a canvas presented in two windows at
+/// once, one of them may never come up.
+extension DrawingPresentationTests {
 @MainActor
 @Suite(.serialized)
 struct DrawingPreviewRefreshTests {
@@ -265,6 +269,7 @@ struct DrawingPreviewRefreshTests {
         }
         return condition()
     }
+}
 }
 
 /// A drawing that is all one colour.
