@@ -167,7 +167,7 @@ function mergeLines(localLines: MergeLine[], serverPages: Page[], ancestorPages:
   }
 
   /** Where the page is that the server has before another */
-  const lastIndexOf = (id: string | undefined) => merged.findLastIndex(({ page }) => page !== null && page.id === id);
+  const lastIndexOf = (id: string) => merged.findLastIndex(({ page }) => page !== null && page.id === id);
   serverPages.forEach((page, position) => {
     if (ancestor.has(page.id) || !isNew(page)) return;
     const old = server.replaced.get(page);
@@ -176,7 +176,8 @@ function mergeLines(localLines: MergeLine[], serverPages: Page[], ancestorPages:
     let above = -1;
     for (let before = position - 1; before >= 0 && above === -1; before--) {
       const { id } = serverPages[before];
-      above = lastIndexOf(mergedIds.has(id) ? id : local.replacements.get(id)?.id);
+      const inResult = mergedIds.has(id) ? id : local.replacements.get(id)?.id;
+      if (inResult !== undefined) above = lastIndexOf(inResult);
     }
     if (above === -1) {
       const first = merged.findIndex(line => line.page);

@@ -3,14 +3,14 @@
   "rules": [
     "1. Input: the local text, the server text, the ancestor text (null when there is none) and drawingIds, which is either a list of attachment ids or \"all\". Output of `merge`: one text. Nothing else is read, so the same input always gives the same output.",
     "2. Text is split into lines as rule 1 of docs/drawing-note-fixture.json says: a line ends at a line feed, a carriage return just before that belongs to the line ending, and a lone carriage return ends no line. What follows the last line feed is the last line, even if it is empty, and has no line ending. An empty text has no lines at all.",
-    "3. A page is a page as rules 2 to 4 of docs/drawing-note-fixture.json have it (trimmed, exactly ![label](attachment:<uuid>), outside a code block) whose id is in drawingIds, or any such line when drawingIds is \"all\". Whether a line is in a code block is decided in the whole text it comes from. Every other line, blank ones included, is text. Ids are compared whatever their case. Labels are compared as they are read, with escapes undone.",
+    "3. A page is a page as rules 2 to 4 of docs/drawing-note-fixture.json have it (trimmed, exactly ![label](attachment:<uuid>), outside a code block) whose id is in drawingIds, or any such line when drawingIds is \"all\". The caller gives \"all\" if either side is a Drawing note (syntaxLanguage \"drawing\"), and otherwise the ids of the attachments, on either side, whose filename ends in .ink.png, in any case. Whether a line is in a code block is decided in the whole text it comes from. Every other line, blank ones included, is text. Ids are compared whatever the case of their letters, A to F, as rule 6 of docs/drawing-note-fixture.json has it. Labels are compared as they are read, with escapes undone, code point by code point: without Unicode normalisation, so that \u00e9 and e\u0301 are two labels, and without case folding, so that One and one are two labels too. No other text is compared.",
     "4. The result is the local text with what the server did to the pages applied to it. It has every text line of the local side, in order, and no text line of the server or the ancestor. The local order of pages stands.",
     "5. With an ancestor, compare the ancestor's pages with the local pages, and separately with the server's: a is the ids of the ancestor's pages in order, b those of the side. Let len[i][j] be the length of the longest common subsequence of a from i to its end and b from j to its end. Start at i = j = 0 and go on until either ends. If a[i] equals b[j], they match, and both i and j advance. Otherwise i advances if len[i+1][j] >= len[i][j+1], and j if not. The tie matters: the ancestor's page is passed first.",
     "6. An ancestor page whose id is anywhere among the side's pages is kept by that side, matched or not: one that is not matched was moved. The matches divide both sequences into stretches: before the first match, between each and the next, and after the last. In each stretch, take the ancestor pages that are not kept, in order, and the side's pages whose ids the ancestor lacks, in order. First go through those ancestor pages, and pair each with the first of those side's pages that has the same label and is not paired yet, if there is one. Then pair the ancestor pages and the side's pages still left, the first with the first, the second with the second and so on. In a pair, the side's page is the replacement of the ancestor page. An ancestor page left over was deleted by that side. A side's page left over is an addition.",
     "7. What a side did is known by id. If the ancestor has an id more than once and the side lacks it, each of those pages is paired by itself, with its own label; the id was replaced if any of them was, by the replacement of the first of them, in the ancestor's order, that was, and deleted if none was. The ancestor's and the server's label for an id is that of its first page there.",
     "8. Go through the local lines in order. A text line is copied. A page is dealt with by the first of rules 9 to 11 that applies.",
     "9. A local page whose id x the ancestor has: if the server deleted x, it gives nothing. If the server replaced x, it gives one line with the id of the server's replacement, with the label of rule 12. Otherwise it gives itself, with the label of rule 12.",
-    "10. A local page that is the replacement of an ancestor page x: if the server replaced x by a page with another id, it gives itself unchanged, and after it the server's replacement. If the server replaced x by the same id, or kept x, it gives itself, with the label of rule 12. If the server deleted x, it gives itself unchanged.",
+    "10. A local page that is the replacement of an ancestor page x: if the server replaced x by a page with another id than this local page has, it gives itself unchanged, and after it the server's replacement. If the server replaced x by a page with the id that this local page has, or kept x, it gives itself, with the label of rule 12. If the server deleted x, it gives itself unchanged.",
     "11. A local page that is an addition gives itself unchanged.",
     "12. The label of a line that stands for x alone is the local label if that differs from the ancestor's label for x, otherwise the server's label for x or, if the server replaced x, that of its replacement. If the line then has the id and the label of the local line, it is the local line to the letter. If not, it is written as `line` in docs/drawing-note-fixture.json has it, without the spaces round the local line; the id is written as the side it comes from has it.",
     "13. No page of the server is put in twice, or beside the same page of the local side: wherever these rules would give a line with the id of a page of the server that is not in the ancestor, and the local text has a page with that id elsewhere or the result already has one, they give no such line.",
@@ -438,6 +438,22 @@
       "expected": "![Pond](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)"
     },
     {
+      "name": "labels are not normalised: a local label with a composed letter differs from the ancestor's with a combining mark, so it stands",
+      "ancestor": "![e\u0301](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![\u00e9](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Server](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![\u00e9](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "labels are not case-folded: a local label that differs only in case stands",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![one](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Server](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![one](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
       "name": "a tie in the alignment passes the ancestor's page first, so that the server's new page replaces Three; the other tie-break would put it after Two",
       "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
       "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
@@ -508,6 +524,14 @@
       "server": "![one](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
       "drawingIds": "all",
       "expected": "![one](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "labels are not normalised: a page with a composed letter is not the replacement of one with a combining mark, if another has the mark",
+      "ancestor": "![e\u0301](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![\u00e9](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![e\u0301](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![\u00e9](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
     },
     {
       "name": "labels are the same when they read the same, however they are escaped",
@@ -757,6 +781,14 @@
       "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
       "drawingIds": "all",
       "expected": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a lone carriage return ends no line, so there is no local page, and the server's is added",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\rWords",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\rWords\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
     },
     {
       "name": "a line whose id is not in drawingIds is text: the server's change is not merged",
