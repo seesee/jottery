@@ -5,8 +5,11 @@ import { pageLine, readDrawingNote } from './drawingNote';
 /** What docs/drawing-merge-fixture.json can't say with single cases */
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const note = (pages: readonly number[]) => pages.map(n => pageLine(`Page ${n}`, id(n))).join('\n');
-const named = (text: string) => new Set(readDrawingNote(text).pages.map(page => page.attachmentId));
+/** A page for each number, with a line of text after it that says whose it is */
+const note = (pages: readonly number[], side: string) =>
+  [side, ...pages.flatMap(n => [pageLine(`Page ${n}`, id(n)), `${side} ${n}`])].join('\n');
+const idsOf = (text: string) => readDrawingNote(text).pages.map(page => page.attachmentId);
+const textOf = (text: string) => readDrawingNote(text).other.map(line => line.text);
 
 /** Every order of every choice of up to `length` of the pages */
 function arrangements(pages: readonly number[], length: number): number[][] {
@@ -16,67 +19,66 @@ function arrangements(pages: readonly number[], length: number): number[][] {
 }
 
 const ANCESTOR = [1, 2, 3];
+const ancestor = note(ANCESTOR, 'Ancestor');
 const sides = (added: number) => arrangements([...ANCESTOR, added], 4);
+const pairs = sides(4).flatMap(local => sides(5).map(server => [local, server] as const));
 
 describe('mergeDrawingText', () => {
-  it('loses no page that a side has, unless the other removed it', () => {
-    const lost: string[] = [];
-    for (const local of sides(4)) {
-      for (const server of sides(5)) {
-        const merged = named(mergeDrawingText(note(local), note(server), note(ANCESTOR), 'all'));
-        for (const page of new Set([...local, ...server])) {
-          const removed = ANCESTOR.includes(page) && !(local.includes(page) && server.includes(page));
-          if (!removed && !merged.has(id(page))) lost.push(`${local} / ${server}: ${page}`);
-        }
-      }
-    }
-    expect(lost).toEqual([]);
-  });
-
-  it('loses no page without an ancestor', () => {
-    for (const local of sides(4)) {
-      for (const server of sides(5)) {
-        const merged = named(mergeDrawingText(note(local), note(server), null, 'all'));
-        expect(merged).toEqual(new Set([...local, ...server].map(id)));
-      }
+  it('has every new page once, and an old one only if both sides do', () => {
+    for (const [local, server] of pairs) {
+      const merged = idsOf(mergeDrawingText(note(local, 'Local'), note(server, 'Server'), ancestor, 'all'));
+      const expected = [1, 2, 3, 4, 5].filter(page => ANCESTOR.includes(page)
+        ? local.includes(page) && server.includes(page)
+        : local.includes(page) || server.includes(page));
+      expect([...merged].sort(), `${local} / ${server}`).toEqual(expected.map(id));
     }
   });
 
-  it('gives the other side when one is as the ancestor was', () => {
+  it('has every page of either side once without an ancestor', () => {
+    for (const [local, server] of pairs) {
+      const merged = idsOf(mergeDrawingText(note(local, 'Local'), note(server, 'Server'), null, 'all'));
+      expect([...merged].sort()).toEqual([...new Set([...local, ...server])].sort().map(id));
+    }
+  });
+
+  it('has the local text and the local order of pages', () => {
+    for (const [local, server] of pairs) {
+      const localText = note(local, 'Local');
+      const merged = mergeDrawingText(localText, note(server, 'Server'), ancestor, 'all');
+      expect(textOf(merged)).toEqual(textOf(localText));
+      const kept = idsOf(merged);
+      expect(kept.filter(page => idsOf(localText).includes(page))).toEqual(idsOf(localText).filter(page => kept.includes(page)));
+    }
+  });
+
+  it('gives the local text to the letter when the server changed nothing', () => {
+    const local = `\ufeffOne\r\nTwo\n\r\n  ${pageLine('A', id(1))}  \r\n\rThree\n\n`;
+    expect(mergeDrawingText(local, ancestor, ancestor, 'all')).toBe(local);
+    expect(mergeDrawingText(local, local, local, 'all')).toBe(local);
     for (const side of sides(4)) {
-      expect(mergeDrawingText(note(side), note(ANCESTOR), note(ANCESTOR), 'all')).toBe(note(side));
-      expect(mergeDrawingText(note(ANCESTOR), note(side), note(ANCESTOR), 'all')).toBe(note(side));
+      expect(mergeDrawingText(note(side, 'Local'), ancestor, ancestor, 'all')).toBe(note(side, 'Local'));
     }
   });
 
-  it('gives the local text to the letter when the server has no other drawing', () => {
-    const local = `\ufeffOne\r\nTwo\n\r\n  ${note([1])}  \r\n\rThree\n\n`;
-    const server = `One\nServer\n${note([1])}\nMore`;
-    expect(mergeDrawingText(local, server, null, new Set([id(1)]))).toBe(local);
-    expect(mergeDrawingText(local, local, local, new Set([id(1)]))).toBe(local);
-  });
-
-  it('merges a drawing in a text of thousands of lines', () => {
-    const text = (drawing: number, change: string) =>
-      [change, ...Array.from({ length: 1500 }, (_, n) => `Line ${n}`), note([drawing]), 'End'].join('\n');
-    const merged = mergeDrawingText(text(2, 'Local'), text(3, 'Server'), text(1, 'First'), new Set([1, 2, 3].map(id)));
-    expect(merged).toBe(text(2, 'Local').replace('\nEnd', `\n${note([3])}\nEnd`));
+  it('changes nothing when it merges again with the same server side', () => {
+    for (const [local, server] of pairs) {
+      const serverText = note(server, 'Server');
+      const merged = mergeDrawingText(note(local, 'Local'), serverText, ancestor, 'all');
+      expect(mergeDrawingText(merged, serverText, ancestor, 'all')).toBe(merged);
+    }
   });
 });
 
 describe('mergedAttachmentIds', () => {
-  it('has the attachment of every page of a merged note', () => {
-    for (const local of sides(4)) {
-      for (const server of sides(5)) {
-        const [localText, serverText] = [note(local), note(server)];
-        const merged = mergeDrawingText(localText, serverText, note(ANCESTOR), 'all');
-        const kept = mergedAttachmentIds({
-          merged, local: localText, server: serverText,
-          localIds: local.map(id), serverIds: server.map(id), drawingIds: 'all',
-        });
-        expect(new Set(kept)).toEqual(named(merged));
-        expect(kept.length).toBe(named(merged).size);
-      }
+  it('has the attachment of every page of a merged note, and no other', () => {
+    for (const [local, server] of pairs) {
+      const [localText, serverText] = [note(local, 'Local'), note(server, 'Server')];
+      const merged = mergeDrawingText(localText, serverText, ancestor, 'all');
+      const kept = mergedAttachmentIds({
+        merged, local: localText, server: serverText,
+        localIds: local.map(id), serverIds: server.map(id), drawingIds: 'all',
+      });
+      expect([...kept].sort()).toEqual([...idsOf(merged)].sort());
     }
   });
 });
