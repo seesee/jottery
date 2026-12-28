@@ -40,6 +40,14 @@ export default defineConfig({
   // The drawing page shares two files with the web client. What they import has to
   // be found here, as CI installs no packages but this directory's.
   resolve: { alias: { pako: resolve(__dirname, 'node_modules/pako') } },
+  // Files shared with the web client and the ink engine live outside this directory,
+  // where the nearest tsconfig.json is the web client's. It extends a package that is
+  // not installed here, so the options are given directly and no file is looked up.
+  esbuild: {
+    tsconfigRaw: JSON.stringify({
+      compilerOptions: { target: 'ESNext', useDefineForClassFields: true, isolatedModules: true },
+    }),
+  },
   // Or the web client's PostCSS set-up would be found one directory up
   css: { postcss: { plugins: [] } },
   build: {
