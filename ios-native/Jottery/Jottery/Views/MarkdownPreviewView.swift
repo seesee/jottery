@@ -91,11 +91,26 @@ final class PreviewAttachmentLoader {
     /// The drawings whose pictures get an edit button, by attachment id.
     var editableDrawings: Set<String> = []
     private var requested = Set<String>()
+    /// What was asked for, but whose file isn't on this device.
+    private var missing = Set<String>()
+    /// Goes up with every `loadMissing`, for those still being looked for then.
+    private var round = 0
     private var lastLoad: Task<Void, Never>?
 
     /// Forget what's been sent, for a page that has started again.
     func reset() {
         requested = []
+        missing = []
+    }
+
+    /// Look again for the files that weren't here: one can come after its note. The
+    /// page still waits for them.
+    func loadMissing(into webView: WKWebView?) {
+        round += 1
+        let references = missing
+        missing = []
+        requested.subtract(references)
+        for reference in references { load(reference, into: webView) }
     }
 
     func load(_ reference: String, into webView: WKWebView?) {
@@ -109,17 +124,23 @@ final class PreviewAttachmentLoader {
         let mimeType = ref.mimeType
         let editLabel = editableDrawings.contains(ref.id) ? ", \(escapeForJS(L.inkEdit))" : ""
         let previous = lastLoad
+        let started = round
         lastLoad = Task { [weak webView] in
             await previous?.value
             do {
-                let dataUrl = try await Task.detached(priority: .userInitiated) {
+                let (isHere, dataUrl) = try await Task.detached(priority: .userInitiated) {
                     // A blob that's missing or isn't text fails quietly.
-                    guard let blobData = try repo.getBlob(id: blobId),
-                          let blobString = String(data: blobData, encoding: .utf8) else { return String?.none }
+                    guard let blobData = try repo.getBlob(id: blobId) else { return (false, String?.none) }
+                    guard let blobString = String(data: blobData, encoding: .utf8) else { return (true, nil) }
                     let encrypted = try CryptoService.parseEncryptedJSON(blobString)
                     let decryptedData = try CryptoService.decrypt(encrypted, key: key)
-                    return PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType)
+                    return (true, PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType))
                 }.value
+                // Not if the page has started again since, and asks for itself
+                if !isHere, requested.contains(reference) {
+                    missing.insert(reference)
+                    if started != round { loadMissing(into: webView) }
+                }
                 if let dataUrl, let webView {
                     callJS(webView, "bridge.resolveAttachment(\(escapeForJS(reference)), \(escapeForJS(dataUrl))\(editLabel))")
                 }
@@ -147,6 +168,8 @@ struct MarkdownPreviewView: UIViewRepresentable {
     /// The drawings that can be edited, by attachment id, and what does that.
     var editableDrawings: Set<String> = []
     var onEditDrawing: ((String) -> Void)?
+    /// When the last sync ended, which may have brought an image that was missing.
+    var lastSyncAt: Date?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -221,6 +244,11 @@ struct MarkdownPreviewView: UIViewRepresentable {
                 coordinator.sendContent(to: webView, isDark: isDark)
             }
         }
+
+        if coordinator.seenSyncAt != lastSyncAt {
+            coordinator.seenSyncAt = lastSyncAt
+            coordinator.loader.loadMissing(into: webView)
+        }
     }
 
     // MARK: - Coordinator
@@ -236,12 +264,14 @@ struct MarkdownPreviewView: UIViewRepresentable {
         var sentNoteTitles: [String: String]?
         var parentContent: String
         let loader = PreviewAttachmentLoader()
+        var seenSyncAt: Date?
         /// How many times the web content process has died on this preview.
         private var restarts = 0
 
         init(parent: MarkdownPreviewView) {
             self.parent = parent
             self.parentContent = parent.content
+            seenSyncAt = parent.lastSyncAt
             loader.attachments = parent.attachments
             loader.repo = parent.attachmentRepo
             loader.key = parent.encryptionKey
