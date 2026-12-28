@@ -19,6 +19,8 @@ interface Page {
 interface MergeLine {
   line: DrawingLine;
   page: Page | null;
+  /** In a result: a page that the local side added */
+  added?: boolean;
 }
 
 const idKey = (id: string) => id.toLowerCase();
@@ -81,19 +83,41 @@ interface Changes {
   replaced: Map<Page, string>;
 }
 
+/** Pages that went, each with the new one in its place: one with the same label, or else the next */
+function paired(gone: readonly Page[], added: readonly Page[]): [Page, Page][] {
+  const left = [...added];
+  const take = (index: number) => (index === -1 ? undefined : left.splice(index, 1)[0]);
+  const sameLabel = gone.map(({ label }) => take(left.findIndex(page => page.label === label)));
+  return gone.flatMap((page, index): [Page, Page][] => {
+    const other = sameLabel[index] ?? left.shift();
+    return other ? [[page, other]] : [];
+  });
+}
+
 function changesOf(ancestor: readonly Page[], ancestorIds: ReadonlyMap<string, Page>, side: readonly Page[]): Changes {
   const changes: Changes = { pages: byId(side), replacements: new Map(), replaced: new Map() };
   let [i, j] = [0, 0];
   for (const [iEnd, jEnd] of [...align(ancestor, side), [ancestor.length, side.length]]) {
     const gone = ancestor.slice(i, iEnd).filter(({ id }) => !changes.pages.has(id));
     const added = side.slice(j, jEnd).filter(({ id }) => !ancestorIds.has(id));
-    gone.slice(0, added.length).forEach(({ id }, index) => {
-      changes.replaced.set(added[index], id);
-      if (!changes.replacements.has(id)) changes.replacements.set(id, added[index]);
-    });
+    for (const [{ id }, page] of paired(gone, added)) {
+      changes.replaced.set(page, id);
+      if (!changes.replacements.has(id)) changes.replacements.set(id, page);
+    }
     [i, j] = [iEnd + 1, jEnd + 1];
   }
   return changes;
+}
+
+/** Put a page of the server into a result, with the line break of the line above it */
+function putIn(lines: MergeLine[], page: Page, index: number): void {
+  let end = '\n';
+  if (index > 0) {
+    const above = lines[index - 1];
+    end = above.line.end || lines[index - 2]?.line.end || '\n';
+    lines[index - 1] = { ...above, line: { ...above.line, end } };
+  }
+  lines.splice(index, 0, { line: { ...page.line, end }, page });
 }
 
 /** A local page with another id or label. One that has them already stays to the letter. */
@@ -111,20 +135,22 @@ function mergeLines(localLines: MergeLine[], serverPages: Page[], ancestorPages:
 
   const merged: MergeLine[] = [];
   const mergedIds = new Set<string>();
-  const add = (line: MergeLine, index = merged.length) => {
-    merged.splice(index, 0, line);
+  const add = (line: MergeLine) => {
+    merged.push(line);
     if (line.page) mergedIds.add(line.page.id);
   };
   const isNew = ({ id }: Page) => !local.pages.has(id) && !mergedIds.has(id);
-  const putIn = (page: Page, index: number) =>
-    add({ line: { ...page.line, end: merged[index - 1]?.line.end ?? '' }, page }, index);
+  const addFromServer = (page: Page, index = merged.length) => {
+    putIn(merged, page, index);
+    mergedIds.add(page.id);
+  };
 
   for (const line of localLines) {
     const { page } = line;
     const old = page && ancestor.get(local.replaced.get(page) ?? page.id);
     // Text, or a page that only this side has
     if (!old) {
-      add(line);
+      add({ ...line, added: page !== null });
       continue;
     }
 
@@ -134,7 +160,7 @@ function mergeLines(localLines: MergeLine[], serverPages: Page[], ancestorPages:
       if (theirs && (theirs.id === old.id || isNew(theirs))) add(rewritten(page, label, theirs.id === old.id ? page : theirs));
     } else if (theirs && theirs.id !== old.id && theirs.id !== page.id) {
       add(line);
-      if (isNew(theirs)) putIn(theirs, merged.length);
+      if (isNew(theirs)) addFromServer(theirs);
     } else {
       add(rewritten(page, label, page));
     }
@@ -147,25 +173,32 @@ function mergeLines(localLines: MergeLine[], serverPages: Page[], ancestorPages:
     const old = server.replaced.get(page);
     if (old !== undefined && (local.pages.has(old) || local.replacements.has(old))) return;
 
-    let after = -1;
-    for (let before = position - 1; before >= 0 && after === -1; before--) {
+    let above = -1;
+    for (let before = position - 1; before >= 0 && above === -1; before--) {
       const { id } = serverPages[before];
-      after = lastIndexOf(mergedIds.has(id) ? id : local.replacements.get(id)?.id);
+      above = lastIndexOf(mergedIds.has(id) ? id : local.replacements.get(id)?.id);
     }
-    const first = merged.findIndex(line => line.page);
-    putIn(page, after !== -1 ? after + 1 : first !== -1 ? first : merged.length);
+    if (above === -1) {
+      const first = merged.findIndex(line => line.page);
+      addFromServer(page, first === -1 ? merged.length : first);
+      return;
+    }
+    // The local side's new pages come first
+    while (merged[above + 1]?.added) above++;
+    addFromServer(page, above + 1);
   });
 
   // Only an ancestor that has a page twice leaves any
-  for (const page of serverPages) if (!ancestor.has(page.id) && isNew(page)) putIn(page, merged.length);
+  for (const page of serverPages) if (!ancestor.has(page.id) && isNew(page)) addFromServer(page);
   return merged;
 }
 
 /** Without an ancestor: the local lines, then the pages that only the server has */
 function withPagesOf(localLines: MergeLine[], serverPages: Page[]): MergeLine[] {
   const local = byId(pagesIn(localLines));
-  const others = [...byId(serverPages).values()].filter(({ id }) => !local.has(id));
-  return [...localLines, ...others.map(page => ({ line: { ...page.line, end: '' }, page }))];
+  const merged = [...localLines];
+  for (const page of byId(serverPages).values()) if (!local.has(page.id)) putIn(merged, page, merged.length);
+  return merged;
 }
 
 /**
@@ -180,9 +213,9 @@ export function mergeDrawingText(local: string, server: string, ancestor: string
     ? withPagesOf(localLines, serverPages)
     : mergeLines(localLines, serverPages, pagesIn(readLines(ancestor, isDrawing)));
 
-  // The last line has no line break, and every other has one, whichever they now are
-  return joinLines(merged.map(({ line: { text, end } }, index) =>
-    ({ text, end: index === merged.length - 1 ? '' : end || '\n' })));
+  // The last line has no line break, whichever that now is
+  const last = merged.pop();
+  return last ? joinLines(merged.map(({ line }) => line)) + last.line.text : '';
 }
 
 export interface MergedAttachments {
@@ -196,24 +229,23 @@ export interface MergedAttachments {
 
 const REFERENCE = /attachment:([0-9a-fA-F-]{36})/g;
 
-/** The ids that a text refers to, whether in a page, among words or in a code block */
-const idsNamedIn = (text: string) => new Set([...text.matchAll(REFERENCE)].map(([, id]) => idKey(id)));
-
 /**
- * The attachments of the merged note: all but the drawings that a side had in its text and
- * the merged text has not. A drawing that was attached without a mention stays.
+ * The attachments of the merged note: all but the drawings that were a page of the side
+ * they come from, and that the merged text mentions nowhere, be it among words or in a
+ * code block. A drawing that was attached without a page stays.
  */
 export function mergedAttachmentIds({ merged, local, server, localIds, serverIds, drawingIds }: MergedAttachments): string[] {
   const isDrawing = drawingTest(drawingIds);
-  const [inMerged, inLocal, inServer] = [merged, local, server].map(idsNamedIn);
+  const mentioned = new Set([...merged.matchAll(REFERENCE)].map(([, id]) => idKey(id)));
+  const [localPages, serverPages] = [local, server].map(text => byId(pagesIn(readLines(text, isDrawing))));
   const [attachedLocally, attachedOnServer] = [localIds, serverIds].map(ids => new Set(ids.map(idKey)));
 
   return [...localIds, ...serverIds.filter(id => !attachedLocally.has(idKey(id)))].filter(id => {
     const key = idKey(id);
     return !isDrawing(id)
-      || inMerged.has(key)
-      || (attachedLocally.has(key) && !inLocal.has(key))
-      || (attachedOnServer.has(key) && !inServer.has(key));
+      || mentioned.has(key)
+      || (attachedLocally.has(key) && !localPages.has(key))
+      || (attachedOnServer.has(key) && !serverPages.has(key));
   });
 }
 

@@ -6,20 +6,20 @@
     "3. A page is a page as rules 2 to 4 of docs/drawing-note-fixture.json have it (trimmed, exactly ![label](attachment:<uuid>), outside a code block) whose id is in drawingIds, or any such line when drawingIds is \"all\". Whether a line is in a code block is decided in the whole text it comes from. Every other line, blank ones included, is text. Ids are compared whatever their case. Labels are compared as they are read, with escapes undone.",
     "4. The result is the local text with what the server did to the pages applied to it. It has every text line of the local side, in order, and no text line of the server or the ancestor. The local order of pages stands.",
     "5. With an ancestor, compare the ancestor's pages with the local pages, and separately with the server's: a is the ids of the ancestor's pages in order, b those of the side. Let len[i][j] be the length of the longest common subsequence of a from i to its end and b from j to its end. Start at i = j = 0 and go on until either ends. If a[i] equals b[j], they match, and both i and j advance. Otherwise i advances if len[i+1][j] >= len[i][j+1], and j if not. The tie matters: the ancestor's page is passed first.",
-    "6. An ancestor page whose id is anywhere among the side's pages is kept by that side, matched or not: one that is not matched was moved. The matches divide both sequences into stretches: before the first match, between each and the next, and after the last. In each stretch, take the ancestor pages that are not kept, in order, and the side's pages whose ids the ancestor lacks, in order, and pair the first with the first, the second with the second and so on. In a pair, the side's page is the replacement of the ancestor page. An ancestor page left over was deleted by that side. A side's page left over is an addition.",
-    "7. What a side did is known by id. If the ancestor has an id more than once and the side lacks it, the id was replaced if any of those pages was, by the replacement of the first that was, and deleted if none was. The ancestor's and the server's label for an id is that of its first page there.",
+    "6. An ancestor page whose id is anywhere among the side's pages is kept by that side, matched or not: one that is not matched was moved. The matches divide both sequences into stretches: before the first match, between each and the next, and after the last. In each stretch, take the ancestor pages that are not kept, in order, and the side's pages whose ids the ancestor lacks, in order. First go through those ancestor pages, and pair each with the first of those side's pages that has the same label and is not paired yet, if there is one. Then pair the ancestor pages and the side's pages still left, the first with the first, the second with the second and so on. In a pair, the side's page is the replacement of the ancestor page. An ancestor page left over was deleted by that side. A side's page left over is an addition.",
+    "7. What a side did is known by id. If the ancestor has an id more than once and the side lacks it, each of those pages is paired by itself, with its own label; the id was replaced if any of them was, by the replacement of the first of them, in the ancestor's order, that was, and deleted if none was. The ancestor's and the server's label for an id is that of its first page there.",
     "8. Go through the local lines in order. A text line is copied. A page is dealt with by the first of rules 9 to 11 that applies.",
     "9. A local page whose id x the ancestor has: if the server deleted x, it gives nothing. If the server replaced x, it gives one line with the id of the server's replacement, with the label of rule 12. Otherwise it gives itself, with the label of rule 12.",
     "10. A local page that is the replacement of an ancestor page x: if the server replaced x by a page with another id, it gives itself unchanged, and after it the server's replacement. If the server replaced x by the same id, or kept x, it gives itself, with the label of rule 12. If the server deleted x, it gives itself unchanged.",
     "11. A local page that is an addition gives itself unchanged.",
     "12. The label of a line that stands for x alone is the local label if that differs from the ancestor's label for x, otherwise the server's label for x or, if the server replaced x, that of its replacement. If the line then has the id and the label of the local line, it is the local line to the letter. If not, it is written as `line` in docs/drawing-note-fixture.json has it, without the spaces round the local line; the id is written as the side it comes from has it.",
     "13. No page of the server is put in twice, or beside the same page of the local side: wherever these rules would give a line with the id of a page of the server that is not in the ancestor, and the local text has a page with that id elsewhere or the result already has one, they give no such line.",
-    "14. Then go through the server's pages in order, and put in each addition, and each replacement of an ancestor page that the local side deleted, unless the result already has a page with its id. It goes right after the result line of the nearest page before it on the server that has one; if none has, right before the first page of the result; if the result has no page, at the end. The result line of a server page is the one with its id, pages put in earlier included; if there is none and the ancestor has that id, the one with the id of its replacement on the local side. Of several, it is the last.",
+    "14. Then go through the server's pages in order, and put in each addition, and each replacement of an ancestor page that the local side deleted, unless the result already has a page with its id. It goes after the result line of the nearest page before it on the server that has one, and after the local additions (rule 11) that follow that line directly in the result as it then is; if none has one, right before the first page of the result; if the result has no page, at the end. The result line of a server page is the one with its id, pages put in earlier included; if there is none and the ancestor has that id, the one with the id of its replacement on the local side. Of several, it is the last. A page that both sides added is a local addition too.",
     "15. Last, put in at the end, in order, each page of the server whose id neither the ancestor's pages nor the result has. (Only an ancestor with the same page twice leaves any.)",
     "16. Without an ancestor, the result is the local lines, and after them, in order, each page of the server whose id the result does not have yet. An empty ancestor is an ancestor.",
     "17. A line put in from the server is the server's line, with the spaces round it.",
-    "18. Each local line keeps its line ending, also when it gets another id or label. A line put in has the ending of the line it follows, or a line feed if it follows none. Then the last line of the result loses its ending, if it has one, and any other line that has none gets a line feed.",
-    "19. `attachments` gives the ids of the merged note's attachments. A text names an id when attachment:<id> is anywhere in it, among words and in code blocks too, with attachment: in lower case and the id in either case. Go through localIds in order, then through those of serverIds, in order, that localIds lacks, comparing ids whatever their case. Keep an id, as it is written there, when any of these holds: it is not in drawingIds (never so when that is \"all\"); the merged text names it; it is in localIds and the local text does not name it; it is in serverIds and the server text does not name it.",
+    "18. Each local line keeps its line ending, also when it gets another id or label. A line put in has the ending of the line it follows in the result as it then is, or a line feed if it follows none. If the line it follows has none, because it was the last, both get the ending of the line before that one, or a line feed if there is none before. At the end, the last line of the result loses its ending, if it has one.",
+    "19. `attachments` gives the ids of the merged note's attachments. The merged text names an id when attachment:<id> is anywhere in it, among words and in code blocks too, with attachment: in lower case and the id in either case. Go through localIds in order, then through those of serverIds, in order, that localIds lacks, comparing ids whatever their case. Keep an id, as it is written there, when any of these holds: it is not in drawingIds (never so when that is \"all\"); the merged text names it; it is in localIds and is not the id of a page of the local text; it is in serverIds and is not the id of a page of the server text. (In the last two, a mention among words or in a code block does not count.)",
     "20. `differ` is true when the set of ids of the local text's pages is not that of the server text's pages, comparing ids whatever their case. Order, labels, repeats and text make no difference."
   ],
   "merge": [
@@ -160,12 +160,59 @@
       "expected": "![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
     },
     {
-      "name": "pages added at the end on both: the server's goes right after the page it follows there",
+      "name": "pages added at the end on both, local first",
       "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
       "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
       "drawingIds": "all",
-      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "several pages added at the end on both: the local ones, then the server's, each in their order",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Four](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Five](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Four](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Five](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a page added on the server goes below local additions only as far as they follow directly: text ends them",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nWords\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\nWords\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "a page that the local side redrew is no addition: the server's new page goes above it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)"
+    },
+    {
+      "name": "a page added on both is a local addition too: the server's other new page goes below it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "pages added first on both: the server's goes before the first page, a local addition or not",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
     },
     {
       "name": "the same page added on both, with two labels: the local line",
@@ -405,6 +452,70 @@
       "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "drawingIds": "all",
       "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a new page above one that was redrawn: the one with the same label is the replacement, and gets the local label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "the same on the local side: the server's label goes to the one with the ancestor's label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![New](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "server": "![Pond](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Pond](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "pages with the same label are paired before the others: Two with Two, and then One with what is left",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Other](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Other](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)\n![Two](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\n![Two](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "replaced pages and new ones with no label in common are paired in order",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Pond](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Other](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Pond](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "of several new pages with the same label the first is the replacement",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "several replaced pages with the same label are paired in order",
+      "ancestor": "![Page](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Page](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Pond](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Page](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Page](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![Garden](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Pond](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "a label in another case is another label",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![one](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![One](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![one](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
+    },
+    {
+      "name": "labels are the same when they read the same, however they are escaped",
+      "ancestor": "![a\\b](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Garden](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![a\\\\b](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)",
+      "drawingIds": "all",
+      "expected": "![New](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\n![Garden](attachment:d085716c-a384-4cd5-81e7-73c496cf8588)"
     },
     {
       "name": "more pages replaced than new ones: they are paired in order, so that the new page replaces One, and Two is deleted",
@@ -721,12 +832,52 @@
       "expected": "![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
     },
     {
-      "name": "a line put in after a last line without an ending: a line feed between them",
+      "name": "a line put in after a last line without an ending: the ending of the line before that goes between them",
       "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
       "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
-      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
       "drawingIds": "all",
-      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "the server's version below the local one at the end of the text: likewise",
+      "ancestor": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![One](attachment:9c413d85-6f40-4e91-8da3-3f80520eb144)\r\n![One](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "two lines put in after a last line without an ending",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Four](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\r\n![Four](attachment:ad524e96-7051-4fa2-9eb4-409163fc5255)"
+    },
+    {
+      "name": "a line put in after an only line: a line feed, whatever the server has",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "no ancestor, a line put in after a last line without an ending: the same",
+      "ancestor": null,
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "the line before is looked for in the result: here there is none, as the server deleted it",
+      "ancestor": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "server": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "drawingIds": "all",
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
     },
     {
       "name": "a line put in before the first line has a line feed",
@@ -944,7 +1095,7 @@
       ]
     },
     {
-      "name": "a drawing attached locally that its text does not name stays",
+      "name": "a drawing attached locally that is no page there stays",
       "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
@@ -962,7 +1113,7 @@
       ]
     },
     {
-      "name": "a drawing attached on the server that its text does not name stays",
+      "name": "a drawing attached on the server that is no page there stays",
       "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
@@ -999,7 +1150,7 @@
       ]
     },
     {
-      "name": "that the local text does not name a drawing says nothing when the local list lacks it too",
+      "name": "that a drawing is no page of the local text says nothing when the local list lacks it too",
       "merged": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
@@ -1087,7 +1238,7 @@
       ]
     },
     {
-      "name": "the local text names it among words only, and the merged text does not: it goes",
+      "name": "a drawing that the local text names among words only is not a page there: it stays",
       "merged": "Words",
       "local": "See ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "server": "Words",
@@ -1103,21 +1254,72 @@
         "ad524e96-7051-4fa2-9eb4-409163fc5255",
         "d085716c-a384-4cd5-81e7-73c496cf8588"
       ],
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a new drawing that the server names among words only stays",
+      "merged": "Words",
+      "local": "Words",
+      "server": "See ![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "localIds": [],
+      "serverIds": [
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ],
+      "drawingIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "ad524e96-7051-4fa2-9eb4-409163fc5255",
+        "d085716c-a384-4cd5-81e7-73c496cf8588"
+      ],
+      "expected": [
+        "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      ]
+    },
+    {
+      "name": "a drawing that the server has in a code block only stays",
+      "merged": "",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
+      "expected": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ]
+    },
+    {
+      "name": "a page of both that the merged text does not name goes",
+      "merged": "",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "server": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "localIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "serverIds": [
+        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      ],
+      "drawingIds": "all",
       "expected": []
     },
     {
-      "name": "Attachment: with a capital names nothing, so the drawing was attached without a name",
-      "merged": "",
-      "local": "![One](Attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "name": "Attachment: with a capital names nothing",
+      "merged": "![One](Attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "local": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![One](Attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
       "server": "",
       "localIds": [
         "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
       ],
       "serverIds": [],
       "drawingIds": "all",
-      "expected": [
-        "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
-      ]
+      "expected": []
     },
     {
       "name": "no attachments",
