@@ -13,7 +13,7 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 600 | `server-tests.yml` |
 | TUI | `cd tui && cargo test --no-fail-fast` | about 770 | `tui-tests.yml` |
-| iOS | `xcodebuild test`, see below | about 1,080 | `ios-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 1,410 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
@@ -100,10 +100,11 @@ The contracts in `docs/` keep the clients in agreement, and each suite that runs
 - `docs/search-query-fixture.json`: search queries and the notes each should find. Run by `src/lib/services/searchService.query.test.ts`, `tui/src/search.rs`, `JotteryTests/SearchQueryFixtureTests.swift` and Android's `SearchFixtureTest.kt`.
 - `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
 - `docs/drawing-note-fixture.json`: the page lines of a Drawing note, and what a change to a page does to the text. Run by `src/lib/utils/drawingNote.fixture.test.ts` and `JotteryTests/DrawingNoteFixtureTests.swift`. The TUI shows a Drawing note as text, so it doesn't run it.
+- `docs/drawing-merge-fixture.json`: "Keep both drawings" in a conflict: the merged text, the attachments it keeps, which ids count as drawings, and when the choice is offered. Run by `src/lib/utils/drawingMerge.fixture.test.ts` and `JotteryTests/DrawingMergeFixtureTests.swift`. The TUI doesn't offer the choice.
 - `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
 - `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts`, `src/lib/utils/inkCodec.test.ts` and, through the drawing page iOS ships, `InkFixtureTests.swift`.
 
-A change to the search or title fixture triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
+A change to any `docs/*-fixture.json` triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
 
 ## Continuous integration
 
