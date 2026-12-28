@@ -628,7 +628,10 @@ struct DrawingPagesTests {
         try pages.renamePage(at: 0, label: "First")
         try elsewhere.movePage(from: 0, to: 2)
 
-        #expect(try inked(id, in: state) == [png(9), png(7), png(1)])
+        // The two saves to one page run in whichever order they are given a turn,
+        // so either may be the one that lasts.
+        let files = try inked(id, in: state)
+        #expect(files == [png(9), png(7), png(1)] || files == [png(8), png(7), png(1)])
         let note = try stored(id, in: state)
         #expect(note.content.contains("![First]"))
         #expect(note.content.components(separatedBy: "\n").count == 3)
