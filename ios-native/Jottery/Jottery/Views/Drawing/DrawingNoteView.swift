@@ -19,7 +19,7 @@ struct DrawingNoteView: View {
             VStack(alignment: .leading, spacing: 16) {
                 name
                 if pages.hasOtherText {
-                    Label(L.drawingOtherText, systemImage: "text.alignleft")
+                    Label(pages.isReadOnly ? L.drawingOtherTextReadOnly : L.drawingOtherText, systemImage: "text.alignleft")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

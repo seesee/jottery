@@ -98,6 +98,14 @@ struct DrawingNoteViewTests {
         #expect(shown.element(label)?.accessibilityCustomActions?.isEmpty != false)
     }
 
+    @Test func aReadOnlyNoteIsNotToldToChangeItsType() async throws {
+        let shown = try await show(["One"], text: "words") { state, id in try state.toggleLock(id: id) }
+        defer { shown.close() }
+        await waitUntil { shown.element("\(L.drawingPageOf(1, 1)), One") != nil }
+        #expect(!shown.labels.contains(L.drawingOtherText))
+        #expect(shown.labels.contains(L.drawingOtherTextReadOnly))
+    }
+
     @Test("a page is opened on the canvas by its button")
     func opening() async throws {
         let shown = try await show(["One", "Two"])

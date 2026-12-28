@@ -17,6 +17,9 @@ final class FakeDrawingPage: DrawingPage {
     private(set) var requests: [DrawingSession.SaveReason] = []
     /// What it was told about its files: the id each was stored under, or nil.
     private(set) var outcomes: [String?] = []
+    /// While a pen is on it, a save for another page waits. Any other ends the stroke.
+    var isPenDown = false
+    private var waiting: [String] = []
     /// How it answers a request to save, by the token it was asked with.
     var answer: ((String) -> DrawingMessage?)?
 
@@ -54,6 +57,18 @@ final class FakeDrawingPage: DrawingPage {
     func requestSave(token: String, reason: DrawingSession.SaveReason) {
         requests.append(reason)
         askedOf.append(token)
+        if isPenDown, reason == .page {
+            waiting.append(token)
+            return
+        }
+        isPenDown = false
+        let before = waiting
+        waiting = []
+        for token in before { reply(token) }
+        reply(token)
+    }
+
+    private func reply(_ token: String) {
         if let message = answer?(token) { session.receive(message) }
     }
 

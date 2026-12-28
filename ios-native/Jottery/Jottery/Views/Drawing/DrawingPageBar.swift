@@ -20,7 +20,7 @@ struct DrawingPageBar: View {
 
             Spacer(minLength: 8)
 
-            if session.errorMessage != nil {
+            if session.offersCancel {
                 Button(L.inkCancel) { session.cancel() }
                     .frame(minHeight: 44)
                     .padding(.trailing, 12)

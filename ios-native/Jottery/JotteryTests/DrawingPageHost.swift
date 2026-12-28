@@ -112,7 +112,22 @@ struct DrawingPageHost {
 
     /// Writes on with a pen past the bottom of the paper, which is as wide as the canvas.
     func strokeOffTheBottom() async throws {
-        try await onceLaidOut("""
+        try await onceLaidOut(Self.offTheBottom)
+    }
+
+    /// The same, with the pen down again for part of a `longStroke` before the app can
+    /// have heard of it.
+    func strokeOffTheBottom(thenLongStroke range: Range<Int>) async throws {
+        try await onceLaidOut("\(Self.offTheBottom) && \(Self.long(range))")
+    }
+
+    /// A stroke of 41 points, of which this draws those in `range`. The pen comes down
+    /// with the first and lifts with the last.
+    func longStroke(_ range: Range<Int>) async throws {
+        try await onceLaidOut(Self.long(range))
+    }
+
+    private static let offTheBottom = """
         (() => {
           const canvas = document.querySelector('.ink-top');
           const box = canvas.getBoundingClientRect();
@@ -128,7 +143,26 @@ struct DrawingPageHost {
           send('pointerup', bottom + 40, 0);
           return true;
         })()
-        """)
+        """
+
+    private static func long(_ range: Range<Int>) -> String {
+        """
+        (() => {
+          const canvas = document.querySelector('.ink-top');
+          const box = canvas.getBoundingClientRect();
+          if (!isLaidOut(canvas, box)) return false;
+          for (let i = \(range.lowerBound); i < \(range.upperBound); i++) {
+            const isLast = i === 40;
+            const type = i === 0 ? 'pointerdown' : isLast ? 'pointerup' : 'pointermove';
+            canvas.dispatchEvent(new PointerEvent(type, {
+              pointerId: 1, pointerType: 'pen', isPrimary: true, bubbles: true, cancelable: true,
+              clientX: box.left + 40 + i * 6, clientY: box.top + 100 + (i % 2) * 12,
+              button: type === 'pointermove' ? -1 : 0, buttons: isLast ? 0 : 1, pressure: isLast ? 0 : 0.5,
+            }));
+          }
+          return true;
+        })()
+        """
     }
 
     /// Draws with a pen. Without lifting it, the stroke is still in progress.
@@ -219,7 +253,15 @@ final class RawDrawingPage: NSObject, WKScriptMessageHandler {
 
 /// The strokes in a drawing's file, read here and not by the page (docs/ink-format.md).
 struct InkInFile: Decodable {
-    struct Stroke: Decodable { let id: String }
+    struct Stroke: Decodable {
+        let id: String
+        let pts: [Int]
+        /// How many places the pen went to. One that rests for a while sends the last again,
+        /// which is a step of nothing.
+        var points: Int {
+            1 + stride(from: 4, to: pts.count, by: 4).count { pts[$0] != 0 || pts[$0 + 1] != 0 }
+        }
+    }
     struct Page: Decodable { let paper: String }
     let page: Page
     let strokes: [Stroke]

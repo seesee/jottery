@@ -157,11 +157,15 @@ final class DrawingPages {
         page.attachmentId.flatMap { DrawingFile.attachment($0, in: attachments) }
     }
 
-    /// The canvas has closed. Blank pages go, unless one has been given a name.
+    /// Called whenever the note has been read again.
+    @ObservationIgnored var onFollow: (() -> Void)?
+
+    /// The canvas has closed. Blank pages go, unless one is being given a name.
     func closePage() {
         shown = nil
+        onFollow = nil
         refresh()
-        arrange(pages.filter { !$0.isNew || !$0.label.isEmpty || typed?.page == $0.id })
+        arrange(pages.filter { !$0.isNew || typed?.page == $0.id })
     }
 
     // MARK: - Changing the pages
@@ -219,19 +223,39 @@ final class DrawingPages {
     }
 
     /// An empty label changes nothing: the first page's is the name of the note. A new
-    /// page keeps its name here until something is drawn on it, as only the canvas can
-    /// make the file that a page needs.
+    /// page is stored with its name, still blank: that's worth keeping even if nothing
+    /// is ever drawn.
     func renamePage(at index: Int, label: String) throws {
         let page = try pageToChange(index)
         let label = label.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty, label != page.label else { return }
         guard let attachmentId = page.attachmentId else {
-            pages[index].label = label
-            if shown?.id == page.id { shown?.label = label }
+            try storeBlank(page.id, named: label)
             return
         }
         try change { content, listed in
             (DrawingNoteText.renaming(content, attachmentId: attachmentId, label: label), listed)
+        }
+    }
+
+    private func storeBlank(_ id: String, named label: String) throws {
+        // The note may have been locked since
+        refresh()
+        guard let index = index(of: id) else { throw NoteRepository.ReplaceAttachmentError.attachmentNotFound }
+        guard try pageToChange(index).isNew else { return try renamePage(at: index, label: label) }
+        let blank = try DrawingFile.blank()
+        // First, as the note is read again on the way
+        pages[index].label = label
+        do {
+            if let shown, shown.id == id, let target = shown.target {
+                // What is drawn on the canvas goes to the same place later
+                _ = try target.save(blank)
+            } else if let opening = opening(of: index) {
+                _ = try opening.target.save(blank)
+            }
+        } catch {
+            if let index = self.index(of: id), pages[index].isNew { pages[index].label = "" }
+            throw error
         }
     }
 
@@ -277,9 +301,7 @@ final class DrawingPages {
     }
 
     /// Whether anything here would be missed if the note were taken for a blank one.
-    var hasUnsavedName: Bool {
-        typed != nil || pages.contains { $0.isNew && !$0.label.isEmpty }
-    }
+    var hasUnsavedName: Bool { typed != nil }
 
     // MARK: - Following the note
 
@@ -335,6 +357,7 @@ final class DrawingPages {
             shown.label = page.label
             shown.previous = idsBefore(page.id)
         }
+        onFollow?()
     }
 
     /// The page that a line of the note stands for: one that was known, one that was new

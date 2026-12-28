@@ -8,6 +8,8 @@ extension L {
     static var drawingTypeName: String { String(localized: "drawingNote.typeName") }
     static var drawingCannotConvert: String { String(localized: "drawingNote.cannotConvert") }
     static var drawingOtherText: String { String(localized: "drawingNote.otherText") }
+    /// For a note whose type can't be changed.
+    static var drawingOtherTextReadOnly: String { String(localized: "drawingNote.otherTextReadOnly") }
     static var drawingName: String { String(localized: "drawingNote.name") }
 
     static var drawingNoPages: String { String(localized: "drawingNote.noPages") }

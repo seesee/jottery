@@ -71,6 +71,19 @@ struct DrawingPageCanvasTests {
         DrawingNoteText.read(try #require(try state.storedNote(id: id)).content).pages.map(\.label)
     }
 
+    /// How many points each stroke on each page has.
+    private func inkedPoints(of id: String, in state: AppState) throws -> [[Int]] {
+        try files(of: id, in: state).map { try InkInFile.read($0).strokes.map(\.points) }
+    }
+
+    /// What another device's save of a page does here.
+    private func replace(_ index: Int, of pages: DrawingPages, with file: Data, in state: AppState) throws {
+        let note = try #require(try state.storedNote(id: pages.noteId))
+        _ = try state.replaceAttachment(
+            in: note.id, attachmentId: note.attachments[index].id, data: file, filename: "a.ink.png", mimeType: "image/png"
+        )
+    }
+
     private func turned(_ session: DrawingSession, to index: Int) async {
         await waitUntil { !session.isTurning }
         #expect(session.pages?.current == index)
@@ -277,7 +290,121 @@ struct DrawingPageCanvasTests {
         #expect(page.opened.map(\.bytes) == [png(1), png(3)])
     }
 
+    // MARK: - The pen is down
+
+    @Test("Done does not wait for the pen behind a page turn")
+    func doneWithThePenDown() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(0, of: pages, in: state)
+        page.draw(png(11))
+        page.isPenDown = true
+        session.turn(.next)
+        await waitUntil { page.requests == [.page] }
+        await session.done()
+        #expect(session.isClosed)
+        #expect(page.requests == [.page, .done])
+        #expect(try files(of: pages.noteId, in: state) == [11, 2, 3].map(png))
+    }
+
+    @Test("a lock does not wait for the pen behind a page turn")
+    func lockWithThePenDown() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(0, of: pages, in: state)
+        page.draw(png(11))
+        page.isPenDown = true
+        session.turn(.next)
+        await waitUntil { page.requests == [.page] }
+        await state.requestLock()
+        #expect(state.isLocked)
+        #expect(page.requests.prefix(2) == [.page, .lock])
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        #expect(try files(of: pages.noteId, in: state) == [11, 2, 3].map(png))
+    }
+
+    @Test func goingToTheBackgroundSavesAtOnceAndThePageTurnsAfterAll() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(0, of: pages, in: state)
+        page.draw(png(11))
+        page.isPenDown = true
+        session.turn(.next)
+        await waitUntil { page.requests == [.page] }
+        let isSaved = await state.pendingSaves.runAll(limit: AppState.backgroundSaveLimit)
+        #expect(isSaved)
+        #expect(page.requests.prefix(2) == [.page, .background])
+        await turned(session, to: 1)
+        #expect(try files(of: pages.noteId, in: state) == [11, 2, 3].map(png))
+    }
+
     // MARK: - The note changes meanwhile
+
+    @Test("a page replaced elsewhere is shown as it is now if nothing on it is unsaved")
+    func reloaded() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(1, of: pages, in: state)
+        try replace(1, of: pages, with: png(22), in: state)
+        pages.refresh()
+        await waitUntil { page.opened.count == 2 }
+        #expect(page.opened.last?.bytes == png(22))
+        await turned(session, to: 1)
+
+        page.draw(png(23))
+        await session.done()
+        #expect(try files(of: pages.noteId, in: state) == [1, 23, 3].map(png), "no extra page")
+    }
+
+    @Test("a page replaced elsewhere waits for unsaved strokes, which stay as a page")
+    func notReloaded() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(1, of: pages, in: state)
+        page.draw(png(12))
+        try replace(1, of: pages, with: png(22), in: state)
+        pages.refresh()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(page.opened.count == 1)
+        let isSaved = await session.save(.background)
+        #expect(isSaved)
+        #expect(try files(of: pages.noteId, in: state) == [1, 22, 12, 3].map(png))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(page.opened.count == 1, "it goes on with the page that has them")
+        #expect(pages.current == 2)
+    }
+
+    @Test func strokesDrawnAsAReplacedPageLoadsStay() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(1, of: pages, in: state)
+        page.drawnAsItTurns = png(12)
+        try replace(1, of: pages, with: png(22), in: state)
+        pages.refresh()
+        await waitUntil { page.opened.count == 2 }
+        await turned(session, to: 2)
+        #expect(session.isOpen)
+        #expect(try files(of: pages.noteId, in: state) == [1, 22, 12, 3].map(png))
+    }
+
+    @Test func aReplacedPageWhoseFileIsNotHereYetIsLoadedOnceItIs() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(1, of: pages, in: state)
+        try replace(1, of: pages, with: png(22), in: state)
+        let ref = try #require(try state.storedNote(id: pages.noteId)).attachments[1]
+        let store = try #require(state.attachmentRepo)
+        let blob = try #require(try store.getBlob(id: ref.data))
+        try store.deleteBlob(id: ref.data)
+        pages.refresh()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(page.opened.count == 1 && session.isOpen)
+
+        try store.storeBlob(id: ref.data, mimeType: "image/png", size: 1, data: blob)
+        pages.refresh()
+        await waitUntil { page.opened.count == 2 }
+        #expect(page.opened.last?.bytes == png(22))
+    }
 
     @Test func aNoteLockedMeanwhileLeavesTheStrokesInANewOne() async throws {
         let state = try makeState()
@@ -359,13 +486,98 @@ struct DrawingPageCanvasTests {
         #expect(try files(of: pages.noteId, in: state) == [11, 2, 3].map(png))
     }
 
+    @Test("closing the message leaves the way out")
+    func cancelStays() async throws {
+        let state = try makeState()
+        let pages = try three(in: state)
+        let (session, page) = try await open(0, of: pages, in: state)
+        #expect(!session.offersCancel)
+        page.draw(png(11))
+        state.isReKeying = true
+        _ = await session.save(.background)
+        #expect(session.offersCancel)
+        session.errorMessage = nil
+        #expect(session.offersCancel)
+        session.cancel()
+        #expect(session.question == .discard)
+        session.question = nil
+        state.isReKeying = false
+        _ = await session.save(.background)
+        #expect(!session.offersCancel)
+    }
+
     // MARK: - With the real page
+
+    @Test("a stroke begun after an overflow keeps every point")
+    func strokeAcrossAnOverflow() async throws {
+        let state = try makeState()
+        let id = try #require(try state.createDrawingNote()).id
+        let pages = state.drawingPages(ofNote: id)
+        await state.draw(on: pages.pages[0].id, of: pages)
+        let session = try #require(state.openDrawing)
+        let host = try await DrawingPageHost.show(session, in: state)
+        defer { host.close() }
+
+        try await host.strokeOffTheBottom(thenLongStroke: 0..<10)
+        for start in stride(from: 10, to: 40, by: 5) {
+            try await host.frames(5)
+            try await host.longStroke(start..<start + 5)
+        }
+        #expect(pages.current == 0, "the page stays for as long as the pen is down")
+        try await host.longStroke(40..<41)
+        await waitUntil { pages.current == 1 && !session.isTurning }
+        let points = try inkedPoints(of: id, in: state)
+        #expect(points.map(\.last) == [41], "\(points)")
+    }
+
+    @Test("with the pen down on the real page, Done and a lock save at once", arguments: [false, true])
+    func realPenDown(locks: Bool) async throws {
+        let state = try makeState()
+        let file = try #require(InkFixture.data("valid.ink.png"))
+        let pages = try makeNote([file, file], in: state)
+        await state.draw(on: pages.pages[0].id, of: pages)
+        let session = try #require(state.openDrawing)
+        let host = try await DrawingPageHost.show(session, in: state)
+        defer { host.close() }
+
+        try await host.longStroke(0..<20)
+        await waitUntil { session.isDirty }
+        session.turn(.next)
+        try await host.frames(10)
+        #expect(session.isTurning && pages.current == 0)
+        if locks { await state.requestLock() } else { await session.done() }
+
+        #expect(session.isClosed)
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        let points = try inkedPoints(of: pages.noteId, in: state)
+        #expect(points.map(\.count) == [4, 3])
+        #expect((points[0].last ?? 0) >= 20)
+    }
+
+    @Test("a page replaced elsewhere is loaded while the canvas shows")
+    func realReload() async throws {
+        let state = try makeState()
+        let file = try #require(InkFixture.data("valid.ink.png"))
+        let pages = try makeNote([file, file], in: state)
+        await state.draw(on: pages.pages[0].id, of: pages)
+        let session = try #require(state.openDrawing)
+        let host = try await DrawingPageHost.show(session, in: state)
+        defer { host.close() }
+        let before = session.token
+        // Nobody but the canvas is there to hear of it
+        try replace(0, of: pages, with: file, in: state)
+        await waitUntil { session.token != before }
+        #expect(session.token != before)
+        #expect(session.isOpen && pages.current == 0)
+        #expect(!pages.isReplaced)
+    }
 
     @Test("writing off the bottom of the last page adds a page")
     func writingOn() async throws {
         let state = try makeState()
         let id = try #require(try state.createDrawingNote()).id
-        let pages = state.drawingPages(ofNote: id)
+        let noon = try #require(Date(iso8601: "2026-12-27T12:00:00Z"))
+        let pages = DrawingPages(appState: state, noteId: id, now: { noon })
         await state.draw(on: pages.pages[0].id, of: pages)
         let session = try #require(state.openDrawing)
         let host = try await DrawingPageHost.show(session, in: state)
@@ -382,7 +594,7 @@ struct DrawingPageCanvasTests {
         await session.done()
         #expect(session.isClosed)
         #expect(try files(of: id, in: state).map { try InkInFile.read($0).strokes.count } == [1, 2])
-        #expect(try labels(of: id, in: state) == [DrawingPages.defaultTitle(on: Date()), L.drawingPageLabel(2)])
+        #expect(try labels(of: id, in: state) == [DrawingPages.defaultTitle(on: noon), L.drawingPageLabel(2)])
     }
 
     @Test func turningToARealPageAndBackKeepsEveryStroke() async throws {
@@ -395,10 +607,12 @@ struct DrawingPageCanvasTests {
         defer { host.close() }
         #expect(try await host.run("document.querySelectorAll('.ink-done').length") == "0", "Done is in the app's own bar")
 
-        // Not lifted yet
-        try await host.stroke(lifting: false)
+        // The pen is lifted only after the turn was asked for
+        try await host.longStroke(0..<20)
         await waitUntil { session.isDirty }
         session.turn(.next)
+        try await host.frames(10)
+        try await host.longStroke(20..<41)
         await turned(session, to: 1)
         try await host.stroke()
         try await host.stroke(at: 0.5)
@@ -407,6 +621,7 @@ struct DrawingPageCanvasTests {
         await turned(session, to: 0)
         await session.done()
         #expect(try files(of: pages.noteId, in: state).map { try InkInFile.read($0).strokes.count } == [4, 5])
+        #expect(try inkedPoints(of: pages.noteId, in: state)[0].last == 41, "every point")
         #expect(try await host.run("document.querySelectorAll('.ink-surface').length") == "1")
     }
 }

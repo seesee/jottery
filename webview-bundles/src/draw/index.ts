@@ -242,6 +242,11 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     for (const run of ready) run();
   }
 
+  function whenIdle(run: () => void): void {
+    waiting.push(run);
+    runWaiting();
+  }
+
   async function saveNow(reason: SaveRequest['reason']): Promise<void> {
     if (!hasChanges()) {
       postToSwift({ type: 'unchanged', token, reason });
@@ -308,15 +313,21 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     layout,
     destroy,
     isUnsaved: () => surface.input.state.active || hasChanges(),
-    whenIdle(run) {
-      waiting.push(run);
-      runWaiting();
-    },
+    whenIdle,
     tellTools,
     // One at a time, so that the answers come in the order of the requests
     save(reason) {
+      const start = () => {
+        last = last.then(() => saveNow(reason));
+      };
+      if (reason === 'page') {
+        // Whoever writes on isn't to lose the rest of the stroke: the page can wait
+        whenIdle(start);
+        return;
+      }
+      // The others can't. This also lets a page's save go that waits, and so comes first
       surface.finish();
-      last = last.then(() => saveNow(reason));
+      start();
     },
     stored(parentId) {
       const sent = unanswered.shift();

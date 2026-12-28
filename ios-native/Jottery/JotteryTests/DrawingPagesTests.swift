@@ -142,6 +142,60 @@ struct DrawingPagesTests {
         #expect(try stored(id, in: state).attachments.count == 1)
     }
 
+    @Test("a name given before anything is drawn survives a lock", arguments: [false, true])
+    func namedBeforeDrawing(isStillTyping: Bool) async throws {
+        let state = try makeState()
+        let id = try #require(try state.createDrawingNote()).id
+        let pages = state.drawingPages(ofNote: id)
+        let key = pages.pages[0].id
+        pages.typeName("Shopping", forPage: key)
+        if !isStillTyping {
+            #expect(pages.saveName())
+            #expect(pages.pages.map(\.id) == [key], "it's still the same page on the screen")
+        }
+
+        await state.requestLock()
+        #expect(state.isLocked)
+        state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
+        state.isLocked = false
+        state.refreshNoteFromStore(id: id)
+
+        #expect(try stored(id, in: state).linkTitle == "Shopping")
+        let after = state.drawingPages(ofNote: id)
+        #expect(after.pages.map(\.label) == ["Shopping"])
+        #expect(after.pages.map(\.status) == [.drawing])
+        #expect(try stored(id, in: state).attachments.allSatisfy(DrawingFile.isDrawing))
+        #expect(try state.createDrawingNote()?.id != id, "it isn't blank any more")
+
+        // An empty drawing to the page, which reads it as web does
+        let file = try #require(try inked(id, in: state).first ?? nil)
+        let ink = try InkInFile.read(file)
+        #expect(ink.strokes.isEmpty && ink.parent == nil && ink.page.paper == "plain")
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        try await page.open("a", bytes: file)
+        #expect(await page.next() == [.opened(token: "a", kind: .drawing)])
+
+        // What is drawn takes its place
+        _ = try #require(after.target(for: 0)).save(png(1))
+        #expect(try inked(id, in: state) == [png(1)])
+        #expect(after.pages.map(\.label) == ["Shopping"])
+    }
+
+    @Test func aNameThatCannotBeStoredIsNotShownAsIfItWere() throws {
+        let state = try makeState()
+        let id = try emptyDrawing(in: state)
+        let pages = open(id, in: state)
+        state.isReKeying = true
+        pages.typeName("Shopping", forPage: pages.pages[0].id)
+        #expect(!pages.saveName())
+        #expect(pages.pages.map(\.label) == [""])
+        #expect(pages.name(ofPage: pages.pages[0].id) == "Shopping", "it's still in the field")
+        state.isReKeying = false
+        #expect(pages.saveName())
+        #expect(try stored(id, in: state).linkTitle == "Shopping")
+    }
+
     /// As web words it: `Intl.DateTimeFormat(locale, { dateStyle: 'medium' })`.
     @Test func theFirstPageIsNamedAfterTheDay() {
         #expect(DrawingPages.dayInTitle(Self.noon, locale: Locale(identifier: "en_GB")) == "27 Dec 2026")
@@ -370,21 +424,29 @@ struct DrawingPagesTests {
         #expect(try TestVaults.snapshot(state) == before)
     }
 
-    /// It's kept on the screen until then: only the drawing page can make a file.
-    @Test func aNameGivenBeforeTheFirstStrokeIsKeptForIt() throws {
+    @Test func aBlankPageThatWasNamedIsDrawnOnLikeAnyOther() throws {
         let state = try makeState()
         let id = try emptyDrawing(in: state)
         let pages = state.drawingPages(ofNote: id)
         try pages.renamePage(at: 0, label: "Shed")
-        #expect(try stored(id, in: state).content.isEmpty)
-        #expect(pages.pages[0].label == "Shed")
+        #expect(pages.pages.map(\.label) == ["Shed"])
+        #expect(try stored(id, in: state).attachments.count == 1)
 
-        // Also if another note is opened in between
-        let again = state.drawingPages(ofNote: id)
-        #expect(again.pages[0].label == "Shed")
-        _ = try #require(again.target(for: 0)).save(png(1))
+        _ = try #require(pages.target(for: 0)).save(png(1))
         #expect(try stored(id, in: state).linkTitle == "Shed")
         #expect(try inked(id, in: state) == [png(1)])
+    }
+
+    /// Nothing offers this, but it mustn't make two pages of one.
+    @Test func namingAPageThatIsOnTheCanvasLeavesOnePage() throws {
+        let state = try makeState()
+        let id = try emptyDrawing(in: state)
+        let pages = open(id, in: state)
+        let target = try #require(pages.target(for: 0))
+        try pages.renamePage(at: 0, label: "Shed")
+        #expect(try target.save(png(1)) == .same)
+        #expect(try inked(id, in: state) == [png(1)])
+        #expect(pages.pages.map(\.label) == ["Shed"])
     }
 
     @Test func aNameBeingTypedIsSavedByALock() async throws {

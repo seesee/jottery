@@ -33,6 +33,12 @@ struct DrawingCanvasScreen: View {
             }
         }
         .overlay { ToastView() }
+        // The list of pages below may not hear of a sync, nor the canvas of a file that comes
+        // after its note
+        .onChange(of: session.pages.flatMap { appState.displayedNote(id: $0.noteId) }) { _, note in
+            if let note { session.pages?.follow(note) }
+        }
+        .onChange(of: appState.lastSyncAt) { _, _ in session.pages?.refresh() }
         // The edges of the screen are for drawing first
         .defersSystemGestures(on: .all)
         // Not a confirmation dialog, which leaves out the way back to the canvas

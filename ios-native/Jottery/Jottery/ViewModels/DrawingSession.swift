@@ -119,6 +119,9 @@ final class DrawingSession: Identifiable {
     private(set) var isSaving = false
     var errorMessage: String?
     var question: CancelQuestion?
+    /// Whether a page of a note has a Cancel: only where a save has failed.
+    var offersCancel: Bool { couldNotSave || errorMessage != nil }
+    private var couldNotSave = false
 
     /// Kept here and not only by the screen, which SwiftUI can take away for something
     /// else to show. What is drawn is in the page, and shows again with it.
@@ -142,10 +145,13 @@ final class DrawingSession: Identifiable {
     @ObservationIgnored private var lastStored: Data?
     /// A file the page made that couldn't be stored.
     @ObservationIgnored private var unstored: Data?
-    /// Asked of the page one at a time: it takes an answer to one file for an answer
-    /// to the next if they cross.
+    /// Asked of the page one at a time, and answered in that order. Only a save for another
+    /// page may wait there for the pen to be lifted, so one that can't wait is asked for
+    /// beside it, and ends the stroke.
     @ObservationIgnored private var requests: [(reason: SaveReason, answer: CheckedContinuation<Bool, Never>)] = []
-    @ObservationIgnored private var isAsking = false
+    /// How many of them the page has been asked for.
+    @ObservationIgnored private var asked = 0
+    private var isAsking: Bool { asked > 0 }
 
     convenience init(appState: AppState, noteId: String, attachment: AttachmentRef?, bytes: Data?, insertAt: Int?) {
         self.init(
@@ -165,6 +171,7 @@ final class DrawingSession: Identifiable {
             guard let self else { return true }
             return await self.save(self.appState.isLocking ? .lock : .background)
         }
+        pages?.onFollow = { [weak self] in self?.reloadIfReplaced() }
     }
 
     private var isNew: Bool { opening == nil }
@@ -198,14 +205,18 @@ final class DrawingSession: Identifiable {
         switch message {
         case .ready: break
         case .opened(_, let kind): opened(as: kind)
-        case .dirty(_, let dirty): isDirty = dirty
+        case .dirty(_, let dirty):
+            isDirty = dirty
+            reloadIfReplaced()
         // A file nobody asked for isn't stored
         case .saved(_, let bytes) where isAsking: answer(store(bytes))
         case .unchanged where isAsking:
             errorMessage = nil
+            couldNotSave = false
             answer(true)
         case .saveFailed(_, let isTooLarge) where isAsking:
             errorMessage = isTooLarge ? L.inkTooLarge : L.inkSaveFailed
+            couldNotSave = true
             answer(false)
         case .overflow: turn(.next, addingIfLast: true)
         case .tools(_, let carry, let paper):
@@ -276,16 +287,19 @@ final class DrawingSession: Identifiable {
     }
 
     private func askNext() {
-        guard !isAsking, let next = requests.first else { return }
-        isAsking = true
-        page?.requestSave(token: token, reason: next.reason)
+        while asked < requests.count,
+              asked == 0 || (asked == 1 && requests[0].reason == .page && requests[1].reason != .page) {
+            asked += 1
+            page?.requestSave(token: token, reason: requests[asked - 1].reason)
+        }
     }
 
     private func answer(_ saved: Bool) {
-        isAsking = false
-        guard !requests.isEmpty else { return }
+        guard asked > 0, !requests.isEmpty else { return }
+        asked -= 1
         requests.removeFirst().answer.resume(returning: saved)
         askNext()
+        reloadIfReplaced()
     }
 
     private func store(_ base64: String) -> Bool {
@@ -307,6 +321,7 @@ final class DrawingSession: Identifiable {
             unstored = nil
             hasStored = true
             errorMessage = nil
+            couldNotSave = false
             if let attachment = drawing.attachment { page?.stored(token: token, parentId: attachment.id) }
             switch savedAs {
             case .same: break
@@ -323,6 +338,7 @@ final class DrawingSession: Identifiable {
     private func couldNotStore(_ error: any Error) -> Bool {
         Log.debug("[Drawing] not stored: \(error)")
         page?.storeFailed(token: token)
+        couldNotSave = true
         errorMessage = switch error {
         case DrawingFile.Refusal.tooLarge: L.inkTooLarge
         case is NoteRepository.ReplaceAttachmentError: L.inkNoteChanged
@@ -350,8 +366,12 @@ final class DrawingSession: Identifiable {
         let bytes: Data?
         let answer: CheckedContinuation<TurnAnswer, Never>
     }
-    @ObservationIgnored private var steps: [(step: Step, addsIfLast: Bool)] = []
-    @ObservationIgnored private var turning: Task<Void, Never>?
+    private enum Move {
+        case step(Step, addsIfLast: Bool)
+        /// To what the page is now, in place of what it was.
+        case reload
+    }
+    @ObservationIgnored private var moves: [Move] = []
     private(set) var isTurning = false
 
     /// Whether there is such a page. Those that can't be drawn on are passed over.
@@ -371,16 +391,56 @@ final class DrawingSession: Identifiable {
     /// Go to another page, once this one is saved. Those asked for meanwhile come after.
     func turn(_ step: Step, addingIfLast: Bool = false) {
         guard pages != nil, isOpen || isTurning, !isSaving, !isClosed, question == nil else { return }
-        steps.append((step, addingIfLast))
+        move(.step(step, addsIfLast: addingIfLast))
+    }
+
+    private func move(_ move: Move) {
+        moves.append(move)
         guard !isTurning else { return }
         isTurning = true
-        turning = Task {
-            while !steps.isEmpty, !isClosed {
-                let next = steps.removeFirst()
-                if await !take(next.step, addingIfLast: next.addsIfLast) { steps = [] }
+        Task {
+            var isDone = true
+            while !moves.isEmpty, !isClosed {
+                isDone = switch moves.removeFirst() {
+                case .step(let step, let addsIfLast): await take(step, addingIfLast: addsIfLast)
+                case .reload: await reload()
+                }
+                if !isDone { moves = [] }
             }
             isTurning = false
-            turning = nil
+            // What failed would only fail again
+            if isDone { reloadIfReplaced() }
+        }
+    }
+
+    /// If the open page is another now, as after a sync, show that. Not while anything on
+    /// the canvas is unsaved: that is saved as a page of its own, and stays on the canvas.
+    private func reloadIfReplaced() {
+        guard isOpen, !isClosed, !isTurning, !isSaving, !isAsking, question == nil, !hasUnsaved,
+              pageToReload != nil else { return }
+        move(.reload)
+    }
+
+    /// The id of the page to show in place of the open one. Nil if that's still the same,
+    /// or while the file of the other isn't here.
+    private var pageToReload: String? {
+        guard let pages, !pages.isReadOnly, pages.isReplaced else { return nil }
+        let page = pages.pages[pages.pageToShow()]
+        return page.canBeDrawnOn ? page.id : nil
+    }
+
+    /// False if the canvas stays as it is.
+    private func reload() async -> Bool {
+        guard await save(.page), !isClosed else { return false }
+        guard let id = pageToReload else { return true }
+        // Strokes made as it loads are saved beside the other, so then there's nothing to show
+        switch await open(id, while: { self.pageToReload == id }) {
+        case .opened: return true
+        case .failed: return false
+        case .passedOver:
+            // It turned out that it can't be drawn on, and the canvas is empty
+            if phase != .drawing, !isClosed { close() }
+            return false
         }
     }
 
@@ -420,7 +480,7 @@ final class DrawingSession: Identifiable {
         case failed
     }
 
-    private func open(_ id: String) async -> Outcome {
+    private func open(_ id: String, while isWanted: () -> Bool = { true }) async -> Outcome {
         guard let pages else { return .failed }
         while !isClosed {
             guard let index = pages.index(of: id), let next = pages.opening(of: index) else { return .passedOver }
@@ -438,7 +498,7 @@ final class DrawingSession: Identifiable {
             }
             // What was drawn while it was read belongs to the page before
             guard await save(.page) else { return .failed }
-            guard !isClosed else { return .failed }
+            guard !isClosed, isWanted() else { return .failed }
             // The note may have changed meanwhile
             pages.refresh()
             guard let index = pages.index(of: id),
@@ -469,7 +529,7 @@ final class DrawingSession: Identifiable {
         isDirty = false
         // Of the page before, which was gone by the time it heard
         defer {
-            if isAsking, let waiting = requests.first { page?.requestSave(token: token, reason: waiting.reason) }
+            for reason in requests.prefix(asked).map(\.reason) { page?.requestSave(token: token, reason: reason) }
         }
         guard isEditable(kind, isNew: turn.bytes == nil) else {
             phase = .opening
@@ -485,6 +545,7 @@ final class DrawingSession: Identifiable {
         lastStored = nil
         unstored = nil
         errorMessage = nil
+        couldNotSave = false
         return true
     }
 
@@ -493,12 +554,10 @@ final class DrawingSession: Identifiable {
     func done() async {
         guard !isSaving, !isClosed, question == nil else { return }
         isSaving = true
-        steps = []
+        // One that is being turned to isn't waited for: that may be waiting for the pen
+        moves = []
         // A page that never answers mustn't keep the user here
-        let saved = await appState.pendingSaves.within(AppState.lastSaveLimit) {
-            await self.turning?.value
-            return await self.save(.done)
-        }
+        let saved = await appState.pendingSaves.within(AppState.lastSaveLimit) { await self.save(.done) }
         isSaving = false
         guard !isClosed else { return }
         if saved {
@@ -514,7 +573,7 @@ final class DrawingSession: Identifiable {
             // What is on a page is saved in any case, unless that can't be done
             if phase != .drawing {
                 close()
-            } else if errorMessage != nil {
+            } else if offersCancel {
                 if hasUnsaved { question = .discard } else { close() }
             } else {
                 Task { await done() }
@@ -563,10 +622,11 @@ final class DrawingSession: Identifiable {
         page = nil
         let waiting = requests
         requests = []
+        asked = 0
         waiting.forEach { $0.answer.resume(returning: savedAll) }
         turn?.answer.resume(returning: .closed)
         turn = nil
-        steps = []
+        moves = []
         if appState.openDrawing === self { appState.openDrawing = nil }
         pages?.closePage()
     }
