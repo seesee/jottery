@@ -33,7 +33,7 @@ interface Line {
 }
 
 const REFERENCE_START = '![';
-const REFERENCE_END = /^\]\(attachment:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)$/i;
+const REFERENCE_END = /^\]\(attachment:([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\)$/;
 const REFERENCE_END_LENGTH = '](attachment:)'.length + 36;
 const FENCE_START = /^\s*`{3,}[^`]*$/;
 const FENCE_END = /^\s*`{3,}\s*$/;

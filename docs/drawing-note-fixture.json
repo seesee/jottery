@@ -1,0 +1,961 @@
+{
+  "description": "The pages of a Drawing note (syntaxLanguage \"drawing\"), as every client that edits one reads and writes them. Its content is one line for each page, ![label](attachment:<uuid>). The web client runs this from src/lib/utils/drawingNote.fixture.test.ts and iOS from JotteryTests/DrawingNoteFixtureTests.swift, so that a note made on either opens on the other. `read` gives a text and the pages in it, in order. `edit` gives a text, a change to one page and the text expected. `line` gives the line written for a page.",
+  "rules": [
+    "Lines end at a line feed, and a carriage return just before it belongs to the line ending. A lone carriage return ends no line. Text is read by code point, so a combining mark never joins a bracket.",
+    "A page is a line that, trimmed, is exactly ![label](attachment:id), with attachment: in lower case and a UUID with hyphens in either case. Nothing may come before or after it, and a target of another kind is not a page. Whitespace is what JavaScript's trim() removes: Unicode's White_Space characters and the byte order mark U+FEFF, but not U+0085.",
+    "A label is read as docs/note-title-fixture.json has it: \\[, \\] and \\\\ are escapes, and any other bracket makes the line an ordinary one. It isn't trimmed here; the note's title is the first page's label, trimmed.",
+    "A code block is text: from a line of three or more backticks, indented or not and with no backtick after them, to the next line of only three or more backticks. One that never ends isn't one.",
+    "Every other line that isn't blank is other text. No change to a page deletes it, moves it or alters it. isOnlyPages says that there is none.",
+    "Ids are compared whatever their case, and written as given.",
+    "append puts the page on a line of its own at the end, in place of blank lines there. The line ending before it is a Windows one if the text has any.",
+    "remove takes out every line of the page. The last line that is left loses its line ending. Without such a page nothing changes.",
+    "move puts the page at an index among the pages, stopping at either end. The pages change places with each other only, so other text and the line endings stay. Of a page that is there twice, the first moves.",
+    "rename writes a new label on every line of the page, and keeps the spaces round it.",
+    "In a label that is written, each run of line breaks becomes a space, and then [, ] and \\ get a backslash. Nothing else is escaped."
+  ],
+  "read": [
+    {
+      "name": "an empty note",
+      "content": "",
+      "pages": [],
+      "isOnlyPages": true
+    },
+    {
+      "name": "only blank lines",
+      "content": " \n\t\n\r\n",
+      "pages": [],
+      "isOnlyPages": true
+    },
+    {
+      "name": "two pages",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        },
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "blank lines between and after pages",
+      "content": "\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n\n\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n\n",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        },
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "free text between pages",
+      "content": "Before\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nBetween\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nAfter",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        },
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "text only",
+      "content": "Some words",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a page in a code block is text",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n ```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "pages": [
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a code block with a language, closed by a longer fence",
+      "content": "```md\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n`````\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "pages": [
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a code block closed only by a fence with nothing after it",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```js\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n```\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "pages": [
+        {
+          "label": "Three",
+          "attachmentId": "8b302c74-5e3f-4d80-9c92-2e7f419da033"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a code block that never ends is not one",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a second code block that never ends",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n```\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "pages": [
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        },
+        {
+          "label": "Three",
+          "attachmentId": "8b302c74-5e3f-4d80-9c92-2e7f419da033"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "three backticks with a backtick after them open nothing",
+      "content": "```a`\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "two backticks open nothing",
+      "content": "``\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n``",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "tildes open nothing",
+      "content": "~~~\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n~~~",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "the same page twice",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Again](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        },
+        {
+          "label": "Again",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "the same page in capitals",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Again](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        },
+        {
+          "label": "Again",
+          "attachmentId": "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "Windows line endings",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\nText\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        },
+        {
+          "label": "Two",
+          "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+        }
+      ],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a lone carriage return ends no line",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a lone carriage return before a page is whitespace",
+      "content": "\r![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "a byte order mark first",
+      "content": "\ufeff![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "U+0085 is not whitespace",
+      "content": "\u0085![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a no-break space is whitespace",
+      "content": "\u00a0![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\u00a0",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "U+2028 ends no line",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\u2028![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "indented, with trailing spaces",
+      "content": " \t![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)  ",
+      "pages": [
+        {
+          "label": "One",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "escaped brackets and a backslash",
+      "content": "![a \\[b\\] \\\\ c](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "a [b] \\ c",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "a backslash before another character stays",
+      "content": "![\\a \\*b](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "\\a \\*b",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "an unescaped bracket",
+      "content": "![a [b] c](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "an unescaped closing bracket",
+      "content": "![a ] b](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "an unescaped opening bracket",
+      "content": "![a [ b](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "the end of the label is escaped",
+      "content": "![One\\](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "an escaped backslash at the end of the label",
+      "content": "![One\\\\](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "One\\",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "parentheses in the label",
+      "content": "![(a) b)(](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "(a) b)(",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "Markdown in the label stays",
+      "content": "![# **Plan** _x_ `y`](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "# **Plan** _x_ `y`",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "spaces in the label stay",
+      "content": "![  Plan  ](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "  Plan  ",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "emoji, a family and a flag",
+      "content": "![🎨 👨\u200d👩\u200d👧 🇬🇧](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "🎨 👨\u200d👩\u200d👧 🇬🇧",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "a combining mark first in the label",
+      "content": "![\u0301e](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "\u0301e",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "a combining mark after the id",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\u0301",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "an empty label",
+      "content": "![](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [
+        {
+          "label": "",
+          "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+        }
+      ],
+      "isOnlyPages": true
+    },
+    {
+      "name": "a target that is not a UUID",
+      "content": "![One](attachment:picture.png)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a UUID with something after it",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11.png)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a UUID without hyphens",
+      "content": "![One](attachment:6f1e0a523c1d4b6e9a700c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a UUID with a digit in another script",
+      "content": "![One](attachment:٣f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "the scheme in capitals",
+      "content": "![One](Attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a space inside the target",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11 )",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a title in the target",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11 \"t\")",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "an ordinary image",
+      "content": "![Logo](https://example.org/a.png)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "an attachment link",
+      "content": "[Invoice](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "text before the reference",
+      "content": "See ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "text after the reference",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11) notes",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a list item",
+      "content": "- ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "two references on a line",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a reference cut short",
+      "content": "![",
+      "pages": [],
+      "isOnlyPages": false
+    },
+    {
+      "name": "a reference with no label end",
+      "content": "![One(attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "pages": [],
+      "isOnlyPages": false
+    }
+  ],
+  "edit": [
+    {
+      "name": "append to an empty note",
+      "content": "",
+      "op": "append",
+      "args": {
+        "label": "One",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "append to a blank note",
+      "content": " \n\n",
+      "op": "append",
+      "args": {
+        "label": "One",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "append below a page",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "append",
+      "args": {
+        "label": "Two",
+        "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "append in place of blank lines at the end",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n \n\n",
+      "op": "append",
+      "args": {
+        "label": "Two",
+        "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "append below text, which keeps its spaces",
+      "content": "Before\n\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n  After  ",
+      "op": "append",
+      "args": {
+        "label": "Two",
+        "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22"
+      },
+      "expected": "Before\n\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n  After  \n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "append with Windows line endings",
+      "content": "Text\r\nmore",
+      "op": "append",
+      "args": {
+        "label": "One",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "Text\r\nmore\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "append with one Windows line ending among others",
+      "content": "Text\r\nmore\nlast\n",
+      "op": "append",
+      "args": {
+        "label": "One",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "Text\r\nmore\nlast\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "append after a lone carriage return",
+      "content": "Text\rmore",
+      "op": "append",
+      "args": {
+        "label": "One",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "Text\rmore\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "append below a code block that never ends",
+      "content": "```\ncode",
+      "op": "append",
+      "args": {
+        "label": "One",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "```\ncode\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "append a label that needs escapes",
+      "content": "",
+      "op": "append",
+      "args": {
+        "label": "a [b] \\ c",
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "![a \\[b\\] \\\\ c](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "remove the only page",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": ""
+    },
+    {
+      "name": "remove the only page and its line ending",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": ""
+    },
+    {
+      "name": "remove the first page",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "remove the last page",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "remove",
+      "args": {
+        "attachmentId": "8b302c74-5e3f-4d80-9c92-2e7f419da033"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "remove a page among text",
+      "content": "Before\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nBetween\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nAfter",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "Before\nBetween\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nAfter"
+    },
+    {
+      "name": "remove the last line, with Windows line endings",
+      "content": "Text\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "Text"
+    },
+    {
+      "name": "remove leaves a blank last line",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n\n",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n\n"
+    },
+    {
+      "name": "remove every line of the page, whatever the case of its id",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Again](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "remove a page that is not there",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n\nattachment:9c413d85-6f40-4e91-8da3-3f80520eb144\n",
+      "op": "remove",
+      "args": {
+        "attachmentId": "9c413d85-6f40-4e91-8da3-3f80520eb144"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n\nattachment:9c413d85-6f40-4e91-8da3-3f80520eb144\n"
+    },
+    {
+      "name": "remove leaves a code block alone",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "remove",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11"
+      },
+      "expected": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "move the first page to the end",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "toIndex": 2
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "move the last page to the start",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "toIndex": 0
+      },
+      "expected": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "move a page to where it is",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "toIndex": 1
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "move past the end",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "toIndex": 99
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "move before the start",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "toIndex": -1
+      },
+      "expected": "![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "move leaves other text on its line",
+      "content": "Title\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\r\n\r\nBetween\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)",
+      "op": "move",
+      "args": {
+        "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "toIndex": 0
+      },
+      "expected": "Title\r\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\r\n\r\nBetween\r\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "move takes the spaces round the page with it",
+      "content": "  ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\t\nend",
+      "op": "move",
+      "args": {
+        "attachmentId": "7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22",
+        "toIndex": 0
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\t\n  ![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\nend"
+    },
+    {
+      "name": "move the first of a page that is there twice",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Again](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "move",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "toIndex": 1
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Again](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "move with an id in capitals",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "7A2F1B63-4D2E-4C7F-8B81-1D6E308C9F22",
+        "toIndex": 0
+      },
+      "expected": "![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "move a page that is not there",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "toIndex": 0
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "move leaves a code block alone",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "move",
+      "args": {
+        "attachmentId": "8b302c74-5e3f-4d80-9c92-2e7f419da033",
+        "toIndex": 0
+      },
+      "expected": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)"
+    },
+    {
+      "name": "rename a page among text",
+      "content": "Before\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nAfter\n",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": "Plan [draft] \\"
+      },
+      "expected": "Before\n![Plan \\[draft\\] \\\\](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\nAfter\n"
+    },
+    {
+      "name": "rename keeps the spaces round it",
+      "content": "a\n \t![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)  \r\nb",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": "Two"
+      },
+      "expected": "a\n \t![Two](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)  \r\nb"
+    },
+    {
+      "name": "rename keeps the id as it is written",
+      "content": "![One](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": "Two"
+      },
+      "expected": "![Two](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)"
+    },
+    {
+      "name": "rename every line of the page",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Again](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": "New"
+      },
+      "expected": "![New](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![New](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "rename to nothing",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": ""
+      },
+      "expected": "![](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "rename keeps a byte order mark",
+      "content": "\ufeff![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": "Two"
+      },
+      "expected": "\ufeff![Two](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "rename a page that is not there",
+      "content": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "rename",
+      "args": {
+        "attachmentId": "9c413d85-6f40-4e91-8da3-3f80520eb144",
+        "label": "New"
+      },
+      "expected": "![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    },
+    {
+      "name": "rename leaves a code block alone",
+      "content": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)",
+      "op": "rename",
+      "args": {
+        "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+        "label": "New"
+      },
+      "expected": "```\n![One](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)\n```\n![Two](attachment:7a2f1b63-4d2e-4c7f-8b81-1d6e308c9f22)\n![Three](attachment:8b302c74-5e3f-4d80-9c92-2e7f419da033)"
+    }
+  ],
+  "line": [
+    {
+      "name": "plain",
+      "label": "Garden plan",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![Garden plan](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "empty",
+      "label": "",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "brackets",
+      "label": "a [b] c",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![a \\[b\\] c](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a backslash",
+      "label": "back\\slash",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![back\\\\slash](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a backslash last",
+      "label": "\\",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![\\\\](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "what looks like an escape",
+      "label": "\\[",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![\\\\\\[](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "what looks like a target",
+      "label": "](attachment:x)",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![\\](attachment:x)](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "Markdown is not escaped",
+      "label": "my_file *v2* `x`",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![my_file *v2* `x`](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "line breaks become one space",
+      "label": "one\r\ntwo\n\nthree",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![one two three](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "spaces stay",
+      "label": "  a  ",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![  a  ](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "emoji",
+      "label": "🎨 👨\u200d👩\u200d👧",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![🎨 👨\u200d👩\u200d👧](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "a combining mark after a bracket",
+      "label": "[\u0301",
+      "attachmentId": "6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11",
+      "expected": "![\\[\u0301](attachment:6f1e0a52-3c1d-4b6e-9a70-0c5d2f7b8e11)"
+    },
+    {
+      "name": "the id stays as given",
+      "label": "One",
+      "attachmentId": "6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11",
+      "expected": "![One](attachment:6F1E0A52-3C1D-4B6E-9A70-0C5D2F7B8E11)"
+    }
+  ]
+}

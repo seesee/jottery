@@ -46,6 +46,8 @@ describe('readDrawingNote', () => {
     ['free text', 'Some words'],
     ['a target that is not a UUID', '![One](attachment:picture.png)'],
     ['a UUID with something after it', `![One](attachment:${A}.png)`],
+    // A save rewrites the reference, and only knows it in lower case: the page would be lost
+    ['a scheme in capitals', `![One](Attachment:${A})`],
     ['an ordinary image', '![Logo](https://example.org/a.png)'],
     ['an attachment link', `[Invoice](attachment:${A})`],
     ['text before the reference', `See ![One](attachment:${A})`],
