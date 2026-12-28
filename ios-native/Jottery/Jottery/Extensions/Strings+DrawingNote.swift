@@ -10,7 +10,6 @@ extension L {
     static var drawingOtherText: String { String(localized: "drawingNote.otherText") }
     static var drawingName: String { String(localized: "drawingNote.name") }
 
-    static var drawingPages: String { String(localized: "drawingNote.pages") }
     static var drawingNoPages: String { String(localized: "drawingNote.noPages") }
     static func drawingPageCount(_ count: Int) -> String { String(localized: "drawingNote.pageCount \(count)") }
     static func drawingPageOf(_ number: Int, _ total: Int) -> String {
