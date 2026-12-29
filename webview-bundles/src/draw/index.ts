@@ -40,7 +40,7 @@ const TEXT_LABELS = [
   'pen', 'pencil', 'shade', 'eraser', 'areaEraser', 'lasso', 'line', 'arrow', 'rectangle', 'ellipse', 'shapes',
   'colour', 'customColour', 'width', 'opacity', 'paper', 'plain', 'ruled', 'grid', 'dots', 'undo', 'redo',
   'fingerDraws', 'fit', 'zoomIn', 'zoomOut', 'duplicate', 'deleteSelection', 'done', 'cancel', 'drawingFull',
-  'pageEdge', 'style', 'more',
+  'pageEdge', 'style', 'more', 'hue', 'saturationBrightness', 'saturation', 'brightness',
 ] as const satisfies readonly (keyof ToolbarLabels)[];
 const PAPERS = ['plain', 'ruled', 'grid', 'dots'] as const satisfies readonly Paper[];
 const TOOLS = [

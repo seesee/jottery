@@ -3,7 +3,7 @@ import { LIMITS } from '../index';
 import type { Tool, ToolChoice } from '../index';
 import { drawingOf, stroke, uuid } from '../testSession';
 import type { SurfaceOptions } from './surface';
-import { resizeTo, setUpSurface } from './testClock';
+import { pointerEvent, resizeTo, setUpSurface } from './testClock';
 import { DEFAULT_STYLES, INK_PALETTE, OPACITY_PRESETS, WIDTH_PRESETS, handleInkKey, mountToolbar } from './index';
 import type { ToolbarLabels, ToolbarOptions } from './index';
 
@@ -11,7 +11,7 @@ const NAMES = [
   'pen', 'pencil', 'shade', 'eraser', 'areaEraser', 'lasso', 'line', 'arrow', 'rectangle', 'ellipse', 'shapes',
   'colour', 'customColour', 'width', 'opacity', 'paper', 'plain', 'ruled', 'grid', 'dots', 'undo', 'redo',
   'fingerDraws', 'fit', 'zoomIn', 'zoomOut', 'duplicate', 'deleteSelection', 'done', 'cancel', 'drawingFull', 'pageEdge',
-  'style', 'more',
+  'style', 'more', 'hue', 'saturationBrightness', 'saturation', 'brightness',
 ] as const satisfies readonly (keyof ToolbarLabels)[];
 /** Without a letter, so that any letter found is one the toolbar made up. */
 const L = Object.fromEntries(NAMES.map((name, i) => [name, `«${i + 1}»`])) as unknown as ToolbarLabels & { style: string; more: string };
@@ -247,6 +247,467 @@ describe('a colour of one\'s own', () => {
   });
 });
 
+describe('the colour picker', () => {
+  /** With a square of 200 by 100 and a hue slider of 359, so that a pixel is a degree. */
+  const setUpPicker = (options: Parameters<typeof setUp>[0] = {}, surfaceOptions: Parameters<typeof setUp>[1] = {}, width = 1000) => {
+    const all = setUp(options, surfaceOptions, width);
+    const { toolbarHost, get } = all;
+    const picker = toolbarHost.querySelector<HTMLElement>('.ink-picker')!;
+    const slider = (name: string) => toolbarHost.querySelector<HTMLElement>(`[role=slider][aria-label="${name}"]`)!;
+    const [square, hue] = [slider(L.saturationBrightness), slider(L.hue)];
+    square.getBoundingClientRect = () => new DOMRect(100, 100, 200, 100);
+    hue.getBoundingClientRect = () => new DOMRect(100, 220, 359, 44);
+    const point = (target: Element, type: string, x: number, y: number, init = {}) => {
+      const event = pointerEvent(type, x, y, init);
+      target.dispatchEvent(event);
+      return event;
+    };
+    const dragOn = (target: Element, places: [number, number][]) => {
+      places.forEach(([x, y], i) => point(target, i === 0 ? 'pointerdown' : 'pointermove', x, y));
+      const [x, y] = places[places.length - 1];
+      point(target, 'pointerup', x, y, { buttons: 0 });
+    };
+    const field = () => get(L.customColour, 'input') as HTMLInputElement;
+    const type = (value: string) => {
+      field().value = value;
+      field().dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const isOpen = () => !picker.closest('[hidden]');
+    const thumb = (target: Element) => {
+      const { left, top } = target.querySelector<HTMLElement>('.ink-thumb')!.style;
+      return [left, top].map(value => Math.round(parseFloat(value)));
+    };
+    const penColour = () => all.surface.input.state.styles.pen.colour;
+    return { ...all, picker, square, hue, point, dragOn, field, type, isOpen, thumb, penColour };
+  };
+  const opened = (...args: Parameters<typeof setUpPicker>) => {
+    const all = setUpPicker(...args);
+    all.click(L.customColour);
+    return all;
+  };
+  const valueOf = (slider: Element) => Number(slider.getAttribute('aria-valuenow'));
+  const said = (s: number, v: number) => `${L.saturation} ${s}%, ${L.brightness} ${v}%`;
+
+  it('opens with the field, showing the colour in use', () => {
+    const { click, isOpen, square, hue, thumb } = setUpPicker();
+    expect(isOpen()).toBe(false);
+    click(swatch(2));
+    click(L.customColour);
+    expect(isOpen()).toBe(true);
+    // #c62828
+    expect(thumb(square)).toEqual([80, 22]);
+    expect(square.getAttribute('aria-valuetext')).toBe(said(80, 78));
+    expect(valueOf(hue)).toBe(0);
+  });
+
+  it('sets the colour as the square is dragged, and writes it in the field', () => {
+    const { square, point, penColour, field, type, thumb, pressed, get } = opened();
+    type('#ff0000');
+    point(square, 'pointerdown', 300, 100);
+    expect(penColour()).toBe('#ff0000');
+    point(square, 'pointermove', 200, 150);
+    expect([penColour(), field().value]).toEqual(['#804040', '#804040']);
+    expect(thumb(square)).toEqual([50, 50]);
+    expect([pressed(L.customColour), get(L.customColour).style.backgroundColor]).toEqual(['true', '#804040']);
+    // Beyond its edges, too
+    point(square, 'pointermove', 900, -50);
+    expect(penColour()).toBe('#ff0000');
+    point(square, 'pointermove', 100, 150);
+    point(square, 'pointerup', 100, 150, { buttons: 0 });
+    expect(penColour()).toBe('#808080');
+    point(square, 'pointermove', 300, 100);
+    expect(penColour()).toBe('#808080');
+  });
+
+  it('sets the hue on its slider, wherever that is pressed', () => {
+    const { hue, dragOn, type, penColour, field, thumb } = opened();
+    type('#ff0000');
+    dragOn(hue, [[220, 240]]);
+    expect([penColour(), field().value, valueOf(hue)]).toEqual(['#00ff00', '#00ff00', 120]);
+    dragOn(hue, [[220, 240], [340, 500]]);
+    expect([penColour(), valueOf(hue), thumb(hue)[0]]).toEqual(['#0000ff', 240, 67]);
+    dragOn(hue, [[220, 240], [9999, 240]]);
+    expect(valueOf(hue)).toBe(359);
+  });
+
+  it('follows what is typed, and nothing that is no colour', () => {
+    const { square, hue, type, thumb } = opened();
+    type('#4080ff');
+    expect([thumb(square), valueOf(hue)]).toEqual([[75, 0], 220]);
+    type('#408');
+    expect([thumb(square), valueOf(hue)]).toEqual([[75, 0], 220]);
+  });
+
+  it('keeps the hue where the colour has none', () => {
+    const { square, hue, dragOn, type, penColour, thumb } = opened();
+    type('#0000ff');
+    dragOn(square, [[100, 150]]);
+    expect([penColour(), valueOf(hue)]).toEqual(['#808080', 240]);
+    dragOn(square, [[250, 200]]);
+    // Black, but the thumb stays where it was put
+    expect([penColour(), valueOf(hue), thumb(square)]).toEqual(['#000000', 240, [75, 100]]);
+    dragOn(square, [[100, 100]]);
+    expect([penColour(), valueOf(hue)]).toEqual(['#ffffff', 240]);
+    // The slider moves though the colour stays white
+    dragOn(hue, [[220, 240]]);
+    expect([penColour(), valueOf(hue)]).toEqual(['#ffffff', 120]);
+    dragOn(square, [[300, 100]]);
+    expect(penColour()).toBe('#00ff00');
+    type('#777777');
+    expect(valueOf(hue)).toBe(120);
+  });
+
+  it('shows a colour that was set elsewhere', () => {
+    const { hue, dragOn, surface, click } = opened({}, { drawing: drawingOf([line(1, 100, { colour: '#00ff00' })]) });
+    dragOn(hue, [[340, 240]]);
+    click(L.pencil);
+    click(L.customColour);
+    // #5b6570
+    expect(valueOf(hue)).toBe(211);
+    surface.input.setSelection([uuid(1)]);
+    expect(valueOf(hue)).toBe(120);
+  });
+
+  it('is moved with the keys', () => {
+    const { square, hue, key, type, thumb } = opened();
+    type('#804040');
+    expect(square.tabIndex).toBe(0);
+    expect(hue.tabIndex).toBe(0);
+    const steps: [string, boolean, number, number][] = [
+      ['ArrowRight', false, 51, 50], ['ArrowUp', false, 51, 51], ['ArrowLeft', false, 50, 51], ['ArrowDown', false, 50, 50],
+      ['ArrowRight', true, 60, 50], ['ArrowUp', true, 60, 60], ['ArrowLeft', true, 50, 60], ['ArrowDown', true, 50, 50],
+      ['PageUp', false, 50, 60], ['PageDown', false, 50, 50], ['Home', false, 0, 50], ['ArrowLeft', false, 0, 50], ['End', false, 100, 50],
+    ];
+    for (const [name, shiftKey, s, v] of steps) {
+      expect(key(name, { shiftKey }, square).defaultPrevented).toBe(true);
+      expect(square.getAttribute('aria-valuetext')).toBe(said(s, v));
+      expect(valueOf(square)).toBe(s);
+      expect(thumb(square)).toEqual([s, 100 - v]);
+    }
+    for (const [name, shiftKey, h] of [
+      ['ArrowRight', false, 1], ['ArrowUp', false, 2], ['ArrowLeft', false, 1], ['ArrowDown', false, 0], ['ArrowLeft', false, 0],
+      ['ArrowRight', true, 10], ['End', false, 359], ['ArrowUp', false, 359], ['PageDown', false, 349], ['Home', false, 0],
+    ] as [string, boolean, number][]) {
+      key(name, { shiftKey }, hue);
+      expect([valueOf(hue), hue.getAttribute('aria-valuetext')]).toEqual([h, `${h}°`]);
+    }
+    // Those of the system and the browser are theirs
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }]) {
+      expect(key('ArrowRight', init, hue).defaultPrevented).toBe(false);
+    }
+    expect(valueOf(hue)).toBe(0);
+  });
+
+  it('closes with Enter or Escape, and gives its button the focus', () => {
+    const { square, hue, key, click, isOpen, get, onCancel } = opened();
+    for (const [name, target] of [['Enter', square], ['Escape', hue], ['Enter', hue], ['Escape', square]] as const) {
+      target.focus();
+      key(name, {}, target);
+      expect([isOpen(), document.activeElement === get(L.customColour)]).toEqual([false, true]);
+      click(L.customColour);
+    }
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+
+  it('is pressed without closing it or drawing, and with one pointer at a time', () => {
+    const { square, hue, picker, point, isOpen, strokes, penColour, type } = opened({ touchOnly: true });
+    type('#ff0000');
+    for (const target of [square, hue, picker]) {
+      for (const pointerType of ['mouse', 'touch', 'pen']) {
+        point(target, 'pointerdown', 300, 100, { pointerType });
+        point(target, 'pointermove', 300, 110, { pointerType });
+        point(target, 'pointerup', 300, 110, { pointerType, buttons: 0 });
+      }
+    }
+    expect([isOpen(), strokes()]).toEqual([true, []]);
+
+    type('#ff0000');
+    point(square, 'pointerdown', 300, 100, { pointerId: 1 });
+    expect(document.activeElement).toBe(square);
+    point(square, 'pointerdown', 100, 200, { pointerId: 2 });
+    point(square, 'pointermove', 100, 200, { pointerId: 2 });
+    point(square, 'pointerup', 100, 200, { pointerId: 2 });
+    expect(penColour()).toBe('#ff0000');
+    point(square, 'pointermove', 100, 100, { pointerId: 1 });
+    expect(penColour()).toBe('#ffffff');
+    point(square, 'pointerup', 100, 100, { pointerId: 1, buttons: 0 });
+    // The other buttons of a mouse do nothing, nor does what asks for the menu on a Mac
+    for (const init of [{ button: 2, buttons: 2 }, { ctrlKey: true }]) {
+      point(square, 'pointerdown', 300, 100, { pointerType: 'mouse', ...init });
+      point(square, 'pointermove', 300, 100, { pointerType: 'mouse', ...init });
+      expect(penColour()).toBe('#ffffff');
+    }
+  });
+
+  it('lets go of a pointer that lifted unseen, and only hovers now', () => {
+    const { square, point, penColour } = opened();
+    for (const pointerType of ['mouse', 'pen']) {
+      point(square, 'pointerdown', 300, 100, { pointerType });
+      const before = penColour();
+      point(square, 'pointermove', 100, 100, { pointerType, buttons: 0 });
+      point(square, 'pointermove', 100, 100, { pointerType });
+      expect(penColour()).toBe(before);
+    }
+  });
+
+  it.each(['contextmenu', 'touchstart', 'touchmove'])('keeps the system from acting on a press of its own: %s', type => {
+    const { square, hue } = opened();
+    for (const target of [square, hue]) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+  });
+
+  it('keeps its keys from the page', () => {
+    const { square, hue, key } = opened();
+    const heard = vi.fn();
+    document.addEventListener('keydown', heard);
+    try {
+      for (const target of [square, hue]) for (const name of ['ArrowUp', 'ArrowRight', 'Home', 'PageDown']) key(name, {}, target);
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', heard);
+    }
+  });
+
+  it.each([true, false])('has the focus from the start where a keyboard would come up over it: %s', isCoarse => {
+    const asked = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: isCoarse && query === '(pointer: coarse)' }) as MediaQueryList);
+    try {
+      const { square, field } = opened();
+      expect(document.activeElement).toBe(isCoarse ? square : field());
+    } finally {
+      asked.mockRestore();
+    }
+  });
+
+  it('holds on to the pointer', () => {
+    const { square, point } = opened();
+    square.setPointerCapture = vi.fn();
+    point(square, 'pointerdown', 300, 100, { pointerId: 7 });
+    expect(square.setPointerCapture).toHaveBeenCalledWith(7);
+  });
+
+  describe('with a selection', () => {
+    const selected = (width = 1000) => {
+      const all = setUpPicker({}, { drawing: drawingOf([line(1, 100, { colour: '#ff0000' }), line(2, 200)]) }, width);
+      all.click(L.lasso);
+      all.surface.input.setSelection([uuid(1), uuid(2)]);
+      if (width < 640) all.click(L.style);
+      all.click(L.customColour);
+      return { ...all, colours: () => all.strokes().map(({ colour }) => colour) };
+    };
+
+    it.each([1000, 320])('recolours it in one undo step for each drag, %d wide', width => {
+      const { square, hue, dragOn, colours, surface } = selected(width);
+      dragOn(square, [[300, 100], [250, 120], [200, 150], [300, 100]]);
+      const first = colours();
+      expect(first[0]).toBe(first[1]);
+      dragOn(hue, [[110, 240], [150, 240], [220, 240]]);
+      expect(colours()).toEqual(['#00ff00', '#00ff00']);
+      expect(surface.session.undo()).toBe(true);
+      expect(colours()).toEqual(first);
+      expect(surface.session.undo()).toBe(true);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      expect(surface.session.canUndo).toBe(false);
+      surface.session.redo();
+      expect(colours()).toEqual(first);
+    });
+
+    it('can be undone as soon as the pointer lifts', () => {
+      const { square, dragOn, get } = selected();
+      dragOn(square, [[300, 100], [200, 150]]);
+      expect((get(L.undo) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    /** Whether what was done can be undone, and nothing is left open that another step would run into. */
+    const expectEnded = ({ surface: { session }, colours }: ReturnType<typeof selected>) => {
+      expect(session.canUndo).toBe(true);
+      expect(() => session.begin()).not.toThrow();
+      session.commit();
+      session.undo();
+      expect([colours(), session.canUndo]).toEqual([['#ff0000', '#1a1a1a'], false]);
+    };
+    type Selected = ReturnType<typeof selected>;
+    const turn = ({ toolbarHost, host, surface }: Selected, width: number) => {
+      resizeTo(toolbarHost, width, 50);
+      resizeTo(host, width, 400);
+      surface.layout();
+    };
+    const exits: [string, number, (all: Selected) => void][] = [
+      ['the pointer is cancelled', 1000, ({ square, point }) => point(square, 'pointercancel', 200, 150, { buttons: 0 })],
+      ['the pointer is captured by something else', 1000, ({ square, point }) => point(square, 'lostpointercapture', 200, 150)],
+      ['the pointer lifted unseen', 1000, ({ square, point }) => point(square, 'pointermove', 200, 150, { buttons: 0 })],
+      ['the toolbar goes', 1000, ({ toolbar }) => toolbar.destroy()],
+      ['a large screen becomes a small one', 1000, all => turn(all, 320)],
+      ['a small screen becomes a large one', 320, all => turn(all, 1000)],
+      ['the picker is hidden', 320, ({ click }) => click(L.customColour)],
+      ['the panel closes', 1000, ({ toolbar }) => toolbar.closePopover()],
+    ];
+
+    it.each(exits)('ends a drag when %s', (_, width, exit) => {
+      const all = selected(width);
+      all.point(all.square, 'pointerdown', 300, 100);
+      all.point(all.square, 'pointermove', 200, 150);
+      expect(all.surface.session.canUndo).toBe(false);
+      exit(all);
+      expectEnded(all);
+    });
+
+    const keyExits: typeof exits = [
+      ...exits.slice(3),
+      ['the focus goes elsewhere', 1000, ({ field }) => field().focus()],
+      ['another key is pressed', 1000, ({ square, key }) => key('Meta', { metaKey: true }, square)],
+      ['Escape closes the picker', 1000, ({ square, key }) => key('Escape', {}, square)],
+      ['something is pressed', 320, ({ get }) => get(swatch(1)).dispatchEvent(pointerEvent('pointerdown', 0, 0))],
+    ];
+
+    it.each(keyExits)('makes a run of keys one step, which ends when %s', (_, width, exit) => {
+      const all = selected(width);
+      all.square.focus();
+      for (let i = 0; i < 10; i++) {
+        all.key(i % 2 ? 'ArrowDown' : 'ArrowLeft', { repeat: i > 5 }, all.square);
+        // A step to be bigger with Shift is one of the run
+        all.key('Shift', { shiftKey: true }, all.square);
+      }
+      expect(all.surface.session.canUndo).toBe(false);
+      exit(all);
+      expectEnded(all);
+    });
+
+    it('makes one step of the keys, and another of the drag after them', () => {
+      const { square, key, dragOn, surface, colours } = selected();
+      square.focus();
+      key('ArrowDown', {}, square);
+      key('ArrowDown', {}, square);
+      const first = colours();
+      dragOn(square, [[200, 150]]);
+      surface.session.undo();
+      expect(colours()).toEqual(first);
+      surface.session.undo();
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+    });
+
+    it('can undo a run of keys with the button and with the keys', () => {
+      const { square, key, get, click, colours } = selected();
+      square.focus();
+      key('ArrowDown', {}, square);
+      expect((get(L.undo) as HTMLButtonElement).disabled).toBe(false);
+      click(L.undo);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      square.focus();
+      key('ArrowDown', {}, square);
+      key('Meta', { metaKey: true }, square);
+      key('z', { metaKey: true }, square);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+    });
+
+    it('adds no step for a drag that ends where it began, or a press that changes nothing', () => {
+      const { square, dragOn, surface, colours, point } = selected();
+      surface.input.setSelection([uuid(1)]);
+      const { session } = surface;
+      dragOn(square, [[300, 100]]);
+      expect(session.canUndo).toBe(false);
+      dragOn(square, [[300, 100], [200, 150]]);
+      session.undo();
+      surface.refresh();
+      const before = session.drawing();
+      point(square, 'pointerdown', 300, 100);
+      point(square, 'pointermove', 200, 150);
+      point(square, 'pointermove', 300, 100);
+      point(square, 'pointerup', 300, 100, { buttons: 0 });
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      // As if it had never been: what was undone can be done again, and nothing is unsaved
+      expect([session.canUndo, session.canRedo, session.drawing() === before]).toEqual([false, true, true]);
+    });
+
+    it('leaves alone what a pen on the canvas is moving', () => {
+      const { square, key, fire, click, surface, strokes, colours } = selected();
+      key('Escape', {}, square);
+      const at = strokes()[0].pts[0];
+      fire('pointerdown', 75, 50);
+      click(L.customColour);
+      key('ArrowDown', {}, square);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      fire('pointermove', 85, 60);
+      fire('pointerup', 85, 60, { buttons: 0 });
+      expect(strokes()[0].pts[0]).not.toBe(at);
+      expect(surface.session.undo()).toBe(true);
+      expect([strokes()[0].pts[0], surface.session.canUndo]).toEqual([at, false]);
+    });
+
+    it('ends the step when the picker closes under the pointer, and lets go of it', () => {
+      const { square, point, key, colours, surface, click, isOpen, drag } = selected();
+      point(square, 'pointerdown', 300, 100);
+      point(square, 'pointermove', 200, 150);
+      const before = colours();
+      key('Escape', {}, square);
+      expect([isOpen(), surface.session.canUndo]).toEqual([false, true]);
+      point(square, 'pointermove', 300, 100);
+      expect(colours()).toEqual(before);
+      // Nor does a pen on the canvas meet a step that is still open
+      click(L.customColour);
+      point(square, 'pointerdown', 300, 100);
+      surface.input.setTool('pen');
+      expect(() => drag([[10, 10], [20, 10]])).not.toThrow();
+      expect(colours()).toHaveLength(3);
+    });
+  });
+
+  it('is shown and hidden in the panel of a small screen, under the swatches', () => {
+    const { click, get, isOpen, find, field, square, dragOn, type, penColour, key } = setUpPicker({}, {}, 320);
+    click(L.style);
+    expect([isOpen(), get(L.customColour).getAttribute('aria-expanded')]).toEqual([false, 'false']);
+    expect(field()).toBeDefined();
+    get(L.customColour).focus();
+    click(L.customColour);
+    expect([isOpen(), get(L.customColour).getAttribute('aria-expanded')]).toEqual([true, 'true']);
+    // Not the field, which would bring up the keyboard over the picker
+    expect(document.activeElement).toBe(get(L.customColour));
+    expect(find(swatch(0))!.compareDocumentPosition(square) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    type('#ff0000');
+    dragOn(square, [[200, 150]]);
+    expect([penColour(), field().value]).toEqual(['#804040', '#804040']);
+    click(L.customColour);
+    expect([isOpen(), find(swatch(0)) !== undefined]).toEqual([false, true]);
+    click(L.customColour);
+    key('Escape', {}, square);
+    expect([isOpen(), find(swatch(0))]).toEqual([false, undefined]);
+  });
+
+  it('is behind its button again when a small screen becomes a large one', () => {
+    const { toolbarHost, host, surface, click, isOpen } = setUpPicker({}, {}, 320);
+    const resize = (width: number) => {
+      resizeTo(toolbarHost, width, 50);
+      resizeTo(host, width, 400);
+      surface.layout();
+    };
+    resize(1000);
+    expect(isOpen()).toBe(false);
+    click(L.customColour);
+    expect(isOpen()).toBe(true);
+    resize(320);
+    click(L.style);
+    expect(isOpen()).toBe(false);
+  });
+
+  it('keeps a panel no taller than what is left of the window', () => {
+    const { click, picker, toolbar } = setUpPicker({}, {}, 320);
+    const panel = picker.closest<HTMLElement>('.ink-popover')!;
+    panel.getBoundingClientRect = () => new DOMRect(0, 60, 300, 500);
+    const height = window.innerHeight;
+    click(L.style);
+    expect(panel.style.getPropertyValue('--ink-tallest')).toBe(`${height - 68}px`);
+    try {
+      window.innerHeight = 375;
+      toolbar.refresh();
+      expect(panel.style.getPropertyValue('--ink-tallest')).toBe('307px');
+    } finally {
+      window.innerHeight = height;
+    }
+  });
+});
+
 describe('words and numbers of the host\'s', () => {
   it('name the colours, as far as it names them', () => {
     const { find } = setUp({ labels: { ...L, colourNames: ['«ink»', '«slate»'] } });
@@ -309,7 +770,7 @@ describe('the rows', () => {
     expect(surface.input.state.styles.shade).toMatchObject({ colour: INK_PALETTE[3], opacity: 50 });
     // Still open, and with no popover inside the popover
     click(L.customColour);
-    expect(document.activeElement).toBe(get(L.customColour, 'input'));
+    expect(get(L.customColour, 'input').closest('.ink-popover')).toBe(colour.closest('.ink-popover'));
     expect(find(swatch(0))).toBeDefined();
     key('Escape');
     expect(find(swatch(0))).toBeUndefined();

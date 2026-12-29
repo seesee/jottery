@@ -219,6 +219,7 @@ describe('Translation Quality', () => {
     'Rectangle', // Same in French
     'Ellipse', // Same in German/French
     'Style', // Same in French
+    'Saturation', // Same in French
     'Orange', // Same in German/French
     'Name', // Same in German
     'Pages', // Same in French

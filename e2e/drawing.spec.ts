@@ -126,6 +126,9 @@ async function unlock(page: Page, app: JotteryPage) {
 
 const preview = (page: Page) => page.locator('[data-preview-container]');
 const editButtons = (page: Page) => page.getByRole('button', { name: 'Edit drawing', exact: true });
+/** Named as in American English, which the browser asks for */
+const customField = (page: Page) => page.getByRole('textbox', { name: 'Custom color' });
+const colourSquare = (page: Page) => page.getByRole('slider', { name: 'Saturation and brightness' });
 const discardQuestion = (page: Page) => page.getByRole('dialog').filter({ hasText: 'Discard changes to this drawing?' });
 
 async function expectImageToShow(page: Page, index = 0) {
@@ -724,6 +727,42 @@ test.describe('Drawing in a note', () => {
     await expect(editButtons(page)).toHaveCount(1);
   });
 
+  test('a colour of one\'s own can be picked, and is drawn with', async ({ page }) => {
+    await app.insertDrawing();
+    const custom = app.drawingButton('Custom color');
+    await custom.click();
+    await expect(customField(page)).toHaveValue('#1a1a1a');
+
+    // The hue first: it shows only once there is some colour
+    const hue = (await page.getByRole('slider', { name: 'Hue' }).boundingBox())!;
+    await page.mouse.click(hue.x + hue.width / 3, hue.y + hue.height / 2);
+    const square = (await colourSquare(page).boundingBox())!;
+    await page.mouse.move(square.x + 5, square.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(square.x + square.width / 2, square.y + 20, { steps: 4 });
+    // Past the corner, over the canvas
+    await page.mouse.move(square.x + square.width + 60, square.y - 60, { steps: 4 });
+    await expect(customField(page)).toHaveValue('#00ff00');
+    await page.mouse.up();
+    await expect(colourSquare(page)).toBeVisible();
+    await expect(custom).toHaveCSS('background-color', 'rgb(0, 255, 0)');
+    await expect(app.drawingButton('Undo')).toBeDisabled();
+
+    await customField(page).fill('#336699');
+    await expect(colourSquare(page)).toHaveAttribute('aria-valuetext', 'Saturation 67%, Brightness 60%');
+    await page.keyboard.press('Enter');
+    await expect(customField(page)).toBeHidden();
+    await app.drawStroke(LINE);
+    await app.finishDrawing();
+    const colours = await page.evaluate(async id => {
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { loadDrawing } = await import('/src/lib/services/inkService.ts' as string);
+      const { attachments: [attachment] } = await noteService.getNote(id);
+      return (await loadDrawing(attachment)).drawing.strokes.map((stroke: { colour: string }) => stroke.colour);
+    }, (await storedNote(page, 'Sketches')).id);
+    expect(colours).toEqual(['#336699']);
+  });
+
   test('a locked note shows its drawing without an edit button', async ({ page }) => {
     await withOneDrawing(page);
     await app.openMoreMenu();
@@ -769,4 +808,47 @@ test.describe('Drawing on a phone', () => {
     const [drawing] = (await storedNote(page, 'Sketches on the way')).drawings;
     expect(drawing.strokes).toBe(1);
   });
+
+  // The last is a small phone held sideways, where the panel has to scroll
+  for (const [width, height] of [[320, 568], [667, 375], [568, 320]]) {
+    test(`the colour picker can be reached at ${width}x${height}`, async ({ page }) => {
+      const app = new JotteryPage(page);
+      await app.setup();
+      await app.newNoteButton.click();
+      await app.editorContent.click();
+      await page.keyboard.insertText('Sketches on the way\n\n');
+      await app.insertDrawing();
+      await page.setViewportSize({ width, height });
+
+      const isSmall = width < 640;
+      await expect(app.drawingButton('Style')).toBeVisible({ visible: isSmall });
+      if (isSmall) await app.drawingButton('Style').click();
+      await app.drawingButton('Custom color').click();
+      const square = colourSquare(page);
+      const hue = page.getByRole('slider', { name: 'Hue' });
+      for (const control of [square, hue]) {
+        await control.scrollIntoViewIfNeeded();
+        await expect(control).toBeInViewport({ ratio: 1 });
+        // A finger's width at least, and nothing over it
+        expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+        await control.click();
+      }
+      await square.scrollIntoViewIfNeeded();
+      const { x, y, width: across } = (await square.boundingBox())!;
+      await page.touchscreen.tap(x + across - 1, y + 1);
+      // The very corner, a pixel or so from the purest colour
+      await expect(square).toHaveAttribute('aria-valuetext', /^Saturation (99|100)%, Brightness (98|99|100)%$/);
+      await expect(customField(page)).toHaveValue(/^#0[0-9a-f]f[c-f]f[c-f]$/);
+      await expect(app.drawingButton('Custom color')).toHaveAttribute('aria-pressed', 'true');
+
+      const { panel, page: pageWidth } = await square.evaluate(element => {
+        const { left, right, bottom } = element.closest('.ink-popover')!.getBoundingClientRect();
+        return { panel: { left, right, bottom }, page: document.documentElement.scrollWidth };
+      });
+      expect(panel.left).toBeGreaterThanOrEqual(0);
+      expect(panel.right).toBeLessThanOrEqual(width);
+      expect(panel.bottom).toBeLessThanOrEqual(height);
+      expect(pageWidth).toBe(width);
+    });
+  }
 });

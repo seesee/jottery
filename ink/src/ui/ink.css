@@ -249,6 +249,8 @@
 
 .ink-button:focus-visible,
 .ink-slider:focus-visible,
+.ink-square:focus-visible,
+.ink-hue:focus-visible,
 .ink-field:focus-visible {
   outline: 2px solid var(--ink-accent);
   outline-offset: 2px;
@@ -411,6 +413,10 @@
   box-sizing: border-box;
   width: max-content;
   max-width: calc(100% - 16px);
+  /* Down to the bottom of the window. The toolbar measures it */
+  max-height: var(--ink-tallest, none);
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 6px;
   border: 1px solid var(--ink-line);
   border-radius: 10px;
@@ -424,6 +430,8 @@
 
 .ink-below-strip {
   top: calc(2 * var(--ink-row) + 2px);
+  flex-direction: column;
+  flex-wrap: nowrap;
 }
 
 /* Where it would reach beyond the end of the toolbar */
@@ -452,6 +460,75 @@
   box-shadow: inset 0 0 0 1px var(--ink-wrong);
 }
 
+/* The colour picker. The padding is room for a thumb at the very edge */
+.ink-picker {
+  --ink-square: 160px;
+  box-sizing: border-box;
+  width: 264px;
+  max-width: 100%;
+  padding: 8px 8px 0;
+}
+
+/* A phone held sideways */
+@media (max-height: 480px) {
+  .ink-picker {
+    --ink-square: 104px;
+  }
+
+  .ink-below-strip {
+    flex-direction: row;
+  }
+}
+
+.ink-square,
+.ink-hue {
+  position: relative;
+  box-sizing: border-box;
+  cursor: crosshair;
+  /* Every touch is ours: none scrolls the panel or the page */
+  touch-action: none;
+}
+
+.ink-square {
+  height: var(--ink-square);
+}
+
+/* Rounded by itself: a rounded corner of the square could not be pressed, and that is where the purest colour is */
+.ink-square::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 8px;
+  background: linear-gradient(to top, #000000, rgb(0 0 0 / 0)), linear-gradient(to right, #ffffff, rgb(255 255 255 / 0)), var(--ink-hue);
+}
+
+/* The strip is thinner than what can be pressed */
+.ink-hue {
+  height: var(--ink-size);
+  margin-top: 6px;
+}
+
+.ink-hue::before {
+  content: '';
+  position: absolute;
+  inset: calc(50% - 7px) 0;
+  border-radius: 7px;
+  background: linear-gradient(to right, #ff0000, #ffff00, #00ff00, #00ffff, #0000ff, #ff00ff, #ff0000);
+}
+
+/* A light ring and a dark one, so that one of them shows on any colour */
+.ink-thumb {
+  position: absolute;
+  box-sizing: border-box;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border: 3px solid #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px #1f2937, inset 0 0 0 1px #1f2937;
+  pointer-events: none;
+}
+
 /* Over the canvas, so that nothing moves when it appears */
 .ink-live {
   position: absolute;
@@ -474,7 +551,9 @@
 
 /* Where colours are the user's own, a border says what a background said */
 @media (forced-colors: active) {
-  .ink-swatch {
+  .ink-swatch,
+  .ink-square,
+  .ink-hue {
     forced-color-adjust: none;
   }
 

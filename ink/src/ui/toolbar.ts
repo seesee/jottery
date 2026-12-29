@@ -1,15 +1,16 @@
 /**
  * The controls over the canvas. Every word comes from the host, in `labels`, and
  * the looks from ink.css. The toolbar keeps no state of its own but which popover
- * is open: `refresh` shows what the session and the input say.
+ * is open, and the picker's hue: `refresh` shows what the session and the input say.
  */
 import { PAPERS } from '../format';
-import type { Tool } from '../format';
+import type { Drawing, Tool } from '../format';
 import type { ShapeKind } from '../geometry';
 import type { ToolChoice } from '../input';
 import { icon } from './icons';
 import type { IconName } from './icons';
 import { DEFAULT_STYLES, INK_PALETTE, OPACITY_PRESETS, OPACITY_RANGE, WIDTH_PRESETS, WIDTH_RANGES } from './palette';
+import { createPicker } from './picker';
 import type { Surface } from './surface';
 
 /** Everything the toolbar shows or announces, translated. */
@@ -27,6 +28,11 @@ export interface ToolbarLabels {
   shapes: string;
   colour: string;
   customColour: string;
+  hue: string;
+  /** The square of the colour picker. What it is set to is said with the two after it. */
+  saturationBrightness: string;
+  saturation: string;
+  brightness: string;
   width: string;
   opacity: string;
   paper: string;
@@ -101,6 +107,19 @@ const PRESETS = [0, 1, 2];
 const COLOUR = /^#[0-9a-f]{6}$/i;
 const ZOOM_STEP = 1.25;
 const TENTHS = 10;
+/** Between a panel and the bottom of the window, in CSS pixels. */
+const PANEL_MARGIN = 8;
+/** A panel is never made lower than this. */
+const LEAST_PANEL = 160;
+
+/** Whether nothing differs but the objects that say it. What only recolours a stroke shares its points. */
+function isSame(a: Drawing, b: Drawing): boolean {
+  if (a.page !== b.page || a.strokes.length !== b.strokes.length) return false;
+  return a.strokes.every((stroke, i) => {
+    const other = b.strokes[i];
+    return stroke === other || (stroke.id === other.id && stroke.pts === other.pts && stroke.colour === other.colour);
+  });
+}
 
 /** The page has shortcuts of its own, which must not act on what lies beneath. */
 function handled(event: Event): void {
@@ -222,6 +241,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       panel.hidden = true;
       owner.setAttribute('aria-expanded', 'false');
       open = null;
+      endPicking();
     };
     owner.addEventListener('click', () => {
       const wasOpen = !panel.hidden;
@@ -230,6 +250,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       panel.hidden = false;
       owner.setAttribute('aria-expanded', 'true');
       open = { close, owner, panel, tool: input.state.tool };
+      limitHeight();
       // Below its button, or against the end of the toolbar if it is too wide for that
       const bar = root.getBoundingClientRect();
       panel.style.setProperty('--ink-at', `${owner.getBoundingClientRect().left - bar.left}px`);
@@ -237,6 +258,14 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       panel.classList.toggle('ink-popover-end', panel.getBoundingClientRect().right > bar.right);
       onOpen();
     });
+  }
+
+  /** What a panel has no room for on a phone held sideways, it scrolls to. */
+  function limitHeight(): void {
+    const view = doc.defaultView;
+    if (!open || !view) return;
+    const room = view.innerHeight - open.panel.getBoundingClientRect().top - PANEL_MARGIN;
+    open.panel.style.setProperty('--ink-tallest', `${Math.max(LEAST_PANEL, Math.floor(room))}px`);
   }
 
   const focusFirst = (panel: HTMLElement) => () => panel.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
@@ -255,7 +284,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     return true;
   }
 
-  const onPressElsewhere = (event: Event) => {
+  const onPress = (event: Event) => {
+    endPickingKeys();
     const path = event.composedPath();
     if (open && !path.includes(open.owner) && !path.includes(open.panel)) open.close();
   };
@@ -294,7 +324,34 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     else setStyle({ colour: value });
   }
 
+  /** The drawing before the picker began to recolour the selection: what it does is one undo step. */
+  let recolouredFrom: Drawing | null = null;
+
+  function beginRecolouring(): void {
+    // What is being drawn is a step of its own, and the selection waits for it
+    if (recolouredFrom || !hasSelection() || input.state.active) return;
+    recolouredFrom = session.drawing();
+    session.begin();
+  }
+
+  function endRecolouring(): void {
+    if (!recolouredFrom) return;
+    const from = recolouredFrom;
+    recolouredFrom = null;
+    // Back at the colours it began with, there is nothing to undo
+    if (isSame(from, session.drawing())) session.rollback();
+    else session.commit();
+    surface.refresh();
+    // Only now can it be undone, which the surface doesn't tell
+    refresh();
+  }
+
+  /** End what goes on in the colour picker, before anything else happens: all of it, or a run of keys. */
+  let endPicking = () => {};
+  let endPickingKeys = () => {};
+
   function undo(): void {
+    endPicking();
     if (session.undo()) surface.refresh();
     refresh();
   }
@@ -381,13 +438,32 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       mark(isValid());
       if (isValid()) closePopover();
     });
-    // On a small screen it is always in sight beside the swatches
+    const picker = createPicker(doc, {
+      labels,
+      percent: value => format(value, 'percent'),
+      onInput(value) {
+        beginRecolouring();
+        setColour(value);
+        field.value = value;
+        mark(true);
+      },
+      onEnd: endRecolouring,
+    });
+    endPicking = picker.end;
+    endPickingKeys = picker.endKeys;
+    picker.element.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      handled(event);
+      closePopover();
+    });
     updates.push(() => {
-      if (room !== 'wide' && doc.activeElement !== field) show();
+      const value = colour();
+      if (value !== null) picker.show(value);
+      if (doc.activeElement !== field) show();
     });
 
     const isCustom = (value: string | null) => value !== null && !(INK_PALETTE as readonly string[]).includes(value);
-    /** One where the field has a popover, and one where it is beside it. */
+    /** One where the picker and the field have a popover, and one where they are beside it. */
     const openers = [0, 1].map(() => {
       const opener = button(labels.customColour, 'ink-swatch ink-custom', () => {}, icon(doc, 'custom'));
       press(opener, () => isCustom(colour()));
@@ -397,21 +473,34 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       });
       return opener;
     });
-    const enter = () => {
-      show();
-      field.focus();
-      field.select();
-    };
     const customPanel = panel();
     customPanel.classList.add('ink-below-strip');
-    popover(openers[0], customPanel, enter);
-    openers[1].addEventListener('click', enter);
+    popover(openers[0], customPanel, () => {
+      show();
+      // The field would bring up the keyboard of a tablet, over what the picker is for
+      if (doc.defaultView?.matchMedia('(pointer: coarse)').matches) {
+        picker.square.focus({ preventScroll: true });
+        return;
+      }
+      field.focus();
+      field.select();
+    });
+    const showPicker = (isShown: boolean) => {
+      if (!isShown) picker.end();
+      picker.element.hidden = !isShown;
+      openers[1].setAttribute('aria-expanded', String(isShown));
+    };
+    openers[1].addEventListener('click', () => {
+      const isShown = picker.element.hidden !== false;
+      showPicker(isShown);
+      if (isShown) picker.element.scrollIntoView?.({ block: 'nearest' });
+    });
 
     const colours = group(labels.colour, ...swatches);
     updates.push(() => {
       colours.hidden = !canColour();
     });
-    return { colours, field, openers, customPanel };
+    return { colours, field, picker: picker.element, showPicker, openers, customPanel };
   }
 
   const canColour = () => hasSelection() || styled() !== null;
@@ -481,7 +570,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     updates.push(() => {
       // Changing it would become part of the stroke, or be undone with it
       for (const element of [opener, ...papers]) element.disabled = input.state.active;
-      undoButton.disabled = !session.canUndo;
+      // The button ends what the picker is doing first
+      undoButton.disabled = !session.canUndo && !recolouredFrom;
       redoButton.disabled = !session.canRedo;
     });
     const paperPanel = panel();
@@ -551,7 +641,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   /** Puts together all that changes the drawing, and returns what lays it out for a small screen or not. */
   function build(): (room: Room) => void {
     const { tools, shapePanel } = toolControls();
-    const { colours, field, openers, customPanel } = colourControls();
+    const { colours, field, picker, showPicker, openers, customPanel } = colourControls();
     const { widthGroup, opacityGroup } = styleControls();
     const selection = selectionControls();
     const { paper, papers, paperPanel, history, redoButton } = pageControls();
@@ -582,9 +672,10 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       strip.hidden = narrow;
       openers[0].remove();
       openers[1].remove();
+      showPicker(!narrow);
       if (narrow) {
         colours.append(openers[1], field);
-        stylePanel.replaceChildren(colours, widthGroup, opacityGroup, selection);
+        stylePanel.replaceChildren(colours, picker, widthGroup, opacityGroup, selection);
         // With nothing to redo as a rule, it is the one to go where there's no room
         const isTight = room === 'tight';
         (isTight ? redoAlone : history).append(redoButton);
@@ -597,7 +688,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
         colours.append(openers[0]);
         history.append(redoButton);
         moreButton.remove();
-        customPanel.replaceChildren(field);
+        customPanel.replaceChildren(picker, field);
         strip.replaceChildren(colours, widthGroup, opacityGroup, selection);
         paperPanel.replaceChildren(papers);
         bar.replaceChildren(tools, paper, history, finger, view);
@@ -619,6 +710,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     showEnds(bar);
     showEnds(strip);
     closeStale();
+    limitHeight();
     // A control that can't be used any more would lose the focus, and the shortcuts with it
     if (hadFocus && (focused.matches(':disabled') || focused.closest('[hidden]') || !root.contains(doc.activeElement))) {
       surface.element.focus({ preventScroll: true });
@@ -644,10 +736,11 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     closePopover,
     cancel: () => options.onCancel(),
     destroy() {
+      endPicking();
       stopSilence();
       host.removeEventListener('keydown', onKey);
       surface.element.removeEventListener('keydown', onKey);
-      doc.removeEventListener('pointerdown', onPressElsewhere, true);
+      doc.removeEventListener('pointerdown', onPress, true);
       updates.length = 0;
       open = null;
       root.remove();
@@ -658,7 +751,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   host.append(root);
   host.addEventListener('keydown', onKey);
   surface.element.addEventListener('keydown', onKey);
-  doc.addEventListener('pointerdown', onPressElsewhere, true);
+  doc.addEventListener('pointerdown', onPress, true);
   refresh();
   return toolbar;
 }
