@@ -9,6 +9,7 @@ import { nodeCodec, testPng } from '../../../ink/src/testPng';
 import { drawingOf, stroke, uuid } from '../../../ink/src/testSession';
 import enGB from '../../locales/en-GB.json';
 import { cleanupTestDB, createTestNote, initTestDB } from '../../test/db-utils';
+import { reactiveProps } from '../../test/reactiveProps.svelte';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { attachmentService } from '../services/attachmentService';
 import { cryptoService } from '../services/crypto';
@@ -34,6 +35,8 @@ const NOW = new Date(2026, 11, 29, 12);
 
 describe('the version history', () => {
   let view: ReturnType<typeof mount> | null = null;
+  /** What the open modal was given, to change as the app does */
+  let given: { show: boolean; noteId: string };
   let key: CryptoKey;
 
   beforeEach(async () => {
@@ -88,7 +91,9 @@ describe('the version history', () => {
 
   async function open(props: Record<string, unknown> = {}) {
     const onClose = vi.fn();
-    view = mount(VersionHistoryModal, { target: document.body, props: { show: true, noteId: NOTE, onClose, ...props } });
+    const reactive = reactiveProps({ show: true, noteId: NOTE, onClose, ...props });
+    given = reactive;
+    view = mount(VersionHistoryModal, { target: document.body, props: reactive });
     await vi.waitFor(() => expect(entries().length).toBeGreaterThan(0));
     return onClose;
   }
@@ -98,6 +103,8 @@ describe('the version history', () => {
   const entries = () => all<HTMLButtonElement>('button').filter(({ textContent }) => /^\s*v\d+/.test(textContent ?? ''));
   const text = () => document.querySelector('pre.font-mono')?.textContent;
   const preview = () => document.querySelector<HTMLElement>('[data-testid="version-markdown"]');
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
+  const escape = () => dialog()?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   const pages = () => all('[data-testid="version-page"]');
   const pictures = () => [...preview()?.querySelectorAll('img') ?? []].map(img => img.getAttribute('src')?.split(':')[0]);
 
@@ -185,12 +192,27 @@ describe('the version history', () => {
     await vi.waitFor(() => expect(opened()?.querySelector('img')).toBeTruthy());
 
     // Where a click on the picture puts it
-    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
-    const escape = () => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
-    dialog.focus();
+    dialog()?.focus();
     escape();
     await vi.waitFor(() => expect(opened()).toBeNull());
     expect(onClose).not.toHaveBeenCalled();
+    escape();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('closes with Escape for a note without versions, after another was closed with a page open', async () => {
+    const file = await photo('one.png');
+    await keep(1, pageLine('Photo', file.id), { ...drawing, attachments: [file] });
+    const onClose = await open();
+    await vi.waitFor(() => expect(all('[data-page]')).toHaveLength(1));
+    all('[data-page]')[0].click();
+    await vi.waitFor(() => expect(document.querySelector('[data-testid="version-page-open"]')).toBeTruthy());
+
+    given.show = false;
+    await vi.waitFor(() => expect(dialog()).toBeNull());
+    given.noteId = uuid(1001);
+    given.show = true;
+    await vi.waitFor(() => expect(document.body.textContent).toContain(enGB.versionHistory.versionsCreatedDuringSync));
     escape();
     expect(onClose).toHaveBeenCalled();
   });

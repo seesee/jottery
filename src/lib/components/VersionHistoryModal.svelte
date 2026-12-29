@@ -185,6 +185,8 @@
   // Load versions when modal opens or noteId changes
   $: if (show && noteId) {
     form = 'preview';
+    selectedVersion = null;
+    isPageOpen = false;
     asked = new Set();
     loadVersions();
   }
