@@ -4,7 +4,7 @@
  * is open, and the picker's hue: `refresh` shows what the session and the input say.
  */
 import { PAPERS } from '../format';
-import type { Tool } from '../format';
+import type { Drawing, Tool } from '../format';
 import type { ShapeKind } from '../geometry';
 import type { ToolChoice } from '../input';
 import { icon } from './icons';
@@ -111,6 +111,15 @@ const TENTHS = 10;
 const PANEL_MARGIN = 8;
 /** A panel is never made lower than this. */
 const LEAST_PANEL = 160;
+
+/** Whether nothing differs but the objects that say it. What only recolours a stroke shares its points. */
+function isSame(a: Drawing, b: Drawing): boolean {
+  if (a.page !== b.page || a.strokes.length !== b.strokes.length) return false;
+  return a.strokes.every((stroke, i) => {
+    const other = b.strokes[i];
+    return stroke === other || (stroke.id === other.id && stroke.pts === other.pts && stroke.colour === other.colour);
+  });
+}
 
 /** The page has shortcuts of its own, which must not act on what lies beneath. */
 function handled(event: Event): void {
@@ -275,7 +284,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     return true;
   }
 
-  const onPressElsewhere = (event: Event) => {
+  const onPress = (event: Event) => {
+    endPickingKeys();
     const path = event.composedPath();
     if (open && !path.includes(open.owner) && !path.includes(open.panel)) open.close();
   };
@@ -314,28 +324,34 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     else setStyle({ colour: value });
   }
 
-  /** Whether what the picker does to a selection is being gathered into one undo step. */
-  let isRecolouring = false;
+  /** The drawing before the picker began to recolour the selection: what it does is one undo step. */
+  let recolouredFrom: Drawing | null = null;
 
   function beginRecolouring(): void {
     // What is being drawn is a step of its own, and the selection waits for it
-    if (isRecolouring || !hasSelection() || input.state.active) return;
+    if (recolouredFrom || !hasSelection() || input.state.active) return;
+    recolouredFrom = session.drawing();
     session.begin();
-    isRecolouring = true;
   }
 
   function endRecolouring(): void {
-    if (!isRecolouring) return;
-    isRecolouring = false;
-    session.commit();
-    // Only now can it be undone
+    if (!recolouredFrom) return;
+    const from = recolouredFrom;
+    recolouredFrom = null;
+    // Back at the colours it began with, there is nothing to undo
+    if (isSame(from, session.drawing())) session.rollback();
+    else session.commit();
+    surface.refresh();
+    // Only now can it be undone, which the surface doesn't tell
     refresh();
   }
 
-  /** Ends a drag in the colour picker, before anything else happens. */
+  /** End what goes on in the colour picker, before anything else happens: all of it, or a run of keys. */
   let endPicking = () => {};
+  let endPickingKeys = () => {};
 
   function undo(): void {
+    endPicking();
     if (session.undo()) surface.refresh();
     refresh();
   }
@@ -425,8 +441,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     const picker = createPicker(doc, {
       labels,
       percent: value => format(value, 'percent'),
-      onStart: beginRecolouring,
       onInput(value) {
+        beginRecolouring();
         setColour(value);
         field.value = value;
         mark(true);
@@ -434,6 +450,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       onEnd: endRecolouring,
     });
     endPicking = picker.end;
+    endPickingKeys = picker.endKeys;
     picker.element.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing) return;
       handled(event);
@@ -553,7 +570,8 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
     updates.push(() => {
       // Changing it would become part of the stroke, or be undone with it
       for (const element of [opener, ...papers]) element.disabled = input.state.active;
-      undoButton.disabled = !session.canUndo;
+      // The button ends what the picker is doing first
+      undoButton.disabled = !session.canUndo && !recolouredFrom;
       redoButton.disabled = !session.canRedo;
     });
     const paperPanel = panel();
@@ -722,7 +740,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
       stopSilence();
       host.removeEventListener('keydown', onKey);
       surface.element.removeEventListener('keydown', onKey);
-      doc.removeEventListener('pointerdown', onPressElsewhere, true);
+      doc.removeEventListener('pointerdown', onPress, true);
       updates.length = 0;
       open = null;
       root.remove();
@@ -733,7 +751,7 @@ export function mountToolbar(host: HTMLElement, surface: Surface, options: Toolb
   host.append(root);
   host.addEventListener('keydown', onKey);
   surface.element.addEventListener('keydown', onKey);
-  doc.addEventListener('pointerdown', onPressElsewhere, true);
+  doc.addEventListener('pointerdown', onPress, true);
   refresh();
   return toolbar;
 }

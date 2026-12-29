@@ -11,11 +11,9 @@ export interface PickerOptions {
   labels: { hue: string; saturationBrightness: string; saturation: string; brightness: string };
   /** Writes a percentage, with its sign. */
   percent(value: number): string;
-  /** Before the first `onInput` of a drag, or of a key. */
-  onStart(): void;
   /** As it moves, with `#rrggbb`. Also if that is still the same colour. */
   onInput(colour: string): void;
-  /** When it is over, however it ended. */
+  /** When a drag, or a run of keys on one control, is over, however it ended. */
   onEnd(): void;
 }
 
@@ -24,10 +22,14 @@ export interface Picker {
   readonly square: HTMLElement;
   /** Shows a colour from elsewhere. What the picker itself has set last it shows already. */
   show(colour: string): void;
-  /** Ends a drag that is going on, and keeps what it did. */
+  /** Ends a drag or a run of keys that is going on, and keeps what it did. */
   end(): void;
+  /** Ends only a run of keys: call it when anything is pressed. */
+  endKeys(): void;
 }
 
+/** The menu; and touches, or an iPad may take the pen for handwriting. Pointer events come all the same. */
+const REFUSED = ['contextmenu', 'touchstart', 'touchmove'];
 const LAST_HUE = 359;
 const STEP = 1;
 const BIG_STEP = 10;
@@ -52,12 +54,14 @@ function stepOf(event: KeyboardEvent): [number, number] | null {
   }
 }
 
-export function createPicker(doc: Document, { labels, percent, onStart, onInput, onEnd }: PickerOptions): Picker {
+export function createPicker(doc: Document, { labels, percent, onInput, onEnd }: PickerOptions): Picker {
   /** More than the colour says: a grey has no hue, and black no saturation either. */
   let hsv: Hsv = { h: 0, s: 0, v: 0 };
   let shown = toHex(hsv);
   /** The pointer that is dragging. */
   let held: number | null = null;
+  /** Whether keys have moved something since it got the focus. */
+  let isStepping = false;
 
   function render(): void {
     const { h, s, v } = hsv;
@@ -78,9 +82,14 @@ export function createPicker(doc: Document, { labels, percent, onStart, onInput,
   }
 
   function end(): void {
-    if (held === null) return;
+    if (held === null && !isStepping) return;
     held = null;
+    isStepping = false;
     onEnd();
+  }
+
+  function endKeys(): void {
+    if (isStepping) end();
   }
 
   /**
@@ -106,7 +115,8 @@ export function createPicker(doc: Document, { labels, percent, onStart, onInput,
     element.addEventListener('pointerdown', event => {
       // Or the browser would select text, and move the focus elsewhere
       event.preventDefault();
-      if (held !== null || event.button !== 0) return;
+      // With Ctrl, a Mac asks for the menu
+      if (held !== null || event.button !== 0 || (event.pointerType === 'mouse' && event.ctrlKey)) return;
       element.focus({ preventScroll: true });
       held = event.pointerId;
       try {
@@ -114,12 +124,15 @@ export function createPicker(doc: Document, { labels, percent, onStart, onInput,
       } catch {
         // It has gone already, or was never a real one
       }
-      onStart();
       follow(event);
     });
     element.addEventListener('pointermove', event => {
-      if (event.pointerId === held) follow(event);
+      if (event.pointerId !== held) return;
+      // It lifted unseen, and now only hovers
+      if (event.pointerType !== 'touch' && event.buttons === 0) end();
+      else follow(event);
     });
+    for (const type of REFUSED) element.addEventListener(type, event => event.preventDefault(), { passive: false });
     for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
       element.addEventListener(type, event => {
         if (event.pointerId === held) end();
@@ -127,15 +140,19 @@ export function createPicker(doc: Document, { labels, percent, onStart, onInput,
     }
     element.addEventListener('keydown', event => {
       const step = stepOf(event);
-      if (!step) return;
+      if (!step) {
+        // Such as those for undo. Shift only makes the next step bigger
+        if (event.key !== 'Shift') endKeys();
+        return;
+      }
       // The page and the panel would scroll
       event.preventDefault();
       event.stopPropagation();
       if (held !== null) return;
-      onStart();
+      isStepping = true;
       move(...step);
-      onEnd();
     });
+    element.addEventListener('blur', endKeys);
 
     return {
       element,
@@ -186,5 +203,6 @@ export function createPicker(doc: Document, { labels, percent, onStart, onInput,
       render();
     },
     end,
+    endKeys,
   };
 }

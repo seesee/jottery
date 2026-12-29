@@ -430,10 +430,55 @@ describe('the colour picker', () => {
     expect(penColour()).toBe('#ff0000');
     point(square, 'pointermove', 100, 100, { pointerId: 1 });
     expect(penColour()).toBe('#ffffff');
-    point(square, 'pointercancel', 100, 100, { pointerId: 1 });
-    // The other buttons of a mouse do nothing
-    point(square, 'pointerdown', 300, 100, { pointerType: 'mouse', button: 2, buttons: 2 });
-    expect(penColour()).toBe('#ffffff');
+    point(square, 'pointerup', 100, 100, { pointerId: 1, buttons: 0 });
+    // The other buttons of a mouse do nothing, nor does what asks for the menu on a Mac
+    for (const init of [{ button: 2, buttons: 2 }, { ctrlKey: true }]) {
+      point(square, 'pointerdown', 300, 100, { pointerType: 'mouse', ...init });
+      point(square, 'pointermove', 300, 100, { pointerType: 'mouse', ...init });
+      expect(penColour()).toBe('#ffffff');
+    }
+  });
+
+  it('lets go of a pointer that lifted unseen, and only hovers now', () => {
+    const { square, point, penColour } = opened();
+    for (const pointerType of ['mouse', 'pen']) {
+      point(square, 'pointerdown', 300, 100, { pointerType });
+      const before = penColour();
+      point(square, 'pointermove', 100, 100, { pointerType, buttons: 0 });
+      point(square, 'pointermove', 100, 100, { pointerType });
+      expect(penColour()).toBe(before);
+    }
+  });
+
+  it.each(['contextmenu', 'touchstart', 'touchmove'])('keeps the system from acting on a press of its own: %s', type => {
+    const { square, hue } = opened();
+    for (const target of [square, hue]) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+  });
+
+  it('keeps its keys from the page', () => {
+    const { square, hue, key } = opened();
+    const heard = vi.fn();
+    document.addEventListener('keydown', heard);
+    try {
+      for (const target of [square, hue]) for (const name of ['ArrowUp', 'ArrowRight', 'Home', 'PageDown']) key(name, {}, target);
+      expect(heard).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('keydown', heard);
+    }
+  });
+
+  it.each([true, false])('has the focus from the start where a keyboard would come up over it: %s', isCoarse => {
+    const asked = vi.spyOn(window, 'matchMedia').mockImplementation(query => ({ matches: isCoarse && query === '(pointer: coarse)' }) as MediaQueryList);
+    try {
+      const { square, field } = opened();
+      expect(document.activeElement).toBe(isCoarse ? square : field());
+    } finally {
+      asked.mockRestore();
+    }
   });
 
   it('holds on to the pointer', () => {
@@ -473,6 +518,122 @@ describe('the colour picker', () => {
       const { square, dragOn, get } = selected();
       dragOn(square, [[300, 100], [200, 150]]);
       expect((get(L.undo) as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    /** Whether what was done can be undone, and nothing is left open that another step would run into. */
+    const expectEnded = ({ surface: { session }, colours }: ReturnType<typeof selected>) => {
+      expect(session.canUndo).toBe(true);
+      expect(() => session.begin()).not.toThrow();
+      session.commit();
+      session.undo();
+      expect([colours(), session.canUndo]).toEqual([['#ff0000', '#1a1a1a'], false]);
+    };
+    type Selected = ReturnType<typeof selected>;
+    const turn = ({ toolbarHost, host, surface }: Selected, width: number) => {
+      resizeTo(toolbarHost, width, 50);
+      resizeTo(host, width, 400);
+      surface.layout();
+    };
+    const exits: [string, number, (all: Selected) => void][] = [
+      ['the pointer is cancelled', 1000, ({ square, point }) => point(square, 'pointercancel', 200, 150, { buttons: 0 })],
+      ['the pointer is captured by something else', 1000, ({ square, point }) => point(square, 'lostpointercapture', 200, 150)],
+      ['the pointer lifted unseen', 1000, ({ square, point }) => point(square, 'pointermove', 200, 150, { buttons: 0 })],
+      ['the toolbar goes', 1000, ({ toolbar }) => toolbar.destroy()],
+      ['a large screen becomes a small one', 1000, all => turn(all, 320)],
+      ['a small screen becomes a large one', 320, all => turn(all, 1000)],
+      ['the picker is hidden', 320, ({ click }) => click(L.customColour)],
+      ['the panel closes', 1000, ({ toolbar }) => toolbar.closePopover()],
+    ];
+
+    it.each(exits)('ends a drag when %s', (_, width, exit) => {
+      const all = selected(width);
+      all.point(all.square, 'pointerdown', 300, 100);
+      all.point(all.square, 'pointermove', 200, 150);
+      expect(all.surface.session.canUndo).toBe(false);
+      exit(all);
+      expectEnded(all);
+    });
+
+    const keyExits: typeof exits = [
+      ...exits.slice(3),
+      ['the focus goes elsewhere', 1000, ({ field }) => field().focus()],
+      ['another key is pressed', 1000, ({ square, key }) => key('Meta', { metaKey: true }, square)],
+      ['Escape closes the picker', 1000, ({ square, key }) => key('Escape', {}, square)],
+      ['something is pressed', 320, ({ get }) => get(swatch(1)).dispatchEvent(pointerEvent('pointerdown', 0, 0))],
+    ];
+
+    it.each(keyExits)('makes a run of keys one step, which ends when %s', (_, width, exit) => {
+      const all = selected(width);
+      all.square.focus();
+      for (let i = 0; i < 10; i++) {
+        all.key(i % 2 ? 'ArrowDown' : 'ArrowLeft', { repeat: i > 5 }, all.square);
+        // A step to be bigger with Shift is one of the run
+        all.key('Shift', { shiftKey: true }, all.square);
+      }
+      expect(all.surface.session.canUndo).toBe(false);
+      exit(all);
+      expectEnded(all);
+    });
+
+    it('makes one step of the keys, and another of the drag after them', () => {
+      const { square, key, dragOn, surface, colours } = selected();
+      square.focus();
+      key('ArrowDown', {}, square);
+      key('ArrowDown', {}, square);
+      const first = colours();
+      dragOn(square, [[200, 150]]);
+      surface.session.undo();
+      expect(colours()).toEqual(first);
+      surface.session.undo();
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+    });
+
+    it('can undo a run of keys with the button and with the keys', () => {
+      const { square, key, get, click, colours } = selected();
+      square.focus();
+      key('ArrowDown', {}, square);
+      expect((get(L.undo) as HTMLButtonElement).disabled).toBe(false);
+      click(L.undo);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      square.focus();
+      key('ArrowDown', {}, square);
+      key('Meta', { metaKey: true }, square);
+      key('z', { metaKey: true }, square);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+    });
+
+    it('adds no step for a drag that ends where it began, or a press that changes nothing', () => {
+      const { square, dragOn, surface, colours, point } = selected();
+      surface.input.setSelection([uuid(1)]);
+      const { session } = surface;
+      dragOn(square, [[300, 100]]);
+      expect(session.canUndo).toBe(false);
+      dragOn(square, [[300, 100], [200, 150]]);
+      session.undo();
+      surface.refresh();
+      const before = session.drawing();
+      point(square, 'pointerdown', 300, 100);
+      point(square, 'pointermove', 200, 150);
+      point(square, 'pointermove', 300, 100);
+      point(square, 'pointerup', 300, 100, { buttons: 0 });
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      // As if it had never been: what was undone can be done again, and nothing is unsaved
+      expect([session.canUndo, session.canRedo, session.drawing() === before]).toEqual([false, true, true]);
+    });
+
+    it('leaves alone what a pen on the canvas is moving', () => {
+      const { square, key, fire, click, surface, strokes, colours } = selected();
+      key('Escape', {}, square);
+      const at = strokes()[0].pts[0];
+      fire('pointerdown', 75, 50);
+      click(L.customColour);
+      key('ArrowDown', {}, square);
+      expect(colours()).toEqual(['#ff0000', '#1a1a1a']);
+      fire('pointermove', 85, 60);
+      fire('pointerup', 85, 60, { buttons: 0 });
+      expect(strokes()[0].pts[0]).not.toBe(at);
+      expect(surface.session.undo()).toBe(true);
+      expect([strokes()[0].pts[0], surface.session.canUndo]).toEqual([at, false]);
     });
 
     it('ends the step when the picker closes under the pointer, and lets go of it', () => {
