@@ -45,6 +45,17 @@ struct DrawingPresentationTests {
         func attachmentCount() -> Int? { state.displayedNote(id: noteId)?.attachments.count }
     }
 
+    /// Sees the view that it is in leave the screen. The canvas can be back within a
+    /// frame or two, and a look every so often would miss that it had gone.
+    private final class Departure: UIView {
+        private(set) var hasHappened = false
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { hasHappened = true }
+        }
+    }
+
     private func openMainView() async throws -> Opened {
         let state = try TestVaults.makeState()
         state.keyManager.unlockWithKeyData(Data(repeating: 7, count: 32))
@@ -102,13 +113,15 @@ struct DrawingPresentationTests {
         let (session, page) = try await opened.draw()
         try await page.stroke()
         await waitUntil { session.isDirty }
+        let departure = Departure()
+        page.webView.addSubview(departure)
 
         if what == "UIKit" {
             opened.window.rootViewController?.dismiss(animated: false)
         } else {
             opened.state.presentedSheet = .settings
         }
-        await waitUntil { page.webView.window == nil }
+        #expect(await waitUntil { departure.hasHappened })
         if what != "UIKit" { opened.state.presentedSheet = nil }
 
         await waitUntil { opened.canvas === page.webView }
