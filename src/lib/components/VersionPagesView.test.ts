@@ -76,6 +76,19 @@ describe('the pages of a version', () => {
   const listed = (id: string, more: Partial<Attachment> = {}): Attachment =>
     ({ id, data: id, filename: 'unreadable', mimeType: 'image/png', size: 1, ...more });
 
+  /** The blob URLs that are made from now on and not yet let go */
+  function watchUrls() {
+    const urls = new Set<string>();
+    const create = URL.createObjectURL.bind(URL);
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
+      const url = create(blob);
+      urls.add(url);
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(url => void urls.delete(url));
+    return urls;
+  }
+
   const tiles = () => [...document.querySelectorAll<HTMLElement>('[data-testid="version-page"]')];
   const labels = () => tiles().map(tile => tile.querySelector('p')?.textContent);
   const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('[data-page]')];
@@ -216,14 +229,7 @@ describe('the pages of a version', () => {
   });
 
   it('leave no picture behind, nor show one that comes late', async () => {
-    const urls = new Set<string>();
-    const create = URL.createObjectURL.bind(URL);
-    vi.spyOn(URL, 'createObjectURL').mockImplementation(blob => {
-      const url = create(blob);
-      urls.add(url);
-      return url;
-    });
-    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(url => void urls.delete(url));
+    const urls = watchUrls();
 
     const [one, lost] = [await drawn(1), listed(uuid(9))];
     const { promise, resolve } = Promise.withResolvers<RepairResult>();
@@ -239,5 +245,20 @@ describe('the pages of a version', () => {
     await promise;
     expect(urls.size).toBe(0);
     expect(document.body.textContent).toBe('');
+  });
+  it('let go of a picture that was still being read when the history closed', async () => {
+    const photo = await attachmentService.addAttachment(new File([new Uint8Array(testPng(nodeCodec))], 'photo.png', { type: 'image/png' }));
+    show(pageLine('Photo', photo.id), [photo]);
+    await vi.waitFor(() => expect(document.querySelector('[data-page] img')).not.toBeNull());
+    const urls = watchUrls();
+    const { promise, resolve } = Promise.withResolvers<Blob>();
+    const reading = vi.spyOn(attachmentService, 'getAttachmentData').mockReturnValue(promise);
+    buttons()[0].click();
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    await close();
+    resolve(new Blob([new Uint8Array(testPng(nodeCodec))], { type: 'image/png' }));
+    // Either it makes no URL, or it lets go of it
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(urls.size).toBe(0);
   });
 });

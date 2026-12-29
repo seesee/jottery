@@ -23,6 +23,8 @@
   export let attachments: Attachment[];
   /** The ids asked of the server since the history was opened: see `fetchPictures` */
   export let session: Set<string> = new Set();
+  /** Whether a page fills the view, to give it more room. To be read, not set. */
+  export let isPageOpen: boolean = false;
 
   /** The page that fills the view */
   interface Open {
@@ -45,6 +47,7 @@
   let isGone = false;
   let stopFetching = () => {};
 
+  $: isPageOpen = open !== null;
   $: result = versionPages(content, before);
   $: pages = result.pages;
   // A page can only be a picture. Anything else isn't fetched, and can't be shown.

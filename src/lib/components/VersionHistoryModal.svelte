@@ -36,6 +36,8 @@
   let restoring = false;
   /** How a version is shown that can be shown in either way */
   let form: 'preview' | 'text' = 'preview';
+  /** Whether a page of a drawing fills the view */
+  let isPageOpen = false;
   /** The files asked of the server since the history was opened, each only once */
   let asked = new Set<string>();
 
@@ -173,6 +175,7 @@
   }
 
   $: isDrawing = selectedVersion?.syntaxLanguage === DRAWING_LANGUAGE;
+  $: isPageShown = isDrawing && form === 'preview' && isPageOpen;
   $: hasPreview = isDrawing || selectedVersion?.syntaxLanguage === 'markdown';
   // The one shown next below, whatever the order
   $: versionBefore = selectedVersion ? versions[versions.indexOf(selectedVersion) + 1] : undefined;
@@ -262,7 +265,7 @@
               <div class="flex-1 p-4 flex flex-col overflow-hidden">
                 <div class="flex-1 flex flex-col space-y-4 min-h-0">
                   <!-- Metadata -->
-                  <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 text-sm flex-shrink-0">
+                  <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 text-sm flex-shrink-0" class:hidden={isPageShown}>
                     <div class="grid grid-cols-2 gap-2">
                       <div>
                         <span class="text-gray-600 dark:text-gray-400">{$_('versionHistory.version')}</span>
@@ -305,7 +308,7 @@
 
                   <!-- Content Preview -->
                   <div class="flex-1 flex flex-col min-h-0">
-                    <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <div class="mb-2 flex-wrap items-center justify-between gap-2 {isPageShown ? 'hidden' : 'flex'}">
                       <h3 class="text-sm font-medium text-gray-700 dark:text-gray-300">{$_('versionHistory.contentPreview')}</h3>
                       {#if hasPreview}
                         <div class="flex rounded-md border border-gray-300 p-0.5 dark:border-gray-600" role="group" aria-label={$_('versionHistory.showAs')}>
@@ -322,12 +325,12 @@
                         </div>
                       {/if}
                     </div>
-                    <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 overflow-y-auto flex-1 text-gray-900 dark:text-gray-100">
+                    <div class="bg-gray-50 dark:bg-gray-900 rounded-md {isPageShown ? '' : 'p-3'} overflow-y-auto flex-1 text-gray-900 dark:text-gray-100">
                       {#if hasPreview && form === 'preview'}
                         <!-- Another one for another version, which also stops what this one waits for -->
                         {#key selectedVersion.versionKey}
                           {#if isDrawing}
-                            <VersionPagesView content={selectedVersion.content} before={versionBefore?.content ?? null} attachments={selectedVersion.attachments ?? []} session={asked} />
+                            <VersionPagesView content={selectedVersion.content} before={versionBefore?.content ?? null} attachments={selectedVersion.attachments ?? []} session={asked} bind:isPageOpen />
                           {:else}
                             <VersionMarkdownView content={selectedVersion.content} attachments={selectedVersion.attachments ?? []} session={asked} />
                           {/if}
