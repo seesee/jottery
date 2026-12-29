@@ -97,6 +97,7 @@ The contracts in `docs/` define behaviour clients must share. Each client's suit
 | [note-title-fixture.json](note-title-fixture.json) | A note's title | web `noteTitle.fixture.test.ts`, TUI `src/models/virtual_tags.rs`, iOS `NoteTitleFixtureTests.swift` |
 | [drawing-note-fixture.json](drawing-note-fixture.json) | The page lines of a Drawing note: reading, adding, removing, moving and renaming them | web `drawingNote.fixture.test.ts`, iOS `DrawingNoteFixtureTests.swift` |
 | [drawing-merge-fixture.json](drawing-merge-fixture.json) | "Keep both drawings" in a conflict: the merged text, its attachments, and when the choice is offered | web `drawingMerge.fixture.test.ts`, iOS `DrawingMergeFixtureTests.swift` |
+| [drawing-version-fixture.json](drawing-version-fixture.json) | The changed pages of a version of a Drawing note: which are marked, and how many were changed and removed | web `versionPages.test.ts`, iOS `VersionPagesFixtureTests.swift` |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
@@ -113,6 +114,7 @@ Decided in December 2026 so that the clients agree:
 - **Duplicating** a note never pins the copy.
 - **A permanent deletion from another device** never removes a note with unsent changes: the unsent change wins, and the note stays and is pushed back to the other devices, given a date after the deletion if it hasn't one. Putting a note in the bin doesn't count as such a change ([sync-protocol.md](sync-protocol.md#what-a-client-does-with-a-deletion)).
 - **Drawing conflicts.** "Keep both drawings" keeps the local text and order of pages, and applies to it what the server's side did to the drawings since the common ancestor: a page redrawn, added, renamed or deleted on one side only takes that change, a page redrawn on both sides is there twice, the local one first, and a redrawn page is kept even if the other side deleted it. Without an ancestor, the result is the local text followed by the drawings that only the server's side has. Web and iOS offer it on the conflict screen when both sides can be read and don't name the same drawings; the TUI doesn't. The rules in [drawing-merge-fixture.json](drawing-merge-fixture.json) are the full statement.
+- **Drawings in version history.** Web and iOS show an old version of a Drawing note as its pages, with the changed ones marked by the rules in [drawing-version-fixture.json](drawing-version-fixture.json), and an old version of a Markdown note as its preview. Each compares a version with the entry shown next below it in its own list. The two lists are ordered differently (web by version number; iOS by time, and it also lists versions that exist only on the device), so the clients agree on how two versions are compared, not on which two. Only the pictures that a preview draws are fetched. A fetched file is stored on the device and old versions aren't pruned, so browsing them adds to local storage. A page opens read-only, in the canvas on web and in Quick Look on iOS. Web makes every link in a version's preview inert; on iOS an external link still opens when tapped, as in a locked note's preview. Restore is unchanged and takes the whole note. History made on web carries the reason `manual-sync` whatever the cause, so it reads "Saved"; the more exact labels appear on versions made by iOS.
 - **Colour names and tag colours** travel in JSON exports (`settings.colorPalette` and `settings.tagColors`, in the web's shape) and in backups' `settings` batch, between all three clients. They are not synced through the server.
 - **Restoring a backup**: web replaces the vault, and only when there isn't one yet; iOS and the TUI merge into the vault they open. This difference is intended.
 
@@ -132,6 +134,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | Duplicate | ✓ | ✓ | ✓ | The copy is never pinned |
 | Recycle bin, 30-day purge | ✓ | ✓ | ✓ | Purged at unlock, by the device's clock |
 | Version history, restore | ✓ | ✓ | ✓ | On iOS, history of states that were never synced stays on the device and is not in backups |
+| Drawings and Markdown previews in version history | ✓ | ✓ | ✗ shows the text | Changed pages follow `drawing-version-fixture.json` |
 | Note info | ✓ | ✓ | ✓ | |
 | Copy content | ✓ | ✓ | ✓ `o`, OSC 52 | TUI refuses notes over 100,000 bytes |
 | Copy link `[](link:UUID)` | ✓ | ✓ | ✓ `Shift+O` | |
