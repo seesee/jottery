@@ -41,7 +41,8 @@ extension L {
             "pen", "pencil", "shade", "eraser", "areaEraser", "lasso", "line", "arrow", "rectangle", "ellipse",
             "shapes", "colour", "customColour", "width", "opacity", "paper", "plain", "ruled", "grid", "dots",
             "undo", "redo", "fingerDraws", "fit", "zoomIn", "zoomOut", "duplicate", "deleteSelection", "done",
-            "cancel", "drawingFull", "pageEdge", "style", "more", "canvasLabel",
+            "cancel", "drawingFull", "pageEdge", "style", "more", "hue", "saturationBrightness", "saturation",
+            "brightness", "canvasLabel",
             "colourNames.black", "colourNames.grey", "colourNames.red", "colourNames.orange",
             "colourNames.yellow", "colourNames.green", "colourNames.blue", "colourNames.purple",
         ]
