@@ -336,7 +336,7 @@ async function resolveDownloadLinksByFilename(
 /**
  * Find an attachment by decrypted filename
  */
-async function findAttachmentByFilename(
+export async function findAttachmentByFilename(
   attachments: Attachment[],
   filename: string,
   cryptoKey: CryptoKey
