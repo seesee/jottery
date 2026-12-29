@@ -218,8 +218,8 @@
       </div>
 
       <!-- Content: Two-pane layout -->
-      <!-- One above the other in a narrow window, if it is high enough for both -->
-      <div class="flex-1 min-h-0 flex [@media(max-width:767px)_and_(min-height:500px)]:flex-col overflow-hidden">
+      <!-- One above the other in a narrow window: see the styles -->
+      <div class="panes {isPageShown ? 'with-page' : ''} flex-1 min-h-0 flex overflow-hidden">
         {#if loading}
           <div class="flex-1 flex items-center justify-center py-8">
             <div class="text-center">
@@ -236,7 +236,7 @@
           </div>
         {:else}
           <!-- Left pane: Version list -->
-          <div class="w-64 border-r [@media(max-width:767px)_and_(min-height:500px)]:max-h-36 [@media(max-width:767px)_and_(min-height:500px)]:w-auto [@media(max-width:767px)_and_(min-height:500px)]:border-b [@media(max-width:767px)_and_(min-height:500px)]:border-r-0 border-gray-200 dark:border-gray-700 overflow-y-auto flex-shrink-0">
+          <div class="list w-64 border-r border-gray-200 dark:border-gray-700 overflow-y-auto flex-shrink-0">
             <div class="p-2">
               {#each versions as version (version.versionKey)}
                 <button
@@ -263,7 +263,7 @@
           </div>
 
           <!-- Right pane: Preview -->
-          <div class="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden" data-testid="version-pane">
+          <div class="version flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden" data-testid="version-pane">
             {#if selectedVersion}
               <!-- Where there is no height for all of it, it scrolls as a whole -->
               <div class="flex-1 min-h-0 p-4 flex flex-col overflow-y-auto">
@@ -311,7 +311,7 @@
                   </div>
 
                   <!-- Content Preview -->
-                  <div class="flex-1 flex flex-col min-h-0">
+                  <div class="shown flex-1 flex flex-col min-h-0">
                     <div class="mb-2 flex-wrap items-center justify-between gap-2 {isPageShown ? 'hidden' : 'flex'}">
                       <h3 class="text-sm font-medium text-gray-700 dark:text-gray-300">{$_('versionHistory.contentPreview')}</h3>
                       {#if hasPreview}
@@ -329,7 +329,7 @@
                         </div>
                       {/if}
                     </div>
-                    <div class="bg-gray-50 dark:bg-gray-900 rounded-md {isPageShown ? '' : 'p-3'} overflow-y-auto flex-1 text-gray-900 dark:text-gray-100">
+                    <div class="bg-gray-50 dark:bg-gray-900 rounded-md {isPageShown ? '' : 'p-3'} overflow-y-auto flex-1 text-gray-900 dark:text-gray-100" data-testid="version-content">
                       {#if hasPreview && form === 'preview'}
                         <!-- Another one for another version, which also stops what this one waits for -->
                         {#key selectedVersion.versionKey}
@@ -397,3 +397,47 @@
     }}
   />
 {/if}
+
+<style>
+  /* Not wide enough for both, or for both to be of use where there is height for them */
+  @media (max-width: 559px), (max-width: 767px) and (min-height: 500px) {
+    .panes {
+      flex-direction: column;
+    }
+
+    .list {
+      width: auto;
+      max-height: 9rem;
+      border-right-width: 0;
+      border-bottom-width: 1px;
+    }
+
+    /* An opened page needs the room */
+    .with-page .list {
+      display: none;
+    }
+  }
+
+  /* However many tags there are, at least 10rem for the version itself, below its heading */
+  @media (max-width: 767px), (max-height: 599px) {
+    .shown {
+      min-height: 13.25rem;
+    }
+
+    .shown > :last-child {
+      min-height: 10rem;
+    }
+  }
+
+  /* Neither wide nor high: all of it scrolls, the list as well */
+  @media (max-width: 559px) and (max-height: 499px) {
+    .panes {
+      overflow-y: auto;
+    }
+
+    .version {
+      flex: none;
+      overflow: visible;
+    }
+  }
+</style>

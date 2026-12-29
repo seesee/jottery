@@ -69,6 +69,14 @@ test('an old version of a drawing shows its picture, and can be restored', async
   await page.keyboard.press('Enter');
   await expect(history.getByTestId('ink-canvas')).toBeVisible();
   expect((await history.getByTestId('ink-canvas').boundingBox())?.height).toBeGreaterThan(250);
+  // In a small window it still has room, without scrolling
+  await page.setViewportSize({ width: 320, height: 480 });
+  await expect(async () => {
+    const box = await history.getByTestId('ink-canvas').boundingBox();
+    const buttons = await history.getByRole('button', { name: 'Restore this version' }).boundingBox();
+    expect(Math.min((box?.y ?? 0) + (box?.height ?? 0), buttons?.y ?? 0) - (box?.y ?? 0)).toBeGreaterThan(150);
+  }).toPass({ timeout: 5000 });
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.keyboard.press('Escape');
   await expect(pages.getByRole('button')).toBeFocused();
 
@@ -82,32 +90,62 @@ test('an old version of a drawing shows its picture, and can be restored', async
   await expect(app.pageButtons.locator('img')).toBeVisible();
 });
 
-for (const [width, height] of [[667, 375], [568, 320], [375, 667], [900, 400]]) {
-  test(`an old version can be read in a window of ${width} by ${height}`, async ({ page }) => {
+const TAGS = ['gardening', 'kitchen', 'measurements', 'workshop', 'paint colours', 'spring', 'to do', 'ideas'];
+
+for (const tags of [[], TAGS]) {
+  test(`an old version with ${tags.length} tags can be read in a window of any size`, async ({ page }) => {
     const app = new JotteryPage(page);
     await app.setup();
-    await app.createNote('Words of an old version');
+    await app.createNote('Words of an old version', tags);
     // Which keeps a version with the text
     await page.getByRole('button', { name: 'Close note' }).click();
     await app.noteListItems.first().click();
     const history = await app.openVersionHistory();
     await expect(history.getByTestId('version-markdown')).toContainText('Words of an old version');
-    await page.setViewportSize({ width, height });
+    await expect(history.getByTestId('version-pane').getByText(/^\s*#/)).toHaveCount(tags.length);
 
-    // With the wheel, as a script can scroll what a person can't
-    const area = await history.getByTestId('version-pane').boundingBox();
-    if (!area) throw new Error('No version on screen');
-    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
-    const reach = (what: ReturnType<typeof history.locator>) => expect(async () => {
-      await page.mouse.wheel(0, 40);
-      await expect(what).toBeInViewport({ ratio: 1, timeout: 200 });
-    }).toPass({ timeout: 5000 });
+    /** The size of the part that isn't cut off by what it scrolls in, all of which is in the window */
+    const seen = (selector: string) => history.locator(selector).evaluate(element => {
+      let { left, top, right, bottom } = element.getBoundingClientRect();
+      for (let around = element.parentElement; around && !around.matches('[role="dialog"]'); around = around.parentElement) {
+        if (getComputedStyle(around).overflow === 'visible') continue;
+        const box = around.getBoundingClientRect();
+        [left, top] = [Math.max(left, box.left), Math.max(top, box.top)];
+        [right, bottom] = [Math.min(right, box.right), Math.min(bottom, box.bottom)];
+      }
+      return { width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
+    });
 
-    await reach(history.getByRole('button', { name: 'Text', exact: true }));
-    await reach(history.getByTestId('version-markdown').getByText('Words of an old version'));
-    await page.mouse.wheel(0, -2000);
-    await reach(history.getByRole('button', { name: 'Text', exact: true }));
-    await history.getByRole('button', { name: 'Text', exact: true }).click();
-    await reach(history.locator('pre'));
+    for (const [width, height] of [[320, 480], [360, 499], [320, 568], [375, 667], [568, 320], [667, 375], [900, 400], [1280, 720]]) {
+      await test.step(`${width} by ${height}`, async () => {
+        await page.setViewportSize({ width, height });
+        const area = await history.getByTestId('version-pane').boundingBox();
+        if (!area) throw new Error('No version on screen');
+        // With the wheel, as a script can scroll what a person can't
+        const scrollTo = async (isThere: () => Promise<void>) => {
+          // Just above the buttons at the bottom
+          await page.mouse.move(area.x + area.width / 2, height - 120);
+          await page.mouse.wheel(0, -5000);
+          await expect(async () => {
+            await page.mouse.wheel(0, 30);
+            await isThere();
+          }).toPass({ timeout: 5000, intervals: [50] });
+        };
+        const text = history.getByRole('button', { name: 'Text', exact: true });
+        const preview = history.getByRole('button', { name: 'Preview', exact: true });
+
+        await scrollTo(() => expect(text).toBeInViewport({ ratio: 1, timeout: 50 }));
+        await text.click();
+        await scrollTo(() => expect(history.locator('pre')).toBeInViewport({ ratio: 1, timeout: 50 }));
+        await scrollTo(() => expect(preview).toBeInViewport({ ratio: 1, timeout: 50 }));
+        await preview.click();
+        await scrollTo(async () => {
+          const box = await seen('[data-testid="version-content"]');
+          expect(box.width).toBeGreaterThanOrEqual(150);
+          // In a wide window the history is only as high as a short text needs
+          expect(box.height).toBeGreaterThanOrEqual(width < 1024 ? 150 : 120);
+        });
+      });
+    }
   });
 }
