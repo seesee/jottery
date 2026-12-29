@@ -16,10 +16,8 @@ final class VersionPictures {
     /// Replaced by tests.
     var fetch: @MainActor (AppState, AttachmentRef) async -> VersionPictureState = { await $0.fetchVersionPicture($1) }
 
-    /// Lets the view appear first. SwiftUI can start a view's task before that, and loses
-    /// what it writes to the view's state unless it has waited for something. Replaced by
-    /// tests, to see a version before its files have been looked for.
-    var willLook: @MainActor () async -> Void = { await Task.yield() }
+    /// Replaced by tests, to see a version before its files have been looked for.
+    var willLook: @MainActor () async -> Void = {}
 
     private var asked: [String: Task<VersionPictureState, Never>] = [:]
 

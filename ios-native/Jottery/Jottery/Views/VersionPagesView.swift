@@ -72,26 +72,41 @@ struct VersionPagesView: View {
 
     // MARK: - A page
 
+    /// What the grid shows of a page.
+    private struct Cell {
+        let page: VersionPages.Page
+        let number: Int
+        let file: AttachmentRef?
+        /// What there is to say in place of its picture.
+        let problem: String?
+        let isHere: Bool
+    }
+
     private var grid: some View {
+        // Worked out here and not in the grid, which makes its cells later. If nothing but
+        // they had read the states, a change before that could leave a cell as it was.
+        let cells = version.pages.enumerated().map { index, page in
+            let file = file(of: page)
+            return Cell(
+                page: page, number: index + 1, file: file, problem: problem(with: file),
+                isHere: file.map { states[$0.data] == .here && !failed.contains($0.data) } ?? false
+            )
+        }
         let width: CGFloat = textSize.isAccessibilitySize ? 240 : 140
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: width, maximum: 320), spacing: 16, alignment: .top)], spacing: 16) {
             // Two pages can have one id, so they go by their place
-            ForEach(Array(version.pages.enumerated()), id: \.offset) { index, page in
-                cell(page, number: index + 1)
-            }
+            ForEach(cells, id: \.number) { cell($0) }
         }
     }
 
     @ViewBuilder
-    private func cell(_ page: VersionPages.Page, number: Int) -> some View {
-        let file = file(of: page)
-        let isHere = file.map { states[$0.data] == .here && !failed.contains($0.data) } ?? false
-        let problem = problem(with: file)
+    private func cell(_ cell: Cell) -> some View {
+        let (page, number, problem) = (cell.page, cell.number, cell.problem)
         let place = L.drawingPageOf(number, version.pages.count)
         let value = [page.isChanged ? L.versionPageChanged : nil, problem].compactMap(\.self).joined(separator: ", ")
 
         Group {
-            if let file, isHere {
+            if let file = cell.file, cell.isHere {
                 Button { open(file) } label: {
                     labelled(page, number: number) {
                         VersionPageThumbnail(file: file) { failed.insert(file.data) }
@@ -245,10 +260,7 @@ private struct VersionPageThumbnail: View {
     }
 
     private func load() async {
-        // One that is drawn already comes at once, and the view may not have appeared yet
-        // (see `VersionPictures.willLook`)
-        await Task.yield()
-        guard !Task.isCancelled, let repo = appState.attachmentRepo, let key = appState.keyManager.masterKey else { return }
+        guard let repo = appState.attachmentRepo, let key = appState.keyManager.masterKey else { return }
         let blobId = file.data
         let drawn = await appState.versionThumbnails.image(for: file.byFile) {
             guard let blob = try repo.getBlob(id: blobId) else { return nil }
