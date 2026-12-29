@@ -16,6 +16,11 @@ final class VersionPictures {
     /// Replaced by tests.
     var fetch: @MainActor (AppState, AttachmentRef) async -> VersionPictureState = { await $0.fetchVersionPicture($1) }
 
+    /// Lets the view appear first. SwiftUI can start a view's task before that, and loses
+    /// what it writes to the view's state unless it has waited for something. Replaced by
+    /// tests, to see a version before its files have been looked for.
+    var willLook: @MainActor () async -> Void = { await Task.yield() }
+
     private var asked: [String: Task<VersionPictureState, Never>] = [:]
 
     /// Says of each of these files whether it's here, and fetches those that aren't, one
@@ -25,7 +30,8 @@ final class VersionPictures {
         _ refs: [AttachmentRef], in appState: AppState,
         onChange: (AttachmentRef, VersionPictureState) -> Void
     ) async {
-        guard !appState.isLocked else { return }
+        await willLook()
+        guard !Task.isCancelled, !appState.isLocked else { return }
         let held = appState.heldFiles(among: refs.map(\.data))
         for ref in refs { onChange(ref, held.contains(ref.data) ? .here : .fetching) }
         for ref in refs where !held.contains(ref.data) {

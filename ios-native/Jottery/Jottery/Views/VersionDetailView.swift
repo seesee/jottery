@@ -79,7 +79,7 @@ struct VersionDetailView: View {
     @ViewBuilder
     private func shown(_ opened: Opened) -> some View {
         if form == .preview, let pages = opened.pages {
-            VersionPagesView(version: pages, attachments: opened.attachments, pictures: pictures)
+            VersionPagesView(version: pages, attachments: opened.attachments, pictures: pictures, isRestoring: isRestoring)
         } else if opened.isEmpty {
             // Or it would look like one that failed to open
             Text(L.versionEmpty).foregroundStyle(.secondary).padding()

@@ -1,4 +1,5 @@
 import CryptoKit
+import QuickLook
 import SwiftUI
 import Testing
 import UIKit
@@ -63,10 +64,13 @@ struct VersionHistoryViewTests {
         /// Preview and Text, if they are offered.
         var forms: UISegmentedControl? { views(UISegmentedControl.self, in: window).first }
 
-        func showText() async throws {
+        func showPreview() async throws { try await choose(0) }
+        func showText() async throws { try await choose(1) }
+
+        private func choose(_ index: Int) async throws {
             await waitUntil { forms != nil }
             let forms = try #require(forms)
-            forms.selectedSegmentIndex = 1
+            forms.selectedSegmentIndex = index
             forms.sendActions(for: .valueChanged)
         }
 
@@ -242,8 +246,10 @@ struct VersionHistoryViewTests {
         // The oldest marks nothing
         await shown.leave()
         try await shown.open(1)
-        #expect(await waitUntil { shown.element(page(2, of: 2, "Two")) != nil })
-        #expect(shown.value(page(2, of: 2, "Two")) != L.versionPageChanged)
+        for label in [page(1, of: 2, "One"), page(2, of: 2, "Two")] {
+            #expect(await waitUntil { shown.element(label)?.accessibilityTraits.contains(.button) == true })
+            #expect(shown.value(label)?.contains(L.versionPageChanged) != true)
+        }
     }
 
     /// Nobody can say what changed since a version that can't be read.
@@ -308,6 +314,10 @@ struct VersionHistoryViewTests {
         try await shown.showText()
         #expect(await waitUntil { shown.element(content) != nil })
         #expect(shown.element(L.versionHistoryRestore) != nil)
+
+        // And back, with nothing left to wait for
+        try await shown.showPreview()
+        #expect(await waitUntil { shown.element(page(1, of: 2, "One"))?.accessibilityTraits.contains(.button) == true })
     }
 
     @Test func aFileThatCannotBeShownSaysSoOnItsPageOnly() async throws {
@@ -355,6 +365,72 @@ struct VersionHistoryViewTests {
         #expect(try history(state) == before, "looking changes nothing")
     }
 
+    /// The files written for Quick Look.
+    private func written(_ state: AppState) -> [String] {
+        (FileManager.default.enumerator(atPath: state.temporaryFiles.root.path)?.allObjects as? [String] ?? [])
+            .filter { $0.hasSuffix(".png") }
+    }
+
+    /// The view can go with Quick Look still open, as it does when a restore is done.
+    @Test(arguments: ["dismissed", "removed"])
+    func thePictureForQuickLookGoesWithTheView(how: String) async throws {
+        let state = try makeState()
+        state.temporaryFiles = TemporaryFiles(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let id = try note(in: state)
+        let one = try file(in: state)
+        try add(1, of: id, state, content: lines(("One", one)), refs: [one])
+        let shown = try show(id, in: state)
+        defer {
+            shown.close()
+            state.temporaryFiles.removeAll()
+        }
+        try await shown.open()
+        #expect(await waitUntil { shown.element(page(1, of: 1, "One"))?.accessibilityTraits.contains(.button) == true })
+        #expect(shown.element(page(1, of: 1, "One"))?.accessibilityActivate() == true)
+
+        func isQuickLookOpen() -> Bool {
+            var controller = shown.window.rootViewController
+            while let next = controller?.presentedViewController { controller = next }
+            return controller.map { String(describing: type(of: $0)).contains("QL") || $0 is QLPreviewController
+                || $0.children.contains { $0 is QLPreviewController } } == true && controller?.view.window != nil
+        }
+        #expect(await waitUntil { isQuickLookOpen() })
+        await Frames.pass(60)
+        #expect(written(state).count == 1, "it stays for as long as it's looked at")
+
+        if how == "dismissed" {
+            shown.window.rootViewController?.dismiss(animated: false)
+        } else {
+            shown.window.rootViewController = nil
+        }
+        #expect(await waitUntil { written(state).isEmpty })
+    }
+
+    @Test func noPageIsOpenedDuringARestore() async throws {
+        let state = try makeState()
+        state.temporaryFiles = TemporaryFiles(root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        let id = try note(in: state)
+        let one = try file(in: state)
+        try add(1, of: id, state, content: lines(("One", one)), refs: [one])
+        let version = try #require(try state.versionRepo?.getVersions(noteId: id).first)
+        let window = try DrawingPageHost.window(showing: UIHostingController(rootView: VersionDetailView(
+            version: version, before: nil, pictures: VersionPictures(), isRestoring: .constant(true), onRestore: {}
+        ).environment(state)))
+        let shown = Shown(state: state, window: window)
+        defer {
+            shown.close()
+            state.temporaryFiles.removeAll()
+        }
+        let label = page(1, of: 1, "One")
+        #expect(await waitUntil { shown.element(label)?.accessibilityTraits.contains(.button) == true })
+
+        _ = shown.element(label)?.accessibilityActivate()
+        await Frames.pass(60)
+
+        #expect(shown.element(label)?.accessibilityTraits.contains(.notEnabled) == true)
+        #expect(written(state).isEmpty)
+    }
+
     @Test func aDrawingIsRestoredFromItsPreview() async throws {
         let state = try makeState()
         let id = try note(in: state)
@@ -386,22 +462,68 @@ struct VersionHistoryViewTests {
     /// Answers once the gate is open. `asked` has what was asked for.
     @MainActor
     private final class Fetches {
+        @MainActor
+        private final class Record {
+            var asked: [String] = []
+            var answered = 0
+        }
+
         let gate = AsyncGate()
         let pictures = VersionPictures()
-        private(set) var asked: [String] = []
-        private(set) var answered = 0
+        private let record = Record()
+        var asked: [String] { record.asked }
+        var answered: Int { record.answered }
 
         init(_ answer: VersionPictureState, storing blob: Data? = nil) {
-            pictures.fetch = { [unowned self] state, ref in
-                asked.append(ref.id)
+            // Not this, which a test can be done with before the answer comes
+            pictures.fetch = { [gate, record] state, ref in
+                record.asked.append(ref.id)
                 await gate.wait()
                 if let blob {
                     try? state.attachmentRepo?.storeBlob(id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob)
                 }
-                answered += 1
+                record.answered += 1
                 return answer
             }
         }
+    }
+
+    /// Counts what the screen draws, so that something late has had its chance to show.
+    @MainActor
+    private final class Frames: NSObject {
+        private var count = 0
+        @objc private func drawn() { count += 1 }
+
+        static func pass(_ wanted: Int = 10) async {
+            let frames = Frames()
+            let link = CADisplayLink(target: frames, selector: #selector(drawn))
+            link.add(to: .main, forMode: .common)
+            #expect(await waitUntil { frames.count >= wanted })
+            link.invalidate()
+        }
+    }
+
+    /// Before anybody has looked, a page says nothing, and never that it's being fetched.
+    @Test func aPageThatIsHereIsNeverSaidToBeFetched() async throws {
+        let state = try makeState()
+        let id = try note(in: state)
+        let one = try file(in: state)
+        try add(1, of: id, state, content: lines(("One", one)), refs: [one])
+        let pictures = VersionPictures()
+        let gate = AsyncGate()
+        pictures.willLook = { await gate.wait() }
+        let shown = try show(id, in: state, pictures: pictures)
+        defer { shown.close() }
+        let label = page(1, of: 1, "One")
+
+        try await shown.open()
+        #expect(await waitUntil { await gate.waitingCount == 1 })
+        #expect(await waitUntil { shown.element(label) != nil })
+        #expect(shown.value(label)?.isEmpty != false)
+        #expect(!shown.labels.contains(L.versionFetching))
+
+        await gate.open()
+        #expect(await waitUntil { shown.element(label)?.accessibilityTraits.contains(.button) == true })
     }
 
     @Test(arguments: [VersionPictureState.here, .unreachable, .notOnServer])
@@ -445,6 +567,7 @@ struct VersionHistoryViewTests {
         #expect(await waitUntil { shown.element(page(1, of: 1, "Held"))?.accessibilityTraits.contains(.button) == true })
         await fetches.gate.open()
         #expect(await waitUntil { fetches.answered == 1 })
+        await Frames.pass()
         #expect(!shown.labels.contains(page(1, of: 1, "Gone")))
         #expect(shown.value(page(1, of: 1, "Held"))?.contains(L.versionNeverUploaded) != true)
 
@@ -486,6 +609,7 @@ struct VersionHistoryViewTests {
         await fetches.gate.open()
 
         #expect(await waitUntil { fetches.answered == 1 })
+        await Frames.pass()
         #expect(await waitUntil { shown.element(page(1, of: 1, "Gone")) == nil })
         #expect(state.versionThumbnails.cached(missing.data) == nil)
     }

@@ -11,13 +11,17 @@ struct VersionPagesView: View {
     /// Those of the version.
     let attachments: [AttachmentRef]
     let pictures: VersionPictures
+    /// No page is opened then: the browser closes when it's done.
+    let isRestoring: Bool
 
     /// By `AttachmentRef.data`: another version can have another file under the same id.
+    /// Has nothing on a file that hasn't been looked for yet.
     @State private var states: [String: VersionPictureState] = [:]
     /// Files that are here, but can't be read or hold no picture.
     @State private var failed: Set<String> = []
     @State private var opening: Task<Void, Never>?
     @State private var previewURL: URL?
+    @State private var previewFile: PreviewFile?
 
     var body: some View {
         ScrollView {
@@ -38,8 +42,11 @@ struct VersionPagesView: View {
         }
         .task { await pictures.find(shownFiles, in: appState) { states[$0.data] = $1 } }
         .quickLookPreview($previewURL)
-        .onChange(of: previewURL) { closed, _ in
-            if let closed { appState.temporaryFiles.remove(closed) }
+        .onChange(of: previewURL) { _, shown in
+            if shown == nil { previewFile = nil }
+        }
+        .onChange(of: isRestoring) { _, isRestoring in
+            if isRestoring { opening?.cancel() }
         }
         .onDisappear { opening?.cancel() }
     }
@@ -78,20 +85,22 @@ struct VersionPagesView: View {
     @ViewBuilder
     private func cell(_ page: VersionPages.Page, number: Int) -> some View {
         let file = file(of: page)
+        let isHere = file.map { states[$0.data] == .here && !failed.contains($0.data) } ?? false
         let problem = problem(with: file)
         let place = L.drawingPageOf(number, version.pages.count)
         let value = [page.isChanged ? L.versionPageChanged : nil, problem].compactMap(\.self).joined(separator: ", ")
 
         Group {
-            if let file, problem == nil {
+            if let file, isHere {
                 Button { open(file) } label: {
                     labelled(page, number: number) {
                         VersionPageThumbnail(file: file) { failed.insert(file.data) }
                     }
                 }
                 .buttonStyle(.plain)
+                .disabled(isRestoring)
             } else {
-                labelled(page, number: number) { notice(problem ?? "", isFetching: file.map(isFetching) ?? false) }
+                labelled(page, number: number) { notice(problem ?? "", isFetching: problem == L.versionFetching) }
                     .accessibilityElement(children: .ignore)
             }
         }
@@ -99,15 +108,12 @@ struct VersionPagesView: View {
         .accessibilityValue(value)
     }
 
-    private func isFetching(_ file: AttachmentRef) -> Bool {
-        !failed.contains(file.data) && (states[file.data] ?? .fetching) == .fetching
-    }
-
     /// What there is to say in place of a page's picture, if it isn't there to show.
+    /// Nothing before anybody has looked, or a page that is here would claim to be fetched.
     private func problem(with file: AttachmentRef?) -> String? {
         guard let file, !failed.contains(file.data) else { return L.attachmentsDecryptFailed }
-        return switch states[file.data] ?? .fetching {
-        case .here: nil
+        return switch states[file.data] {
+        case .here, nil: nil
         case .fetching: L.versionFetching
         case .unreachable: L.versionUnreachable
         case .notOnServer: L.versionNeverUploaded
@@ -174,7 +180,9 @@ struct VersionPagesView: View {
             switch read {
             case .success(let bytes):
                 do {
-                    previewURL = try appState.temporaryFiles.write(bytes, named: Self.name(for: file))
+                    let url = try appState.temporaryFiles.write(bytes, named: Self.name(for: file))
+                    previewFile = PreviewFile(url: url, files: appState.temporaryFiles)
+                    previewURL = url
                 } catch {
                     appState.reportError(L.attachmentsDecryptFailed)
                 }
@@ -189,6 +197,20 @@ struct VersionPagesView: View {
               let ending = UTType(mimeType: file.mimeType)?.preferredFilenameExtension else { return file.filename }
         return "\(file.filename).\(ending)"
     }
+}
+
+/// A decrypted page on its way to Quick Look, removed when nothing holds on to this. A
+/// view that is taken away with Quick Look open hears nothing of its closing.
+private final class PreviewFile: Sendable {
+    private let url: URL
+    private let files: TemporaryFiles
+
+    init(url: URL, files: TemporaryFiles) {
+        self.url = url
+        self.files = files
+    }
+
+    deinit { files.remove(url) }
 }
 
 private extension AttachmentRef {
@@ -223,7 +245,10 @@ private struct VersionPageThumbnail: View {
     }
 
     private func load() async {
-        guard let repo = appState.attachmentRepo, let key = appState.keyManager.masterKey else { return }
+        // One that is drawn already comes at once, and the view may not have appeared yet
+        // (see `VersionPictures.willLook`)
+        await Task.yield()
+        guard !Task.isCancelled, let repo = appState.attachmentRepo, let key = appState.keyManager.masterKey else { return }
         let blobId = file.data
         let drawn = await appState.versionThumbnails.image(for: file.byFile) {
             guard let blob = try repo.getBlob(id: blobId) else { return nil }
