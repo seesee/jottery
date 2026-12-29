@@ -8,7 +8,6 @@ struct VersionHistoryView: View {
 
     @State private var versions: [NoteVersionRecord] = []
     @State private var selectedVersion: NoteVersionRecord?
-    @State private var previewContent: String?
     @State private var isRestoring = false
 
     var body: some View {
@@ -17,7 +16,6 @@ struct VersionHistoryView: View {
                 ForEach(versions.reversed()) { version in
                     Button {
                         selectedVersion = version
-                        decryptPreview(version)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -58,12 +56,9 @@ struct VersionHistoryView: View {
                 }
             }
             .sheet(item: $selectedVersion) { version in
-                VersionPreviewSheet(
-                    version: version,
-                    content: previewContent ?? "",
-                    isRestoring: isRestoring,
-                    onRestore: { restore(version) }
-                )
+                // Only what's in `version` is sure to be as it was set: nothing else that
+                // the button sets need have reached this when the sheet is first made.
+                VersionDetailView(version: version, isRestoring: $isRestoring) { restore(version) }
             }
             .onAppear {
                 loadVersions()
@@ -101,16 +96,6 @@ struct VersionHistoryView: View {
         guard let versionRepo = appState.versionRepo else { return }
         versions = (try? versionRepo.getVersions(noteId: note.id)) ?? []
     }
-
-    private func decryptPreview(_ version: NoteVersionRecord) {
-        guard let key = appState.keyManager.masterKey else { return }
-        do {
-            let enc = try CryptoService.parseEncryptedJSON(version.content)
-            previewContent = try CryptoService.decryptText(enc, key: key)
-        } catch {
-            previewContent = L.versionHistoryCouldntDecrypt
-        }
-    }
 }
 
 // MARK: - How a Version Is Listed
@@ -129,43 +114,5 @@ extension NoteVersionRecord {
         fmt.dateStyle = .medium
         fmt.timeStyle = .medium
         return fmt.string(from: date)
-    }
-}
-
-// MARK: - Version Preview Sheet
-
-private struct VersionPreviewSheet: View {
-    let version: NoteVersionRecord
-    let content: String
-    let isRestoring: Bool
-    let onRestore: () -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                // Selectable, as copying is the only way to get the text back from
-                // a version whose attachment can't be had: it can't be restored.
-                Text(content)
-                    .font(.system(.body, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-            .navigationTitle(version.historyTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L.versionHistoryDone) { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(L.versionHistoryRestore) {
-                        onRestore()
-                    }
-                    .bold()
-                    .disabled(isRestoring)
-                }
-            }
-        }
     }
 }
