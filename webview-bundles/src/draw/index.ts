@@ -204,24 +204,39 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     },
   });
 
-  /** The tool in the hand, the one before it, and the last that wasn't an eraser */
+  /**
+   * The tool in the hand, the one before it, and the last one that was an eraser and that
+   * wasn't. They go to the next page with the tools, where the same Pencil is still held.
+   */
   let held: ToolChoice = surface.input.state.tool;
   let before: ToolChoice | null = null;
   let drawsWith: ToolChoice = isEraser(held) ? 'pen' : held;
+  let erasesWith: ToolChoice = isEraser(held) ? held : 'eraser';
 
   function rememberTool(): void {
     const now = surface.input.state.tool;
     if (now === held) return;
     before = held;
     held = now;
-    if (!isEraser(now)) drawsWith = now;
+    if (isEraser(now)) erasesWith = now;
+    else drawsWith = now;
+  }
+
+  /** What the page before remembered, where it makes sense with the tool that is held now. */
+  function takeUpMemory(carry: unknown): void {
+    const from = Object(carry) as Record<string, unknown>;
+    const known = (value: unknown) => TOOLS.find(name => name === value);
+    const [was, draws, erases] = [known(from.before), known(from.drawsWith), known(from.erasesWith)];
+    before = was !== undefined && was !== held ? was : null;
+    drawsWith = isEraser(held) ? (draws !== undefined && !isEraser(draws) ? draws : 'pen') : held;
+    erasesWith = isEraser(held) ? held : erases !== undefined && isEraser(erases) ? erases : 'eraser';
   }
 
   function switchTool(to: unknown): void {
     const { input } = surface;
     // A stroke keeps the tool it was begun with, and nothing is to change under a reader
     if (isGone || readOnly === true || input.state.active) return;
-    if (to === 'eraser') input.setTool(isEraser(held) ? drawsWith : 'eraser');
+    if (to === 'eraser') input.setTool(isEraser(held) ? drawsWith : erasesWith);
     else if (to === 'previous' && before !== null) input.setTool(before);
   }
 
@@ -253,7 +268,8 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     isOpened = true;
     if (!isPage || isGone) return;
     const { tool, styles, fingerDraws } = surface.input.state;
-    const carry = { tool, styles, fingerDraws };
+    // No `before` until there is one: Swift keeps this as JSON
+    const carry = { tool, styles, fingerDraws, drawsWith, erasesWith, ...(before === null ? {} : { before }) };
     const { paper } = surface.session.drawing().page;
     const now = JSON.stringify([carry, paper]);
     if (now === toldTools) return;
@@ -325,9 +341,7 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
       onCancel: () => postToSwift({ type: 'cancel', token }),
     });
     takeUp(request.carry, surface);
-    // What another page was left with was never in the hand on this one
-    before = null;
-    drawsWith = isEraser(held) ? 'pen' : held;
+    takeUpMemory(request.carry);
     toolbar.refresh();
     // The toolbar has just taken some of the height
     layout();

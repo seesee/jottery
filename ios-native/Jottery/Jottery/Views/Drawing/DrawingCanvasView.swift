@@ -198,9 +198,10 @@ enum PencilSwitch: String {
     case previous
 
     /// What the user chose in Settings, as far as the canvas has it. The canvas has no
-    /// palette to bring up and runs no shortcuts, so those choices switch to the eraser
-    /// too. Nil if the Pencil is to do nothing.
+    /// palette to bring up, so those choices switch to the eraser too. Nil if the Pencil
+    /// is to do nothing here: it is off, or the system runs a shortcut with it.
     init?(_ action: UIPencilPreferredAction) {
+        if #available(iOS 17.5, *), action == .runSystemShortcut { return nil }
         switch action {
         case .ignore: return nil
         case .switchPrevious: self = .previous

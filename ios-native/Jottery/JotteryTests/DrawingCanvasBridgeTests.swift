@@ -520,11 +520,7 @@ struct DrawingCanvasBridgeTests {
     func pencilSwitchesToTheEraser() async throws {
         let page = try await RawDrawingPage.load()
         defer { page.close() }
-        func tool() async throws -> String {
-            guard case .tools(_, let carry, _) = try #require(await page.next().last) else { return "none" }
-            let object = try #require(try JSONSerialization.jsonObject(with: carry) as? [String: Any])
-            return object["tool"] as? String ?? "none"
-        }
+        func tool() async throws -> String { try self.tool(await page.next()) }
         try await page.open("a", bytes: nil, isPage: true)
         _ = await page.next(2)
 
@@ -546,11 +542,7 @@ struct DrawingCanvasBridgeTests {
     func pencilSwitchesToTheToolBefore() async throws {
         let page = try await RawDrawingPage.load()
         defer { page.close() }
-        func tool() async throws -> String {
-            guard case .tools(_, let carry, _) = try #require(await page.next().last) else { return "none" }
-            let object = try #require(try JSONSerialization.jsonObject(with: carry) as? [String: Any])
-            return object["tool"] as? String ?? "none"
-        }
+        func tool() async throws -> String { try self.tool(await page.next()) }
         try await page.open("a", bytes: nil, isPage: true)
         _ = await page.next(2)
 
@@ -577,8 +569,50 @@ struct DrawingCanvasBridgeTests {
         #expect(page.takeMessages().isEmpty)
 
         try await page.host.run("bridge.switchTool({to:'eraser'})")
-        guard case .tools(_, let carry, _) = try #require(await page.next().last) else { return }
-        #expect(String(decoding: carry, as: UTF8.self).contains("\"tool\":\"pen\""))
+        #expect(try tool(await page.next()) == "pen")
+        // And back to the eraser it was, not the other
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "area-eraser")
+    }
+
+    @Test("the next page knows what was in the hand on the one before")
+    func pencilMemoryCarries() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        try await page.open("a", bytes: nil, isPage: true)
+        _ = await page.next(2)
+        try await page.host.run("document.querySelector('[aria-label=\"pencil\"]').click()")
+        _ = await page.next()
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        let left = await page.next()
+        #expect(try tool(left) == "eraser")
+        guard case .tools(_, let carry, _) = try #require(left.last) else { return }
+
+        try await page.open("b", bytes: nil, isPage: true, carry: String(decoding: carry, as: UTF8.self))
+        #expect(await page.next() == [.opened(token: "b", kind: .new)], "nothing has changed")
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "pencil")
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        #expect(try tool(await page.next()) == "eraser")
+
+        // What isn't a tool, or is the wrong kind of one, is passed over
+        try await page.open("c", bytes: nil, isPage: true, carry: "{tool:'eraser',before:'hammer',drawsWith:'eraser',erasesWith:7}")
+        _ = await page.next(2)
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        try await page.host.frames()
+        #expect(page.takeMessages().isEmpty)
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "pen")
+    }
+
+    /// The tool that the page says is in the hand, in the last of its messages.
+    private func tool(_ messages: [DrawingMessage]) throws -> String {
+        guard case .tools(_, let carry, _) = try #require(messages.last) else {
+            Issue.record("\(messages)")
+            return "none"
+        }
+        let object = try #require(try JSONSerialization.jsonObject(with: carry) as? [String: Any])
+        return try #require(object["tool"] as? String)
     }
 
     @Test("a stroke in progress keeps its tool")
@@ -603,7 +637,8 @@ struct DrawingCanvasBridgeTests {
         #expect(PencilSwitch(.showInkAttributes) == .eraser)
         if #available(iOS 17.5, *) {
             #expect(PencilSwitch(.showContextualPalette) == .eraser)
-            #expect(PencilSwitch(.runSystemShortcut) == .eraser)
+            // The system runs it, and may not even say so
+            #expect(PencilSwitch(.runSystemShortcut) == nil)
         }
     }
 
