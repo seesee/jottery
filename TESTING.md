@@ -27,7 +27,7 @@ npm run check             # svelte-check and TypeScript
 npm test -- src/lib/services/crypto.test.ts   # one file
 ```
 
-The unit tests run in Vitest with happy-dom. Repository tests use real IndexedDB operations through fake-indexeddb, and real encryption. Components are not unit-tested; the end-to-end suite covers them.
+The unit tests run in Vitest with happy-dom. Repository tests use real IndexedDB operations through fake-indexeddb, and real encryption. The version browser's components have tests too (`VersionHistoryModal.test.ts`, `VersionPagesView.test.ts`): they mount them with Svelte's own `mount`, which `vitest.config.ts` makes possible by giving the tests Svelte's browser build, and put a stub in place of the ink canvas, as happy-dom has none. The other components are covered by the end-to-end suite only.
 
 **Coverage.** `vitest.config.ts` sets thresholds over every `src/**/*.ts` file: statements 72%, branches 68%, functions 71%, lines 72%. These are what the suite reached in December 2026, rounded down, so that coverage can't fall; raise them as it rises. `npm run test:coverage` fails below them. CI runs `npm run test:run`, not the coverage run, so the thresholds are only enforced when someone runs it.
 
