@@ -153,7 +153,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | Drawing notes: create; add, rename, move and delete pages | ✓ | ✓ | partial: the text, with an image line for each page | The pages are PNG attachments, which the TUI opens as pictures |
 | Drawings in Markdown notes: insert, edit | ✓ | ✓ | partial: PNG attachments, not editable | |
 | Drawing tools: pen, pencil, highlighter, erasers, lasso, shapes | ✓ | ✓ same canvas | ✗ | |
-| Pencil double-tap and squeeze | n/a | ✗ | n/a | Not yet |
+| Pencil double-tap and squeeze | n/a | ✓ | n/a | Switches to the eraser and back, or to the tool before, as chosen in Settings |
 | Print or export one Drawing note | ✗ not offered | ✗ gives its text, not its pages | ✗ gives its text | Not yet. JSON exports of selected or all notes, and backups, include its pages |
 | **Tags and organisation** | | | | |
 | Add, remove, autocomplete | ✓ | ✓ | ✓ | Case kept; duplicates compared ignoring case |

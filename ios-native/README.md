@@ -146,8 +146,14 @@ When two devices changed the drawings of one note, the conflict screen
 merged note by the rules in `docs/drawing-merge-fixture.json`, which the web client
 follows too and `DrawingMergeFixtureTests` runs.
 
-Not there yet: Print and Share give a Drawing note's text rather than its pages, and the
-Pencil's double-tap and squeeze do nothing on the canvas.
+A double tap on the Pencil, or a squeeze, switches to the eraser, and from an eraser back
+to the tool that was in the hand (`UIPencilInteraction` on the web view, then
+`bridge.switchTool`). It follows the choice in Settings > Apple Pencil: "Off" does
+nothing, "Switch Between Current Tool and Last Used" goes to the tool before, and every
+other choice switches to the eraser, because the canvas has no palette of its own to
+show. A stroke that is being drawn keeps its tool.
+
+Not there yet: Print and Share give a Drawing note's text rather than its pages.
 
 `DrawingSnapshots` writes pictures of the canvas and the pages to a folder,
 and is skipped unless you name one:

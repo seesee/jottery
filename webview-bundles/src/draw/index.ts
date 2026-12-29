@@ -27,7 +27,7 @@ import '../../../ink/src/ui/ink.css';
 import { inkCodec } from '../../../src/lib/utils/inkCodec';
 import { rasteriseInBrowser } from '../../../src/lib/utils/inkRaster';
 import { postToSwift } from '../bridge';
-import type { DrawingKind, OpenDrawingRequest, SaveRequest, StoredAnswer } from '../bridge';
+import type { DrawingKind, OpenDrawingRequest, SaveRequest, StoredAnswer, SwitchToolRequest } from '../bridge';
 import './draw.css';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -63,6 +63,8 @@ interface Canvas {
   whenIdle(run: () => void): void;
   /** Tells Swift what is in the user's hand, if it doesn't know */
   tellTools(): void;
+  /** The Pencil's double tap or squeeze. */
+  switchTool(to: unknown): void;
   destroy(): void;
 }
 
@@ -145,6 +147,8 @@ function numberFormat(language: string | undefined): (value: number, kind: 'widt
   return (value, kind) => (kind === 'percent' ? percent.format(value / 100) : width.format(value));
 }
 
+const isEraser = (tool: ToolChoice) => tool === 'eraser' || tool === 'area-eraser';
+
 function applyTheme(dark: boolean): void {
   document.documentElement.classList.toggle('dark', dark === true);
 }
@@ -187,6 +191,7 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     label: text('canvasLabel'),
     readOnly: readOnly === true,
     onChange: () => {
+      rememberTool();
       toolbar?.refresh();
       tellDirty();
       if (isOpened) tellTools();
@@ -198,6 +203,27 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
       postToSwift({ type: 'overflow', token, edge });
     },
   });
+
+  /** The tool in the hand, the one before it, and the last that wasn't an eraser */
+  let held: ToolChoice = surface.input.state.tool;
+  let before: ToolChoice | null = null;
+  let drawsWith: ToolChoice = isEraser(held) ? 'pen' : held;
+
+  function rememberTool(): void {
+    const now = surface.input.state.tool;
+    if (now === held) return;
+    before = held;
+    held = now;
+    if (!isEraser(now)) drawsWith = now;
+  }
+
+  function switchTool(to: unknown): void {
+    const { input } = surface;
+    // A stroke keeps the tool it was begun with, and nothing is to change under a reader
+    if (isGone || readOnly === true || input.state.active) return;
+    if (to === 'eraser') input.setTool(isEraser(held) ? drawsWith : 'eraser');
+    else if (to === 'previous' && before !== null) input.setTool(before);
+  }
 
   // The session replaces a drawing and never changes it, so another object is another drawing
   /** What Swift has stored, as far as is known */
@@ -299,6 +325,9 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
       onCancel: () => postToSwift({ type: 'cancel', token }),
     });
     takeUp(request.carry, surface);
+    // What another page was left with was never in the hand on this one
+    before = null;
+    drawsWith = isEraser(held) ? 'pen' : held;
     toolbar.refresh();
     // The toolbar has just taken some of the height
     layout();
@@ -315,6 +344,7 @@ function mountCanvas(request: OpenDrawingRequest, drawing: Drawing): Canvas {
     isUnsaved: () => surface.input.state.active || hasChanges(),
     whenIdle,
     tellTools,
+    switchTool,
     // One at a time, so that the answers come in the order of the requests
     save(reason) {
       const start = () => {
@@ -396,6 +426,7 @@ window.bridge = {
   stored: guarded(({ token, parentId }: StoredAnswer) => canvasOf(token)?.stored(parentId)),
   storeFailed: guarded(({ token }: { token: string }) => canvasOf(token)?.storeFailed()),
   setTheme: guarded(applyTheme),
+  switchTool: guarded((request: SwitchToolRequest) => current?.canvas?.switchTool(Object(request).to)),
 };
 
 // ---- Init ----
