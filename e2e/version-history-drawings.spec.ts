@@ -116,7 +116,7 @@ for (const tags of [[], TAGS]) {
       return { width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
     });
 
-    for (const [width, height] of [[320, 480], [360, 499], [320, 568], [375, 667], [568, 320], [667, 375], [900, 400], [1280, 720]]) {
+    for (const [width, height] of [[320, 320], [320, 480], [360, 499], [320, 568], [375, 667], [568, 320], [667, 375], [900, 400], [1280, 720]]) {
       await test.step(`${width} by ${height}`, async () => {
         await page.setViewportSize({ width, height });
         const area = await history.getByTestId('version-pane').boundingBox();

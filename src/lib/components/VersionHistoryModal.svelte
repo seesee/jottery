@@ -418,15 +418,14 @@
     }
   }
 
-  /* However many tags there are, at least 10rem for the version itself, below its heading */
-  @media (max-width: 767px), (max-height: 599px) {
-    .shown {
-      min-height: 13.25rem;
-    }
+  /* However many tags there are, and however large the window, at least 10rem for the
+     version itself, below its heading */
+  .shown {
+    min-height: 13.25rem;
+  }
 
-    .shown > :last-child {
-      min-height: 10rem;
-    }
+  .shown > :last-child {
+    min-height: 10rem;
   }
 
   /* Neither wide nor high: all of it scrolls, the list as well */
