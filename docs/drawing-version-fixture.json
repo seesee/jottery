@@ -12,7 +12,10 @@
       "name": "identical texts",
       "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
       "changed": [],
       "removed": 0
     },
@@ -20,23 +23,35 @@
       "name": "one page redrawn",
       "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356"],
-      "changed": [1],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356"
+      ],
+      "changed": [
+        1
+      ],
       "removed": 1
     },
     {
       "name": "a page added",
       "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
-      "changed": [1],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
+      "changed": [
+        1
+      ],
       "removed": 0
     },
     {
       "name": "a page deleted",
       "text": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
-      "pages": ["a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "pages": [
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
       "changed": [],
       "removed": 1
     },
@@ -44,7 +59,10 @@
       "name": "pages reordered only",
       "text": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)\n![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
-      "pages": ["a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75", "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"],
+      "pages": [
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75",
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"
+      ],
       "changed": [],
       "removed": 0
     },
@@ -52,7 +70,9 @@
       "name": "a rename only",
       "text": "![Floor plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"
+      ],
       "changed": [],
       "removed": 0
     },
@@ -60,7 +80,9 @@
       "name": "ids differing only in case",
       "text": "![Plan](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
-      "pages": ["3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43"],
+      "pages": [
+        "3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43"
+      ],
       "changed": [],
       "removed": 0
     },
@@ -68,7 +90,10 @@
       "name": "the same id on two lines, there before",
       "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Plan again](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43"],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43"
+      ],
       "changed": [],
       "removed": 0
     },
@@ -76,15 +101,23 @@
       "name": "a new id on two lines",
       "text": "![Sketch](attachment:6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356)\n![Sketch](attachment:6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
-      "pages": ["6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356", "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356"],
-      "changed": [0, 1],
+      "pages": [
+        "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356",
+        "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356"
+      ],
+      "changed": [
+        0,
+        1
+      ],
       "removed": 1
     },
     {
       "name": "a removed id that was on two lines is counted once",
       "text": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Plan](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
-      "pages": ["a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "pages": [
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
       "changed": [],
       "removed": 1
     },
@@ -92,8 +125,13 @@
       "name": "lines that are not pages among the pages",
       "text": "# Kitchen\n\n![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\nsee ![inline](attachment:c4a70e59-1b82-4d6f-83e9-5f2a9c7b0d14) here\n[link](attachment:d2f6a93b-7e05-4c18-b5da-48c1e6f02a97)\n```\n![fenced](attachment:e5b13d80-4a9c-4f27-96eb-7d30c8a5f261)\n```\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\nbuy paint ![x](attachment:f7c48a16-0d3b-4e59-a2f1-b69e5c4d8037)",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
-      "changed": [1],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
+      "changed": [
+        1
+      ],
       "removed": 0
     },
     {
@@ -108,7 +146,10 @@
       "name": "the oldest version, with nothing before",
       "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": null,
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
       "changed": [],
       "removed": 0
     },
@@ -116,9 +157,51 @@
       "name": "an empty version before",
       "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
       "before": "",
-      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
-      "changed": [0, 1],
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
+      "changed": [
+        0,
+        1
+      ],
       "removed": 0
+    },
+    {
+      "name": "ids differing only in case, the older one in capitals",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "before": "![Plan](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)",
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"
+      ],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "a page line inside a code block of the version before is not one of its pages",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n```\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)\n```",
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
+      "changed": [
+        1
+      ],
+      "removed": 0
+    },
+    {
+      "name": "line endings of another system",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\r\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)\r\n",
+      "before": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)\r\n![Old](attachment:c4a70e59-1b82-4d6f-83e9-5f2a9c7b0d14)\r\n",
+      "pages": [
+        "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43",
+        "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"
+      ],
+      "changed": [
+        0
+      ],
+      "removed": 1
     }
   ]
 }

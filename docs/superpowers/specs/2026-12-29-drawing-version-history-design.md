@@ -110,12 +110,14 @@ Each reason a version can carry gets a readable, translated label in place of th
 | `sync` | Synced |
 | `manual-sync` | Saved |
 | `pre-replace` | Before a drawing changed |
-| `pre-overwrite` | Before an update from another device |
+| `pre-overwrite` | Before being overwritten |
 | `pre-restore` | Before a restore |
-| `sync-conflict-resolved`, `conflict` | Before a conflict was resolved |
+| `sync-conflict-resolved`, `conflict` | After a conflict was resolved |
 | anything else | Saved |
 
 Web writes `manual-sync` for every version it makes itself, whatever the cause, and that isn't changed here (it is part of what a version records). So history made on web reads "Saved", and the more exact labels appear on versions made by iOS.
+
+(Two labels were corrected on 2026-12-29 after the web builder checked the code that writes them; `src/locales/en-GB.json` has the words both clients use.)
 
 The builder checks each reason's meaning against the code that writes it before settling its words, and corrects this table if one is wrong.
 
