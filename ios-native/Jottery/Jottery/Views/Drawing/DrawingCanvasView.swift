@@ -46,6 +46,11 @@ struct DrawingCanvasView: UIViewRepresentable {
         webView.scrollView.pinchGestureRecognizer?.isEnabled = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
 
+        // A double tap on the Pencil, or a squeeze, changes the tool
+        let pencil = UIPencilInteraction()
+        pencil.delegate = context.coordinator
+        webView.addInteraction(pencil)
+
         context.coordinator.webView = webView
         context.coordinator.isDark = colorScheme == .dark
         session.page = context.coordinator
@@ -64,7 +69,8 @@ struct DrawingCanvasView: UIViewRepresentable {
     // MARK: - Coordinator
 
     @MainActor
-    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, DrawingPage {
+    final class Coordinator: NSObject, WKScriptMessageHandler, WKNavigationDelegate, UIPencilInteractionDelegate,
+        DrawingPage {
         private let session: DrawingSession
         /// It holds this in turn, until `close()`.
         fileprivate(set) var webView: WKWebView?
@@ -151,10 +157,55 @@ struct DrawingCanvasView: UIViewRepresentable {
             call("storeFailed", ["token": token])
         }
 
+        // MARK: The Pencil
+
+        /// Before iOS 17.5, which calls the one below.
+        func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+            pencil(PencilSwitch(UIPencilInteraction.preferredTapAction))
+        }
+
+        @available(iOS 17.5, *)
+        func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+            pencil(PencilSwitch(UIPencilInteraction.preferredTapAction))
+        }
+
+        @available(iOS 17.5, *)
+        func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveSqueeze squeeze: UIPencilInteraction.Squeeze) {
+            // Once, as the fingers let go
+            guard squeeze.phase == .ended else { return }
+            pencil(PencilSwitch(UIPencilInteraction.preferredSqueezeAction))
+        }
+
+        /// The page keeps to its tool while a stroke is being drawn.
+        func pencil(_ change: PencilSwitch?) {
+            guard let change, isReady else { return }
+            call("switchTool", ["to": change.rawValue])
+        }
+
         /// As JSON, so that nothing in the argument can be taken for script.
         private func call(_ function: String, _ argument: [String: Any]) {
             guard let webView, let data = try? JSONSerialization.data(withJSONObject: argument) else { return }
             callJS(webView, "bridge.\(function)(\(String(decoding: data, as: UTF8.self)))")
+        }
+    }
+}
+
+/// What a double tap on the Pencil, or a squeeze, does on the canvas.
+enum PencilSwitch: String {
+    /// To the eraser, or from an eraser back to what was in the hand.
+    case eraser
+    /// To the tool before this one.
+    case previous
+
+    /// What the user chose in Settings, as far as the canvas has it. The canvas has no
+    /// palette to bring up, so those choices switch to the eraser too. Nil if the Pencil
+    /// is to do nothing here: it is off, or the system runs a shortcut with it.
+    init?(_ action: UIPencilPreferredAction) {
+        if #available(iOS 17.5, *), action == .runSystemShortcut { return nil }
+        switch action {
+        case .ignore: return nil
+        case .switchPrevious: self = .previous
+        default: self = .eraser
         }
     }
 }

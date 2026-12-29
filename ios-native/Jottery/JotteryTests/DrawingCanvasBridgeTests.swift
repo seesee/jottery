@@ -514,6 +514,162 @@ struct DrawingCanvasBridgeTests {
         #expect(!host.webView.isLoading)
     }
 
+    // MARK: - The Pencil's double tap and squeeze
+
+    @Test("the Pencil switches to the eraser and back to what was in the hand")
+    func pencilSwitchesToTheEraser() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        func tool() async throws -> String { try self.tool(await page.next()) }
+        try await page.open("a", bytes: nil, isPage: true)
+        _ = await page.next(2)
+
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try await tool() == "eraser")
+        #expect(try await page.host.run("document.querySelector('[aria-label=\"eraser\"]').getAttribute('aria-pressed')") == "true")
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try await tool() == "pen")
+
+        try await page.host.run("document.querySelector('[aria-label=\"pencil\"]').click()")
+        #expect(try await tool() == "pencil")
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try await tool() == "eraser")
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try await tool() == "pencil")
+    }
+
+    @Test("the Pencil switches to the tool before, for those who chose that in Settings")
+    func pencilSwitchesToTheToolBefore() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        func tool() async throws -> String { try self.tool(await page.next()) }
+        try await page.open("a", bytes: nil, isPage: true)
+        _ = await page.next(2)
+
+        // Nothing was in the hand before the pen
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        try await page.host.run("document.querySelector('[aria-label=\"pencil\"]').click()")
+        #expect(try await tool() == "pencil")
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        #expect(try await tool() == "pen")
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        #expect(try await tool() == "pencil")
+    }
+
+    @Test("a page left on an eraser gives the pen, and what isn't a switch changes nothing")
+    func pencilSwitchWithNothingToGoBackTo() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        try await page.open("a", bytes: nil, isPage: true, carry: "{tool:'area-eraser'}")
+        _ = await page.next(2)
+        for odd in ["{to:'hammer'}", "7", "null", "{}"] {
+            try await page.host.run("bridge.switchTool(\(odd))")
+        }
+        try await page.host.frames()
+        #expect(page.takeMessages().isEmpty)
+
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "pen")
+        // And back to the eraser it was, not the other
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "area-eraser")
+    }
+
+    @Test("the next page knows what was in the hand on the one before")
+    func pencilMemoryCarries() async throws {
+        let page = try await RawDrawingPage.load()
+        defer { page.close() }
+        try await page.open("a", bytes: nil, isPage: true)
+        _ = await page.next(2)
+        try await page.host.run("document.querySelector('[aria-label=\"pencil\"]').click()")
+        _ = await page.next()
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        let left = await page.next()
+        #expect(try tool(left) == "eraser")
+        guard case .tools(_, let carry, _) = try #require(left.last) else { return }
+
+        try await page.open("b", bytes: nil, isPage: true, carry: String(decoding: carry, as: UTF8.self))
+        #expect(await page.next() == [.opened(token: "b", kind: .new)], "nothing has changed")
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "pencil")
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        #expect(try tool(await page.next()) == "eraser")
+
+        // What isn't a tool, or is the wrong kind of one, is passed over
+        try await page.open("c", bytes: nil, isPage: true, carry: "{tool:'eraser',before:'hammer',drawsWith:'eraser',erasesWith:7}")
+        _ = await page.next(2)
+        try await page.host.run("bridge.switchTool({to:'previous'})")
+        try await page.host.frames()
+        #expect(page.takeMessages().isEmpty)
+        try await page.host.run("bridge.switchTool({to:'eraser'})")
+        #expect(try tool(await page.next()) == "pen")
+    }
+
+    /// The tool that the page says is in the hand, in the last of its messages.
+    private func tool(_ messages: [DrawingMessage]) throws -> String {
+        guard case .tools(_, let carry, _) = try #require(messages.last) else {
+            Issue.record("\(messages)")
+            return "none"
+        }
+        let object = try #require(try JSONSerialization.jsonObject(with: carry) as? [String: Any])
+        return try #require(object["tool"] as? String)
+    }
+
+    @Test("a stroke in progress keeps its tool")
+    func pencilSwitchMidStroke() async throws {
+        let state = try makeState()
+        let (_, session, host) = try await newDrawing(in: state)
+        defer { host.close() }
+        try await host.stroke(lifting: false)
+        try await host.run("bridge.switchTool({to:'eraser'})")
+        try await host.frames()
+        #expect(try await isPressed("pen", on: host))
+        #expect(try await !isPressed("eraser", on: host))
+        #expect(session.isOpen)
+    }
+
+    @Test func theSystemsChoiceDecidesWhatThePencilDoes() {
+        #expect(PencilSwitch(.ignore) == nil)
+        #expect(PencilSwitch(.switchPrevious) == .previous)
+        // What the app has no counterpart for does what the canvas says it does
+        #expect(PencilSwitch(.switchEraser) == .eraser)
+        #expect(PencilSwitch(.showColorPalette) == .eraser)
+        #expect(PencilSwitch(.showInkAttributes) == .eraser)
+        if #available(iOS 17.5, *) {
+            #expect(PencilSwitch(.showContextualPalette) == .eraser)
+            // The system runs it, and may not even say so
+            #expect(PencilSwitch(.runSystemShortcut) == nil)
+        }
+    }
+
+    @Test func theCanvasListensToThePencil() async throws {
+        let state = try makeState()
+        let (_, session, host) = try await newDrawing(in: state)
+        defer { host.close() }
+        let coordinator = try #require(session.page as? DrawingCanvasView.Coordinator)
+        let pencil = try #require(host.webView.interactions.compactMap { $0 as? UIPencilInteraction }.first)
+        #expect(pencil.delegate === coordinator)
+        #expect(host.webView.interactions.filter { $0 is UIPencilInteraction }.count == 1)
+
+        coordinator.pencil(.eraser)
+        #expect(await waitUntil { (try? await isPressed("eraser", on: host)) == true })
+        coordinator.pencil(.eraser)
+        #expect(await waitUntil { (try? await isPressed("pen", on: host)) == true })
+        coordinator.pencil(nil)
+        try await host.frames()
+        #expect(try await isPressed("pen", on: host))
+    }
+
+    /// Whether the toolbar shows a tool, by its name in `L.inkPageLabels`, as the one in the hand.
+    private func isPressed(_ tool: String, on host: DrawingPageHost) async throws -> Bool {
+        let label = try #require(L.inkPageLabels[tool])
+        let name = String(decoding: try JSONSerialization.data(withJSONObject: [label]), as: UTF8.self)
+        return try await host.run("""
+        [...document.querySelectorAll('[aria-pressed]')].find(e => e.getAttribute('aria-label') === \(name)[0])\
+        ?.getAttribute('aria-pressed')
+        """) == "true"
+    }
+
     @Test func theWebViewLeavesEveryGestureToThePage() async throws {
         let state = try makeState()
         let (_, _, host) = try await newDrawing(in: state)

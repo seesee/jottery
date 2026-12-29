@@ -102,6 +102,16 @@ export interface DrawBridge {
   stored(answer: StoredAnswer): void;
   storeFailed(answer: { token: string }): void;
   setTheme(isDark: boolean): void;
+  /**
+   * The Pencil was tapped twice or squeezed. `eraser` goes to the eraser, or from either eraser
+   * back to what was in the hand; `previous` goes to the tool before this one. Nothing happens
+   * while a stroke is being drawn. Hosts built before this existed never call it.
+   */
+  switchTool(request: SwitchToolRequest): void;
+}
+
+export interface SwitchToolRequest {
+  to: 'eraser' | 'previous';
 }
 
 /** What Swift calls on the other pages */
