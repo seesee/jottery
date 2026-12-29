@@ -237,13 +237,31 @@ struct VersionHistoryViewTests {
         #expect(await waitUntil { shown.value(page(2, of: 2, "Three")) == L.versionPageChanged })
         #expect(await waitUntil { shown.element(page(1, of: 2, "One")) != nil })
         #expect(shown.value(page(1, of: 2, "One")) != L.versionPageChanged)
-        #expect(shown.labels.contains(L.versionPagesChanged(1, removed: 1)))
+        #expect(await waitUntil { shown.labels.contains(L.versionPagesChanged(1, removed: 1)) })
 
         // The oldest marks nothing
         await shown.leave()
         try await shown.open(1)
         #expect(await waitUntil { shown.element(page(2, of: 2, "Two")) != nil })
         #expect(shown.value(page(2, of: 2, "Two")) != L.versionPageChanged)
+    }
+
+    /// Nobody can say what changed since a version that can't be read.
+    @Test func nothingIsMarkedAfterAVersionThatCannotBeDecrypted() async throws {
+        let state = try makeState()
+        let id = try note(in: state)
+        let one = try file(in: state)
+        try add(1, of: id, state, content: "", refs: [])
+        try TestVaults.execute(state, "UPDATE note_versions SET content = ?", [try TestVaults.foreignCiphertext()])
+        try add(2, of: id, state, content: lines(("One", one)), refs: [one])
+        let shown = try show(id, in: state)
+        defer { shown.close() }
+
+        try await shown.open()
+
+        #expect(await waitUntil { shown.element(page(1, of: 1, "One"))?.accessibilityTraits.contains(.button) == true })
+        #expect(shown.value(page(1, of: 1, "One")) != L.versionPageChanged)
+        #expect(!shown.labels.contains(L.versionPagesChanged(1)))
     }
 
     @Test func theCountLineSaysOnlyWhatThereIs() throws {
