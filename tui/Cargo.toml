@@ -1,6 +1,6 @@
 [package]
 name = "jottery-tui"
-version = "1.6.0"
+version = "1.6.1"
 edition = "2021"
 # The highest minimum Rust version among the dependencies (aes, rusqlite, uuid)
 rust-version = "1.89"
