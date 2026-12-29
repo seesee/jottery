@@ -117,6 +117,9 @@ final class DrawingSession: Identifiable {
     private(set) var isClosed = false
     /// While Done saves. Nothing may be drawn meanwhile.
     private(set) var isSaving = false
+    /// Done has saved and is only waiting for the note's picture. A page turn that was
+    /// under way stops here: it would put another page on a canvas that is about to go.
+    private var isLeaving = false
     var errorMessage: String?
     var question: CancelQuestion?
     /// Whether a page of a note has a Cancel: only where a save has failed.
@@ -279,7 +282,7 @@ final class DrawingSession: Identifiable {
     /// Have what is drawn stored, unless it is already. False if that failed: then
     /// it's still on the canvas, which says why.
     func save(_ reason: SaveReason) async -> Bool {
-        guard !isClosed, phase == .drawing else { return true }
+        guard !isClosed, !isLeaving, phase == .drawing else { return true }
         return await withCheckedContinuation { continuation in
             requests.append((reason, continuation))
             askNext()
@@ -498,7 +501,7 @@ final class DrawingSession: Identifiable {
             }
             // What was drawn while it was read belongs to the page before
             guard await save(.page) else { return .failed }
-            guard !isClosed, isWanted() else { return .failed }
+            guard !isClosed, !isLeaving, isWanted() else { return .failed }
             // The note may have changed meanwhile
             pages.refresh()
             guard let index = pages.index(of: id),
@@ -558,6 +561,12 @@ final class DrawingSession: Identifiable {
         moves = []
         // A page that never answers mustn't keep the user here
         let saved = await appState.pendingSaves.within(AppState.lastSaveLimit) { await self.save(.done) }
+        // The note is seen as the canvas goes, and is to have the new picture by then
+        if saved, !isClosed {
+            isLeaving = true
+            await appState.finishPictures()
+            isLeaving = false
+        }
         isSaving = false
         guard !isClosed else { return }
         if saved {

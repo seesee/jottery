@@ -307,6 +307,32 @@ struct DrawingPageCanvasTests {
         #expect(try files(of: pages.noteId, in: state) == [11, 2, 3].map(png))
     }
 
+    /// Done waits for the note's new picture, which a phone can take a moment over. The
+    /// turn that the pen was holding up mustn't go on behind it.
+    @Test("a page turn that Done overtook goes no further")
+    func doneEndsTheTurn() async throws {
+        let state = try makeState()
+        let gate = AsyncGate()
+        state.pageThumbnails.willPrime = { await gate.wait() }
+        state.attachmentThumbnails.willPrime = { await gate.wait() }
+        let pages = try three(in: state)
+        let (session, page) = try await open(0, of: pages, in: state)
+        page.draw(png(11))
+        page.isPenDown = true
+        session.turn(.next)
+        await waitUntil { page.requests == [.page] }
+        let done = Task { await session.done() }
+        await waitUntil { await gate.waitingCount > 0 }
+        await waitUntil { !session.isTurning }
+        #expect(page.requests == [.page, .done])
+        #expect(page.opened.map(\.bytes) == [png(1)])
+        #expect(!session.isClosed)
+        await gate.open()
+        await done.value
+        #expect(session.isClosed)
+        #expect(try files(of: pages.noteId, in: state) == [11, 2, 3].map(png))
+    }
+
     @Test("a lock does not wait for the pen behind a page turn")
     func lockWithThePenDown() async throws {
         let state = try makeState()

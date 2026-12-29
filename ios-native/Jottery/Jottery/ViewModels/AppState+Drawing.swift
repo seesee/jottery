@@ -1,6 +1,23 @@
 import CryptoKit
 import Foundation
 
+/// The drawing that was stored last in a text note, decrypted, for a preview to show
+/// without reading it back. Previews hold on to this and never to the bytes, so that a
+/// lock takes them from everywhere.
+@MainActor
+final class LastDrawing {
+    private var held: (id: String, png: Data)?
+
+    func png(of id: String) -> Data? { held?.id == id ? held?.png : nil }
+
+    func hold(_ png: Data, id: String) { held = (id, png) }
+
+    /// Let go of it, or only if it's this one.
+    func clear(id: String? = nil) {
+        if id == nil || held?.id == id { held = nil }
+    }
+}
+
 /// Drawings in notes: opening one on the canvas, and what a saved one does to a note.
 extension AppState {
 
@@ -203,8 +220,27 @@ extension AppState {
             return (after, listed + [sealed.ref])
         }
         textBeforeDrawing[noteId] = note.map(NoteEditorFields.init(note:))
+        primePictures(of: added, png: png, in: noteId)
         refreshNoteFromStore(id: noteId)
         return (added, before, after)
+    }
+
+    /// Have the pictures of a drawing made from the file that was just stored. The user is
+    /// about to look at them, and reading it back can take a while with a sync under way.
+    /// Called before the note is shown with the new attachment.
+    func primePictures(of new: AttachmentRef, png: Data, in noteId: String) {
+        if displayedNote(id: noteId)?.syntaxLanguage == NoteType.drawing {
+            pageThumbnails.prime(new, with: png)
+        } else {
+            attachmentThumbnails.prime(new, with: png)
+            lastDrawing.hold(png, id: new.id)
+        }
+    }
+
+    /// Wait until the pictures of what was just stored are ready to be shown.
+    func finishPictures() async {
+        await pageThumbnails.finishPriming()
+        await attachmentThumbnails.finishPriming()
     }
 
     /// Take a drawing out of a note and its text, in one write. History keeps it.
@@ -215,6 +251,7 @@ extension AppState {
             (text(content), listed.filter { $0.id != attachmentId })
         }
         attachmentThumbnails.remove(attachmentId)
+        lastDrawing.clear(id: attachmentId)
         textBeforeDrawing[noteId] = note.map(NoteEditorFields.init(note:))
         refreshNoteFromStore(id: noteId)
     }
@@ -235,6 +272,7 @@ extension AppState {
                 content: text(shown), tags: tags, attachments: [ref], syntaxLanguage: type, key: store.key
             )
             changeLists { notes.insert(note, at: 0) }
+            primePictures(of: shown, png: png, in: note.id)
             scheduleAutoSync()
             return (note.id, shown)
         } catch {

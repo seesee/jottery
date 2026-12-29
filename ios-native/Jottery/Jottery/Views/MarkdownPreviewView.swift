@@ -90,42 +90,108 @@ final class PreviewAttachmentLoader {
     var key: SymmetricKey?
     /// The drawings whose pictures get an edit button, by attachment id.
     var editableDrawings: Set<String> = []
+    /// The drawing that was stored last, which needn't be read back.
+    var lastDrawing: LastDrawing?
+    /// Whether the vault is open. Nothing is read once it isn't.
+    var isUnlocked: () -> Bool = { true }
+    /// Reads a stored file. Replaced by tests.
+    var readFile: @Sendable (AttachmentRepository, String) async throws -> Data? = { try $0.getBlob(id: $1) }
     private var requested = Set<String>()
+    /// What was asked for, but whose file isn't on this device or couldn't be read.
+    private var missing = Set<String>()
+    /// Being looked for now, or waiting for it. True if a sync has ended since, so that
+    /// one which isn't found is worth another look.
+    private var looking: [String: Bool] = [:]
+    /// Goes up when what is being looked for isn't wanted any more.
+    private var session = 0
     private var lastLoad: Task<Void, Never>?
 
     /// Forget what's been sent, for a page that has started again.
     func reset() {
+        session += 1
         requested = []
+        missing = []
+        looking = [:]
+    }
+
+    /// The preview is gone, or the vault has locked. Lets go of all it was given.
+    func stop() {
+        reset()
+        attachments = []
+        repo = nil
+        key = nil
+        lastDrawing = nil
+    }
+
+    /// A sync has ended: look again for the files that couldn't be had, as one can come
+    /// after its note. Once for each sync and file. The page still waits for them.
+    func loadMissing(into webView: WKWebView?) {
+        for reference in looking.keys { looking[reference] = true }
+        let references = missing
+        missing = []
+        for reference in references { look(for: reference, into: webView) }
     }
 
     func load(_ reference: String, into webView: WKWebView?) {
-        guard let repo, let key, requested.insert(reference).inserted,
-              let ref = PreviewAttachments.find(reference, in: attachments),
-              ref.mimeType.hasPrefix("image/") else { return }
+        guard requested.insert(reference).inserted else { return }
+        look(for: reference, into: webView)
+    }
 
-        // Capture plain, Sendable values up front so the fetch + decrypt can run
-        // inside `Task.detached`, off the main thread.
-        let blobId = ref.data
-        let mimeType = ref.mimeType
+    private func look(for reference: String, into webView: WKWebView?) {
+        guard let ref = PreviewAttachments.find(reference, in: attachments), ref.mimeType.hasPrefix("image/") else { return }
+        looking[reference] = false
         let editLabel = editableDrawings.contains(ref.id) ? ", \(escapeForJS(L.inkEdit))" : ""
         let previous = lastLoad
-        lastLoad = Task { [weak webView] in
+        let started = session
+        // Holds on to nothing while it waits: not the key, nor this
+        lastLoad = Task { [weak self, weak webView] in
             await previous?.value
-            do {
-                let dataUrl = try await Task.detached(priority: .userInitiated) {
-                    // A blob that's missing or isn't text fails quietly.
-                    guard let blobData = try repo.getBlob(id: blobId),
-                          let blobString = String(data: blobData, encoding: .utf8) else { return String?.none }
-                    let encrypted = try CryptoService.parseEncryptedJSON(blobString)
-                    let decryptedData = try CryptoService.decrypt(encrypted, key: key)
-                    return PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType)
-                }.value
-                if let dataUrl, let webView {
-                    callJS(webView, "bridge.resolveAttachment(\(escapeForJS(reference)), \(escapeForJS(dataUrl))\(editLabel))")
-                }
-            } catch {
-                Log.debug("[MarkdownPreview] Failed to resolve attachment \(reference): \(error)")
+            guard webView != nil, let reading = self?.read(ref, in: started) else { return }
+            let dataUrl = await reading.value
+            guard let self, session == started else { return }
+            let hasSynced = looking.removeValue(forKey: reference) == true
+            if let dataUrl {
+                guard isUnlocked(), let webView else { return }
+                callJS(webView, "bridge.resolveAttachment(\(escapeForJS(reference)), \(escapeForJS(dataUrl))\(editLabel))")
+            } else if hasSynced {
+                look(for: reference, into: webView)
+            } else {
+                missing.insert(reference)
             }
+        }
+    }
+
+    /// The file as a data URL, or nil if it isn't here or can't be read. Off the main
+    /// thread, with only plain, `Sendable` values.
+    private func read(_ ref: AttachmentRef, in started: Int) -> Task<String?, Never>? {
+        guard session == started else { return nil }
+        guard isUnlocked(), let repo, let key else {
+            stop()
+            return nil
+        }
+        let (blobId, mimeType) = (ref.data, ref.mimeType)
+        let held = lastDrawing?.png(of: ref.id)
+        return Task.detached(priority: .userInitiated) { [readFile] in
+            if let held { return PreviewAttachments.dataURL(for: held, mimeType: mimeType) }
+            do {
+                // A blob that's missing or isn't text fails quietly.
+                guard let blobData = try await readFile(repo, blobId),
+                      let blobString = String(data: blobData, encoding: .utf8) else { return nil }
+                let encrypted = try CryptoService.parseEncryptedJSON(blobString)
+                let decryptedData = try CryptoService.decrypt(encrypted, key: key)
+                return PreviewAttachments.dataURL(for: decryptedData, mimeType: mimeType)
+            } catch {
+                Log.debug("[MarkdownPreview] Failed to resolve attachment \(ref.id): \(error)")
+                return nil
+            }
+        }
+    }
+
+    /// Once nothing is being looked for. For tests.
+    func settled() async {
+        while let load = lastLoad {
+            await load.value
+            if load == lastLoad { return }
         }
     }
 }
@@ -147,6 +213,11 @@ struct MarkdownPreviewView: UIViewRepresentable {
     /// The drawings that can be edited, by attachment id, and what does that.
     var editableDrawings: Set<String> = []
     var onEditDrawing: ((String) -> Void)?
+    /// When the last sync ended, which may have brought an image that was missing.
+    var lastSyncAt: Date?
+    var lastDrawing: LastDrawing?
+    /// Whether the vault is open.
+    var isUnlocked: () -> Bool = { true }
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -180,6 +251,11 @@ struct MarkdownPreviewView: UIViewRepresentable {
         return webView
     }
 
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: "bridge")
+        coordinator.stop()
+    }
+
     static var bundleURL: URL? {
         Bundle.main.url(forResource: "preview", withExtension: "html")
     }
@@ -209,6 +285,8 @@ struct MarkdownPreviewView: UIViewRepresentable {
         coordinator.loader.attachments = attachments
         coordinator.loader.repo = attachmentRepo
         coordinator.loader.key = encryptionKey
+        coordinator.loader.lastDrawing = lastDrawing
+        coordinator.loader.isUnlocked = isUnlocked
         let editableChanged = coordinator.loader.editableDrawings != editableDrawings
         coordinator.loader.editableDrawings = editableDrawings
 
@@ -220,6 +298,11 @@ struct MarkdownPreviewView: UIViewRepresentable {
             if coordinator.isReady {
                 coordinator.sendContent(to: webView, isDark: isDark)
             }
+        }
+
+        if coordinator.seenSyncAt != lastSyncAt {
+            coordinator.seenSyncAt = lastSyncAt
+            coordinator.loader.loadMissing(into: webView)
         }
     }
 
@@ -236,16 +319,30 @@ struct MarkdownPreviewView: UIViewRepresentable {
         var sentNoteTitles: [String: String]?
         var parentContent: String
         let loader = PreviewAttachmentLoader()
+        var seenSyncAt: Date?
         /// How many times the web content process has died on this preview.
         private var restarts = 0
 
         init(parent: MarkdownPreviewView) {
             self.parent = parent
             self.parentContent = parent.content
+            seenSyncAt = parent.lastSyncAt
             loader.attachments = parent.attachments
             loader.repo = parent.attachmentRepo
             loader.key = parent.encryptionKey
+            loader.lastDrawing = parent.lastDrawing
+            loader.isUnlocked = parent.isUnlocked
             loader.editableDrawings = parent.editableDrawings
+        }
+
+        /// Lets go of the key and all else the view had, whoever still holds this.
+        func stop() {
+            isReady = false
+            loader.stop()
+            parent = MarkdownPreviewView(content: "")
+            parentContent = ""
+            lastSentContent = nil
+            sentNoteTitles = nil
         }
 
         func sendContent(to webView: WKWebView, isDark: Bool) {

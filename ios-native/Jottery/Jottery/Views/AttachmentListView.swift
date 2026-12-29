@@ -280,6 +280,7 @@ private struct AttachmentRowView: View {
 /// and for anything that can't be drawn. The row's filename says what it is, so
 /// VoiceOver skips this.
 private struct AttachmentThumbnailView: View {
+    @Environment(AppState.self) private var appState
     let attachment: AttachmentRef
     let attachmentRepo: AttachmentRepository
     let encryptionKey: SymmetricKey
@@ -287,9 +288,22 @@ private struct AttachmentThumbnailView: View {
     @ScaledMetric(relativeTo: .subheadline) private var side: CGFloat = 40
     @State private var image: UIImage?
 
+    private struct Source: Equatable {
+        let id: String
+        /// Whether the file isn't here or couldn't be read: then it's tried once more, and
+        /// after each sync, as it can come after its note.
+        let hasFailed: Bool
+        let lookedAfter: Date?
+    }
+
+    private var source: Source {
+        let failed = appState.attachmentThumbnails.unread[attachment.id] != nil
+        return Source(id: attachment.id, hasFailed: failed, lookedAfter: failed ? appState.lastSyncAt : nil)
+    }
+
     var body: some View {
         Group {
-            if let image {
+            if let image = appState.attachmentThumbnails.cached(attachment.id) ?? image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
@@ -302,15 +316,16 @@ private struct AttachmentThumbnailView: View {
         .frame(width: side, height: side)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityHidden(true)
-        .task(id: attachment.id) {
+        .task(id: source) {
             let repo = attachmentRepo
             let key = encryptionKey
             let blobId = attachment.data
-            image = await AttachmentThumbnails.shared.image(for: attachment) {
+            let drawn = await appState.attachmentThumbnails.image(for: attachment) {
                 guard let blob = try repo.getBlob(id: blobId),
                       let json = String(data: blob, encoding: .utf8) else { return nil }
                 return try CryptoService.decrypt(CryptoService.parseEncryptedJSON(json), key: key)
             }
+            if !Task.isCancelled { image = drawn }
         }
     }
 
