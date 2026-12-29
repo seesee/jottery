@@ -38,6 +38,7 @@
   let form: 'preview' | 'text' = 'preview';
   /** Whether a page of a drawing fills the view */
   let isPageOpen = false;
+  let pagesView: VersionPagesView | undefined;
   /** The files asked of the server since the history was opened, each only once */
   let asked = new Set<string>();
 
@@ -154,9 +155,10 @@
 
   // Handle escape - only close if no child modal is open
   function handleEscape() {
-    if (!showRestoreConfirm) {
-      onClose();
-    }
+    if (showRestoreConfirm) return;
+    // Wherever the focus is, as a click on a picture takes it out of the page
+    if (isPageShown) void pagesView?.closePage();
+    else onClose();
   }
 
   /** The reasons that any client gives (docs/backup-format.md). Another reads as "Saved". */
@@ -216,7 +218,8 @@
       </div>
 
       <!-- Content: Two-pane layout -->
-      <div class="flex-1 min-h-0 flex flex-col tablet:flex-row overflow-hidden">
+      <!-- One above the other in a narrow window, if it is high enough for both -->
+      <div class="flex-1 min-h-0 flex [@media(max-width:767px)_and_(min-height:500px)]:flex-col overflow-hidden">
         {#if loading}
           <div class="flex-1 flex items-center justify-center py-8">
             <div class="text-center">
@@ -233,7 +236,7 @@
           </div>
         {:else}
           <!-- Left pane: Version list -->
-          <div class="max-h-36 tablet:max-h-none tablet:w-64 border-b tablet:border-b-0 tablet:border-r border-gray-200 dark:border-gray-700 overflow-y-auto flex-shrink-0">
+          <div class="w-64 border-r [@media(max-width:767px)_and_(min-height:500px)]:max-h-36 [@media(max-width:767px)_and_(min-height:500px)]:w-auto [@media(max-width:767px)_and_(min-height:500px)]:border-b [@media(max-width:767px)_and_(min-height:500px)]:border-r-0 border-gray-200 dark:border-gray-700 overflow-y-auto flex-shrink-0">
             <div class="p-2">
               {#each versions as version (version.versionKey)}
                 <button
@@ -260,10 +263,11 @@
           </div>
 
           <!-- Right pane: Preview -->
-          <div class="flex-1 flex flex-col overflow-hidden">
+          <div class="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden" data-testid="version-pane">
             {#if selectedVersion}
-              <div class="flex-1 p-4 flex flex-col overflow-hidden">
-                <div class="flex-1 flex flex-col space-y-4 min-h-0">
+              <!-- Where there is no height for all of it, it scrolls as a whole -->
+              <div class="flex-1 min-h-0 p-4 flex flex-col overflow-y-auto">
+                <div class="flex-1 flex flex-col space-y-4 min-h-80">
                   <!-- Metadata -->
                   <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 text-sm flex-shrink-0" class:hidden={isPageShown}>
                     <div class="grid grid-cols-2 gap-2">
@@ -330,7 +334,7 @@
                         <!-- Another one for another version, which also stops what this one waits for -->
                         {#key selectedVersion.versionKey}
                           {#if isDrawing}
-                            <VersionPagesView content={selectedVersion.content} before={versionBefore?.content ?? null} attachments={selectedVersion.attachments ?? []} session={asked} bind:isPageOpen />
+                            <VersionPagesView bind:this={pagesView} content={selectedVersion.content} before={versionBefore?.content ?? null} attachments={selectedVersion.attachments ?? []} session={asked} bind:isPageOpen />
                           {:else}
                             <VersionMarkdownView content={selectedVersion.content} attachments={selectedVersion.attachments ?? []} session={asked} />
                           {/if}

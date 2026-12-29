@@ -228,24 +228,60 @@ describe('the pages of a version', () => {
     await vi.waitFor(() => expect(buttons()).toHaveLength(1));
   });
 
-  it('leave no picture behind, nor show one that comes late', async () => {
+  it('leave no picture behind, and ask for nothing more, once the history closes', async () => {
     const urls = watchUrls();
-
-    const [one, lost] = [await drawn(1), listed(uuid(9))];
+    const files = [await drawn(1), await drawn(2), await drawn(3)];
+    const [, lost, lostToo] = files;
+    const blob = await attachmentRepository.getBlob(lost.data) as ArrayBuffer;
+    for (const { data } of [lost, lostToo]) await attachmentRepository.deleteAll(data);
     const { promise, resolve } = Promise.withResolvers<RepairResult>();
     (repairAttachment as Mock).mockReturnValue(promise);
-    show([pageLine('One', one.id), pageLine('Lost', lost.id)].join('\n'), [one, lost]);
-    await vi.waitFor(() => expect(document.querySelector('[data-page] img')).not.toBeNull());
-    expect(urls.size).toBeGreaterThan(0);
+    show(files.map(({ id }) => pageLine('x', id)).join('\n'), files);
+    await vi.waitFor(() => expect(document.querySelectorAll('[data-page] img')).toHaveLength(1));
+    await vi.waitFor(() => expect(repairAttachment).toHaveBeenCalledWith(lost.id));
+    expect(urls.size).toBe(1);
 
     // As when the vault locks
     keyManager.clearMasterKey();
     await close();
+    await attachmentRepository.storeBlob(lost.data, blob);
+    const reading = vi.spyOn(attachmentRepository, 'getBlob');
     resolve('repaired');
-    await promise;
+    await vi.waitFor(() => expect(reading).toHaveBeenCalledWith(lost.data));
+    await Promise.all(reading.mock.results.map(({ value }) => value));
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(repairAttachment).toHaveBeenCalledTimes(1);
     expect(urls.size).toBe(0);
     expect(document.body.textContent).toBe('');
   });
+
+  it('let go of the picture of an opened page when the history closes', async () => {
+    const photo = await attachmentService.addAttachment(new File([new Uint8Array(testPng(nodeCodec))], 'photo.png', { type: 'image/png' }));
+    const urls = watchUrls();
+    show(pageLine('Photo', photo.id), [photo]);
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1));
+    buttons()[0].click();
+    await vi.waitFor(() => expect(opened()?.querySelector('img')).toBeTruthy());
+    expect(urls.size).toBe(1);
+    await close();
+    expect(urls.size).toBe(0);
+  });
+
+  it('are told of in one place as they are fetched', async () => {
+    const { promise, resolve } = Promise.withResolvers<RepairResult>();
+    (repairAttachment as Mock).mockReturnValueOnce(promise).mockResolvedValue('not-on-server');
+    show([7, 8, 9].map(n => pageLine('x', uuid(n))).join('\n'), [listed(uuid(8)), listed(uuid(9))]);
+    const regions = document.querySelectorAll('[role="status"]');
+    expect(regions).toHaveLength(1);
+    await vi.waitFor(() => expect(regions[0].textContent).toContain('Fetching…'));
+    resolve('failed');
+    await vi.waitFor(() => expect(regions[0].textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      "1 picture can't be shown: Not on this device. Connect to the server to see it. "
+      + "1 picture can't be shown: This drawing was never uploaded, and isn't on this device. "
+      + "1 picture can't be shown: Error loading attachment"
+    ));
+  });
+
   it('let go of a picture that was still being read when the history closed', async () => {
     const photo = await attachmentService.addAttachment(new File([new Uint8Array(testPng(nodeCodec))], 'photo.png', { type: 'image/png' }));
     show(pageLine('Photo', photo.id), [photo]);

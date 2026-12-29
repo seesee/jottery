@@ -81,3 +81,33 @@ test('an old version of a drawing shows its picture, and can be restored', async
   await expect(app.pageButtons).toHaveCount(1);
   await expect(app.pageButtons.locator('img')).toBeVisible();
 });
+
+for (const [width, height] of [[667, 375], [568, 320], [375, 667], [900, 400]]) {
+  test(`an old version can be read in a window of ${width} by ${height}`, async ({ page }) => {
+    const app = new JotteryPage(page);
+    await app.setup();
+    await app.createNote('Words of an old version');
+    // Which keeps a version with the text
+    await page.getByRole('button', { name: 'Close note' }).click();
+    await app.noteListItems.first().click();
+    const history = await app.openVersionHistory();
+    await expect(history.getByTestId('version-markdown')).toContainText('Words of an old version');
+    await page.setViewportSize({ width, height });
+
+    // With the wheel, as a script can scroll what a person can't
+    const area = await history.getByTestId('version-pane').boundingBox();
+    if (!area) throw new Error('No version on screen');
+    await page.mouse.move(area.x + area.width / 2, area.y + area.height / 2);
+    const reach = (what: ReturnType<typeof history.locator>) => expect(async () => {
+      await page.mouse.wheel(0, 40);
+      await expect(what).toBeInViewport({ ratio: 1, timeout: 200 });
+    }).toPass({ timeout: 5000 });
+
+    await reach(history.getByRole('button', { name: 'Text', exact: true }));
+    await reach(history.getByTestId('version-markdown').getByText('Words of an old version'));
+    await page.mouse.wheel(0, -2000);
+    await reach(history.getByRole('button', { name: 'Text', exact: true }));
+    await history.getByRole('button', { name: 'Text', exact: true }).click();
+    await reach(history.locator('pre'));
+  });
+}

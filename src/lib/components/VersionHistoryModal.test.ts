@@ -160,6 +160,41 @@ describe('the version history', () => {
     await vi.waitFor(() => expect(text()).toContain('# Title'));
   });
 
+  it('finds a picture by its id however each reference to it is written', async () => {
+    const file = await photo('one.png');
+    const ids = [file.id, file.id.toUpperCase(), file.id.replaceAll('-', '').toUpperCase()];
+    await keep(1, ids.map(id => `![x](attachment:${id})`).join('\n\n'), { ...markdown, attachments: [file] });
+    await open();
+    await vi.waitFor(() => expect(pictures()).toEqual(['blob', 'blob', 'blob']));
+    expect(preview()?.innerHTML).not.toContain('not found');
+  });
+
+  it('says so if the Markdown is too deep to be drawn, as the preview of the note does', async () => {
+    await keep(1, '>'.repeat(3000), markdown);
+    await open();
+    await vi.waitFor(() => expect(preview()?.textContent).toContain('Error rendering markdown'));
+  });
+
+  it('goes back from an opened page with Escape, wherever the focus is', async () => {
+    const file = await photo('one.png');
+    await keep(1, pageLine('Photo', file.id), { ...drawing, attachments: [file] });
+    const onClose = await open();
+    await vi.waitFor(() => expect(all('[data-page]')).toHaveLength(1));
+    all('[data-page]')[0].click();
+    const opened = () => document.querySelector('[data-testid="version-page-open"]');
+    await vi.waitFor(() => expect(opened()?.querySelector('img')).toBeTruthy());
+
+    // Where a click on the picture puts it
+    const dialog = document.querySelector('[role="dialog"]') as HTMLElement;
+    const escape = () => dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    dialog.focus();
+    escape();
+    await vi.waitFor(() => expect(opened()).toBeNull());
+    expect(onClose).not.toHaveBeenCalled();
+    escape();
+    expect(onClose).toHaveBeenCalled();
+  });
+
   it('fetches only the pictures that a preview shows, and draws it again when one arrives', async () => {
     const files = {
       byId: await photo('one.png'), byName: await photo('two.png'), pdf: await photo('doc.pdf', 'application/pdf'),
@@ -192,33 +227,48 @@ describe('the version history', () => {
     (repairAttachment as Mock).mockImplementation(async id => (id === files[0].id ? 'failed' : 'not-on-server'));
     await keep(1, files.map(({ id }) => `![x](attachment:${id})`).join('\n\n'), { ...markdown, attachments: files });
     await open();
+    const status = document.querySelector('[role="status"]');
+    expect(status).not.toBeNull();
     await vi.waitFor(() => {
+      expect(status?.textContent).toContain("can't be shown");
       const line = document.querySelector('[data-testid="version-pictures-missing"]')?.textContent?.replace(/\s+/g, ' ').trim();
       expect(line).toBe("1 picture can't be shown: Not on this device. Connect to the server to see it. "
         + "2 pictures can't be shown: This drawing was never uploaded, and isn't on this device.");
     });
   });
 
-  it('shows nothing of a file that arrives once another version is shown, and asks for it once', async () => {
-    const lost = await drawn(1);
+  it('goes on with another version as if nothing had been asked for the last, and asks for a file once', async () => {
+    const [lost, lostToo, own] = [await drawn(1), await drawn(2), await drawn(3)];
     const putBack = await lose(lost);
-    const { promise, resolve } = Promise.withResolvers<RepairResult>();
-    (repairAttachment as Mock).mockReturnValue(promise);
-    await keep(2, pageLine('Lost', lost.id), { ...drawing, attachments: [lost] });
-    await keep(1, 'nothing', drawing);
+    await lose(lostToo);
+    const answers: ((result: RepairResult) => void)[] = [];
+    (repairAttachment as Mock).mockImplementation(() => new Promise(resolve => answers.push(resolve)));
+    const asked = () => (repairAttachment as Mock).mock.calls.map(([id]) => id);
+    await keep(2, [pageLine('Lost', lost.id), pageLine('Lost too', lostToo.id)].join('\n'), { ...drawing, attachments: [lost, lostToo] });
+    await keep(1, pageLine('Own', own.id), { ...drawing, attachments: [own] });
     await open();
-    await vi.waitFor(() => expect(repairAttachment).toHaveBeenCalled());
+    await vi.waitFor(() => expect(asked()).toEqual([lost.id]));
 
     entries()[1].click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain('This version has no pages'));
+    await vi.waitFor(() => expect(all('[data-page] img')).toHaveLength(1));
+    const shown = all('[data-page] img')[0];
+    const src = shown.getAttribute('src');
     await putBack();
-    resolve('repaired');
-    await promise;
-    expect(pages()).toHaveLength(0);
+    const reading = vi.spyOn(attachmentRepository, 'getBlob');
+    answers[0]('repaired');
+    // The answer is looked at once more in the storage. After that, nothing waits.
+    await vi.waitFor(() => expect(reading).toHaveBeenCalledWith(lost.data));
+    await Promise.all(reading.mock.results.map(({ value }) => value));
+    for (let turn = 0; turn < 20; turn++) await Promise.resolve();
+    expect(pages().map(page => page.querySelector('p')?.textContent)).toEqual(['Own']);
+    expect(all('[data-page] img')).toEqual([shown]);
+    expect(shown.getAttribute('src')).toBe(src);
+    // Nor is the rest of the last version asked for
+    expect(asked()).toEqual([lost.id]);
 
     entries()[0].click();
     await vi.waitFor(() => expect(all('[data-page] img')).toHaveLength(1));
-    expect(repairAttachment).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(asked()).toEqual([lost.id, lostToo.id]));
   });
 
   it('has only the text of a version of another type', async () => {

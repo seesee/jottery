@@ -10,6 +10,7 @@
   import type { LoadedDrawing } from '../services/inkService';
   import { fetchPictures } from '../services/versionPictures';
   import type { PictureState } from '../services/versionPictures';
+  import VersionPicturesStatus from './VersionPicturesStatus.svelte';
   import type { Attachment } from '../types';
   import { imageObjectUrl } from '../utils/safeObjectUrl';
   import { versionPages } from '../utils/versionPages';
@@ -53,6 +54,8 @@
   // A page can only be a picture. Anything else isn't fetched, and can't be shown.
   $: byId = new Map(attachments.filter(({ mimeType }) => mimeType.startsWith('image/')).map(attachment => [lower(attachment.id), attachment]));
   $: labelOf = (index: number) => pages[index].label || $_('drawingNote.pageLabel', { values: { number: index + 1 } });
+  /** Of each page, in order. Undefined until its file was looked for. */
+  $: shownStates = pages.map(({ attachmentId }) => (byId.has(lower(attachmentId)) ? states.get(lower(attachmentId)) : 'failed'));
   $: summary = summaryOf(result.changedCount, result.removedCount, $_);
 
   function summaryOf(changed: number, removed: number, format: typeof $_): string | null {
@@ -108,7 +111,8 @@
     else if (next.picture) URL.revokeObjectURL(next.picture);
   }
 
-  async function closePage() {
+  /** Back to the pages, with the focus on the one that was open */
+  export async function closePage() {
     const index = open?.index;
     letGo();
     await tick();
@@ -127,6 +131,8 @@
 </script>
 
 <div bind:this={root} class="h-full" data-testid="version-pages">
+  <!-- Each page says it too, in its own place, which would be read out again and again -->
+  <div class="sr-only"><VersionPicturesStatus states={shownStates} /></div>
   {#if open}
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
@@ -187,7 +193,7 @@
     <ol class="grid grid-cols-[repeat(auto-fill,minmax(8rem,1fr))] gap-4">
       {#each pages as page, index}
         {@const attachment = byId.get(lower(page.attachmentId))}
-        {@const state = attachment ? states.get(lower(page.attachmentId)) : 'failed'}
+        {@const state = shownStates[index]}
         <li class="relative" data-testid="version-page">
           {#if attachment && state === 'here'}
             <button

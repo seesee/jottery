@@ -14,13 +14,20 @@
   import type { Attachment, HighlightJsInstance } from '../types';
   import { findAttachmentByFilename, resolveAttachmentPreviews } from '../utils/attachmentPreviewResolver';
   import { renderMarkdown } from '../utils/markdownPreview';
-  import { picturedIds } from '../utils/versionPages';
+  import VersionPicturesStatus from './VersionPicturesStatus.svelte';
 
   export let content: string;
   /** Those of the version */
   export let attachments: Attachment[];
   /** The ids asked of the server since the history was opened: see `fetchPictures` */
   export let session: Set<string> = new Set();
+
+  /** An id, with its hyphens or without */
+  const ID = /[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}/gi;
+  const plain = (id: string) => id.toLowerCase().replaceAll('-', '');
+  /** Every way that each id is written in the text */
+  const written = new Map<string, Set<string>>();
+  for (const [id] of content.matchAll(ID)) written.set(plain(id), (written.get(plain(id)) ?? new Set()).add(id));
 
   let host: HTMLDivElement;
   let hljs: HighlightJsInstance | null = null;
@@ -32,18 +39,13 @@
   let isOutdated = false;
   let stopFetching = () => {};
 
-  $: found = [...states.values()];
-  $: isFetching = found.includes('fetching');
-  $: missing = ([['unreachable', 'unreachable'], ['not-on-server', 'neverUploaded']] as const)
-    .map(([state, key]) => ({ key, count: found.filter(each => each === state).length }))
-    .filter(({ count }) => count > 0);
-
   function render(): HTMLElement {
-    // The preview finds an id only as it is written in the list
-    const written = new Map(picturedIds(content).map(id => [id.toLowerCase(), id]));
+    // The preview finds an id only as it is written in the list, so there is one for each way
+    const listed = attachments.flatMap(attachment =>
+      [attachment.id, ...written.get(plain(attachment.id)) ?? []].map(id => ({ ...attachment, id })));
     const element = document.createElement('div');
     element.innerHTML = renderMarkdown(content, {
-      attachments: attachments.map(attachment => ({ ...attachment, id: written.get(attachment.id.toLowerCase()) ?? attachment.id })),
+      attachments: listed,
       openLinksInNewTab: false,
       hljs,
       loadingText: $_('editor.status.loading'),
@@ -136,18 +138,6 @@
   });
 </script>
 
-{#if isFetching}
-  <p class="mb-3 flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">
-    <span class="h-4 w-4 animate-spin rounded-full border-b-2 border-blue-600 dark:border-blue-400" aria-hidden="true"></span>
-    {$_('versionHistory.fetching')}
-  </p>
-{/if}
-{#if missing.length > 0}
-  <p class="mb-3 rounded-md bg-amber-50 px-3 py-1.5 text-sm text-amber-900 dark:bg-amber-900/30 dark:text-amber-100" data-testid="version-pictures-missing">
-    {#each missing as { key, count } (key)}
-      <span>{$_('versionHistory.picturesMissing', { values: { count } })} {$_(`versionHistory.${key}`)}</span>{' '}
-    {/each}
-  </p>
-{/if}
+<VersionPicturesStatus states={[...states.values()]} />
 <!-- Filled by `draw`, with what the preview's sanitiser let through -->
 <div bind:this={host} class="prose max-w-none dark:prose-invert" data-testid="version-markdown"></div>
