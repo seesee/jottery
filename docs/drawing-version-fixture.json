@@ -1,0 +1,124 @@
+{
+  "description": "Which pages of a version of a Drawing note count as changed since the version before it, the one listed next below. The web client runs this from src/lib/utils/versionPages.test.ts, and iOS runs it too. `text` is the content of the version being looked at, `before` that of the version before it, or null for the oldest. `pages` is the attachment id of each page line of `text`, in order, as written; `changed` the indexes into `pages`, counted from 0, of the pages marked as changed; `removed` the number of pages that the version before had and this one lacks.",
+  "rules": [
+    "1. The pages of a text are its page lines, as docs/drawing-note-fixture.json reads them. Every other line, a page line inside a code block included, is ignored.",
+    "2. Page i of `text` is changed when its id is not the id of any page of `before`. Ids are compared without regard to the case of their letters. Order and labels play no part.",
+    "3. Each page line is marked on its own, so a new id on two lines is two changed pages.",
+    "4. `removed` counts the distinct ids among the pages of `before` that no page of `text` has, compared as in rule 2.",
+    "5. When `before` is null, which is the oldest version, nothing is changed and nothing is removed. An empty `before` is not null: every page of `text` is changed."
+  ],
+  "cases": [
+    {
+      "name": "identical texts",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "one page redrawn",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356"],
+      "changed": [1],
+      "removed": 1
+    },
+    {
+      "name": "a page added",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [1],
+      "removed": 0
+    },
+    {
+      "name": "a page deleted",
+      "text": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "pages": ["a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [],
+      "removed": 1
+    },
+    {
+      "name": "pages reordered only",
+      "text": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)\n![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "pages": ["a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75", "3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "a rename only",
+      "text": "![Floor plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43"],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "ids differing only in case",
+      "text": "![Plan](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "pages": ["3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43"],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "the same id on two lines, there before",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Plan again](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43"],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "a new id on two lines",
+      "text": "![Sketch](attachment:6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356)\n![Sketch](attachment:6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)",
+      "pages": ["6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356", "6e9c1b07-2d48-4f35-a7c2-91b4e0d8f356"],
+      "changed": [0, 1],
+      "removed": 1
+    },
+    {
+      "name": "a removed id that was on two lines is counted once",
+      "text": "![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Plan](attachment:3F2B8C14-9A6D-4E71-8B0F-2C5D7A1E9B43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "pages": ["a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [],
+      "removed": 1
+    },
+    {
+      "name": "lines that are not pages among the pages",
+      "text": "# Kitchen\n\n![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\nsee ![inline](attachment:c4a70e59-1b82-4d6f-83e9-5f2a9c7b0d14) here\n[link](attachment:d2f6a93b-7e05-4c18-b5da-48c1e6f02a97)\n```\n![fenced](attachment:e5b13d80-4a9c-4f27-96eb-7d30c8a5f261)\n```\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\nbuy paint ![x](attachment:f7c48a16-0d3b-4e59-a2f1-b69e5c4d8037)",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [1],
+      "removed": 0
+    },
+    {
+      "name": "an empty text",
+      "text": "",
+      "before": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "pages": [],
+      "changed": [],
+      "removed": 2
+    },
+    {
+      "name": "the oldest version, with nothing before",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": null,
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [],
+      "removed": 0
+    },
+    {
+      "name": "an empty version before",
+      "text": "![Plan](attachment:3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43)\n![Sketch](attachment:a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75)",
+      "before": "",
+      "pages": ["3f2b8c14-9a6d-4e71-8b0f-2c5d7a1e9b43", "a81d4e2f-5c37-4b9a-9f64-0e8b2d6c1a75"],
+      "changed": [0, 1],
+      "removed": 0
+    }
+  ]
+}
