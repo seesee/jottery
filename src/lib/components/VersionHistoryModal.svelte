@@ -156,7 +156,7 @@
   }
 
   function formatReason(reason: string): string {
-    return reason === 'sync' ? $_('versionHistory.autoSync') : $_('versionHistory.manualSync');
+    return reason === 'sync' ? $_('versionHistory.reason.synced') : $_('versionHistory.reason.saved');
   }
 
   // Load versions when modal opens or noteId changes

@@ -44,8 +44,12 @@ export default defineConfig({
     },
   },
   resolve: {
-    alias: {
-      $lib: path.resolve(__dirname, './src/lib'),
-    },
+    alias: [
+      { find: '$lib', replacement: path.resolve(__dirname, './src/lib') },
+      // What a browser gets, so that a test can mount a component. Not through the
+      // `browser` condition, which would take msw's Node side away as well.
+      { find: /^svelte$/, replacement: path.resolve(__dirname, 'node_modules/svelte/src/index-client.js') },
+      { find: /^svelte\/internal\/init-operations$/, replacement: path.resolve(__dirname, 'node_modules/svelte/src/internal/init-operations.js') },
+    ],
   },
 });
