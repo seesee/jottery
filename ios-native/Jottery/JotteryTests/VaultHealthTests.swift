@@ -641,6 +641,69 @@ struct VaultHealthTests {
         #expect(model.repairResults.isEmpty)
     }
 
+    // MARK: - Looking at a version whose files aren't here
+
+    @Test func aPictureOfAVersionIsFetchedAndStoredAndNothingElseChanges() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        let (_, _, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        HealthServer.reply("GET", blobPath + refs[0].id, status: 200,
+                           body: jsonBody(id: refs[0].id, data: blob.base64EncodedString()))
+        let before = try TestVaults.snapshot(state)
+
+        #expect(await state.fetchVersionPicture(refs[0]) == .here)
+
+        #expect(try state.attachmentRepo?.getBlob(id: refs[0].data) == blob)
+        #expect(try state.attachmentRepo?.getBlobToUpload(id: refs[0].data) == nil, "the server has it")
+        let after = try TestVaults.snapshot(state)
+        #expect(after["notes"] == before["notes"])
+        #expect(after["note_versions"] == before["note_versions"])
+
+        #expect(await state.fetchVersionPicture(refs[0]) == .here)
+        #expect(HealthServer.requested.count == 1, "it's here, so nobody is asked")
+    }
+
+    @Test(arguments: [(404, VersionPictureState.notOnServer), (500, .unreachable), (401, .unreachable), (200, .unreachable)])
+    func aPictureThatCannotBeHadSaysWhy(status: Int, expected: VersionPictureState) async throws {
+        let state = try await makeVault()
+        let (_, _, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        // At 200, one that doesn't open under this vault's key
+        HealthServer.reply("GET", blobPath + refs[0].id, status: status, body: jsonBody(id: refs[0].id, data: "eA=="))
+        let before = try TestVaults.snapshot(state)
+
+        #expect(await state.fetchVersionPicture(refs[0]) == expected)
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    @Test func aPictureCannotBeReachedWithoutSync() async throws {
+        let state = try await makeVault()
+        let (_, _, refs) = try versionWithMissingFiles(in: state)
+        #expect(await state.fetchVersionPicture(refs[0]) == .unreachable)
+    }
+
+    @Test func aPictureThatComesAfterALockIsNotStored() async throws {
+        let state = try await makeVault()
+        let key = try #require(state.keyManager.masterKey)
+        let (_, _, refs) = try versionWithMissingFiles(in: state)
+        state.syncClient = makeClient()
+        let blob = try serverBlob("from the server", key: key)
+        HealthServer.reply("GET", blobPath + refs[0].id, status: 200,
+                           body: jsonBody(id: refs[0].id, data: blob.base64EncodedString()))
+        HealthServer.holdReplies()
+        let before = try TestVaults.snapshot(state)
+
+        let fetch = Task { await state.fetchVersionPicture(refs[0]) }
+        await waitUntil { !HealthServer.requested.isEmpty }
+        state.lock()
+        HealthServer.release()
+
+        #expect(await fetch.value == .unreachable)
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
     // MARK: - Restoring a version whose files aren't here
 
     /// A note whose only version names two files, neither on this device. The last

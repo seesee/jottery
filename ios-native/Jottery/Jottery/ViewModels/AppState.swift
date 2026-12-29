@@ -84,6 +84,9 @@ final class AppState {
     @ObservationIgnored var drawingPages: [String: DrawingPages] = [:]
     /// Pictures of whole pages, larger than those of the attachment list.
     @ObservationIgnored var pageThumbnails = AttachmentThumbnails(maxPixels: 640, countLimit: 60)
+    /// The same of old versions, by `AttachmentRef.data`: a version can have another file
+    /// under an id than its note has.
+    @ObservationIgnored let versionThumbnails = AttachmentThumbnails(maxPixels: 640, countLimit: 60)
     @ObservationIgnored let lastDrawing = LastDrawing()
     /// What a note held just before a drawing was put in its text, by note. If an open
     /// editor still shows that, it has nothing the note lacks.
@@ -435,6 +438,7 @@ final class AppState {
         TemporaryFiles.removeLeftovers()
         attachmentThumbnails.removeAll()
         pageThumbnails.removeAll()
+        versionThumbnails.removeAll()
         lastDrawing.clear()
     }
 
@@ -2032,7 +2036,7 @@ final class AppState {
     }
 
     /// For after an `await`: `key` still being the vault's, with no change under way.
-    private func requireUnchangedKey(_ key: SymmetricKey) throws {
+    func requireUnchangedKey(_ key: SymmetricKey) throws {
         guard !isReKeying, keyManager.masterKey.map({ $0 == key }) == true else { throw AppStateError.vaultBusy }
     }
 
