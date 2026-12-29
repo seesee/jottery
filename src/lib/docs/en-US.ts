@@ -252,14 +252,18 @@ Combine with other search terms: \`#project category:blue has:attachment\`
 
 ## Version History
 
-Jottery automatically creates version snapshots when syncing notes.
+Jottery keeps earlier versions of a note automatically, for example when you close a note you have changed, and before a drawing is replaced or a version is restored.
 
 | Action | How to do it |
 |--------|--------------|
 | **Open history** | Click ⋮ menu → "Version History" or press \`Alt+H\` |
 | **View version** | Click on a version to see its content |
-| **Compare** | Differences are highlighted automatically |
-| **Restore** | Click "Restore" to revert to a previous version |
+| **See drawings** | A Drawing note's version shows its pages as pictures, with changed pages marked. Click a page to see it full size; it can't be edited there |
+| **See a preview** | A Markdown note's version shows its preview. Links in it can't be followed |
+| **See the text** | Choose "Text" to read or copy what the version says; "Preview" goes back |
+| **Restore** | Click "Restore" to put the whole note back to that version |
+
+Pictures that aren't on this device are fetched from the server when you open a version, so you need to be connected to sync. They then stay on this device, which uses more storage.
 
 ---
 

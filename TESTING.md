@@ -8,12 +8,12 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 
 | Component | Command | Tests (Dec 2026) | CI workflow |
 |---|---|---|---|
-| Web client, unit and integration | `npm run test:run` | about 2,000 | `test.yml` |
+| Web client, unit and integration | `npm run test:run` | about 3,560 | `test.yml` |
 | Web client, end to end | `npm run test:e2e` | about 290 | `test.yml` |
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 600 | `server-tests.yml` |
 | TUI | `cd tui && cargo test --no-fail-fast` | about 770 | `tui-tests.yml` |
-| iOS | `xcodebuild test`, see below | about 1,430 | `ios-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 1,500 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
@@ -27,7 +27,7 @@ npm run check             # svelte-check and TypeScript
 npm test -- src/lib/services/crypto.test.ts   # one file
 ```
 
-The unit tests run in Vitest with happy-dom. Repository tests use real IndexedDB operations through fake-indexeddb, and real encryption. Components are not unit-tested; the end-to-end suite covers them.
+The unit tests run in Vitest with happy-dom. Repository tests use real IndexedDB operations through fake-indexeddb, and real encryption. The version browser's components have tests too (`VersionHistoryModal.test.ts`, `VersionPagesView.test.ts`): they mount them with Svelte's own `mount`, which `vitest.config.ts` makes possible by giving the tests Svelte's browser build, and put a stub in place of the ink canvas, as happy-dom has none. The other components are covered by the end-to-end suite only.
 
 **Coverage.** `vitest.config.ts` sets thresholds over every `src/**/*.ts` file: statements 72%, branches 68%, functions 71%, lines 72%. These are what the suite reached in December 2026, rounded down, so that coverage can't fall; raise them as it rises. `npm run test:coverage` fails below them. CI runs `npm run test:run`, not the coverage run, so the thresholds are only enforced when someone runs it.
 
@@ -101,6 +101,7 @@ The contracts in `docs/` keep the clients in agreement, and each suite that runs
 - `docs/note-title-fixture.json`: how a note's title is worked out. Run by `src/lib/utils/noteTitle.fixture.test.ts`, `tui/src/models/virtual_tags.rs` and `JotteryTests/NoteTitleFixtureTests.swift`.
 - `docs/drawing-note-fixture.json`: the page lines of a Drawing note, and what a change to a page does to the text. Run by `src/lib/utils/drawingNote.fixture.test.ts` and `JotteryTests/DrawingNoteFixtureTests.swift`. The TUI shows a Drawing note as text, so it doesn't run it.
 - `docs/drawing-merge-fixture.json`: "Keep both drawings" in a conflict: the merged text, the attachments it keeps, which ids count as drawings, and when the choice is offered. Run by `src/lib/utils/drawingMerge.fixture.test.ts` and `JotteryTests/DrawingMergeFixtureTests.swift`. The TUI doesn't offer the choice.
+- `docs/drawing-version-fixture.json`: which pages of an old version of a Drawing note are marked as changed, and the counts of changed and removed pages. Run by `src/lib/utils/versionPages.test.ts` and `JotteryTests/VersionPagesFixtureTests.swift`. The TUI shows a version as text, so it doesn't run it.
 - `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
 - `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts`, `src/lib/utils/inkCodec.test.ts` and, through the drawing page iOS ships, `InkFixtureTests.swift`.
 

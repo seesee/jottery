@@ -11,9 +11,17 @@ vi.mock('./syncRepository', () => ({
 vi.mock('./keyManager', () => ({
   keyManager: { getMasterKey: vi.fn() },
 }));
-vi.mock('./crypto', () => ({
-  cryptoService: { decryptText: vi.fn() },
-}));
+// Decrypting a file is real, as what the server sends has to pass it
+vi.mock('./crypto', async (importOriginal) => {
+  const { cryptoService } = await importOriginal<typeof import('./crypto')>();
+  return {
+    cryptoService: {
+      decryptText: vi.fn(),
+      encryptBinary: cryptoService.encryptBinary.bind(cryptoService),
+      decryptBinary: cryptoService.decryptBinary.bind(cryptoService),
+    },
+  };
+});
 vi.mock('./attachmentRepository', () => ({
   attachmentRepository: { storeBlob: vi.fn(), listAllIds: vi.fn() },
 }));
@@ -37,6 +45,7 @@ import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { attachmentRepository } from './attachmentRepository';
 import { noteService } from './noteService';
+import { arrayBufferToBase64 } from '../utils/base64';
 import type { Note } from '../types';
 
 const goodMetadata = {
@@ -46,16 +55,24 @@ const goodMetadata = {
 };
 
 describe('repairAttachment', () => {
-  beforeEach(() => {
+  let key: CryptoKey;
+  const newKey = () => crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+  const base64 = (text: string) => arrayBufferToBase64(new TextEncoder().encode(text).buffer as ArrayBuffer);
+  /** A file as it is stored, here and on the server */
+  const encryptedWith = async (fileKey: CryptoKey) =>
+    JSON.stringify(await cryptoService.encryptBinary(new TextEncoder().encode('hello').buffer as ArrayBuffer, fileKey));
+
+  beforeEach(async () => {
+    key = await newKey();
     vi.clearAllMocks();
     (syncRepository.getMetadata as Mock).mockResolvedValue(goodMetadata);
-    (keyManager.getMasterKey as Mock).mockReturnValue({ key: {} });
+    (keyManager.getMasterKey as Mock).mockReturnValue({ key });
     (cryptoService.decryptText as Mock).mockResolvedValue('plain-api-key');
   });
 
   it('fetches the blob, stores it locally, and reports repaired', async () => {
-    // 'aGVsbG8=' is base64 for 'hello'
-    (fetchAttachment as Mock).mockResolvedValue({ id: 'att1', data: 'aGVsbG8=' });
+    const file = await encryptedWith(key);
+    (fetchAttachment as Mock).mockResolvedValue({ id: 'att1', data: base64(file) });
 
     const result = await repairAttachment('att1');
 
@@ -63,11 +80,26 @@ describe('repairAttachment', () => {
     expect(fetchAttachment).toHaveBeenCalledWith('https://example.org', 'plain-api-key', 'att1');
     const [storedId, storedBuffer] = (attachmentRepository.storeBlob as Mock).mock.calls[0];
     expect(storedId).toBe('att1');
-    expect(new TextDecoder().decode(storedBuffer)).toBe('hello');
+    expect(new TextDecoder().decode(storedBuffer)).toBe(file);
+  });
+
+  it.each([
+    ['not a file at all', async () => 'hello'],
+    ['JSON that is not a file', async () => 'null'],
+    ["another vault's file", async () => encryptedWith(await newKey())],
+    ['a file cut short', async () => {
+      const file = JSON.parse(await encryptedWith(key));
+      return JSON.stringify({ ...file, ciphertext: file.ciphertext.slice(0, 8) });
+    }],
+  ])('stores nothing when the server sends %s, so what is here stays', async (_, sent) => {
+    (fetchAttachment as Mock).mockResolvedValue({ id: 'att1', data: base64(await sent()) });
+
+    expect(await repairAttachment('att1')).toBe('failed');
+    expect(attachmentRepository.storeBlob).not.toHaveBeenCalled();
   });
 
   it('stores nothing when the server answers with another attachment', async () => {
-    (fetchAttachment as Mock).mockResolvedValue({ id: 'att2', data: 'aGVsbG8=' });
+    (fetchAttachment as Mock).mockResolvedValue({ id: 'att2', data: base64(await encryptedWith(key)) });
 
     expect(await repairAttachment('att1')).toBe('failed');
     expect(attachmentRepository.storeBlob).not.toHaveBeenCalled();

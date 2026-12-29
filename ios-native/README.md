@@ -146,6 +146,15 @@ When two devices changed the drawings of one note, the conflict screen
 merged note by the rules in `docs/drawing-merge-fixture.json`, which the web client
 follows too and `DrawingMergeFixtureTests` runs.
 
+The version browser (`VersionHistoryView`) opens a version in `VersionDetailView`, which
+loads and decrypts its own content from the record it is given and shares none of it with
+the list (an entry used to open blank). A Drawing version shows its pages
+(`VersionPagesView`), with the changed ones marked by the rules in
+`docs/drawing-version-fixture.json`, and a tapped page opens in Quick Look. A Markdown
+version shows its preview (`VersionMarkdownView`), where external links still open. Both
+use the version's own files: `VersionPictures` fetches those that the device lacks, and
+they stay on it. A Preview/Text switch keeps the text within reach.
+
 A double tap on the Pencil, or a squeeze, switches to the eraser, and from an eraser back
 to the tool that was in the hand (`UIPencilInteraction` on the web view, then
 `bridge.switchTool`). It follows the choice in Settings > Apple Pencil: "Off" does

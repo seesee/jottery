@@ -6,7 +6,10 @@
   import { decryptTags } from '../services/tagConversionService';
   import type { DecryptedNoteVersion, NoteVersion } from '../types';
   import { formatDate } from '../utils/dateFormat';
+  import { DRAWING_LANGUAGE } from '../utils/drawingNote';
   import ConfirmModal from './ConfirmModal.svelte';
+  import VersionMarkdownView from './VersionMarkdownView.svelte';
+  import VersionPagesView from './VersionPagesView.svelte';
   import { VersionAttachmentsMissingError } from '../errors';
   import { toast } from '../utils/toast.svelte';
   import { modal, createBackdropHandler } from '../actions';
@@ -31,6 +34,13 @@
   let showRestoreConfirm = false;
   let versionToRestore: number | null = null;
   let restoring = false;
+  /** How a version is shown that can be shown in either way */
+  let form: 'preview' | 'text' = 'preview';
+  /** Whether a page of a drawing fills the view */
+  let isPageOpen = false;
+  let pagesView: VersionPagesView | undefined;
+  /** The files asked of the server since the history was opened, each only once */
+  let asked = new Set<string>();
 
   // Theme detection using DOM class check
   let currentTheme: 'light' | 'dark' = 'light';
@@ -145,22 +155,39 @@
 
   // Handle escape - only close if no child modal is open
   function handleEscape() {
-    if (!showRestoreConfirm) {
-      onClose();
-    }
+    if (showRestoreConfirm) return;
+    // Wherever the focus is, as a click on a picture takes it out of the page
+    if (isPageShown) void pagesView?.closePage();
+    else onClose();
   }
 
-  function getPreviewContent(content: string): string {
-    // Return full content for scrollable preview
-    return content;
-  }
+  /** The reasons that any client gives (docs/backup-format.md). Another reads as "Saved". */
+  const REASONS = new Map([
+    ['sync', 'synced'],
+    ['manual-sync', 'saved'],
+    ['pre-replace', 'beforeDrawingChange'],
+    ['pre-overwrite', 'beforeOverwrite'],
+    ['pre-restore', 'beforeRestore'],
+    ['sync-conflict-resolved', 'afterConflict'],
+    ['conflict', 'afterConflict'],
+  ]);
 
   function formatReason(reason: string): string {
-    return reason === 'sync' ? $_('versionHistory.autoSync') : $_('versionHistory.manualSync');
+    return $_(`versionHistory.reason.${REASONS.get(reason) ?? 'saved'}`);
   }
+
+  $: isDrawing = selectedVersion?.syntaxLanguage === DRAWING_LANGUAGE;
+  $: isPageShown = isDrawing && form === 'preview' && isPageOpen;
+  $: hasPreview = isDrawing || selectedVersion?.syntaxLanguage === 'markdown';
+  // The one shown next below, whatever the order
+  $: versionBefore = selectedVersion ? versions[versions.indexOf(selectedVersion) + 1] : undefined;
 
   // Load versions when modal opens or noteId changes
   $: if (show && noteId) {
+    form = 'preview';
+    selectedVersion = null;
+    isPageOpen = false;
+    asked = new Set();
     loadVersions();
   }
 
@@ -179,7 +206,7 @@
     tabindex="-1"
     use:modal={{ onEscape: handleEscape }}
   >
-    <div class="bg-white dark:bg-gray-800 w-full h-full tablet:h-auto tablet:max-w-6xl tablet:rounded-lg shadow-xl tablet:max-h-[90vh] flex flex-col">
+    <div class="bg-white dark:bg-gray-800 w-full h-full {isDrawing && form === 'preview' ? 'tablet:h-[90vh]' : 'tablet:h-auto'} tablet:max-w-6xl tablet:rounded-lg shadow-xl tablet:max-h-[90vh] flex flex-col">
       <!-- Header -->
       <div class="border-b border-gray-200 dark:border-gray-700 p-4 flex items-center justify-between flex-shrink-0">
         <h2 class="text-xl font-bold text-gray-900 dark:text-white">{$_('versionHistory.title')}</h2>
@@ -193,7 +220,8 @@
       </div>
 
       <!-- Content: Two-pane layout -->
-      <div class="flex-1 flex overflow-hidden">
+      <!-- One above the other in a narrow window: see the styles -->
+      <div class="panes {isPageShown ? 'with-page' : ''} flex-1 min-h-0 flex overflow-hidden">
         {#if loading}
           <div class="flex-1 flex items-center justify-center py-8">
             <div class="text-center">
@@ -210,7 +238,7 @@
           </div>
         {:else}
           <!-- Left pane: Version list -->
-          <div class="w-64 border-r border-gray-200 dark:border-gray-700 overflow-y-auto flex-shrink-0">
+          <div class="list w-64 border-r border-gray-200 dark:border-gray-700 overflow-y-auto flex-shrink-0">
             <div class="p-2">
               {#each versions as version (version.versionKey)}
                 <button
@@ -237,12 +265,13 @@
           </div>
 
           <!-- Right pane: Preview -->
-          <div class="flex-1 flex flex-col overflow-hidden">
+          <div class="version flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden" data-testid="version-pane">
             {#if selectedVersion}
-              <div class="flex-1 p-4 flex flex-col overflow-hidden">
-                <div class="flex-1 flex flex-col space-y-4 min-h-0">
+              <!-- Where there is no height for all of it, it scrolls as a whole -->
+              <div class="flex-1 min-h-0 p-4 flex flex-col overflow-y-auto">
+                <div class="flex-1 flex flex-col space-y-4 min-h-80">
                   <!-- Metadata -->
-                  <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 text-sm flex-shrink-0">
+                  <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 text-sm flex-shrink-0" class:hidden={isPageShown}>
                     <div class="grid grid-cols-2 gap-2">
                       <div>
                         <span class="text-gray-600 dark:text-gray-400">{$_('versionHistory.version')}</span>
@@ -284,10 +313,37 @@
                   </div>
 
                   <!-- Content Preview -->
-                  <div class="flex-1 flex flex-col min-h-0">
-                    <h3 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">{$_('versionHistory.contentPreview')}</h3>
-                    <div class="bg-gray-50 dark:bg-gray-900 rounded-md p-3 overflow-y-auto flex-1">
-                      <pre class="whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100 font-mono">{getPreviewContent(selectedVersion.content)}</pre>
+                  <div class="shown flex-1 flex flex-col min-h-0">
+                    <div class="mb-2 flex-wrap items-center justify-between gap-2 {isPageShown ? 'hidden' : 'flex'}">
+                      <h3 class="text-sm font-medium text-gray-700 dark:text-gray-300">{$_('versionHistory.contentPreview')}</h3>
+                      {#if hasPreview}
+                        <div class="flex rounded-md border border-gray-300 p-0.5 dark:border-gray-600" role="group" aria-label={$_('versionHistory.showAs')}>
+                          {#each ['preview', 'text'] as const as option (option)}
+                            <button
+                              type="button"
+                              class="min-h-9 rounded px-3 text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 {form === option ? 'bg-blue-600 text-white' : 'text-gray-700 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700'}"
+                              aria-pressed={form === option}
+                              on:click={() => (form = option)}
+                            >
+                              {$_(`versionHistory.${option}`)}
+                            </button>
+                          {/each}
+                        </div>
+                      {/if}
+                    </div>
+                    <div class="bg-gray-50 dark:bg-gray-900 rounded-md {isPageShown ? '' : 'p-3'} overflow-y-auto flex-1 text-gray-900 dark:text-gray-100" data-testid="version-content">
+                      {#if hasPreview && form === 'preview'}
+                        <!-- Another one for another version, which also stops what this one waits for -->
+                        {#key selectedVersion.versionKey}
+                          {#if isDrawing}
+                            <VersionPagesView bind:this={pagesView} content={selectedVersion.content} before={versionBefore?.content ?? null} attachments={selectedVersion.attachments ?? []} session={asked} bind:isPageOpen />
+                          {:else}
+                            <VersionMarkdownView content={selectedVersion.content} attachments={selectedVersion.attachments ?? []} session={asked} />
+                          {/if}
+                        {/key}
+                      {:else}
+                        <pre class="whitespace-pre-wrap text-sm text-gray-900 dark:text-gray-100 font-mono">{selectedVersion.content}</pre>
+                      {/if}
                     </div>
                   </div>
                 </div>
@@ -343,3 +399,46 @@
     }}
   />
 {/if}
+
+<style>
+  /* Not wide enough for both, or for both to be of use where there is height for them */
+  @media (max-width: 559px), (max-width: 767px) and (min-height: 500px) {
+    .panes {
+      flex-direction: column;
+    }
+
+    .list {
+      width: auto;
+      max-height: 9rem;
+      border-right-width: 0;
+      border-bottom-width: 1px;
+    }
+
+    /* An opened page needs the room */
+    .with-page .list {
+      display: none;
+    }
+  }
+
+  /* However many tags there are, and however large the window, at least 10rem for the
+     version itself, below its heading */
+  .shown {
+    min-height: 13.25rem;
+  }
+
+  .shown > :last-child {
+    min-height: 10rem;
+  }
+
+  /* Neither wide nor high: all of it scrolls, the list as well */
+  @media (max-width: 559px) and (max-height: 499px) {
+    .panes {
+      overflow-y: auto;
+    }
+
+    .version {
+      flex: none;
+      overflow: visible;
+    }
+  }
+</style>

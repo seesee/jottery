@@ -122,6 +122,7 @@ Web, iOS and the TUI must agree on these (details in [docs/ARCHITECTURE.md](docs
 - **Duplicating** a note never pins the copy.
 - **Drawing conflicts** (web and iOS) follow `docs/drawing-merge-fixture.json`: "Keep both drawings" keeps the local text and page order, and applies the server's changes to drawings since the common ancestor. A page redrawn on both sides is kept twice, local first; a redrawn page wins over a deletion; with no ancestor, the server's other drawings go at the end.
 - **Colour names and tag colours** travel in JSON exports and backups as `settings.colorPalette` and `settings.tagColors`; they are not synced.
+- **Drawing versions** (web and iOS) follow `docs/drawing-version-fixture.json` for which pages of an old version are marked as changed. Each client compares a version with the entry shown next below it in its own list, and the two lists are ordered differently (web by version number; iOS by time, with device-only versions too), so they agree on how two versions are compared, not on which two.
 - **Restore**: web replaces the vault (first run only); iOS and the TUI merge. Intended; don't change it.
 - Undecided: web can't select pinned or locked notes for bulk actions; iOS and the TUI can. Don't change either without the owner.
 
@@ -290,7 +291,7 @@ Every component has its own suite; [TESTING.md](TESTING.md) has the commands and
 - **Unit Tests**: Encryption/decryption, search query parsing, conflict resolution, data validation
 - **Integration Tests**: IndexedDB operations, import/export, sync process, encryption round-trips
 - **E2E Tests**: User workflows (Playwright, Chromium in CI)
-- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite. `docs/drawing-note-fixture.json` (the page lines of a Drawing note) and `docs/drawing-merge-fixture.json` ("Keep both drawings" in a conflict) are run by web and iOS. `docs/ink-fixture/` (drawing files, described in `docs/ink-format.md`) is run by web and iOS
+- **Shared fixtures**: `docs/search-query-fixture.json` and `docs/note-title-fixture.json` are run by every client's suite. `docs/drawing-note-fixture.json` (the page lines of a Drawing note) and `docs/drawing-merge-fixture.json` ("Keep both drawings" in a conflict) are run by web and iOS, as is `docs/drawing-version-fixture.json` (the changed pages of an old version). `docs/ink-fixture/` (drawing files, described in `docs/ink-format.md`) is run by web and iOS
 
 ## Git Workflow and Commit Practices
 

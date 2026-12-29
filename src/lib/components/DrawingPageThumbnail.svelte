@@ -10,6 +10,8 @@
 
   /** Null for a page that isn't saved yet, undefined for one whose file the note doesn't list */
   export let attachment: Attachment | null | undefined;
+  /** The file is there, but can't be read or shown */
+  export let onFailed: () => void = () => {};
 
   let element: HTMLDivElement;
   let url: string | null = null;
@@ -48,6 +50,7 @@
     if (url) URL.revokeObjectURL(url);
     url = next;
     isMissing = isAbsent;
+    if (from && !next && !isAbsent) onFailed();
   }
 
   onMount(() => {
@@ -69,7 +72,7 @@
 <!-- The paper is white in any theme -->
 <div bind:this={element} class="flex aspect-[1000/1414] w-full items-center justify-center overflow-hidden rounded-sm bg-white p-1.5">
   {#if url}
-    <img src={url} alt="" class="max-h-full max-w-full object-contain" draggable="false" />
+    <img src={url} alt="" class="max-h-full max-w-full object-contain" draggable="false" on:error={onFailed} />
   {:else if isMissing}
     <svg class="h-8 w-8 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24" role="img" aria-label={$_('ink.notSynced')}>
       <title>{$_('ink.notSynced')}</title>

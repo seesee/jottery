@@ -162,7 +162,7 @@ export type RepairResult = 'repaired' | 'not-on-server' | 'failed';
  *   (e.g. a client pushed the reference but the upload never completed);
  *   the remedy is to open the note and remove the dead reference
  * - 'failed': sync unconfigured, app locked, a transport error, or an answer
- *   that isn't this attachment
+ *   that isn't this attachment or can't be decrypted. Nothing is stored
  */
 export async function repairAttachment(attachmentId: string): Promise<RepairResult> {
   try {
@@ -178,7 +178,11 @@ export async function repairAttachment(attachmentId: string): Promise<RepairResu
     if (result.id !== attachmentId) {
       throw new Error('The server answered with another attachment');
     }
-    await attachmentRepository.storeBlob(attachmentId, base64ToArrayBuffer(result.data));
+    // Nor is it trusted to send a file of this vault. A bad one stored here would count as
+    // present, and never be asked for again.
+    const blob = base64ToArrayBuffer(result.data);
+    await cryptoService.decryptBinary(JSON.parse(new TextDecoder().decode(blob)), masterKey.key);
+    await attachmentRepository.storeBlob(attachmentId, blob);
     return 'repaired';
   } catch (error) {
     console.error(`[VaultHealth] Failed to repair attachment ${attachmentId}:`, error);
