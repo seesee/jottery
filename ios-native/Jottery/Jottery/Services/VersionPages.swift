@@ -40,6 +40,13 @@ struct VersionPages: Equatable {
     /// in order, once each, as written first. Nothing in a code block is drawn. A
     /// reference by filename names no id, and the preview doesn't follow one.
     static func picturedIds(inMarkdown text: String) -> [String] {
+        var seen = Set<String>()
+        return picturedSpellings(inMarkdown: text).filter { seen.insert($0.lowercased()).inserted }
+    }
+
+    /// The same, with an id once for every way its letters' case is written. The preview
+    /// finds a file only under the very letters that the text has.
+    static func picturedSpellings(inMarkdown text: String) -> [String] {
         // Reading Markdown is slow, and most notes have no pictures
         guard text.range(of: "attachment:", options: .caseInsensitive) != nil else { return [] }
         // Foundation forgets a picture that is inside a link, so no other link is left whole
@@ -54,7 +61,7 @@ struct VersionPages: Equatable {
         var seen = Set<String>()
         return parsed.runs.compactMap { run in
             run.imageURL.flatMap { attachmentId(in: $0.absoluteString) }
-        }.filter { seen.insert($0.lowercased()).inserted }
+        }.filter { seen.insert($0).inserted }
     }
 
     /// The id a URL names: in full, or without its hyphens and with anything after it,

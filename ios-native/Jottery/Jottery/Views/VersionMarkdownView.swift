@@ -10,7 +10,8 @@ struct VersionMarkdownView: View {
     let pictures: VersionPictures
 
     /// The pictures in the text, under their ids as the text writes them, which is how the
-    /// preview looks for them. Nil until the text has been read for them.
+    /// preview looks for them: a file once for each spelling. Nil until the text has been
+    /// read for them.
     @State private var pictured: [AttachmentRef]?
     /// By `AttachmentRef.data`.
     @State private var states: [String: VersionPictureState] = [:]
@@ -67,7 +68,7 @@ struct VersionMarkdownView: View {
 
     private func load() async {
         let content = content
-        let ids = await Task.detached(priority: .userInitiated) { VersionPages.picturedIds(inMarkdown: content) }.value
+        let ids = await Task.detached(priority: .userInitiated) { VersionPages.picturedSpellings(inMarkdown: content) }.value
         guard !Task.isCancelled else { return }
 
         let images = attachments.filter { $0.mimeType.hasPrefix("image/") }
@@ -75,7 +76,9 @@ struct VersionMarkdownView: View {
         pictured = found.map { id, file in
             AttachmentRef(id: id, filename: file.filename, mimeType: file.mimeType, size: file.size, data: file.data)
         }
-        await pictures.find(found.map(\.file), in: appState) { file, state in
+        var seen = Set<String>()
+        let files = found.map(\.file).filter { seen.insert($0.data).inserted }
+        await pictures.find(files, in: appState) { file, state in
             if state == .here, states[file.data] == .fetching { arrivals += 1 }
             states[file.data] = state
         }

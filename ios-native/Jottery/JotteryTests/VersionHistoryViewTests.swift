@@ -657,6 +657,28 @@ struct VersionHistoryViewTests {
         #expect(await waitUntil { shown.element(L.versionFetching) == nil })
     }
 
+    /// Ids are the same whatever their case, and so is the file, which is fetched once.
+    @Test func aPictureWrittenInTwoCasesIsDrawnTwiceAndFetchedOnce() async throws {
+        let state = try makeState()
+        let (id, missing, blob) = try versionWithMissingPage(in: state)
+        let (lower, upper) = (missing.id.lowercased(), missing.id.uppercased())
+        let bare = upper.replacingOccurrences(of: "-", with: "")
+        let content = "![a](attachment:\(lower))\n\n![b](attachment:\(upper))\n\n![c](attachment:\(bare))"
+        try add(3, of: id, state, language: "markdown", content: content, refs: [missing])
+        let fetches = Fetches(.here, storing: blob)
+        let shown = try show(id, in: state, pictures: fetches.pictures)
+        defer { shown.close() }
+
+        try await shown.open()
+        #expect(await waitUntil { await shown.run("document.querySelectorAll('#content img').length") == "3" })
+        await fetches.gate.open()
+
+        #expect(await waitUntil {
+            await shown.run("document.querySelectorAll('#content img[src^=\"data:image/png\"]').length") == "3"
+        })
+        #expect(fetches.asked == [missing.id])
+    }
+
     @Test func aMarkdownVersionSaysWhichPicturesItLacks() async throws {
         let state = try makeState()
         let (id, missing, _) = try versionWithMissingPage(in: state)
