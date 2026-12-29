@@ -1135,7 +1135,7 @@
     "closeLabel": "Versiegeschiedenis sluiten",
     "loading": "Versies laden...",
     "noVersions": "Geen versiegeschiedenis",
-    "versionsCreatedDuringSync": "Versies worden aangemaakt tijdens synchronisatie",
+    "versionsCreatedDuringSync": "Eerdere versies van deze notitie verschijnen hier nadat deze is gewijzigd.",
     "current": "(huidig)",
     "reason": {
       "synced": "Gesynchroniseerd",

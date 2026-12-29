@@ -1135,7 +1135,7 @@
     "closeLabel": "バージョン履歴を閉じる",
     "loading": "バージョンを読み込み中...",
     "noVersions": "バージョン履歴がありません",
-    "versionsCreatedDuringSync": "同期中にバージョンが作成されます",
+    "versionsCreatedDuringSync": "このノートが変更されると、以前のバージョンがここに表示されます。",
     "current": "(現在)",
     "reason": {
       "synced": "同期済み",

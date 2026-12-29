@@ -1135,7 +1135,7 @@
     "closeLabel": "关闭版本历史",
     "loading": "加载版本中...",
     "noVersions": "没有版本历史",
-    "versionsCreatedDuringSync": "版本将在同步期间创建",
+    "versionsCreatedDuringSync": "此笔记更改后，早期版本将显示在这里。",
     "current": "(当前)",
     "reason": {
       "synced": "已同步",

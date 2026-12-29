@@ -1263,7 +1263,7 @@
     "closeLabel": "Close version history",
     "loading": "Loading versions...",
     "noVersions": "No version history",
-    "versionsCreatedDuringSync": "Versions will be created during sync",
+    "versionsCreatedDuringSync": "Earlier versions of this note will appear here after it changes.",
     "current": "(current)",
     "reason": {
       "synced": "Synced",

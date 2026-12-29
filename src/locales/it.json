@@ -1135,7 +1135,7 @@
     "closeLabel": "Chiudi cronologia versioni",
     "loading": "Caricamento versioni...",
     "noVersions": "Nessuna cronologia versioni",
-    "versionsCreatedDuringSync": "Le versioni verranno create durante la sincronizzazione",
+    "versionsCreatedDuringSync": "Le versioni precedenti di questa nota appariranno qui dopo una modifica.",
     "current": "(corrente)",
     "reason": {
       "synced": "Sincronizzata",

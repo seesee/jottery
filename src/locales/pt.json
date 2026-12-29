@@ -1135,7 +1135,7 @@
     "closeLabel": "Fechar histórico de versões",
     "loading": "Carregando versões...",
     "noVersions": "Nenhum histórico de versões",
-    "versionsCreatedDuringSync": "Versões serão criadas durante a sincronização",
+    "versionsCreatedDuringSync": "As versões anteriores desta nota aparecerão aqui depois de ser alterada.",
     "current": "(atual)",
     "reason": {
       "synced": "Sincronizada",

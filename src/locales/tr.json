@@ -1135,7 +1135,7 @@
     "closeLabel": "Sürüm geçmişini kapat",
     "loading": "Sürümler yükleniyor...",
     "noVersions": "Sürüm geçmişi yok",
-    "versionsCreatedDuringSync": "Sürümler senkronizasyon sırasında oluşturulacak",
+    "versionsCreatedDuringSync": "Bu notun önceki sürümleri, not değiştikten sonra burada görünecek.",
     "current": "(mevcut)",
     "reason": {
       "synced": "Eşitlendi",

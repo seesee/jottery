@@ -1135,7 +1135,7 @@
     "closeLabel": "Versionsverlauf schließen",
     "loading": "Versionen werden geladen...",
     "noVersions": "Kein Versionsverlauf",
-    "versionsCreatedDuringSync": "Versionen werden während der Synchronisation erstellt",
+    "versionsCreatedDuringSync": "Frühere Versionen dieser Notiz erscheinen hier, sobald sie geändert wurde.",
     "current": "(aktuell)",
     "reason": {
       "synced": "Synchronisiert",

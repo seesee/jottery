@@ -1135,7 +1135,7 @@
     "closeLabel": "Zamknij historię wersji",
     "loading": "Ładowanie wersji...",
     "noVersions": "Brak historii wersji",
-    "versionsCreatedDuringSync": "Wersje będą tworzone podczas synchronizacji",
+    "versionsCreatedDuringSync": "Wcześniejsze wersje tej notatki pojawią się tutaj po jej zmianie.",
     "current": "(aktualna)",
     "reason": {
       "synced": "Zsynchronizowano",
