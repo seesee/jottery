@@ -1743,13 +1743,13 @@ class SyncService {
     for (const deletion of valid) {
       if (toHold.has(deletion.id) || alreadyHeld.has(deletion.id)) continue;
       const deletedAt = believableDeletionTime(deletion.deletedAt, serverTime);
-      const { deleted, redated } = await noteRepository.deleteUnlessUnsent(deletion.id, deletedAt);
+      const { deleted, attachmentIds, redated } = await noteRepository.deleteUnlessUnsent(deletion.id, deletedAt);
       if (redated) {
         console.log(`[SyncService] Kept note ${deletion.id}, deleted elsewhere, for its unsent change`);
         changed++;
       }
+      if (attachmentIds.length > 0) await deleteUnreferencedAttachments(attachmentIds);
       if (deleted) {
-        await deleteUnreferencedAttachments(deleted.attachments.map(attachment => attachment.id));
         console.log(`[SyncService] Hard deleted note ${deletion.id} (from server)`);
         changed++;
       }

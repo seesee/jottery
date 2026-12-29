@@ -107,6 +107,33 @@ describe('attachment blobs', () => {
       expect(await blobExists()).toBe(false);
     });
 
+    /** A note that no longer has the attachment, though its first version does */
+    async function noteThatHadAttachment(text: string): Promise<Note> {
+      const note = await noteWithAttachment(text);
+      await noteService.updateNote(note.id, { attachments: [] });
+      return note;
+    }
+
+    it('deletes the blob that only its versions had', async () => {
+      const note = await noteThatHadAttachment('text');
+      expect(await blobExists()).toBe(true);
+
+      await noteService.permanentlyDeleteNote(note.id);
+
+      expect(await blobExists()).toBe(false);
+    });
+
+    it("keeps the blob while another note's version refers to it", async () => {
+      const note = await noteThatHadAttachment('text');
+      const other = await noteThatHadAttachment('another note');
+
+      await noteService.permanentlyDeleteNote(note.id);
+      expect(await blobExists()).toBe(true);
+
+      await noteService.permanentlyDeleteNote(other.id);
+      expect(await blobExists()).toBe(false);
+    });
+
     it('also removes the note itself', async () => {
       const note = await noteWithAttachment();
       await noteService.permanentlyDeleteNote(note.id);

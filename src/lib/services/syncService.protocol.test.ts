@@ -1461,6 +1461,39 @@ describe('sync protocol', () => {
       expect(await attachmentRepository.getBlob(blob.id)).not.toBeNull();
     }
 
+    /** A file that a version of a note has, and the note itself doesn't */
+    async function onlyInVersion(noteId: string, fileId: string): Promise<void> {
+      await attachmentRepository.storeBlob(fileId, new Uint8Array([1]).buffer);
+      await versionRepository.createVersion(
+        createTestNote({ id: noteId, tags: [], content: await encrypted('old'), attachments: [{ ...blob, id: fileId, data: fileId }], version: 2 }),
+        { syncedAt: NOW, reason: 'manual-sync' },
+      );
+    }
+
+    it("deletes the files that only the note's versions had, but not another note's", async () => {
+      await noteHere();
+      await onlyInVersion(ID(1), ID(92));
+      await onlyInVersion(ID(1), ID(93));
+      await noteRepository.create(createTestNote({ id: ID(2), tags: [], content: await encrypted('y'), needsSync: false, syncedAt: NOW }));
+      await onlyInVersion(ID(2), ID(93));
+      serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect(await noteRepository.getById(ID(1))).toBeNull();
+      expect(await attachmentRepository.listAllIds()).toEqual([ID(93)]);
+    });
+
+    it('deletes the files of versions whose note had already gone', async () => {
+      await onlyInVersion(ID(1), ID(92));
+      serverThatDeleted(LATER);
+
+      await syncService.syncNow();
+
+      expect(await versionRepository.getVersionsForNote(ID(1))).toEqual([]);
+      expect(await attachmentRepository.listAllIds()).toEqual([]);
+    });
+
     it('keeps a note with unsent changes, and pushes it', async () => {
       await noteHere({ needsSync: true, modifiedAt: MUCH_LATER });
       const remote = serverThatDeleted(LATER);

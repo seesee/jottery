@@ -3,7 +3,7 @@
  * This is the main business logic layer for notes
  */
 
-import type { Note, DecryptedNote, SortOrder, Attachment } from '../types';
+import type { Note, DecryptedNote, SortOrder, Attachment, NoteVersion } from '../types';
 import { DEFAULT_NOTE } from '../types';
 import { STORES, writeTogether } from './db';
 import { isSameSave, noteRepository, stampChange } from './noteRepository';
@@ -59,7 +59,7 @@ export interface NoteBasis {
 const MAX_LIST_READS = 5;
 
 /** A note's attachment ids. One from an older import can have no list. */
-const attachmentIdsOf = (note: Note): string[] => (note.attachments ?? []).map(a => a.id);
+const attachmentIdsOf = (note: Pick<Note | NoteVersion, 'attachments'>): string[] => (note.attachments ?? []).map(a => a.id);
 
 /** Whether a stored note is still the one a save was made from. Order isn't a change, as in the hash. */
 function isBasis(note: Note, basedOn: NoteBasis): boolean {
@@ -857,6 +857,7 @@ class NoteService {
    */
   async permanentlyDeleteNote(id: string): Promise<void> {
     const note = await noteRepository.getById(id);
+    const versions = await versionRepository.getVersionsForNote(id);
 
     // Its versions can't be reached once the note has gone, and they would keep its
     // attachments in use for good
@@ -865,7 +866,7 @@ class NoteService {
     // After the note, so a conflict that a sync records meanwhile goes too
     await syncRepository.deleteNoteSyncMetadata(id);
 
-    await deleteUnreferencedAttachments(note?.attachments.map(attachment => attachment.id) ?? []);
+    await deleteUnreferencedAttachments([...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf));
   }
 
   /**

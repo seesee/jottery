@@ -3,7 +3,7 @@
  */
 
 import type { NoteRepository } from '../types';
-import type { Note, NoteSyncMetadata } from '../types';
+import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether } from './db';
 import { advanceContentHash } from './crypto';
 import { NotFoundError } from '../errors';
@@ -205,9 +205,13 @@ class IndexedDBNoteRepository implements NoteRepository {
    * compare with, the server doesn't look at the hash. A conflict is left for the person
    * to resolve, and remembers the deletion, so that whichever side they keep comes back.
    * @param deletedAt - When it was deleted, or a time known to be no later than that
-   * @returns The note as it was deleted, if it was, and whether it was kept with a new date
+   * @returns The note as it was deleted, if it was; the ids of the attachments that it and
+   * its deleted versions had; and whether it was kept with a new date
    */
-  async deleteUnlessUnsent(id: string, deletedAt: string): Promise<{ deleted: Note | null; redated: boolean }> {
+  async deleteUnlessUnsent(
+    id: string,
+    deletedAt: string
+  ): Promise<{ deleted: Note | null; attachmentIds: string[]; redated: boolean }> {
     return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA], async tx => {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
@@ -218,24 +222,25 @@ class IndexedDBNoteRepository implements NoteRepository {
             conflict.serverDeletedAt = deletedAt;
             await tx.objectStore(STORES.SYNC_METADATA).put(syncState, `note:${id}`);
           }
-          return { deleted: null, redated: false };
+          return { deleted: null, attachmentIds: [], redated: false };
         }
-        if (Date.parse(note.modifiedAt) > Date.parse(deletedAt)) return { deleted: null, redated: false };
+        if (Date.parse(note.modifiedAt) > Date.parse(deletedAt)) return { deleted: null, attachmentIds: [], redated: false };
 
         note.modifiedAt = dateToOutlast(deletedAt);
         note.needsSync = true;
         await tx.objectStore(STORES.NOTES).put(note);
-        return { deleted: null, redated: true };
+        return { deleted: null, attachmentIds: [], redated: true };
       }
 
       // What belonged to the note goes even if the note has already gone
-      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
-      for (const key of await versions.index('noteId').getAllKeys(id)) {
-        await versions.delete(key);
+      const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id) as NoteVersion[];
+      for (const { versionKey } of versions) {
+        await tx.objectStore(STORES.NOTE_VERSIONS).delete(versionKey);
       }
       await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
       await tx.objectStore(STORES.NOTES).delete(id);
-      return { deleted: note ?? null, redated: false };
+      const attachments = [note, ...versions].flatMap(owner => owner?.attachments ?? []);
+      return { deleted: note ?? null, attachmentIds: attachments.map(attachment => attachment.id), redated: false };
     });
   }
 
