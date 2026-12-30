@@ -149,6 +149,18 @@ Lists are JSON arrays, not strings holding JSON.
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`.
 
+The TUI writes `needsSync` on every note, and while it is `true`, `syncHash` is the last hash
+or token the server accepted, if the TUI knows it. It writes `onlyBinned` (putting the note
+in the bin is its only unsent change) and `deletionHeld` (the note is there only because
+another device deleted it) where they are true. TUIs up to 1.6.2 write none of these but
+`syncHash`.
+
+When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note stays unsent,
+so that a deletion made on another device doesn't take the change with it. Any other note
+counts as sent, unless it changed after the device's last sync. That includes one that no
+server had at the time (`needsSync: true` without `syncedAt`): it can have been sent since,
+and then edited or deleted for good on another device.
+
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
 JSON-encoded string, so a reader has to accept both. Soft-deleted notes are included.
