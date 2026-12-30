@@ -1,0 +1,348 @@
+/**
+ * The sealed sync format, shared with the other clients through
+ * docs/sealed-item-fixture.json.
+ */
+import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+  SealedDataError,
+  deriveSyncKeys,
+  generateSyncKey,
+  legacyToken,
+  newToken,
+  openBlob,
+  openItem,
+  revisionId,
+  sealBlob,
+  sealItem,
+  unwrapSyncKey,
+  wrapSyncKey,
+  type ItemName,
+  type RevisionKind,
+  type SyncKeys,
+} from './sealedFormat';
+import { arrayBufferToBase64, base64ToUint8Array } from '../utils/base64';
+
+interface Item {
+  name: string;
+  kind: string;
+  id: string;
+  rev: string;
+  nonce: string;
+  body: string;
+  sealed: string;
+}
+
+interface Wrapped {
+  name: string;
+  password: string;
+  userId: string;
+  generation: number;
+  blob: string;
+}
+
+const fixture = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../../../docs/sealed-item-fixture.json'), 'utf-8')
+) as {
+  syncKey: string;
+  sealKey: string;
+  revKey: string;
+  keyId: string;
+  items: Item[];
+  blobs: Array<{ name: string; id: string; nonce: string; bytes: string; sealed: string }>;
+  revs: Array<{ name: string; kind: RevisionKind; id: string; token: string; rev: string }>;
+  legacyTokens: Array<{ name: string; kind: string; id: string; date: string; token: string }>;
+  wrapped: Wrapped[];
+  refused: Array<{ name: string; kind: string; id: string; rev: string; sealed: string }>;
+  wrappedRefused: Wrapped[];
+};
+
+const syncKey = base64ToUint8Array(fixture.syncKey);
+const userId = fixture.wrapped[0].userId;
+let keys: SyncKeys;
+
+beforeAll(async () => {
+  keys = await deriveSyncKeys(syncKey);
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+/** The same bytes, part way into a larger buffer */
+function view(bytes: Uint8Array): Uint8Array {
+  const larger = new Uint8Array(bytes.length + 10).fill(0xee);
+  larger.set(bytes, 7);
+  return larger.subarray(7, 7 + bytes.length);
+}
+
+async function hkdf(info: string, length: number): Promise<Uint8Array> {
+  const material = await crypto.subtle.importKey('raw', syncKey as BufferSource, 'HKDF', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(info) },
+    material,
+    length * 8
+  );
+  return new Uint8Array(bits);
+}
+
+/** An item sealed around bytes that sealItem would not write */
+async function sealRaw(name: ItemName, body: Uint8Array): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey('raw', (await hkdf('jottery/2/seal', 32)) as BufferSource, 'AES-GCM', false, ['encrypt']);
+  const iv = new Uint8Array(12);
+  const additionalData = new TextEncoder().encode(`jottery/2\n${name.kind}\n${name.id}\n${name.rev}`);
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, body as BufferSource);
+  return new Uint8Array([2, ...iv, ...new Uint8Array(ciphertext)]);
+}
+
+describe('keys', () => {
+  it.each([
+    ['sealKey', 'jottery/2/seal', 32, fixture.sealKey],
+    ['revKey', 'jottery/2/rev', 32, fixture.revKey],
+  ])('%s is as the fixture has it', async (_name, info, length, expected) => {
+    expect(arrayBufferToBase64(await hkdf(info, length))).toBe(expected);
+  });
+
+  it('gives the key id', () => {
+    expect(keys.keyId).toBe(fixture.keyId);
+  });
+
+  it('cannot be exported', () => {
+    expect(keys.seal.extractable).toBe(false);
+    expect(keys.rev.extractable).toBe(false);
+  });
+
+  it('are the same from a view into a larger buffer', async () => {
+    expect((await deriveSyncKeys(view(syncKey))).keyId).toBe(fixture.keyId);
+  });
+
+  it.each([0, 31, 33])('refuses a sync key of %i bytes', async length => {
+    await expect(deriveSyncKeys(new Uint8Array(length))).rejects.toThrow(SealedDataError);
+  });
+
+  it('are made from 32 random bytes', () => {
+    expect(generateSyncKey()).toHaveLength(32);
+    expect(generateSyncKey()).not.toEqual(generateSyncKey());
+  });
+});
+
+describe('items', () => {
+  it.each(fixture.items)('seals $name', async item => {
+    const sealed = await sealItem(keys, item, item.body, base64ToUint8Array(item.nonce));
+    expect(arrayBufferToBase64(sealed)).toBe(item.sealed);
+  });
+
+  it.each(fixture.items)('opens $name', async item => {
+    expect(await openItem(keys, item, base64ToUint8Array(item.sealed))).toBe(item.body);
+  });
+
+  const name = { kind: 'note', id: fixture.items[0].id, rev: fixture.items[0].rev };
+
+  it('opens from, and seals with, views into larger buffers', async () => {
+    const item = fixture.items[0];
+    expect(await openItem(keys, item, view(base64ToUint8Array(item.sealed)))).toBe(item.body);
+    const sealed = await sealItem(keys, item, item.body, view(base64ToUint8Array(item.nonce)));
+    expect(arrayBufferToBase64(sealed)).toBe(item.sealed);
+  });
+
+  it('uses a new nonce each time', async () => {
+    expect(await sealItem(keys, name, 'x')).not.toEqual(await sealItem(keys, name, 'x'));
+  });
+
+  it('keeps a byte order mark, so the text comes back exactly', async () => {
+    expect(await openItem(keys, name, await sealItem(keys, name, '\uFEFFx'))).toBe('\uFEFFx');
+  });
+
+  it('refuses a body that is not UTF-8', async () => {
+    expect(await openItem(keys, name, await sealRaw(name, new Uint8Array([0x78])))).toBe('x');
+    await expect(openItem(keys, name, await sealRaw(name, new Uint8Array([0xff])))).rejects.toThrow(SealedDataError);
+  });
+
+  it.each(['kind', 'id', 'rev'] as const)('refuses a line feed in the %s', async field => {
+    const bad = { ...name, [field]: 'a\nb' };
+    await expect(sealItem(keys, bad, 'x')).rejects.toThrow(SealedDataError);
+    // Sealed around the very same additional data, so only the check can refuse it
+    await expect(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78])))).rejects.toThrow(SealedDataError);
+  });
+
+  it.each([0, 11, 13])('refuses a nonce of %i bytes', async length => {
+    await expect(sealItem(keys, name, 'x', new Uint8Array(length))).rejects.toThrow(SealedDataError);
+  });
+});
+
+describe('files', () => {
+  it.each(fixture.blobs)('seals $name', async blob => {
+    const sealed = await sealBlob(keys, blob.id, base64ToUint8Array(blob.bytes), base64ToUint8Array(blob.nonce));
+    expect(arrayBufferToBase64(sealed)).toBe(blob.sealed);
+  });
+
+  it.each(fixture.blobs)('opens $name', async blob => {
+    expect(await openBlob(keys, blob.id, base64ToUint8Array(blob.sealed))).toEqual(base64ToUint8Array(blob.bytes));
+  });
+
+  it('seals and opens views into larger buffers', async () => {
+    const blob = fixture.blobs[1];
+    const sealed = await sealBlob(keys, blob.id, view(base64ToUint8Array(blob.bytes)), base64ToUint8Array(blob.nonce));
+    expect(arrayBufferToBase64(sealed)).toBe(blob.sealed);
+    expect(await openBlob(keys, blob.id, view(sealed))).toEqual(base64ToUint8Array(blob.bytes));
+  });
+
+  it('round-trips 10 MB', async () => {
+    const bytes = new Uint8Array(10 * 1024 * 1024);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+    const id = fixture.blobs[0].id;
+
+    const sealed = await sealBlob(keys, id, bytes);
+    expect(sealed).toHaveLength(bytes.length + 29);
+    // toEqual walks 10 million elements one at a time
+    expect(Buffer.from(await openBlob(keys, id, sealed)).equals(bytes)).toBe(true);
+  });
+
+  it('refuses a line feed in the id', async () => {
+    await expect(sealBlob(keys, 'a\nb', new Uint8Array(1))).rejects.toThrow(SealedDataError);
+    await expect(openBlob(keys, 'a\nb', new Uint8Array(29))).rejects.toThrow(SealedDataError);
+  });
+});
+
+describe('refused', () => {
+  it.each(fixture.refused)('$name', async ({ kind, id, rev, sealed }) => {
+    const bytes = base64ToUint8Array(sealed);
+    const opened = kind === 'blob' ? openBlob(keys, id, bytes) : openItem(keys, { kind, id, rev }, bytes);
+    await expect(opened).rejects.toThrow(SealedDataError);
+  });
+});
+
+describe('revision ids and tokens', () => {
+  it.each(fixture.revs)('gives the revision id of $name', async ({ kind, id, token, rev }) => {
+    expect(await revisionId(keys, kind, id, token)).toBe(rev);
+  });
+
+  it.each(fixture.legacyTokens)('gives the token of $name', async ({ kind, id, date, token }) => {
+    expect(await legacyToken(keys, kind, id, date)).toBe(token);
+  });
+
+  it('refuses a line feed', async () => {
+    await expect(revisionId(keys, 'note', 'a\nb', 't')).rejects.toThrow(SealedDataError);
+    await expect(revisionId(keys, 'note', 'i', 'a\nb')).rejects.toThrow(SealedDataError);
+    await expect(revisionId(keys, 'no\nte' as RevisionKind, 'i', 't')).rejects.toThrow(SealedDataError);
+    await expect(legacyToken(keys, 'a\nb', 'i', 'd')).rejects.toThrow(SealedDataError);
+    await expect(legacyToken(keys, 'note', 'a\nb', 'd')).rejects.toThrow(SealedDataError);
+    await expect(legacyToken(keys, 'note', 'i', 'a\nb')).rejects.toThrow(SealedDataError);
+  });
+
+  it('makes new tokens of 16 bytes', () => {
+    expect(newToken()).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(newToken()).not.toBe(newToken());
+  });
+});
+
+describe('the wrapped sync key', () => {
+  const usual = fixture.wrapped[0];
+  const fields = JSON.parse(usual.blob) as Record<string, unknown>;
+
+  const unwrap = (blob: string) => unwrapSyncKey(blob, usual.password, usual.userId, usual.generation);
+
+  function derivations() {
+    return [vi.spyOn(crypto.subtle, 'deriveKey'), vi.spyOn(crypto.subtle, 'deriveBits')];
+  }
+
+  it.each(fixture.wrapped)('unwraps with $name', async ({ blob, password, userId, generation }) => {
+    expect(await unwrapSyncKey(blob, password, userId, generation)).toEqual(syncKey);
+  });
+
+  it.each(fixture.wrappedRefused)('refuses $name', async ({ blob, password, userId, generation }) => {
+    await expect(unwrapSyncKey(blob, password, userId, generation)).rejects.toThrow(SealedDataError);
+  });
+
+  it('wraps so that it can be unwrapped, with a new salt each time', async () => {
+    const password = 'pa\u0308sswo\u0308rd';
+    const first = await wrapSyncKey(view(syncKey), password, userId, 3);
+    const second = await wrapSyncKey(syncKey, password, userId, 3);
+    const [a, b] = [JSON.parse(first), JSON.parse(second)];
+
+    expect(a).toMatchObject({ v: 2, kdf: 'pbkdf2-sha256', iterations: 1_000_000 });
+    expect(Object.keys(a)).toEqual(['v', 'kdf', 'iterations', 'salt', 'iv', 'ciphertext']);
+    expect(base64ToUint8Array(a.salt)).toHaveLength(32);
+    expect(a.salt).not.toBe(b.salt);
+    expect(a.iv).not.toBe(b.iv);
+    expect(await unwrapSyncKey(first, password, userId, 3)).toEqual(syncKey);
+    expect(await unwrapSyncKey(second, password, userId, 3)).toEqual(syncKey);
+  });
+
+  it.each([0, -1, 1.5, 99_999, 10_000_001, 4_000_000_000, '100000', null, undefined])(
+    'refuses a bad iteration count without deriving: %j',
+    async iterations => {
+      const spies = derivations();
+      await expect(unwrap(JSON.stringify({ ...fields, iterations }))).rejects.toThrow(SealedDataError);
+      for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([100_000, 10_000_000])('goes on to derive at %i iterations', async iterations => {
+    const spy = vi.spyOn(crypto.subtle, 'deriveKey').mockRejectedValue(new Error('stop here'));
+    await expect(unwrap(JSON.stringify({ ...fields, iterations }))).rejects.toThrow(SealedDataError);
+    expect(spy).toHaveBeenCalledWith(
+      expect.objectContaining({ iterations }),
+      expect.anything(),
+      expect.anything(),
+      false,
+      ['decrypt']
+    );
+  });
+
+  it.each([
+    ['null', 'null'],
+    ['a number', '2'],
+    ['a salt that is not a string', JSON.stringify({ ...fields, salt: [1, 2] })],
+    ['no iv', JSON.stringify({ ...fields, iv: undefined })],
+    ['a ciphertext that is not a string', JSON.stringify({ ...fields, ciphertext: 7 })],
+    ['a salt that is not base64', JSON.stringify({ ...fields, salt: '!!!' })],
+    ['an iv that is not base64', JSON.stringify({ ...fields, iv: '!!!' })],
+    ['a ciphertext that is not base64', JSON.stringify({ ...fields, ciphertext: '!!!' })],
+    ['an iv of 16 bytes', JSON.stringify({ ...fields, iv: arrayBufferToBase64(new Uint8Array(16)) })],
+  ])('refuses %s without deriving', async (_name, blob) => {
+    const spies = derivations();
+    await expect(unwrap(blob)).rejects.toThrow(SealedDataError);
+    for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it.each([-1, 1.5, NaN, 1e21])('refuses generation %d', async generation => {
+    await expect(wrapSyncKey(syncKey, 'p', userId, generation)).rejects.toThrow(SealedDataError);
+    await expect(unwrapSyncKey(usual.blob, usual.password, usual.userId, generation)).rejects.toThrow(SealedDataError);
+  });
+
+  it('refuses a line feed in the user id', async () => {
+    await expect(wrapSyncKey(syncKey, 'p', 'a\nb', 1)).rejects.toThrow(SealedDataError);
+    await expect(unwrapSyncKey(usual.blob, usual.password, 'a\nb', 1)).rejects.toThrow(SealedDataError);
+  });
+
+  it('refuses to wrap a key of the wrong length', async () => {
+    await expect(wrapSyncKey(new Uint8Array(16), 'p', userId, 1)).rejects.toThrow(SealedDataError);
+  });
+
+  it('refuses a wrapped key of the wrong length', async () => {
+    const salt = new Uint8Array(32);
+    const iv = new Uint8Array(12);
+    const material = await crypto.subtle.importKey('raw', new TextEncoder().encode('p'), 'PBKDF2', false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey(
+      { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 100_000 },
+      material,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt']
+    );
+    const additionalData = new TextEncoder().encode(`jottery/2/key\n${userId}\n1`);
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, new Uint8Array(16));
+    const blob = JSON.stringify({
+      v: 2,
+      kdf: 'pbkdf2-sha256',
+      iterations: 100_000,
+      salt: arrayBufferToBase64(salt),
+      iv: arrayBufferToBase64(iv),
+      ciphertext: arrayBufferToBase64(ciphertext),
+    });
+
+    await expect(unwrapSyncKey(blob, 'p', userId, 1)).rejects.toThrow(SealedDataError);
+  });
+});

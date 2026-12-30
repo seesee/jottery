@@ -38,6 +38,17 @@ export function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+/** Base64 for URLs and ids: "-" and "_" for "+" and "/", and no padding */
+export function toBase64Url(bytes: Uint8Array): string {
+  return arrayBufferToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/** Read what toBase64Url writes, and nothing else: atob alone would let the standard form through */
+export function fromBase64Url(text: string): Uint8Array {
+  if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('Not base64url');
+  return base64ToUint8Array(text.replace(/-/g, '+').replace(/_/g, '/'));
+}
+
 const GCM_TAG_BYTES = 16;
 const BLOB_JSON_BYTES = 41; // {"ciphertext":"","iv":"<16 characters>"}
 
