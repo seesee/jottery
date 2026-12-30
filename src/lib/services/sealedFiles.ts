@@ -9,7 +9,7 @@ import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
 import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
 import { accuse, clearRecordsIn, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
-import { putRecords, storeIn, type SealedRun } from './sealedRun';
+import { putRecords, storeIn, type RunTransaction, type SealedRun } from './sealedRun';
 import { isOnlyHere } from './sealedVersions';
 import { heldKey, isInConflict, isUnsent, lostUploadsKey, sentKey } from './syncRepository';
 
@@ -103,7 +103,7 @@ async function handleRefusal(run: SealedRun, id: string, error: unknown): Promis
     return false;
   }
   if (reason === 'bad_request') {
-    accuse(run, { kind: 'file', id, reason });
+    await accuse(run, { kind: 'file', id, reason });
     return false;
   }
   throw error;
@@ -138,13 +138,23 @@ function absent({ joining }: SealedRun): Set<string> {
 /** An item that names files came again, which is how the server says that one has arrived */
 export const mayHaveArrived = (run: SealedRun, ids: string[]): void => ids.forEach(id => absent(run).delete(id));
 
+/** The files that a note names, or the other side of the conflict that it waits in, which the person may keep */
+async function namedIn(tx: RunTransaction, noteId: string): Promise<Attachment[]> {
+  const note: Note | undefined = await tx.objectStore(STORES.NOTES).get(noteId);
+  const state = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+  return note ? [...note.attachments ?? [], ...(isInConflict(state) && state?.conflictData?.serverAttachments as Attachment[] | undefined) || []] : [];
+}
+
 /** Fetch the files that notes name and this device lacks. What no one has is only told */
 export async function fetchFiles(run: SealedRun): Promise<void> {
   const isLocal = new Set((await getDB().getAllKeys(STORES.ATTACHMENTS)).map(String));
-  const notes: Note[] = await storeIn(run, tx => tx.objectStore(STORES.NOTES).getAll());
+  const named = await storeIn(run, async tx => {
+    const ids = (await tx.objectStore(STORES.NOTES).getAllKeys()).map(String);
+    return Promise.all(ids.map(async noteId => ({ noteId, attachments: await namedIn(tx, noteId) })));
+  });
   const lacking = new Map<string, { key: string; noteIds: string[] }>();
-  for (const { id: noteId, attachments } of notes) {
-    for (const { id, data } of attachments ?? []) {
+  for (const { noteId, attachments } of named) {
+    for (const { id, data } of attachments) {
       if (isLocal.has(data) || isLocal.has(id)) continue;
       const file = lacking.get(id) ?? { key: data ?? id, noteIds: [] };
       file.noteIds.push(noteId);
@@ -177,8 +187,11 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
   }
   await storeIn(run, async tx => {
     // The person may have removed it meanwhile
-    const notes: (Note | undefined)[] = await Promise.all(noteIds.map(noteId => tx.objectStore(STORES.NOTES).get(noteId)));
-    if (!notes.some(note => note?.attachments?.some(attachment => attachment.id === id))) return;
+    const attachments = await Promise.all(noteIds.map(async noteId => {
+      const versions: NoteVersion[] = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(noteId);
+      return [...await namedIn(tx, noteId), ...versions.flatMap(version => version.attachments ?? [])];
+    }));
+    if (!attachments.flat().some(attachment => attachment.id === id)) return;
     await tx.objectStore(STORES.ATTACHMENTS).put(file, key);
     await clearRecordsIn(tx, 'file', id);
     await putRecords(tx, { [sentKey('file', id)]: { sent: true } });

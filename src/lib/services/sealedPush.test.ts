@@ -599,6 +599,14 @@ describe('an item that the server calls bad', () => {
     expect(await synced(vault)).toMatchObject({ pushed: 3 });
   });
 
+  it('and another are held back once the server has taken anything', async () => {
+    await noteService.createNote('good');
+    await savedSearches.create('one', 'x');
+    await savedSearches.create('two', 'y');
+    vault.server.isBad = ({ kind }) => kind === 'search';
+    expect((await synced(vault)).heldBack).toHaveLength(2);
+  });
+
   it('is forgotten with the item', async () => {
     const note = await noteService.createNote('mine');
     vault.server.isBad = () => true;

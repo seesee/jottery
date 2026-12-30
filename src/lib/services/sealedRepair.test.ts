@@ -67,6 +67,18 @@ describe('putting this device\'s copy in the place of one that doesn\'t open', (
     expect(await synced(vault)).toMatchObject({ pushed: 1, unverified: [] });
   });
 
+  it('is done though the server first refuses it without saying for what', async () => {
+    const note = await spoiled();
+    await replaceWithOwn(await problem());
+    let isFirst = true;
+    vault.server.before = async ({ path }) => {
+      if (path !== '/api/v2/sync/push' || !isFirst) return undefined;
+      isFirst = false;
+      return new Response(JSON.stringify({ accepted: [], rejected: [{ kind: 'note', id: note.id }], skipped: [], missingBlobs: [] }));
+    };
+    expect(await synced(vault)).toMatchObject({ pushed: 1, unverified: [] });
+  });
+
   it('is to be chosen again if the server has another bad one by then', async () => {
     const note = await spoiled();
     await replaceWithOwn(await problem());

@@ -51,13 +51,15 @@ export const clearRecordsIn = (tx: RunTransaction, kind: SealedKind | 'file', id
  * The server called an item bad, by itself. That is held against the item only once the server
  * takes something else: one that calls everything bad says nothing about any of it.
  */
-export function accuse(run: SealedRun, item: Omit<HeldBackItem, 'at'>): void {
+export async function accuse(run: SealedRun, item: Omit<HeldBackItem, 'at'>): Promise<void> {
   run.givenUp.add(nameOf(item));
-  run.accused.push({ ...item, at: '' });
+  if (run.makesSense) await holdBack(run, item);
+  else run.accused.push({ ...item, at: '' });
 }
 
-/** The server took a request, so what it called bad is */
+/** The server took a request, so what it calls bad is */
 export async function holdAccused(run: SealedRun): Promise<void> {
+  run.makesSense = true;
   for (let item = run.accused.shift(); item; item = run.accused.shift()) await holdBack(run, item);
 }
 

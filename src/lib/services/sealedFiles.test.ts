@@ -8,6 +8,7 @@ import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, push
 import { arrivedAttachments, settings } from '../stores/appStore';
 import type { Attachment, Note, NoteVersion } from '../types';
 import { attachmentService } from './attachmentService';
+import { resolveKeepBoth } from './conflictService';
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import { sealFile } from './sealedItems';
@@ -263,6 +264,20 @@ describe('files that come down', () => {
     expect(paths(isPut)).toEqual([]);
   });
 
+  it('come for the server\'s side of a conflict too, so that both can be kept without a connection', async () => {
+    const attachment = await file('hello');
+    await onlyThere(attachment);
+    const note = await noteService.createNote('base');
+    await synced(vault);
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id, attachments: [inBody(attachment)], hashChain: [token('theirs'), note.contentHash!] })));
+    await noteService.updateNote(note.id, { content: 'mine' });
+    expect(await synced(vault)).toMatchObject({ conflictNoteIds: [note.id], arrivedFiles: [attachment.id] });
+    vault.server.before = async () => { throw new TypeError('Failed to fetch'); };
+    const copy = (await noteService.getNote(await resolveKeepBoth(note.id)))!;
+    expect(copy.content).toBe('theirs');
+    expect(await contents(copy.attachments[0])).toBe('hello');
+  });
+
   it('that aren\'t there are asked for once, told of, and asked for again when the note comes again', async () => {
     const attachment = await file('hello');
     const stored = (await getDB().get(STORES.ATTACHMENTS, attachment.id))!;
@@ -332,6 +347,15 @@ describe('the repair of a file in vault health', () => {
     expect(await repairAttachment(files[0].id)).toBe('repaired');
     expect(await contents(files[0])).toBe('one');
     expect(v1()).toEqual([]);
+  });
+
+  it('fetches one that only an old version names', async () => {
+    const note = await noteService.createNote('other');
+    const old = await file('old');
+    await onlyThere(old);
+    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(3), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync', contentHash: token('v') } as NoteVersion);
+    expect(await repairAttachment(old.id)).toBe('repaired');
+    expect(await contents(old)).toBe('old');
   });
 
   it('says so if it isn\'t there, or isn\'t that file', async () => {

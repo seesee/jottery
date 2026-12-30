@@ -3,7 +3,7 @@
  * more, for which it takes the turn of a sync, or put this device's copy in its place.
  */
 
-import type { Note, SavedSearch, SealedKind, UnverifiedItem } from '../types';
+import type { Attachment, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedKind, UnverifiedItem } from '../types';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
@@ -41,14 +41,26 @@ async function step(act: (run: SealedRun) => Promise<RepairResult>): Promise<{ r
   return outcome === 'taken' || outcome.stopped ? { result: 'failed' } : { result, outcome };
 }
 
-/** Ask for a file that notes name and this device lacks */
+/** Everything in the vault that names files: notes, their old versions, and the other sides of conflicts */
+async function attachmentsByNote(): Promise<{ noteId: string; attachment: Attachment }[]> {
+  const db = getDB();
+  const notes: Note[] = await db.getAll(STORES.NOTES);
+  const versions: NoteVersion[] = await db.getAll(STORES.NOTE_VERSIONS);
+  const states = await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[];
+  const of = (noteId: string, attachments: unknown) => ((attachments ?? []) as Attachment[]).map(attachment => ({ noteId, attachment }));
+  return [
+    ...notes.flatMap(note => of(note.id, note.attachments)),
+    ...versions.flatMap(version => of(version.noteId, version.attachments)),
+    ...states.flatMap(state => of(state.noteId, state.conflictData?.serverAttachments)),
+  ];
+}
+
+/** Ask for a file that this device lacks */
 export async function fetchFileAgain(id: string): Promise<RepairResult> {
   const { result } = await step(async run => {
-    const notes: Note[] = await getDB().getAll(STORES.NOTES);
-    const naming = notes.filter(({ attachments }) => attachments?.some(attachment => attachment.id === id));
+    const naming = (await attachmentsByNote()).filter(({ attachment }) => attachment.id === id);
     if (naming.length === 0) return 'failed';
-    const { data } = naming[0].attachments.find(attachment => attachment.id === id)!;
-    const found = await fetchFile(run, id, data ?? id, naming.map(note => note.id));
+    const found = await fetchFile(run, id, naming[0].attachment.data ?? id, [...new Set(naming.map(({ noteId }) => noteId))]);
     return ({ stored: 'repaired', absent: 'not-on-server', unverified: 'failed' } as const)[found];
   });
   return result;

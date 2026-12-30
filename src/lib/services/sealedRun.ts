@@ -145,6 +145,8 @@ export interface SealedRun {
   askAgain: Outgoing[];
   /** Items the server called bad, by themselves. They are only to blame if it takes something else */
   accused: HeldBackItem[];
+  /** Whether it has taken anything in this sync */
+  makesSense: boolean;
 }
 
 /** Start with the joining that is stored now. Asks the server nothing */
@@ -164,6 +166,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     missing: new Set(),
     askAgain: [],
     accused: [],
+    makesSense: false,
   };
 }
 

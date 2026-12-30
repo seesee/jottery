@@ -32,8 +32,11 @@ import { deleteVersionsIn } from './versionRepository';
 /** So that a crowd of small items isn't sealed all at once */
 const MAX_ITEMS_AT_ONCE = 200;
 
-/** Something on its way, with what it was made from. The stored token is none for an item from before there were any */
-export type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?: string } & (
+/**
+ * Something on its way, with what it was made from. The stored token is none for an item from
+ * before there were any, and what it replaces is a bad copy that the person put this one over.
+ */
+export type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?: string; replaces?: string } & (
   | { type: 'note'; note: Note }
   | { type: 'version'; version: NoteVersion }
   | { type: 'search' }
@@ -125,9 +128,12 @@ async function* sealed(
     await holdBack(run, { ...name, token, reason: error.field });
     return;
   }
-  const bad = work.replaced.get(nameOf(name));
-  if (bad) outgoing.item.ancestors.push(bad);
-  yield { ...outgoing, storedToken: token };
+  yield replacing({ ...outgoing, storedToken: token }, work.replaced.get(nameOf(name)));
+}
+
+/** The server takes an item only over what it says that it follows */
+function replacing(outgoing: Outgoing, bad: string | undefined): Outgoing {
+  return bad ? { ...outgoing, replaces: bad, item: { ...outgoing.item, ancestors: [...outgoing.item.ancestors, bad] } } : outgoing;
 }
 
 async function* sealDeletions(run: SealedRun, work: Work): AsyncGenerator<Outgoing> {
@@ -135,7 +141,11 @@ async function* sealDeletions(run: SealedRun, work: Work): AsyncGenerator<Outgoi
     const { id, kind = 'note' } = deletion;
     if (!isUuid(id)) {
       // No other device can have an item with such an id, so there is nobody to tell
-      await storeIn(run, async tx => { await tx.objectStore(STORES.DELETIONS).put({ ...deletion, synced: true }); });
+      await storeIn(run, async tx => {
+        // An import may have brought it back meanwhile
+        const current: DeletionRecord | undefined = await tx.objectStore(STORES.DELETIONS).get(id);
+        if (current) await tx.objectStore(STORES.DELETIONS).put({ ...current, synced: true });
+      });
       continue;
     }
     yield* sealed(run, work, { kind, id }, deletion.token, async () => {
@@ -238,11 +248,13 @@ async function readAgain(run: SealedRun, outgoing: Outgoing): Promise<Outgoing |
   const { type, item: { id } } = outgoing;
   if (type === 'note') {
     const { note, state } = await storeIn(run, noteIn(id));
-    return note && isUnsent(note, state) && !isInConflict(state) ? outgoingNote(run, note) : undefined;
+    if (!note || !isUnsent(note, state) || isInConflict(state)) return undefined;
+    return { ...replacing(await outgoingNote(run, note), outgoing.replaces), storedToken: note.contentHash };
   }
   if (type === 'search') {
     const { search } = await storeIn(run, searchIn(id));
-    return search && needsPush(search) ? outgoingSearch(run, search) : undefined;
+    if (!search || !needsPush(search)) return undefined;
+    return { ...replacing(await outgoingSearch(run, search), outgoing.replaces), storedToken: search.contentHash };
   }
   return outgoing;
 }
@@ -254,7 +266,7 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
     const { kind, id } = item as SealedItem & { kind: SealedKind };
     const token = outgoingOf(item).storedToken;
     if (reason === 'too_large') await holdBack(run, { kind, id, token, reason });
-    else accuse(run, { kind, id, token, reason });
+    else await accuse(run, { kind, id, token, reason });
   }
   if (outcome.accepted.length + outcome.rejected.length + outcome.skipped.length > 0) await holdAccused(run);
 
