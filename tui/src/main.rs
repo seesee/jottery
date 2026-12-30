@@ -8,6 +8,7 @@ mod export;
 mod http;
 mod models;
 mod password_storage;
+mod pull_rules;
 mod repository;
 mod search;
 mod secure_temp;
