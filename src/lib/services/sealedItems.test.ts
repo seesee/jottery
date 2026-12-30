@@ -283,15 +283,14 @@ describe('a note', () => {
     });
 
     it.each<[string, Partial<Record<keyof Note, unknown>>]>([
-      ['createdAt', { createdAt: 'secret' }],
-      ['createdAt', { createdAt: undefined }],
+      ['modifiedAt', { createdAt: 'secret', modifiedAt: 'secret' }],
+      ['modifiedAt', { modifiedAt: undefined }],
       ['modifiedAt', { modifiedAt: '+010000-01-01T00:00:00.000Z' }],
       ['deletedAt', { deletedAt: 'secret' }],
       ['content', { content: 'secret' }],
       ['content', { content: undefined }],
       ['tags', { tags: ['secret'] }],
       ['extra', { extra: 'secret' }],
-      ['version', { version: 1.5 }],
       ['contentHash', { contentHash: 'secret' }],
       ['id', { id: 'secret' }],
       ['wordWrap', { wordWrap: 'secret' }],
@@ -306,6 +305,33 @@ describe('a note', () => {
       expect((error as Error).cause).toBeUndefined();
       const { message, stack = '' } = error as Error;
       if (field !== 'id') expect(`${message} ${stack.split('\n    at ')[0]}`).not.toContain('secret');
+    });
+
+    it.each([undefined, null, '', 'secret', '2025-02-30T10:00:00Z', '+010000-01-01T00:00:00.000Z'])(
+      'is sent with its modifiedAt if its createdAt, %j, can\'t be read, as no edit could mend that', async createdAt => {
+        const note = await fullNote({ createdAt: createdAt as string, modifiedAt: '2025-01-02 09:15:00Z' });
+        expect(await received(await sealNote(note))).toMatchObject({ createdAt: '2025-01-02T09:15:00.000Z', modifiedAt: '2025-01-02T09:15:00.000Z' });
+      });
+
+    // Date.parse makes the first or the second of March of these
+    it.each(['2025-02-30T10:00:00Z', '2025-02-29T10:00:00.000Z', '2025-04-31T10:00:00+01:00', '2025-02-30T10:00:00', '2025-02-30 10:00Z', '2025-02-30'])(
+      'isn\'t moved to another day if the one it has, as in %s, doesn\'t exist', async date => {
+        for (const field of ['modifiedAt', 'archivedAt', 'lockedAt', 'deletedAt']) {
+          expect(await failure(sealNote(await fullNote({ [field]: date })))).toMatchObject({ field });
+        }
+        expect(await failure(sealVersion(await fullVersion({ createdAt: date })))).toMatchObject({ field: 'createdAt' });
+        expect(await failure(sealSearch(await fullSearch({ createdAt: date })))).toMatchObject({ field: 'createdAt' });
+      });
+
+    it.each([
+      [1.5, 2, 2], [-1, 0, 0], [-0.2, 0, 0], [2 ** 31, 2 ** 31 - 1, 2 ** 31], [2 ** 60, 2 ** 31 - 1, 2 ** 53 - 1],
+      [Infinity, 2 ** 31 - 1, 2 ** 53 - 1], [NaN, 0, 0], ['3', 0, 0], [undefined, 0, 0], [null, 0, 0],
+    ])('has the version and the size %j written as the nearest that a reader takes', async (stored, version, size) => {
+      const attachments = [await file({ size: stored as number })];
+      const body = await received(await sealNote(await fullNote({ version: stored as number, attachments })));
+      expect(body).toMatchObject({ version, attachments: [{ size }] });
+      expect(await received(await sealVersion(await fullVersion({ version: stored as number, attachments })))).toMatchObject({ version, attachments: [{ size }] });
+      expect(await received(await sealSearch(await fullSearch({ version: stored as number })))).toMatchObject({ version });
     });
 
     it('says so of tags that were encrypted under another key, and doesn\'t send none', async () => {
@@ -368,6 +394,7 @@ describe('a version', () => {
   it.each<[string, Partial<NoteVersion>]>([
     ['versionKey', { versionKey: 'a0000000-0000-4000-8000-000000000001:5' }],
     ['versionKey', { versionKey: `${NOTE_ID}:\n` }],
+    ['versionKey', { versionKey: `${NOTE_ID}:\n`, contentHash: undefined }],
     ['noteId', { noteId: 'secret' }],
     ['createdAt', { createdAt: 'a\nb', contentHash: undefined }],
     ['tags', { tags: ['secret'] }],
@@ -433,8 +460,63 @@ describe('a deletion', () => {
     expect(await bodyOfDeletion(old, keys)).toMatchObject({ contentHash: token, hashChain: [token] });
   });
 
+  it.each(['not-a-uuid', '', `${NOTE_ID}\n`, `a\nb`, ` ${NOTE_ID}`, NOTE_ID.replaceAll('-', '')])('of %j, which is no id, is not sent', async id => {
+    // With a token and without, as the token is made from the id
+    for (const token of [TOKEN, undefined]) {
+      for (const kind of ['note', 'search'] as const) {
+        const wrong = { ...record, kind, id, token };
+        for (const attempt of [sealDeletion(wrong, keys), bodyOfDeletion(wrong, keys)]) {
+          const error = await failure(attempt);
+          expect(error).toBeInstanceOf(UnwritableItem);
+          expect(error).toMatchObject({ kind, id, field: 'id' });
+        }
+      }
+    }
+  });
+
+  it('of an id in upper case, as iOS writes them, is sent', async () => {
+    const id = NOTE_ID.toUpperCase();
+    const item = await sealDeletion({ ...record, id }, keys);
+    expect(item).toMatchObject({ id, rev: await revisionId(keys, 'note', id, TOKEN) });
+    expect(await received(item)).toMatchObject({ type: 'deletion' });
+  });
+
   it('with a date that is none says so', async () => {
     expect(await failure(sealDeletion({ ...record, deletedAt: 'secret' }, keys))).toMatchObject({ kind: 'note', id: NOTE_ID, field: 'deletedAt' });
+  });
+});
+
+describe('the token of an item without one', () => {
+  const tokensOf = async (date: string) => [
+    (await bodyOfNote(await fullNote({ modifiedAt: date, contentHash: undefined }), keys)).contentHash,
+    (await bodyOfVersion(await fullVersion({ createdAt: date, contentHash: undefined }), keys)).contentHash,
+    (await bodyOfSearch(await fullSearch({ modifiedAt: date, contentHash: undefined }), keys)).contentHash,
+    (await bodyOfDeletion({ id: NOTE_ID, deletedAt: date, synced: false }, keys)).contentHash,
+  ];
+  const madeFrom = async (text: string) => [
+    await legacyToken(keys, 'note', NOTE_ID, text), await legacyToken(keys, 'version', `${NOTE_ID}:5`, text),
+    await legacyToken(keys, 'search', (await fullSearch()).id, text), await legacyToken(keys, 'note', NOTE_ID, text),
+  ];
+
+  it.each([
+    '2025-01-02T09:15:00Z', '2025-01-02T09:15:00+00:00', '2025-01-02T14:45:00+05:30', '2025-01-02T09:15:00.000Z', '2025-01-02T09:15:00.000000Z',
+    '2025-01-02T09:15:00.0Z', '2025-01-02T04:15:00.000000000-05:00',
+  ])('is the same however the client that stored it wrote the time: %s', async date => {
+    expect(await tokensOf(date)).toEqual(await madeFrom('2025-01-02T09:15:00.000Z'));
+  });
+
+  it.each([
+    ['2025-01-02T09:15:00.123999Z', '2025-01-02T09:15:00.123Z'], ['2025-01-02T09:15:59.999999999+00:00', '2025-01-02T09:15:59.999Z'],
+    ['2025-01-02T09:15:00.5Z', '2025-01-02T09:15:00.500Z'], ['1969-12-31T23:59:59.9996Z', '1969-12-31T23:59:59.999Z'],
+  ])('is made from the time cut to milliseconds, not rounded: %s', async (date, text) => {
+    expect(await tokensOf(date)).toEqual(await madeFrom(text));
+  });
+
+  it.each(['2025-01-02 09:15', '2025-02-30T10:00:00Z', 'no date'])('is made from the text of a date that not every client reads: %s', async date => {
+    const note = { id: NOTE_ID, deletedAt: date, synced: false };
+    // Read here in this device's timezone, or as another day, it would differ between devices
+    const [expected] = await madeFrom(date);
+    expect((await bodyOfDeletion(note, keys)).contentHash).toBe(expected);
   });
 });
 

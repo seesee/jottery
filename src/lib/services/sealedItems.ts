@@ -18,7 +18,7 @@ import { cryptoService, decryptExtra, decryptJSON, encryptExtra, encryptStringAr
 import { requireMasterKey } from './keyManager';
 import { acceptedTokenOf } from './noteRepository';
 import {
-  isBodyDate, isToken, readBody, RefusedBody, writeBody,
+  dayExists, isBodyDate, isToken, isUuid, legacyDate, MAX_VERSION, readBody, RefusedBody, writeBody,
   type AttachmentBody, type Body, type BodyRefusal, type DeletionBody, type NoteBody, type SearchBody, type VersionBody,
 } from './sealedBody';
 import {
@@ -78,13 +78,33 @@ const encryptTags = async (tags: string[], key: CryptoKey): Promise<string[]> =>
 
 /**
  * A stored date as every client reads it. An import or a backup can have left any spelling that
- * this client understands. One that is no date stays as it is, and writeBody refuses it.
+ * this client understands. One that is no date, or of a day that doesn't exist, stays as it is,
+ * and writeBody refuses it.
  */
 function writtenDate(stored: string): string;
 function writtenDate(stored: string | undefined): string | undefined;
 function writtenDate(stored: string | undefined): string | undefined {
   if (stored === undefined || stored === null) return undefined;
-  return typeof stored === 'string' && isBodyDate(stored) ? stored : (toIsoTimestamp(stored) ?? stored);
+  if (typeof stored === 'string') {
+    const day = /^\d{4}-\d\d-\d\d/.exec(stored)?.[0];
+    if (isBodyDate(stored) || (day && !dayExists(day))) return stored;
+  }
+  return toIsoTimestamp(stored) ?? stored;
+}
+
+/** When a note was made. Unlike its other dates no edit mends this one, so if it can't be read, when it was changed stands in */
+function writtenCreation({ id, createdAt, modifiedAt }: Note): string {
+  const created = writtenDate(createdAt);
+  if (isBodyDate(created)) return created;
+  const modified = writtenDate(modifiedAt);
+  if (!isBodyDate(modified)) throw new UnwritableItem({ kind: 'note', id }, 'modifiedAt'); // the one that can be mended
+  return modified;
+}
+
+/** The whole number from 0 to `max` that is nearest to the stored one, or 0 for what is no number */
+function writtenCount(stored: unknown, max: number): number {
+  const count = typeof stored === 'number' && !Number.isNaN(stored) ? Math.round(stored) : 0;
+  return Math.min(Math.max(count, 0), max) + 0; // -0 is 0
 }
 
 /** A whole number for a search's place, as near to the stored one as there is */
@@ -93,7 +113,11 @@ function writtenOrder(stored: unknown): number {
   return Number.isSafeInteger(order) ? order + 0 : 0; // -0 is 0
 }
 
-/** The item's token. One without gets the token that every device makes for it, from its date as today's sync sends that */
+/**
+ * The item's token. One without gets the token that every device makes for it, from its date.
+ * The names that go into tokens and revs are checked here, before either is made. For a deletion
+ * it is the only check, as its body has no id to show that no client would read it.
+ */
 async function tokenOf(
   item: { kind: SealedKind; id: string },
   contentHash: string | undefined,
@@ -101,7 +125,12 @@ async function tokenOf(
   date: string,
   keys: SyncKeys
 ): Promise<string> {
-  return contentHash || reading(item, dateField, () => legacyToken(keys, item.kind, item.id, asTimestampString(date)));
+  if (item.kind === 'version') {
+    if (/[\n\p{Cs}]/u.test(item.id)) throw new UnwritableItem(item, 'versionKey');
+  } else if (!isUuid(item.id)) {
+    throw new UnwritableItem(item, 'id');
+  }
+  return contentHash || reading(item, dateField, () => legacyToken(keys, item.kind, item.id, legacyDate(asTimestampString(date))));
 }
 
 /** What a note and a version both have */
@@ -111,14 +140,14 @@ async function contentsOf(item: Named, stored: Note | NoteVersion, key: CryptoKe
     tags: await reading(item, 'tags', () => decryptTags(stored.tags, key)),
     attachments: await reading(item, 'attachments', () => Promise.all((stored.attachments ?? []).map(
       async ({ id, filename, mimeType, size, extra }): Promise<AttachmentBody> => ({
-        id, filename: await decrypt(filename, key), mimeType, size, extra: await decryptExtra(extra, key),
+        id, filename: await decrypt(filename, key), mimeType, size: writtenCount(size, Number.MAX_SAFE_INTEGER), extra: await decryptExtra(extra, key),
       })
     ))),
     wordWrap: stored.wordWrap,
     // An empty name is none
     syntaxLanguage: stored.syntaxLanguage || undefined,
     color: stored.color || undefined,
-    version: stored.version ?? 0,
+    version: writtenCount(stored.version, MAX_VERSION),
     parentHash: stored.parentHash || undefined,
     extra: await reading(item, 'extra', () => decryptExtra(stored.extra, key)),
   };
@@ -138,7 +167,7 @@ export async function bodyOfNote(note: Note, keys: SyncKeys): Promise<NoteBody> 
     type: 'note',
     id: note.id,
     ...await contentsOf(item, note, key),
-    createdAt: writtenDate(note.createdAt),
+    createdAt: writtenCreation(note),
     modifiedAt: writtenDate(note.modifiedAt),
     pinned: !!note.pinned,
     archived: !!note.archived,
@@ -181,7 +210,7 @@ export async function bodyOfSearch(search: SavedSearch, keys: SyncKeys): Promise
     modifiedAt: writtenDate(search.modifiedAt),
     deleted: !!search.deleted,
     deletedAt: writtenDate(search.deletedAt),
-    version: search.version ?? 0,
+    version: writtenCount(search.version, MAX_VERSION),
     contentHash,
     hashChain: chainOf(search, contentHash),
     extra: await reading(item, 'extra', () => decryptExtra(search.extra, key)),
@@ -331,7 +360,7 @@ async function seal(name: { kind: SealedKind; id: string }, body: Body, keys: Sy
     ancestors: await Promise.all(earlier.map(revOf)),
     blobs: 'attachments' in body ? body.attachments.map(({ id }) => id) : [],
     gone: body.type === 'deletion',
-    // The only name that can still hold a line feed is that of an old version
+    // Every other name is a UUID by now, but a body that was given can have any text in a version's
     data: await reading(name, body.type === 'version' ? 'versionKey' : 'id', () => sealItem(keys, { ...name, rev }, written, nonce)),
   };
 }

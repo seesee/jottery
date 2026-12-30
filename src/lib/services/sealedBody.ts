@@ -53,7 +53,7 @@ class BadValue extends Error {}
 type Read<T> = (value: JsonValue | undefined) => T;
 
 const MAX_CHAIN_ENTRIES = 1_000;
-const MAX_VERSION = 2_147_483_647; // the TUI holds a version in 32 bits
+export const MAX_VERSION = 2_147_483_647; // the TUI holds a version in 32 bits
 const FALLBACK_MIME_TYPE = 'application/octet-stream';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -144,10 +144,24 @@ export function isBodyDate(value: string): boolean {
   }
 }
 
+/**
+ * A stored date for a legacy token, which every device has to make alike, though each client
+ * writes the same time in its own way: in UTC, cut to milliseconds. A date that not every client
+ * reads goes in as its text, as reading it here could depend on this device's timezone.
+ */
+export function legacyDate(stored: string): string {
+  // Cut as text, as Date may round what it can't hold
+  return isBodyDate(stored) ? new Date(stored.replace(/(\.\d{3})\d+/, '$1')).toISOString() : stored;
+}
+
+/** Whether it can be the id of a note, a search or a file */
+export const isUuid = (value: string): boolean => UUID.test(value);
+
 /** Whether a reader keeps this entry of a chain */
 export const isToken = (value: string): boolean => TOKEN.test(value);
 
-function dayExists(day: string): boolean {
+/** Date.parse takes 30 February for a day in March */
+export function dayExists(day: string): boolean {
   const start = new Date(`${day}T00:00:00Z`);
   return !Number.isNaN(start.getTime()) && start.toISOString().startsWith(day);
 }

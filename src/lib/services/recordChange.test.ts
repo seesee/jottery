@@ -36,6 +36,7 @@ import { importNotes } from './exportService';
 import { keyManager } from './keyManager';
 import { acceptedTokenOf, isUnsent, noteRepository } from './noteRepository';
 import { noteService } from './noteService';
+import { ownTokenOf } from './recordChange';
 import { savedSearchRepository } from './savedSearchRepository';
 import { deriveSyncKeys, legacyToken } from './sealedFormat';
 import { syncRepository } from './syncRepository';
@@ -358,6 +359,19 @@ describe('joined, a change to a note is recorded with a new token:', () => {
     await noteService.togglePin(BINNED);
     expect((await stored(BINNED)).pinned).toBe(true);
   });
+});
+
+describe('joined, the token of an item from before there were hashes', () => {
+  it.each(['2025-01-02T09:15:00Z', '2025-01-02T09:15:00.000000+00:00', '2025-01-02T10:15:00.0009+01:00'])(
+    'is the same however another client wrote its date: %s', async modifiedAt => {
+      await join();
+      const id = '3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34';
+      for (const kind of ['note', 'search'] as const) {
+        expect(await ownTokenOf(kind, { id, modifiedAt })).toBe(
+          await legacyToken(await deriveSyncKeys(SYNC_KEY), kind, id, '2025-01-02T09:15:00.000Z')
+        );
+      }
+    });
 });
 
 describe('a device that joins or leaves while a change is being made', () => {

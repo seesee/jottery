@@ -20,6 +20,7 @@ import { applyContentHash, cryptoService, decryptJSON, updateHashChain } from '.
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
 import { acceptedTokenOf, isSameSave, isSameValue, isUnsent, stampChange } from './noteRepository';
+import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
 import { isJoinedIn, syncRepository } from './syncRepository';
 import { deleteVersionsIn } from './versionRepository';
@@ -148,7 +149,7 @@ export async function ownTokenOf(kind: 'note' | 'search', item: Pick<Note, 'id' 
   if (item.contentHash) return item.contentHash;
   const syncKey = await syncRepository.getSyncKey();
   // Without a key this device has just left, which the transaction will find too
-  return syncKey ? legacyToken(await deriveSyncKeys(syncKey), kind, item.id, asTimestampString(item.modifiedAt)) : undefined;
+  return syncKey ? legacyToken(await deriveSyncKeys(syncKey), kind, item.id, legacyDate(asTimestampString(item.modifiedAt))) : undefined;
 }
 
 /**
