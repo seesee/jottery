@@ -10,10 +10,14 @@ extension SealedSync {
     static let timeBetweenFullPulls: TimeInterval = 30 * 24 * 60 * 60
 
     func pull() async throws {
-        var (cursor, isWhole) = try begin()
-        var hasMore = true
+        let (start, isWhole) = try begin()
+        // By their bytes. Each page can be a good answer, and the server still go round in circles
+        var followed: Set<Data> = []
+        var (cursor, hasMore) = (start, true)
         while hasMore {
+            followed.insert(Data(cursor.utf8))
             let page = try await client.pull(cursor: cursor)
+            guard !page.hasMore || !followed.contains(Data(page.nextCursor.utf8)) else { throw SealedSyncError.unreadableReply }
             try serverMakesSense()
             outcome.inboxCount = page.inboxCount
             hasMore = page.hasMore
@@ -21,7 +25,6 @@ extension SealedSync {
             cursor = page.nextCursor
             await tell()
         }
-        isWhole = false
     }
 
     /// Where to go on from. A pull from the beginning, once begun, goes on from its own cursor

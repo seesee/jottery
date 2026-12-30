@@ -164,6 +164,29 @@ struct SealedSyncPullTests {
         #expect(try other.searches.listAll(key: key).count == 250 && other.sync.sealedState()?.lastFullPull != nil)
     }
 
+    /// Every page is a good answer to its request, and there would be no end to them.
+    @Test func aServerThatGoesRoundInCirclesIsLeft() async throws {
+        struct Page: Encodable {
+            let items: [WireItem], nextCursor: String, hasMore = true, remaining = 1, inboxCount = 0
+        }
+        let (device, _, id) = try await pair()
+        let held = try #require(device.server.held("note", id, in: device.account))
+        let pages = OSAllocatedCounter()
+        device.server.change { $0.before = { request in
+            guard request.name == "v2/sync/pull" else { return nil }
+            let number = pages.next()
+            // Not for ever, if it isn't left
+            guard number < 20 else { return .failure(.networkConnectionLost) }
+            return FakeSealedServer.json(Page(items: [held], nextCursor: number.isMultiple(of: 2) ? "one" : "two"))
+        } }
+        #expect(try await device.syncing().stop == .unreadableReply)
+        #expect(pages.next() == 3)
+        // The page that led back wasn't stored, and the next sync isn't caught in it either
+        #expect(try device.sync.sealedState()?.cursor == "two")
+        device.server.change { $0.before = { _ in nil } }
+        try await device.synced()
+    }
+
     @Test func aFullPullEveryThirtyDays() async throws {
         let (_, device, id) = try await pair()
         let before = try #require(try device.sync.sealedState())
