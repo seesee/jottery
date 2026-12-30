@@ -1,0 +1,55 @@
+/**
+ * The rules for applying a pulled item, shared with the other clients through
+ * docs/sync-rules-fixture.json. A wrong row loses someone's notes, so every
+ * client has to decide each case the same way.
+ */
+import { describe, it, expect } from 'vitest';
+import * as fs from 'fs';
+import * as path from 'path';
+import { decidePull, type LocalItem, type PullAction, type RemoteItem } from './pullRules';
+
+const fixture = JSON.parse(
+  fs.readFileSync(path.resolve(__dirname, '../../../docs/sync-rules-fixture.json'), 'utf-8')
+) as {
+  cases: Array<{ name: string; local: LocalItem; remote: RemoteItem; action: PullAction }>;
+};
+
+// A record, so that a new action doesn't type-check until it is listed here
+const ACTIONS: Record<PullAction, true> = {
+  ignore: true,
+  report: true,
+  take: true,
+  push: true,
+  conflict: true,
+  delete: true,
+  rebase: true,
+  resendDeletion: true,
+};
+
+describe('pull rules fixture', () => {
+  it.each(fixture.cases)('$name: $action', ({ local, remote, action }) => {
+    expect(decidePull(local, remote)).toBe(action);
+  });
+
+  it('has a case for every row of the table', () => {
+    const rows = new Set(fixture.cases.map(c => Number(/^row (\d+): /.exec(c.name)?.[1])));
+
+    expect([...rows].sort((a, b) => a - b)).toEqual(Array.from({ length: 18 }, (_, i) => i + 1));
+  });
+
+  it('expects every action somewhere', () => {
+    const expected = new Set(fixture.cases.map(c => c.action));
+
+    expect([...expected].sort()).toEqual(Object.keys(ACTIONS).sort());
+  });
+
+  it('gives each item a chain that starts with its token, or none without one', () => {
+    for (const { name, local, remote } of fixture.cases) {
+      for (const item of [local, remote]) {
+        if ('token' in item) {
+          expect(item.chain[0] ?? null, name).toBe(item.token);
+        }
+      }
+    }
+  });
+});

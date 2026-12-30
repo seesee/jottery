@@ -1,0 +1,445 @@
+{
+  "description": "What a client does with one pulled item, given what the device holds. The web client runs this from src/lib/services/pullRules.test.ts; the TUI and iOS are to run the same cases. local is what the device holds: state 'none' (no such item), 'live' (held, the bin included) or 'deleted' (this device deleted it for good). token names a revision, and chain lists revisions newest first and starts with the item's own token. The values here are short stand-ins, not real hashes. An item from before tokens has a token of null and an empty chain: null never equals, and is never in, anything. unsent says the device has a change the server has not taken. onlyBinned says the only unsent change is putting the note in the bin or taking it out. deletedElsewhere says the device holds the note, in the bin or wherever that client puts it, because another device deleted it for good. remote is the pulled item: 'live', 'gone' (a deletion), 'unverified' (it did not open or validate) or 'absent' (a complete pull, made when joining, did not bring it). The rules are tried in order and the first matching row wins; each case is named after its row. 'L in R' means the local token is in the remote chain, 'R in L' that the remote token is in the local chain.",
+  "rules": [
+    "1: remote unverified: report.",
+    "2: local none, remote absent or gone: ignore.",
+    "3: local none, remote live: take.",
+    "4: local deleted, remote absent or gone: ignore.",
+    "5: local deleted, remote live, L in R: take.",
+    "6: local deleted, remote live, R in L: resendDeletion.",
+    "7: local deleted, remote live: take.",
+    "8: local live, remote absent, deletedElsewhere: ignore.",
+    "9: local live, remote absent: push.",
+    "10: local live, remote live or gone, tokens equal: ignore.",
+    "11: local live, remote live, L in R: take.",
+    "12: local live, remote gone, L in R, unsent and not onlyBinned: rebase.",
+    "13: local live, remote gone, L in R: delete.",
+    "14: local live, remote live or gone, R in L: push.",
+    "15: local live, remote gone, unsent and not onlyBinned: rebase.",
+    "16: local live, remote gone: delete.",
+    "17: local live, remote live, unsent: conflict.",
+    "18: local live, remote live: take."
+  ],
+  "cases": [
+    {
+      "name": "row 1: a note this device has never seen arrives and will not open",
+      "local": { "state": "none" },
+      "remote": { "state": "unverified" },
+      "action": "report"
+    },
+    {
+      "name": "row 1: the server's copy of a note held here will not open",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "unverified" },
+      "action": "report"
+    },
+    {
+      "name": "row 1: the server's copy will not open while an edit here is unsent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "unverified" },
+      "action": "report"
+    },
+    {
+      "name": "row 1: the server's copy of a note deleted elsewhere will not open",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "unverified" },
+      "action": "report"
+    },
+    {
+      "name": "row 1: the server's copy of a note deleted here for good will not open",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "unverified" },
+      "action": "report"
+    },
+    {
+      "name": "row 2: joining: neither this device nor the server has the item",
+      "local": { "state": "none" },
+      "remote": { "state": "absent" },
+      "action": "ignore"
+    },
+    {
+      "name": "row 2: a note this device never had was deleted on another",
+      "local": { "state": "none" },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 3: a note made on another device arrives for the first time",
+      "local": { "state": "none" },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 4: joining: a note deleted here for good is not on the server at all",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "absent" },
+      "action": "ignore"
+    },
+    {
+      "name": "row 4: the deletion sent from here comes back",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 4: both devices deleted the note for good, each in its own way",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "gone", "token": "d2", "chain": ["d2", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 4: another device deleted the note again on top of the deletion made here",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "gone", "token": "d2", "chain": ["d2", "d1", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 5: another device brought back a note on top of the deletion made here",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "d1", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 5: the note was brought back and edited again after the deletion made here",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "live", "token": "t3", "chain": ["t3", "t2", "d1", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 5: each chain holds the other's revision, so the server's note counts as newer than the deletion",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t2", "t1"] },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "d1", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 6: a server replays the live note that a deletion sent from here covers",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "resendDeletion"
+    },
+    {
+      "name": "row 6: a server replays a much older revision of a note deleted here",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t3", "t2", "t1"] },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "resendDeletion"
+    },
+    {
+      "name": "row 7: another device edited the note while the deletion made here had not arrived",
+      "local": { "state": "deleted", "token": "d1", "chain": ["d1", "t1"] },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 7: a note deleted here before it ever had a token is live on the server",
+      "local": { "state": "deleted", "token": null, "chain": [] },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 8: joining: a note binned here because another device deleted it is not on the server",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "absent" },
+      "action": "ignore"
+    },
+    {
+      "name": "row 8: joining: the same note with a change not yet sent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "absent" },
+      "action": "ignore"
+    },
+    {
+      "name": "row 9: joining: the server lacks a note held here",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "absent" },
+      "action": "push"
+    },
+    {
+      "name": "row 9: joining: a note with an unsent edit that the server has never had",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "absent" },
+      "action": "push"
+    },
+    {
+      "name": "row 9: joining: a note only binned here that the server lacks",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "absent" },
+      "action": "push"
+    },
+    {
+      "name": "row 9: joining: an old note without a token that the server lacks",
+      "local": { "state": "live", "token": null, "chain": [], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "absent" },
+      "action": "push"
+    },
+    {
+      "name": "row 10: the note pushed from here comes back",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 10: a push got through but its reply was lost, so the note still looks unsent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 10: the same revision arrives for a note binned here, not yet sent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 10: the deletion this device has already carried out arrives again",
+      "local": { "state": "live", "token": "d1", "chain": ["d1", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 10: a deletion with the revision held here, still marked unsent",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "t1", "chain": ["t1"] },
+      "action": "ignore"
+    },
+    {
+      "name": "row 11: another device edited the note this one holds",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: another device edited the note several times since",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t4", "chain": ["t4", "t3", "t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: device A pins and unpins with new tokens while device B holds the pin",
+      "local": { "state": "live", "token": "pin", "chain": ["pin", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "unpin", "chain": ["unpin", "pin", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: a push got through without a reply and another device then edited the note",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t3", "chain": ["t3", "t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: a push got through without a reply and another device then edited the note twice",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t4", "chain": ["t4", "t3", "t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: both chains hold the other's revision, so the server's counts as newer",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1", "t2"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: both chains hold the other's revision and this device's is marked unsent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1", "t2"] },
+      "action": "take"
+    },
+    {
+      "name": "row 11: another device restored from the bin a note whose binning was sent from here",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "restore", "chain": ["restore", "bin", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 12: an edit got through without a reply and another device then deleted the note",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t2", "t1"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 12: the same, with the edit far back in the deletion's chain",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t4", "t3", "t2"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 12: both chains hold the other's revision: the deletion counts as newer and the unsent edit beats it",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "t1", "chain": ["t1", "t2"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 13: another device deleted the note exactly as held here",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 13: another device edited the note and then deleted it",
+      "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t2", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 13: the binning got through without a reply and another device then deleted the note",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "bin", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 13: a note marked as only binned but with nothing unsent is deleted",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": false, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "bin", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 13: both chains hold the other's revision and nothing is unsent, so the deletion counts as newer",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "t1", "chain": ["t1", "t2"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 14: a server restored from a backup sends an older revision",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 14: a server replays a much older revision",
+      "local": { "state": "live", "token": "t4", "chain": ["t4", "t3", "t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 14: an edit is unsent here and the server still has what it was made from",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 14: a note binned here, not yet sent, and the server still has it unbinned",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 14: a server replays a deletion that the user's restore has since built on",
+      "local": { "state": "live", "token": "restore", "chain": ["restore", "d1", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 14: the same replay while the restore is still unsent",
+      "local": { "state": "live", "token": "restore", "chain": ["restore", "d1", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 14: a server replays an older deletion under a note only binned here since",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "restore", "d1", "t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "push"
+    },
+    {
+      "name": "row 15: another device deleted the note while an edit here was unsent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 15: an old note without a token, changed here, was deleted elsewhere",
+      "local": { "state": "live", "token": null, "chain": [], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 15: a note once deleted elsewhere has an unsent change and a new deletion arrives",
+      "local": { "state": "live", "token": "t3", "chain": ["t3", "d1", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "gone", "token": "d2", "chain": ["d2", "t2", "t1"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 16: another device edited and deleted the note while this one had nothing unsent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t3", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 16: a note only binned here was deleted for good on another device",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 16: a note marked as only binned with nothing unsent meets a deletion that does not cover it",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": false, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 16: an old note without a token, unchanged here, was deleted elsewhere",
+      "local": { "state": "live", "token": null, "chain": [], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
+      "action": "delete"
+    },
+    {
+      "name": "row 17: both devices edited the same note",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t3", "chain": ["t3", "t1"] },
+      "action": "conflict"
+    },
+    {
+      "name": "row 17: the chains share the parent but neither holds the other's revision",
+      "local": { "state": "live", "token": "t3", "chain": ["t3", "t2", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t4", "chain": ["t4", "t2", "t1"] },
+      "action": "conflict"
+    },
+    {
+      "name": "row 17: a note only binned here was edited on another device",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": true, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "conflict"
+    },
+    {
+      "name": "row 17: a note deleted elsewhere and changed here is live on the server with another edit",
+      "local": { "state": "live", "token": "t3", "chain": ["t3", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "conflict"
+    },
+    {
+      "name": "row 17: an old note without a token, changed here, differs from the server's",
+      "local": { "state": "live", "token": null, "chain": [], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "conflict"
+    },
+    {
+      "name": "row 18: the chains have diverged and nothing is unsent here",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t3", "chain": ["t3", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 18: the server's chain is too short to show any link and nothing is unsent",
+      "local": { "state": "live", "token": "t2", "chain": ["t2", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t9", "chain": ["t9"] },
+      "action": "take"
+    },
+    {
+      "name": "row 18: a note marked as only binned with nothing unsent meets another revision",
+      "local": { "state": "live", "token": "bin", "chain": ["bin", "t1"], "unsent": false, "onlyBinned": true, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 18: a note binned here as deleted elsewhere is live on the server",
+      "local": { "state": "live", "token": "d1", "chain": ["d1", "t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": true },
+      "remote": { "state": "live", "token": "t2", "chain": ["t2", "t1"] },
+      "action": "take"
+    },
+    {
+      "name": "row 18: an old note without a token, unchanged here, is taken from the server",
+      "local": { "state": "live", "token": null, "chain": [], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "live", "token": "t1", "chain": ["t1"] },
+      "action": "take"
+    }
+  ]
+}
