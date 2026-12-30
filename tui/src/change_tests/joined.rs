@@ -96,6 +96,19 @@ fn putting_a_note_in_the_bin_is_a_revision_that_knows_it_is_only_that() {
     }
 }
 
+/// A restored note isn't marked as unsent, but no server may have it.
+#[test]
+fn binning_a_note_that_no_server_accepted_is_more_than_that() {
+    let (mut vault, _) = Vault::joined();
+    vault.conn().execute("UPDATE notes SET needs_sync = 0 WHERE id = ?1", params![NEVER_SENT]).unwrap();
+
+    BINNINGS[0].1(&mut vault, NEVER_SENT);
+
+    let note = vault.note(NEVER_SENT);
+    assert!(note.deleted && !note.only_binned);
+    assert_eq!(note.accepted_token, None);
+}
+
 /// Text, flags, dates and everything else are what a device that hasn't joined stores.
 #[test]
 fn a_change_stores_the_same_as_before_joining_but_for_the_tokens() {
@@ -454,6 +467,20 @@ fn unknown_fields_go_where_the_note_goes() {
     run(&mut vault, "duplicate", PLAIN);
     let copy = all_ids(&vault).into_iter().find(|id| !known.contains(id)).unwrap();
     assert_eq!(vault.note(&copy).extra, unknown());
+}
+
+#[test]
+fn a_change_of_an_unknown_field_is_a_change() {
+    let mut vault = with_unknown_fields();
+    let before = vault.note(PLAIN);
+
+    vault.change(PLAIN, |note| {
+        note.extra.attachments.clear();
+    });
+
+    let after = vault.note(PLAIN);
+    assert_eq!(after.parent_hash, before.content_hash);
+    assert_eq!(after.extra, UnknownFields { fields: unknown().fields, ..Default::default() });
 }
 
 #[test]
