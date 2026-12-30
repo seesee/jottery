@@ -1,5 +1,6 @@
 mod api;
 mod backup;
+mod chain;
 mod child;
 mod crypto;
 mod db;
@@ -10,6 +11,9 @@ mod models;
 mod password_storage;
 mod pull_rules;
 mod repository;
+mod sealed_body;
+#[cfg(test)]
+mod sealed_fixtures;
 mod search;
 mod secure_temp;
 mod sse;
