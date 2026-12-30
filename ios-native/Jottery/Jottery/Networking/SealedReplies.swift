@@ -35,7 +35,7 @@ enum SealedSyncError: Error, Equatable, Sendable {
     case busy(retryAfter: TimeInterval)
     /// The server gave up (408, which says how long to wait), or this client did.
     case timedOut(retryAfter: TimeInterval?)
-    /// No connection was made.
+    /// No connection was made, or there's none any more.
     case offline
     /// The connection ended before the reply had come. A file far over the account's limit ends
     /// this way too, not as `tooLarge`: the server answers and closes while it's still being sent.
@@ -60,7 +60,7 @@ enum SealedSyncError: Error, Equatable, Sendable {
     /// client's can be sent again safely.
     var mayHaveTakenEffect: Bool {
         switch self {
-        case .timedOut, .connectionLost, .serverFault, .unreadableReply, .replyTooLarge, .cancelled: true
+        case .timedOut, .offline, .connectionLost, .serverFault, .unreadableReply, .replyTooLarge, .cancelled: true
         default: false
         }
     }
@@ -76,8 +76,10 @@ enum SealedRules {
     static let maxWrappedKeyBytes = 8_192
     static let userIdBytes = 36
 
-    static func isId(_ id: String) -> Bool {
-        (1...200).contains(id.utf8.count) && !id.unicodeScalars.contains { $0.properties.generalCategory == .control }
+    static func isId(_ id: String) -> Bool { isShortText(id) }
+
+    static func isShortText(_ text: String) -> Bool {
+        (1...200).contains(text.utf8.count) && !text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     static func isKind(_ kind: String) -> Bool {
@@ -188,8 +190,9 @@ extension SealedVault.Move: Decodable {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         device = try fields.decodeIfPresent(String.self, forKey: .device).flatMap(SyncValidation.displayName)
-        startedAt = try fields.text(.startedAt, where: FieldRules.isDate)
-        lastActivity = try fields.text(.lastActivity, where: FieldRules.isDate)
+        // Only shown, so any short text will do
+        startedAt = try fields.text(.startedAt, where: SealedRules.isShortText)
+        lastActivity = try fields.text(.lastActivity, where: SealedRules.isShortText)
         mine = try fields.decode(Bool.self, forKey: .mine)
     }
 }
@@ -423,19 +426,35 @@ enum ReplyShape {
     /// More than a full page has, if all that its 16 MiB hold are ancestors.
     static let maxValues = 1_000_000
 
+    /// Also false for anything but UTF-8 without a byte order mark. The decoder would take UTF-16
+    /// and UTF-32 as well, in which the bytes counted here mean something else; JSON in those has
+    /// zero bytes.
     static func isParsable(_ json: Data) -> Bool {
         json.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            guard !bytes.starts(with: [0xEF, 0xBB, 0xBF]) else { return false }
+            let (quote, backslash) = (UInt8(ascii: "\""), UInt8(ascii: "\\"))
             var (depth, values, isInText) = (0, 1, false)
             var index = 0
             while index < bytes.count {
                 let byte = bytes[index]
+                guard byte != 0 else { return false }
+                if byte >= 0x80 {
+                    // Outside a text it's no JSON
+                    guard isInText, let length = characterLength(bytes, at: index) else { return false }
+                    index += length
+                    continue
+                }
                 index += 1
                 if isInText {
-                    if byte == UInt8(ascii: "\\") { index += 1 } else if byte == UInt8(ascii: "\"") { isInText = false }
+                    if byte == quote {
+                        isInText = false
+                    } else if byte == backslash, index < bytes.count, bytes[index] == quote || bytes[index] == backslash {
+                        index += 1
+                    }
                     continue
                 }
                 switch byte {
-                case UInt8(ascii: "\""): isInText = true
+                case quote: isInText = true
                 case UInt8(ascii: "["), UInt8(ascii: "{"): (depth, values) = (depth + 1, values + 1)
                 case UInt8(ascii: "]"), UInt8(ascii: "}"): depth -= 1
                 case UInt8(ascii: ","): values += 1
@@ -445,6 +464,25 @@ enum ReplyShape {
             }
             return true
         }
+    }
+
+    /// How many bytes the character at `index` takes, if it isn't ASCII, or nil if it's no
+    /// UTF-8 (RFC 3629, section 4).
+    private static func characterLength(_ bytes: UnsafeRawBufferPointer, at index: Int) -> Int? {
+        let (length, second): (Int, ClosedRange<UInt8>)
+        switch bytes[index] {
+        case 0xC2...0xDF: (length, second) = (2, 0x80...0xBF)
+        case 0xE0: (length, second) = (3, 0xA0...0xBF)
+        case 0xED: (length, second) = (3, 0x80...0x9F)
+        case 0xE1...0xEF: (length, second) = (3, 0x80...0xBF)
+        case 0xF0: (length, second) = (4, 0x90...0xBF)
+        case 0xF1...0xF3: (length, second) = (4, 0x80...0xBF)
+        case 0xF4: (length, second) = (4, 0x80...0x8F)
+        default: return nil
+        }
+        guard index + length <= bytes.count, second.contains(bytes[index + 1]) else { return nil }
+        for next in index + 2..<index + length where !(0x80...0xBF).contains(bytes[next]) { return nil }
+        return length
     }
 }
 

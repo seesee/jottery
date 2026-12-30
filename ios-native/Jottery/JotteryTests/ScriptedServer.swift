@@ -10,6 +10,8 @@ final class ScriptedServer: Sendable {
         let method, url: String
         let headers: [String: String]
         let body: Data
+        /// How long the client waits without a byte.
+        let timeout: TimeInterval
 
         /// Without the scheme, the host and `/api`.
         var path: String { String(url.drop { $0 != "/" }.dropFirst(2).drop { $0 != "/" }.dropFirst("/api".count)) }
@@ -99,7 +101,8 @@ private final class ScriptedTransport: URLProtocol, @unchecked Sendable {
         }
         let reply = server.answer(ScriptedServer.Request(
             method: request.httpMethod ?? "", url: url.absoluteString, headers: request.allHTTPHeaderFields ?? [:],
-            body: request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data()
+            body: request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data(),
+            timeout: request.timeoutInterval
         ))
         func respond(_ status: Int, _ headers: [String: String], _ parts: [Data]) {
             let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!

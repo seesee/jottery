@@ -338,7 +338,8 @@ actor SealedClient {
     private struct Refusal: Decodable { let code: String? }
 
     private static func refusal(_ reply: BoundedTransfer.Reply) -> SealedSyncError {
-        let code = (try? JSONDecoder().decode(Refusal.self, from: reply.body))?.code
+        let refusal = ReplyShape.isParsable(reply.body) ? try? JSONDecoder().decode(Refusal.self, from: reply.body) : nil
+        let code = refusal?.code
         func wait() -> TimeInterval { SyncClient.retryWait(header: reply.retryAfter, body: nil) }
         switch (reply.status, code) {
         case (400, _): return .badRequest

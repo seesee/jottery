@@ -226,12 +226,22 @@ import Testing
         #expect(try #require(other.move).mine && other.move?.device?.contains("\u{7}") == false)
     }
 
+    /// The times of a move are only shown.
+    @Test func aMovesTimesNeedntBeDates() async throws {
+        let move = #""move":{"device":null,"startedAt":"last Tuesday","lastActivity":"é","mine":false}"#
+        let json = Self.vaultJSON.replacingOccurrences(of: #""move":null"#, with: move)
+        let read = try #require(await ScriptedServer(.status(200, json)).client().vault().move)
+        #expect(read.startedAt == "last Tuesday" && read.lastActivity == "é" && read.device == nil && !read.mine)
+    }
+
     @Test(arguments: [
         ("state", #""new""#), ("state", "null"), ("generation", "0"), ("generation", "-1"), ("generation", "\"3\""),
         ("generation", "1.5"), ("keyId", "null"), ("keyId", #""short""#), ("keyId", #""AAAAAAAAAAAAAAAAAAAAA/""#),
         ("wrappedKey", "null"), ("wrappedKey", #""""#), ("wrappedKey", "\"" + String(repeating: "x", count: 8_193) + "\""),
         ("keyUpdatedAt", "null"), ("keyUpdatedAt", #""a\nb""#), ("sealedSync", "null"), ("sealedSync", "1"),
-        ("move", "[]"), ("move", #"{"device":null,"startedAt":"x","lastActivity":"2026-05-01T11:00:00Z","mine":true}"#),
+        ("move", "[]"), ("move", #"{"device":null,"startedAt":"","lastActivity":"x","mine":true}"#),
+        ("move", #"{"device":null,"startedAt":"x","lastActivity":"a\nb","mine":true}"#),
+        ("move", "{\"device\":null,\"startedAt\":\"\(String(repeating: "x", count: 201))\",\"lastActivity\":\"x\",\"mine\":true}"),
         ("state", #""legacy""#),
     ])
     func aVaultThatIsNoneIsUnreadable(_ name: String, _ value: String) async throws {
@@ -296,10 +306,10 @@ import Testing
 
     @Test func itIsKnownWhatMayHaveBeenStored() {
         let unsure: [SealedSyncError] = [
-            .timedOut(retryAfter: 1), .connectionLost, .serverFault(status: 502), .unreadableReply, .replyTooLarge, .cancelled,
+            .timedOut(retryAfter: 1), .connectionLost, .offline, .serverFault(status: 502), .unreadableReply, .replyTooLarge, .cancelled,
         ]
         let sure: [SealedSyncError] = [
-            .vaultChanged, .tooLarge, .badRequest, .offline, .busy(retryAfter: 1), .storageQuotaExceeded, .revoked,
+            .vaultChanged, .tooLarge, .badRequest, .busy(retryAfter: 1), .storageQuotaExceeded, .revoked,
         ]
         #expect(unsure.allSatisfy(\.mayHaveTakenEffect) && !sure.contains(where: \.mayHaveTakenEffect))
     }
@@ -393,6 +403,45 @@ import Testing
         #expect(await error { try await ScriptedServer(.status(200, String(vault))).client().vault() } == .unreadableReply)
     }
 
+    /// The decoder takes other encodings too, in which what the scan goes by is something else:
+    /// a U+2200 in UTF-16 has the byte of a quote.
+    @Test func aReplyIsUTF8() async throws {
+        let marks: [(String.Encoding, [UInt8])] = [
+            (.utf16LittleEndian, [0xFF, 0xFE]), (.utf16BigEndian, [0xFE, 0xFF]),
+            (.utf32LittleEndian, [0xFF, 0xFE, 0, 0]), (.utf32BigEndian, [0, 0, 0xFE, 0xFF]),
+        ]
+        let many = "[\"\u{2200}\"," + String(repeating: "[],", count: 1_100_000) + "0]"
+        var replies: [Data] = [Data([0xEF, 0xBB, 0xBF] + Self.vaultJSON.utf8), Data(Self.vaultJSON.utf8) + [0]]
+        for (encoding, mark) in marks {
+            let vault = try #require(Self.vaultJSON.data(using: encoding))
+            replies += [vault, Data(mark) + vault]
+            let values = try #require(many.data(using: encoding))
+            #expect(!ReplyShape.isParsable(values) && !ReplyShape.isParsable(Data(mark) + values))
+        }
+        for (index, reply) in replies.enumerated() {
+            let client = ScriptedServer(.parts(200, [reply])).client()
+            #expect(await error { try await client.vault() } == .unreadableReply, "\(index)")
+        }
+        // Nor does the reason for a refusal count then
+        let refusal = try #require(#"{"code":"vault_changed"}"#.data(using: .utf16LittleEndian))
+        let client = ScriptedServer(.parts(409, [refusal])).client()
+        #expect(await error { try await client.vault() } == .unexpected(status: 409))
+    }
+
+    @Test func aTextInAReplyIsWholeUTF8() {
+        func isParsable(_ bytes: [UInt8]) -> Bool { ReplyShape.isParsable(Data([0x22] + bytes + [0x22])) }
+        for text in ["é", "\u{7FF}\u{800}\u{D7FF}\u{E000}\u{FFFF}", "\u{10000}\u{10FFFF}", "\u{FEFF}"] {
+            #expect(isParsable(Array(text.utf8)), "\(text)")
+        }
+        for bytes: [UInt8] in [
+            [0x80], [0xC3], [0xC3, 0x28], [0xC0, 0x80], [0xC1, 0xBF], [0xE0, 0x80, 0x80], [0xE2, 0x82], [0xED, 0xA0, 0x80],
+            [0xF0, 0x80, 0x80, 0x80], [0xF4, 0x90, 0x80, 0x80], [0xF5, 0x80, 0x80, 0x80], [0xFF], [0x5C, 0xC3],
+        ] {
+            #expect(!isParsable(bytes), "\(bytes)")
+        }
+        #expect(!ReplyShape.isParsable(Data("[é]".utf8)))
+    }
+
     // MARK: - Ending
 
     @Test func stoppingEndsARequestAndAllowsNoMore() async throws {
@@ -427,7 +476,17 @@ import Testing
         #expect(await late.value == .cancelled)
     }
 
-    @Test func theTimeLimitsAreThoseAgreed() {
+    @Test func theTimeLimitsAreThoseAgreed() async {
+        let server = ScriptedServer(.status(401))
+        _ = await error { try await server.client().vault() }
+        #expect(server.requests.map(\.timeout) == [30, 30])
+        let bulk = ScriptedServer(.status(400))
+        _ = await error { try await bulk.client().pull(cursor: "") }
+        _ = await error { try await bulk.client().item(kind: "note", id: S.noteId) }
+        _ = await error { try await bulk.client().file(id: S.fileId) }
+        _ = await error { try await bulk.client().putFile(id: S.fileId, sealed: Data()) }
+        #expect(bulk.requests.map(\.timeout) == [120, 120, 120, 120])
+
         let configuration = SealedClient.defaultConfiguration
         #expect(configuration.timeoutIntervalForRequest == 120 && configuration.timeoutIntervalForResource == 76 * 60)
         #expect(SealedClient.TimeLimit.small == 30)

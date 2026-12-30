@@ -181,6 +181,80 @@ enum SealedSamples {
         #expect(try S.items.deletion(from: body, of: known, id: deletion.id) == expected)
     }
 
+    // MARK: - Each field is its own
+
+    private func json(_ item: SealedItem) throws -> [String: JSONValue] {
+        let text = try S.keys.openItem(ItemName(kind: item.kind, id: item.id, rev: item.rev), item.data)
+        return try JSONDecoder().decode([String: JSONValue].self, from: Data(text.utf8))
+    }
+
+    /// Two that are swapped on the way out and again on the way in come back right.
+    @Test(arguments: ["pinned", "archived", "locked", "deleted"])
+    func aFlagIsNoOther(_ flag: String) throws {
+        let flags = ["pinned", "archived", "locked", "deleted"]
+        for value in [true, false] {
+            var note = try S.note()
+            (note.pinned, note.archived, note.locked, note.deleted) = (!value, !value, !value, !value)
+            switch flag {
+            case "pinned": note.pinned = value
+            case "archived": note.archived = value
+            case "locked": note.locked = value
+            default: note.deleted = value
+            }
+            let sent = try json(S.items.outgoing(note).item)
+            for name in flags { #expect(sent[name] == .bool((name == flag) == value), "\(name)") }
+
+            let back = try S.items.note(from: noteBody(note), held: nil, at: S.now)
+            let stored = [back.pinned, back.archived, back.locked, back.deleted]
+            #expect(stored == flags.map { ($0 == flag) == value })
+        }
+
+        var search = try S.search()
+        search.deleted = flag == "deleted"
+        #expect(try json(S.items.outgoing(search).item)["deleted"] == .bool(search.deleted))
+        #expect(try S.items.search(from: searchBody(search), at: S.now).deleted == search.deleted)
+    }
+
+    /// Texts, dates, hashes and numbers likewise. With the round trips above, this is the way
+    /// back too.
+    @Test func eachFieldGoesUnderItsOwnName() throws {
+        func expect(_ item: SealedItem, _ expected: [String: String]) throws {
+            let sent = try json(item)
+            for (name, value) in expected {
+                let seen: String? = switch sent[name] {
+                case .string(let text)?: text
+                case .integer(let number)?: String(number)
+                default: nil
+                }
+                #expect(seen == value, "\(item.kind) \(name)")
+            }
+            // None that this list has forgotten
+            let others: Set = [
+                "tags", "attachments", "pinned", "archived", "locked", "deleted", "wordWrap", "hashChain", "later", "gone",
+            ]
+            #expect(Set(sent.keys).subtracting(others) == Set(expected.keys))
+        }
+        try expect(S.items.outgoing(S.note()).item, [
+            "id": S.noteId, "createdAt": "2026-01-01T00:00:00.000Z", "modifiedAt": "2026-01-02T00:00:00.000Z",
+            "archivedAt": "2026-01-03T00:00:00.000Z", "lockedAt": "2026-01-04T00:00:00.000Z",
+            "deletedAt": "2026-01-05T00:00:00.000Z", "content": "Dear diary", "version": "12",
+            "syntaxLanguage": "python", "color": "red", "contentHash": S.token("a"), "parentHash": S.token("b"),
+        ])
+        try expect(S.items.outgoing(S.version()).item, [
+            "versionKey": S.versionId, "noteId": S.noteId, "createdAt": "2026-01-01T12:00:00.000Z",
+            "syncedAt": "2026-01-01T13:00:00.000Z", "content": "Dear", "version": "11", "syntaxLanguage": "markdown",
+            "color": "blue", "reason": "sync", "contentHash": S.token("b"), "parentHash": S.token("c"),
+        ])
+        try expect(S.items.outgoing(S.search()).item, [
+            "id": S.searchId, "name": "At work", "query": "#work", "order": "3", "version": "2",
+            "createdAt": "2026-01-01T00:00:00.000Z", "modifiedAt": "2026-01-02T00:00:00.000Z",
+            "deletedAt": "2026-01-05T00:00:00.000Z", "contentHash": S.token("d"),
+        ])
+        try expect(S.items.outgoing(S.deletion()).item, [
+            "deletedAt": "2026-01-07T00:00:00.000Z", "contentHash": S.token("f"),
+        ])
+    }
+
     /// With nothing in any field that can do without, and ids and hashes of every age.
     @Test func whatIsMissingStaysMissing() throws {
         for id in [S.noteId, "AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE"] {
@@ -379,7 +453,7 @@ enum SealedSamples {
     }
 
     /// The first is put right in the body, but not every client reads it as the same time.
-    @Test(arguments: ["2026-01-01 12:00:00", "2026-01-01", "2026-02-30T00:00:00Z", "unknown"])
+    @Test(arguments: ["2026-01-01 12:00:00", "2026-01-01", "2026-02-30T00:00:00Z", "2026-01-01T12:00:00.1234567891Z", "unknown"])
     func whatIsNoDateGoesIntoTheTokenAsItIs(_ date: String) throws {
         #expect(try S.keys.legacyToken(kind: "note", id: S.noteId, stored: date)
             == S.keys.legacyToken(kind: "note", id: S.noteId, date: date))
