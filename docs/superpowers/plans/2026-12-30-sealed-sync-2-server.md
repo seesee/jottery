@@ -237,7 +237,7 @@ A file nothing names yet starts with a row in `unused_blobs`, `since` its arriva
   - `an_emptied_account_is_not_brought_back`: an account that became `empty` during the move gets `vault_changed`, and stays empty.
   - `versions_of_a_deleted_note_are_left_out`: the counts are of everything sent; once they match, versions of notes that are `gone` are dropped in the same transaction.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** One transaction checks everything, updates `vaults`, removes the move, and, when replacing a key, deletes `wrapped_keys` and sets `old_copy_expires_at` to now. The handler then calls `delete_generations_below`, and `delete_old_copy` when replacing a key; housekeeping finishes whatever a crash leaves, which no route can read. **Run.** Expected: PASS.
+- [ ] **Step 3: Implement.** One transaction checks everything, updates `vaults`, removes the move, and, when replacing a key, deletes `wrapped_keys` and sets `old_copy_expires_at` to a fixed time long past, so that a clock put back can't keep the copy. The handler then calls `delete_generations_below`, and `delete_old_copy` when replacing a key; housekeeping finishes whatever a crash leaves, which no route can read. **Run.** Expected: PASS.
 - [ ] **Step 4: Commit** `feat(server): switch a vault to its new copy in one step`
 
 ### Task 7: Old routes, deleted notes, housekeeping and counts
