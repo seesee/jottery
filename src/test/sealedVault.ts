@@ -97,7 +97,7 @@ export const noteBody = (over: Partial<NoteBody> = {}): NoteBody => {
   return {
     type: 'note', id: ID(1), createdAt: EARLIER, modifiedAt: EARLIER, content: 'theirs', tags: ['Work'], attachments: [], pinned: false,
     archived: false, archivedAt: undefined, locked: false, lockedAt: undefined, deleted: false, deletedAt: undefined, version: 1, wordWrap: undefined,
-    syntaxLanguage: undefined, color: undefined, contentHash: hashChain[0], parentHash: hashChain[1], hashChain, extra: {}, ...over,
+    syntaxLanguage: undefined, color: undefined, extra: {}, ...over, contentHash: hashChain[0], parentHash: hashChain[1], hashChain,
   };
 };
 
@@ -111,6 +111,6 @@ export const searchBody = (over: Partial<SearchBody> = {}): SearchBody => {
   const hashChain = over.hashChain ?? [token('their search')];
   return {
     type: 'search', id: ID(20), name: 'theirs', query: '#work', order: 1, createdAt: EARLIER, modifiedAt: EARLIER, deleted: false,
-    deletedAt: undefined, version: 1, contentHash: hashChain[0], hashChain, extra: {}, ...over,
+    deletedAt: undefined, version: 1, extra: {}, ...over, contentHash: hashChain[0], hashChain,
   };
 };

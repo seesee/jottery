@@ -77,7 +77,8 @@ async function applyPage(run: SealedRun, items: SealedItem[]): Promise<void> {
   const reported = new Set((await syncRepository.getUnverified()).map(nameOf));
   for (const { item, body } of opened) {
     await applyOpened(run, item, body, toHold.has(item.id));
-    if (reported.has(nameOf(item))) await storeIn(run, tx => putRecords(tx, { [unverifiedKey(item.kind, item.id)]: undefined }));
+    const name = nameOf(item);
+    if (reported.has(name) && !run.givenUp.has(name)) await storeIn(run, tx => putRecords(tx, { [unverifiedKey(item.kind, item.id)]: undefined }));
   }
 }
 

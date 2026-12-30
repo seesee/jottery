@@ -25,10 +25,15 @@ export async function holdBack(run: SealedRun, item: Omit<HeldBackItem, 'at'>): 
   }));
 }
 
-/** An item from the server isn't what it says, or the server contradicts itself. Nothing of it is stored, nor pushed over it in this sync */
+/** An item from the server isn't what it says, or the server contradicts itself. Nothing of it is stored */
 export async function reportUnverified(run: SealedRun, item: UnverifiedItem): Promise<void> {
-  run.givenUp.add(nameOf(item));
   await storeIn(run, tx => putRecords(tx, { [unverifiedKey(item.kind, item.id)]: item }));
+}
+
+/** The same of an answer to a push. The item isn't pushed again in this sync, and a pull that finds nothing wrong doesn't settle it */
+export async function giveUp(run: SealedRun, item: UnverifiedItem): Promise<void> {
+  run.givenUp.add(nameOf(item));
+  await reportUnverified(run, item);
 }
 
 /** An item is in step again */

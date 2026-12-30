@@ -73,7 +73,10 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     if (local.state === 'live' && note && local.token === remote.token) {
       // The server took this side, so the other one is over. Without a conflict there is nothing to do
       if (!isWaiting || remote.state === 'gone') return undefined;
-      const replaced = await lostSide(held, remote.chain);
+      // With both sides the same, the editor holds text that it is about to save over this one
+      const replaced = conflict?.serverContentHash === local.token
+        ? await serverCopyForHistory(note, conflict, requireMasterKey(), true)
+        : await lostSide(held, remote.chain);
       return {
         write: tx => store({ ...note, ...noteAsServers(remote.token, local.chain) }, replaced, synced(), tx),
         after: () => { keeps(replaced); shown(); },

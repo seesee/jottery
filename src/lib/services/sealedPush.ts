@@ -20,7 +20,7 @@ import { filesToSend, noteMissing, sendFiles } from './sealedFiles';
 import {
   bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, isKnownKind, openSealed, sealBody, sealDeletion, UnwritableItem,
 } from './sealedItems';
-import { accuse, clearRecordsIn, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified, requireSense } from './sealedRecords';
+import { accuse, clearRecordsIn, giveUp, holdAccused, holdBack, isHeldNow, nameOf, requireSense } from './sealedRecords';
 import { putRecords, storeIn, type RunTransaction, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { asServers, change, noteAsServers, noteIn, putNote, putSearch, searchIn, SETTLED, tokenOf, type HeldNote, type HeldSearch } from './sealedState';
@@ -228,7 +228,7 @@ async function sendBatch(run: SealedRun, batch: Outgoing[]): Promise<void> {
     if (!again) continue;
     for await (const outcome of pushItems(run.server, run.vault, [again.item])) {
       const [still] = await settle(run, new Map([[nameOf(again.item), again]]), outcome);
-      if (still) await reportUnverified(run, { kind: still.item.kind as SealedKind, id: still.item.id, reason: 'noHead' });
+      if (still) await giveUp(run, { kind: still.item.kind as SealedKind, id: still.item.id, reason: 'noHead' });
     }
   }
 }
@@ -368,12 +368,12 @@ async function deletionAccepted(run: SealedRun, kind: 'note' | 'search', id: str
 /** The server's copy goes through the same rules as one that is pulled */
 async function applyHead(run: SealedRun, { token, chain, item }: Outgoing, { head, ancestor }: RejectedItem): Promise<void> {
   const { kind, id } = item as SealedItem & { kind: 'note' | 'search' };
-  if (!head || !isKnownKind(head)) return reportUnverified(run, { kind, id, reason: 'unreadable' });
+  if (!head || !isKnownKind(head)) return giveUp(run, { kind, id, reason: 'unreadable' });
   const opened = await openSealed(head, run.keys);
-  if (!opened.ok) return reportUnverified(run, { kind, id, rev: head.rev, reason: opened.refusal.reason });
+  if (!opened.ok) return giveUp(run, { kind, id, rev: head.rev, reason: opened.refusal.reason });
   const body = opened.body as NoteBody | SearchBody | DeletionBody;
   // It was told that the push builds on this very state, and refused it all the same
-  if (body.contentHash === token || chain.includes(body.contentHash)) return reportUnverified(run, { kind, id, rev: head.rev, reason: 'contradiction' });
+  if (body.contentHash === token || chain.includes(body.contentHash)) return giveUp(run, { kind, id, rev: head.rev, reason: 'contradiction' });
 
   if (kind === 'search') {
     await applySearch(run, id, body as SearchBody | DeletionBody, { isAnswer: true });
