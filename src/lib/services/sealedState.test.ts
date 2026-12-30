@@ -604,7 +604,7 @@ describe('a device that joins', () => {
 
     it('gives versions that share a number one each, as released clients can\'t restore them otherwise', async () => {
       const shared = [
-        version(ID(1), 3, { versionKey: ID(101), content: 'pulled', wireNumber: 7 }),
+        version(ID(1), 3, { versionKey: ID(101), content: 'pulled' }),
         version(ID(1), 3, { content: 'own' }),
         version(ID(1), 4, { content: 'next' }),
         version(ID(2), 3, { versionKey: ID(102), content: 'another note' }),
@@ -620,7 +620,6 @@ describe('a device that joins', () => {
         [`${ID(1)}:5`]: [5, 'pulled', ID(101)], [`${ID(1)}:3`]: [3, 'own', undefined],
         [`${ID(1)}:4`]: [4, 'next', undefined], [`${ID(2)}:3`]: [3, 'another note', ID(102)],
       });
-      expect(saved.some(row => 'wireNumber' in row)).toBe(false);
       expect(await versionRepository.getAll()).toHaveLength(4);
       expect((await getDB().get(STORES.NOTE_VERSIONS, ID(101)))?.version).toBe(3); // the vault itself is left alone
 

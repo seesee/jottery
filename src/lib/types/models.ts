@@ -230,7 +230,6 @@ export interface NoteVersion {
   versionKey: string; // `${noteId}:${version}`, or a UUID if it was made for sealed sync
   noteId: string;
   version: number; // Not always its own: two devices can give the same one
-  wireNumber?: number; // Local-only: what a server of version 1 knows it by, if its key doesn't say
   createdAt: string; // When version captured
   syncedAt: string; // When sync completed
   content: string; // Encrypted

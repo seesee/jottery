@@ -44,46 +44,21 @@ export function byNewest(a: NoteVersion, b: NoteVersion): number {
     || compareTimestamps(a.versionKey, b.versionKey);
 }
 
+/**
+ * Whether a version's key is made from its number, as in an account of version 1. Any other
+ * is known by its key alone, and another device may have given one the same number.
+ */
+export function isKeyedByNumber({ versionKey, noteId, version }: Pick<NoteVersion, 'versionKey' | 'noteId' | 'version'>): boolean {
+  return versionKey === `${noteId}:${version}`;
+}
+
 function latestOf(versions: NoteVersion[]): NoteVersion | null {
   return [...versions].sort(byNewest)[0] ?? null;
 }
 
-/** The key of a version in an account of version 1, and of one made for it */
-function numberedKey(noteId: string, number: number): string {
-  return `${noteId}:${number}`;
-}
-
-const isKeyedByNumber = ({ noteId, version, versionKey }: NoteVersion): boolean => versionKey === numberedKey(noteId, version);
-
-/**
- * Give each version that isn't keyed by its number one for a server of version 1, which
- * knows versions by nothing else: the one it had, else its own, else the next free one.
- * That is never the note's own, which would show it as the current version elsewhere.
- * @returns Those whose `wireNumber` changes
- */
-function numberForWire(note: Note, existing: NoteVersion[]): NoteVersion[] {
-  const taken = new Set(existing.filter(isKeyedByNumber).map(({ version }) => version));
-  const spokenFor = new Set([note.version, ...existing.flatMap(({ version, wireNumber }) => [version, wireNumber])]);
-
-  // In the order of their numbers, then their dates, so that every device with the same history chooses the same
-  const others = existing.filter(version => !isKeyedByNumber(version)).sort(byNewest).reverse();
-  const numbered = others.filter(({ wireNumber }) => wireNumber !== undefined);
-  const changed: NoteVersion[] = [];
-  for (const version of [...numbered, ...others.filter(other => !numbered.includes(other))]) {
-    let number = version.wireNumber ?? version.version;
-    if (taken.has(number)) {
-      number = version.version;
-      while (taken.has(number) || spokenFor.has(number)) number++;
-    }
-    taken.add(number);
-    if (version.wireNumber !== number) changed.push({ ...version, wireNumber: number });
-  }
-  return changed;
-}
-
-/** The first number from the note's own that none of its stored versions uses, here or on a server of version 1 */
+/** The first number from the note's own that none of its stored versions uses */
 function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
-  const used = new Set(existing.flatMap(({ version, wireNumber }) => [version, wireNumber]));
+  const used = new Set(existing.map(version => version.version));
   let number = note.version;
   while (used.has(number)) number++;
   return number;
@@ -91,7 +66,7 @@ function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
 
 function versionOf(note: Note, number: number, metadata: SnapshotMetadata): NoteVersion {
   return {
-    versionKey: metadata.joined ? crypto.randomUUID() : numberedKey(note.id, number),
+    versionKey: metadata.joined ? crypto.randomUUID() : `${note.id}:${number}`,
     noteId: note.id,
     version: number,
     createdAt: new Date().toISOString(),
@@ -138,8 +113,7 @@ class VersionRepository {
   buildVersion(note: Note, metadata: SnapshotMetadata, existing: NoteVersion[]): NoteVersion | null {
     if (latestOf(existing)?.content === note.content) return null;
 
-    const atSameNumber = existing.find(version => version.version === note.version);
-    if (atSameNumber && holdsSameContents(atSameNumber, note)) return null;
+    if (existing.some(version => version.version === note.version && holdsSameContents(version, note))) return null;
 
     return versionOf(note, firstFreeNumber(note, existing), metadata);
   }
@@ -198,48 +172,15 @@ class VersionRepository {
   }
 
   /**
-   * A note's versions as a push of version 1 names them: each by a number of its own, which
-   * it keeps from then on. Newest first, as `getVersionsForNote` has them.
-   */
-  async getVersionsForPush(note: Note): Promise<NoteVersion[]> {
-    let versions = await this.getVersionsForNote(note.id);
-    if (!versions.every(isKeyedByNumber)) {
-      versions = await writeTogether([STORES.NOTE_VERSIONS], async tx => {
-        const store = tx.objectStore(STORES.NOTE_VERSIONS);
-        const existing = await store.index('noteId').getAll(note.id);
-        for (const version of numberForWire(note, existing)) await store.put(version);
-        return (await store.index('noteId').getAll(note.id)).sort(byNewest);
-      });
-    }
-    return versions.map(({ wireNumber, ...version }) => {
-      const number = isKeyedByNumber(version) ? version.version : wireNumber ?? version.version;
-      return { ...version, version: number, versionKey: numberedKey(note.id, number) };
-    });
-  }
-
-  /**
    * Store a version pulled from a server of version 1, as it came, unless this device has
-   * it. Anything left out here would be missing when this device pushes the version again.
+   * it. One with the same number but another key is another version. Anything left out
+   * here would be missing when this device pushes the version again.
    */
   async storeRemoteVersion(version: NoteVersion): Promise<void> {
-    const versionKey = numberedKey(version.noteId, version.version);
-    await writeTogether([STORES.NOTE_VERSIONS], async tx => {
-      const store = tx.objectStore(STORES.NOTE_VERSIONS);
-      const existing = await store.index('noteId').getAll(version.noteId);
-      if (existing.some(held => held.versionKey === versionKey)) return;
-
-      // Under a key of its own it is known by its ciphertext, which nothing changes on the way
-      const held = existing.find(one =>
-        !isKeyedByNumber(one) && one.content === version.content && one.createdAt === version.createdAt);
-      if (held) {
-        await store.put({ ...held, wireNumber: version.version });
-        return;
-      }
-
-      // One that this device sent under the number finds another at the next push: a server
-      // keeps the first it gets
-      await store.add({ ...version, versionKey });
-    });
+    const versionKey = `${version.noteId}:${version.version}`;
+    await this.store(version.noteId, existing =>
+      existing.some(held => held.versionKey === versionKey) ? null : { ...version, versionKey }
+    );
   }
 
   /** Every stored version of every note, as stored: for backups and storage cleanup */

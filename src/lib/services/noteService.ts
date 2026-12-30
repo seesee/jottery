@@ -10,7 +10,7 @@ import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
-import { versionRepository } from './versionRepository';
+import { isKeyedByNumber, versionRepository } from './versionRepository';
 import { forHistory, NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNew, recordNewOver, recordVersion } from './recordChange';
 import { cryptoService, encryptStringArray, decryptStringArray } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
@@ -471,17 +471,25 @@ class NoteService {
 
         // Before the first edit, keep the note as it was created, so it can be restored
         if (current.version === 0 && prepared.isChange) {
+          updated.version = 1;
           const versions = tx.objectStore(STORES.NOTE_VERSIONS);
           const existing = await versions.index('noteId').getAll(id);
-          if (!existing.some(version => version.version === 0)) {
+          const source = forHistory(current, prepared);
+          // Another device's can have the number 0 too
+          const isKept = existing.some(version =>
+            isKeyedByNumber(version) ? version.version === 0 : version.contentHash === source.contentHash);
+          if (!isKept) {
             const original = versionRepository.buildVersion(
-              forHistory(current, prepared),
+              source,
               { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync', joined },
               existing
             );
-            if (original) await versions.add(original);
+            if (original) {
+              await versions.add(original);
+              // Past the number it got, or history would show it as the current one
+              updated.version = original.version + 1;
+            }
           }
-          updated.version = 1;
         }
 
         // modifiedAt moves for any change (content or UI state) so it syncs properly

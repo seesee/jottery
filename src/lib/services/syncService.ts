@@ -21,7 +21,7 @@ import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { settingsRepository } from './settingsRepository';
 import { keyManager } from './keyManager';
-import { versionRepository } from './versionRepository';
+import { isKeyedByNumber, versionRepository } from './versionRepository';
 import { savedSearchRepository } from './savedSearchRepository';
 import { cryptoService, findCommonAncestor } from './crypto';
 import { compareTimestamps } from '../utils/timestamps';
@@ -1713,7 +1713,8 @@ class SyncService {
     const alreadyHeld = new Set<string>();
     for (const deletion of valid) {
       const note = await noteRepository.getById(deletion.id);
-      if (note?.deletionHeld) {
+      // Restored in a sealed account, it can still have the mark out of the bin
+      if (note?.deletionHeld && note.deleted) {
         alreadyHeld.add(deletion.id);
       } else if (note && !note.deleted && !(await noteRepository.hasUnsentChange(note.id))) {
         live.push(note);
@@ -2233,8 +2234,9 @@ class SyncService {
     const versions: SyncNoteVersion[] = [];
 
     for (const note of notes) {
-      // Get all versions for this note
-      const noteVersions = await versionRepository.getVersionsForPush(note);
+      // Get all versions for this note, but for those with a key of their own, from a sealed
+      // account or a backup. This server knows a version by its number, which can be another's
+      const noteVersions = (await versionRepository.getVersionsForNote(note.id)).filter(isKeyedByNumber);
 
       // Convert to SyncNoteVersion format (versions are already encrypted in storage)
       for (const version of noteVersions) {

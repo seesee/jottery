@@ -3,6 +3,7 @@
   import { onMount, onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
   import { versionRepository, noteRepository, noteService, cryptoService, keyManager } from '../services';
+  import { isKeyedByNumber } from '../services/versionRepository';
   import { decryptTags } from '../services/tagConversionService';
   import type { DecryptedNoteVersion, NoteVersion } from '../types';
   import { formatDate } from '../utils/dateFormat';
@@ -188,9 +189,9 @@
 
   $: withCurrentNumber = versions.filter(({ version }) => version === currentVersion);
   // Devices choose numbers by themselves in a sealed account, so another's can have the note's
-  $: currentKey = (withCurrentNumber.length > 1
-    ? withCurrentNumber.find(({ contentHash }) => contentHash !== undefined && contentHash === currentHash)
-    : withCurrentNumber[0])?.versionKey;
+  $: currentKey = (withCurrentNumber.length === 1 && isKeyedByNumber(withCurrentNumber[0])
+    ? withCurrentNumber[0]
+    : withCurrentNumber.find(({ contentHash }) => contentHash !== undefined && contentHash === currentHash))?.versionKey;
 
   // Load versions when modal opens or noteId changes
   $: if (show && noteId) {

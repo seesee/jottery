@@ -409,6 +409,17 @@ describe('the version history', () => {
     });
   });
 
+  it.each([
+    ['another device\'s', 'their token', false],
+    ['the note\'s own', 'my token', true],
+  ])('with one version of the note\'s number, %s, knows by its token whether it is current', async (_whose, contentHash, isCurrent) => {
+    await getDB().put(STORES.NOTES, createTestNote({ id: NOTE, version: 2, contentHash: 'my token' }));
+    await keep(2, 'text', { ...drawing, versionKey: uuid(2), contentHash });
+    await open({ currentVersion: 2 });
+    expect(entries()[0].textContent!.includes('(current)')).toBe(isCurrent);
+    expect(button('Restore this version') === undefined).toBe(isCurrent);
+  });
+
   it('leaves no picture of a preview behind when it goes', async () => {
     const named = await photo('photo.png');
     await keep(1, '![p](attachment:photo.png)', { ...markdown, attachments: [named] });
