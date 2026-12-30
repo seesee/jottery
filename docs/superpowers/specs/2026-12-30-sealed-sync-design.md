@@ -23,7 +23,7 @@ Before the App Store launch, make one format change after which the sync server 
 - Changing how a device stores its own vault, or the backup and JSON export formats.
 - Hiding ids, sizes, timing, or which files belong to which note.
 - Protecting web users from a hostile server: it serves the web app's code.
-- Detecting a server that withholds changes, or one that gives a brand new device an older genuine copy.
+- Detecting a server that withholds changes, or that replays an older genuine copy to a device that can't tell: a new one, or one more than 50 revisions behind.
 - Argon2id, padding, compression, pruning history, Android.
 
 ## Anti-goals
@@ -75,7 +75,7 @@ Consequences, all wanted:
 
 A new device joining an account makes its own random local key.
 
-Two keys are derived from the sync key with HKDF-SHA256, empty salt: `jottery/2/seal` for encryption and `jottery/2/rev` for revision ids (32 bytes each).
+Three values are derived from the sync key with HKDF-SHA256, empty salt: `jottery/2/seal` for encryption and `jottery/2/rev` for revision ids (32 bytes each), and `jottery/2/id`, the **key id** (16 bytes, base64url). The key id is public. The server stores it with the wrapped key and checks it on every request, so two devices can never write under different keys, even if they agree on the generation.
 
 ### The server's wrapped copy
 
@@ -108,10 +108,12 @@ Everything synced is an **item**:
 
 The body is a JSON object in UTF-8:
 
-- **Note**: everything in today's wire note, unencrypted inside: `content`, `tags`, `attachments` (`id`, `filename`, `mimeType`, `size`), dates, flags, colour, language, view settings, `version`, `contentHash`, `parentHash`, `hashChain`.
+- **Note**: everything in today's wire note, unencrypted inside: `content`, `tags`, `attachments` (`id`, `filename`, `mimeType`, `size`), dates, flags, colour, language, word wrap, `version`, `contentHash`, `parentHash`, `hashChain`.
 - **Version**: the same as today's wire version, and its `noteId`.
 - **Saved search**: today's fields, plus `contentHash` and `hashChain`.
 - **Deletion** (a note or search with `gone`): `{ "gone": true, "deletedAt", "contentHash", "hashChain" }`.
+
+`showPreview` isn't synced. Web and the TUI already keep each device's own choice; iOS now does too.
 
 Clients validate the opened body as strictly as they validate a pull today. **A client keeps body fields it doesn't know and sends them back** when it pushes the item, so a later version can add one without another forced update.
 
@@ -121,18 +123,22 @@ A blob is the same envelope with raw bytes inside, sent and stored as binary. Th
 
 ### Revisions
 
-Clients keep `contentHash`, `parentHash` and `hashChain` as they are. On the wire, `rev` is the first 16 bytes, base64url without padding, of HMAC-SHA256 under the `rev` key over `note` (or `search`), the item's id and the `contentHash`, joined by line feeds. `ancestors` is the same for each entry of `hashChain` after the first. The server learns nothing from them, and replacing the key changes them all.
+`contentHash` becomes a random 16-byte token, base64url, **made afresh at every change** to anything in the sealed body. The names, `parentHash` and `hashChain` stay. Today's hashes don't do, for two reasons:
 
-Two additions:
+- None covers the bin, and iOS and the TUI leave the hash alone for some flags (`jottery-kwlc`), so under the rules below those changes would be accepted and dropped.
+- They describe a state, so undoing a change brings an old hash back, and it couldn't be told from a replayed old revision.
 
-- **Every change to a sealed field advances `contentHash`.** iOS must do so for pin, lock and archive, and the TUI for archive, as web does (`jottery-kwlc`).
-- A saved search gets a random 16-byte `contentHash` at every change, and a chain.
+A save that changes nothing still makes no token: clients compare the fields. "Only the bin state is unsent", which clients now work out from an unmoved hash, becomes a flag stored with the note.
+
+On the wire, `rev` is the first 16 bytes, base64url without padding, of HMAC-SHA256 under the `rev` key over `note` (or `search`), the item's id and the `contentHash`, joined by line feeds. `ancestors` is the same for each entry of `hashChain` after the first. The server learns nothing from them, and replacing the key changes them all.
+
+Saved searches gain a token and a chain, and work the same way.
 
 ### Versions
 
 A new version's id is a random UUID. A converted one keeps its old key, `<noteId>:<version>`, as its id. `version` stays in the body as a number to show, and may repeat.
 
-A version's `rev` is that of the note state it holds, which lets the server find a common ancestor. The server never overwrites a version.
+A version's `rev` is that of the note state it holds (`note`, the note's id and the version's `contentHash`), which lets the server find a common ancestor. The server never overwrites a version.
 
 If a device holds an old version under a key that arrives with a different `contentHash`, it gives its own a new UUID and pushes it. That recovers history the old keys had been hiding. iOS's device-only versions stay as they are.
 
@@ -155,8 +161,9 @@ Saved searches conflict in the same way, and the client settles it without askin
 
 The table under "Applying a pulled note" still holds, with these changes:
 
-- **An item that doesn't open or validate is never applied.** The local copy stays. The client carries on, remembers the id, and tells the user that some items from the server couldn't be verified. Vault health lists them.
-- **An older revision than the local one is never taken**, even with nothing unsent. The local copy is marked unsent, so a server restored from a backup is brought up to date.
+- **An item that doesn't open or validate is never applied.** The local copy stays. The client carries on, remembers the id, and tells the user that some items from the server couldn't be verified. Vault health lists them, and can fetch each again or, if the user agrees, replace it with this device's copy. To replace it, the client adds the bad head's `rev` to the `ancestors` it sends. Until then an edit to that note stays unsent, and the note says so.
+- **Newer is tested first**: a pulled revision whose chain holds the local one is newer, even if the local chain holds it too, as chains from before the upgrade can.
+- **An older revision than the local one is never taken**, even with nothing unsent. The local copy is marked unsent, so a server restored from a backup is brought up to date. If neither chain holds the other and nothing is unsent, the pulled one is taken, as now.
 - **A note this device deleted for good** isn't brought back by a revision its deletion already covers. The deletion is sent again.
 - **Only a sealed deletion deletes.** A missing item means nothing.
 
@@ -168,13 +175,14 @@ The server can't see the bin, so it no longer empties it. Clients do after 30 da
 
 ### Routes
 
-Accounts, devices, sign-in, the inbox and live events stay under `/api/v1`. These are new. All use the device's API key, and all but the first name a `generation`; a wrong one gets 409 with `code: "generation_changed"`.
+Accounts, devices, sign-in, the inbox and live events stay under `/api/v1`. These are new. All use the device's API key, and all but the first name a `generation` and key id; if either isn't the account's, the answer is 409 with `code: "vault_changed"`.
 
 | Route | Purpose |
 |---|---|
-| `GET /api/v2/vault` | `state` (`legacy`, `empty` or `ready`), `generation`, the wrapped key, and any move in progress with its device and last activity |
+| `GET /api/v2/vault` | `state` (`legacy`, `empty` or `ready`), `generation`, the key id, the wrapped key, and any move in progress with its device and last activity |
 | `PUT /api/v2/vault/key` | First key, repair or password change |
 | `POST /api/v2/sync/push`, `POST /api/v2/sync/pull` | Items. Pull is by cursor only, with today's cursor rules |
+| `GET /api/v2/items/{kind}/{id}` | One item again |
 | `PUT`, `GET /api/v2/blobs/{id}` | One file, as binary. A `PUT` of an id already held changes nothing |
 | `POST`, `GET`, `DELETE /api/v2/vault/next` | Start, inspect or abandon a move |
 | `PUT /api/v2/vault/next/items`, `…/next/blobs/{id}` | Add to the new copy |
@@ -190,7 +198,7 @@ From this release, `/api/v1/sync/push`, `/pull`, `/sync/attachments`, `DELETE /s
 
 ### Storage
 
-New tables: `vaults` (one per account: generation, state, wrapped key), `items`, `item_blobs` and `blobs`, the last three keyed by user and generation. A copy being prepared is simply the next generation, so the switch is one small update. Old tables stay until their data is removed (below).
+New tables: `vaults` (one per account: generation, state, key id, wrapped key), `items`, `item_blobs` and `blobs`, the last three keyed by user and generation. A copy being prepared is simply the next generation, so the switch is one small update. Old tables stay until their data is removed (below).
 
 Dashboards count notes that aren't `gone`, which now includes the bin, and say so. Storage is measured from stored sizes.
 
@@ -208,9 +216,11 @@ One procedure serves both the upgrade (from `legacy` to generation 1) and replac
 
 **Items that can't be opened** can't be converted. The move finishes the rest, then shows how many there are, and commits only if the user agrees to leave them behind. A file the server lost already is not an obstacle; a device that has it sends it later.
 
-**The old copy** is kept for 30 days after the upgrade, for recovery by the operator, and doesn't count towards the quota. After a key replacement it is deleted at once. Old copies in the operator's own backups are beyond reach, and the interface says so.
+**Items without a hash.** Old saved searches, deletions, and some old notes and versions have none. The converter gives each the first 16 bytes of HMAC-SHA256 under the `rev` key over `legacy`, `kind`, `id` and the item's `modifiedAt` (`deletedAt` for a deletion, `createdAt` for a version), joined by line feeds, with an empty chain. A move that is resumed therefore gives the same result. The fixture covers it.
 
-**The upgrade trusts the old copy one last time.** Nothing in it is authenticated, so whatever the server says at that moment is what gets sealed. Old deletions are converted too, and each device's mass-deletion guard still applies to them.
+**The old copy** is kept for 30 days after the upgrade, for recovery by the operator, and doesn't count towards the quota. Replacing the key deletes every earlier copy and its wrapped key at once, including one from before the upgrade, so the 30 days end early. Old copies in the operator's own backups are beyond reach, and the interface says so.
+
+**The upgrade trusts the old copy one last time.** Nothing in it is authenticated, so whatever the server says at that moment is what gets sealed. Old deletions are converted too, and each device's mass-deletion guard still applies to them. A hostile server could also show the old copy to a new device after the account has been upgraded, as that device can't know better. So a device that has never synced the account says: "These notes haven't been upgraded yet. If another of your devices has already upgraded them, stop: something is wrong with this server." It can still go ahead, or someone left with no other device would be stuck.
 
 ### Joining
 
@@ -218,13 +228,21 @@ A device that finds a higher generation than its own:
 
 1. Asks for the notes password, unless it was just typed to unlock and it opens the new wrapped key.
 2. Unwraps and stores the sync key, clears its cursor and pulls everything.
-3. Compares by `contentHash`, which conversion doesn't change. An unsent edit is pushed on top, or becomes an ordinary conflict. A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
-4. For a deletion waiting from before the upgrade: if the note's `modifiedAt` isn't later than the deletion, it is sent on top of the server's copy; otherwise the note stays.
-5. Keeps files it already holds.
+3. Before comparing, gives every unsent note a new token on top of its chain, because a bin, pin or archive from before the upgrade may not have moved its hash.
+4. Compares by `contentHash`, which conversion doesn't change. An unsent edit is pushed on top, or becomes an ordinary conflict. A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
+5. For a deletion waiting from before the upgrade: if the note's `modifiedAt` isn't later than the deletion, it is sent on top of the server's copy; otherwise the note stays.
+6. Keeps files it already holds.
+7. **Uploads what the server lacks**: any note, saved search, version or file it holds that the full pull didn't bring, unless the server has a deletion for it. The server may have lost it, or the move left it behind. This can bring back a note whose deletion was never recorded, which is better than losing one silently.
 
 Until then it works offline and nothing is lost by waiting.
 
-**A lower generation** than the device has seen means the server was restored from an old backup, or is lying. The client stops syncing and says so. The way back is the existing "Delete server notes", after which devices upload their own copies under the generation and key they hold; the server accepts a first key for any generation not below its own.
+**A lower generation** than the device has seen means the server was restored from an old backup, or is lying. The client stops syncing and says so. The way back is "Delete server notes".
+
+### Deleting the server's notes
+
+"Delete server notes" now clears everything synced: items, files, saved searches, deletions, the wrapped key and any old copy. The state becomes `empty` and the generation goes up by one, or to one above the highest the asking device has seen, whichever is more.
+
+Today the devices aren't told, their notes stay marked as synced, and only later edits go up. Instead, a device that finds the account empty after having synced pauses and asks: "The notes on the server were deleted. Upload this device's notes?" [Keep sync paused] [Upload]. Uploading makes a new sync key and sends everything the device holds. If two devices do it at once, the second finds a key already there and joins instead.
 
 ## What the user sees
 
@@ -258,10 +276,11 @@ To go into SECURITY.md in place of today's list:
 ## Testing
 
 - **`docs/sealed-item-fixture.json`**: fixed keys, nonces and inputs with exact outputs for key derivation, wrapped keys, revisions, items and files, and cases that must be refused: a wrong id, kind, revision, generation or byte. Web, iOS and the TUI all run it.
-- **`docs/sync-rules-fixture.json`**: local state, pulled item and expected action, for every rule under "How a client applies a pull". The same three run it.
+- **`docs/sync-rules-fixture.json`**: local state, pulled item and expected action, for every rule under "How a client applies a pull" and "Joining". The same three run it.
 - **Server**: acceptance rules, generation checks, old routes refused, staging and commit, including two devices racing and a push landing during a move.
 - **Moving**: from a real old-format account, with history, conflicts, missing files, unreadable items and notes without hashes. Interrupted at every step, then continued.
 - **Between clients**: each of the three converts an account that the other two then read.
+- **Two devices**: bin, restore, pin and undo on one reach the other and settle, with no change undone or sent back and forth.
 - **Hostile server**: each client's suite swaps, forges, replays and withholds, and checks that local notes survive.
 
 ## Rollout
@@ -279,7 +298,7 @@ Rolling the server back after anyone has upgraded isn't supported: the old serve
 ## Left to the builder
 
 - Table columns, indexes, page sizes and error texts.
-- How each client stores the sync key, the generation, unknown fields and search hashes, given the rules above.
+- How each client stores the sync key, generation, unknown fields, search tokens and the bin-only flag, given the rules above.
 - How the upgrade notice fits each client's existing screens.
 - Whether the web client converts in a worker.
 - Splitting the work into pull requests within the rollout order.
