@@ -582,11 +582,11 @@ describe('joined, settling a conflict', () => {
 
     const note = await stored(MAIN);
     expect(note).toMatchObject({
-      deleted: true, deletedAt: NOW, deletionHeld: true, contentHash: 'deletion', hashChain: ['deletion', 'server', 'main old'], color: 'green',
+      deleted: true, deletedAt: NOW, deletionHeld: true, contentHash: 'deletion', hashChain: ['deletion', 'server', 'main old'], color: 'blue',
     });
     expect([isUnsent(note, await syncState(MAIN)), !!note.onlyBinned]).toEqual([false, false]);
     expect(await deletion(MAIN)).toBeUndefined();
-    expect((await versionsMade()).map(version => version.color)).toEqual(['blue']);
+    expect(await versionsMade()).toEqual([]); // The text of this side is still there, and a deletion has none
 
     await noteService.purgeOldDeletedNotes();
     expect(await noteRepository.getById(MAIN)).not.toBeNull(); // 30 days start here

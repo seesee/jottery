@@ -153,6 +153,15 @@ async function contentsOf(item: Named, stored: Note | NoteVersion, key: CryptoKe
   };
 }
 
+/**
+ * Make sure that everything a person put into a note can be read: a new token on the rest would
+ * remove what can't be, everywhere.
+ * @throws UnwritableItem that names the field
+ */
+export async function requireReadable(note: Note): Promise<void> {
+  await contentsOf({ kind: 'note', id: note.id }, note, requireMasterKey());
+}
+
 /** The item's chain, with its token first and what it was built on somewhere in it: an edit from before tokens may have dropped that */
 function chainOf(item: Note | SavedSearch, contentHash: string): string[] {
   const { parentHash, hashChain } = item;

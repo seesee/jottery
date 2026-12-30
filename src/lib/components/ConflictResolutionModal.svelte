@@ -1,6 +1,7 @@
 <script lang="ts">
   import { get } from 'svelte/store';
   import { _ } from 'svelte-i18n';
+  import { ConflictChangedError } from '../errors';
   import { conflictService, cryptoService, keyManager, decryptJSON } from '../services';
   import type { ConflictInfo } from '../services/conflictService';
   import { formatDate } from '../utils/dateFormat';
@@ -63,17 +64,29 @@
     }
   }
 
+  /** If the server's side is another one by now, nothing was settled: show that one instead */
+  async function showFailure(error: unknown) {
+    console.error('Failed to resolve conflict:', error);
+    toast.error($_('conflict.resolveFailed'));
+    if (!(error instanceof ConflictChangedError)) return;
+    await loadConflict();
+    if (!loading && !conflictInfo) {
+      // It is over
+      onResolved();
+      onClose();
+    }
+  }
+
   async function handleKeepMine() {
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepMine(noteId);
+      await conflictService.resolveKeepMine(noteId, conflictInfo?.side);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
@@ -83,13 +96,12 @@
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepServer(noteId);
+      await conflictService.resolveKeepServer(noteId, conflictInfo?.side);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
@@ -99,13 +111,12 @@
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepBothDrawings(noteId);
+      await conflictService.resolveKeepBothDrawings(noteId, conflictInfo?.side);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
@@ -115,20 +126,19 @@
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepBoth(noteId);
-      toast.success($_('conflict.resolvedBoth'));
+      const copyId = await conflictService.resolveKeepBoth(noteId, conflictInfo?.side);
+      toast.success($_(copyId === noteId ? 'conflict.resolved' : 'conflict.resolvedBoth'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
   }
 
-  // A server copy that won't decrypt can't be trusted, so only Keep Mine is offered
-  $: serverReadable = conflictInfo?.serverContent !== null;
+  // A server copy that won't decrypt can't be trusted, so only Keep Mine is offered. A deletion has none
+  $: serverReadable = conflictInfo?.serverContent !== null || conflictInfo.isServerDeletion;
 
   $: if (show && noteId) {
     loadConflict();

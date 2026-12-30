@@ -27,7 +27,8 @@ import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { isInkFilename } from '../../../ink/src';
 import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
 import { DRAWING_LANGUAGE } from '../utils/drawingNote';
-import { ApplicationLockedError, CryptoError, NotFoundError } from '../errors';
+import { requireReadable } from './sealedItems';
+import { ApplicationLockedError, ConflictChangedError, CryptoError, NotFoundError } from '../errors';
 
 export type ConflictResolution = 'keep-mine' | 'keep-server' | 'keep-both' | 'keep-both-drawings' | 'merge';
 
@@ -70,7 +71,22 @@ export interface ConflictInfo {
   ancestorTags?: string[];         // Decrypted ancestor tags
   /** Whether the two sides have different drawings, and both can be read */
   offersBothDrawings: boolean;
+  /**
+   * Whether the server's side is that the note was deleted, in a sealed account. What is given
+   * as its text is then the last copy that came, if any, and no choice stores it.
+   */
+  isServerDeletion: boolean;
+  /** Which server's side this is, for the choice to say what it was made from */
+  side: string;
 }
+
+/** Which server's side a conflict has: its token, or for one without, what it holds */
+const sideOf = ({ serverContentHash, serverContent, serverDeletedAt }: ConflictData): string =>
+  JSON.stringify([serverContentHash || serverContent, serverDeletedAt !== undefined]);
+
+/** Whether the server's side is a deletion, which has no text, tags or files: it is no empty note */
+const isDeletion = (conflict: ConflictData | undefined, joined: boolean): boolean =>
+  joined && conflict?.serverDeletedAt !== undefined;
 
 /**
  * Decrypt the server's copy of a note, or return null if it won't decrypt.
@@ -191,8 +207,9 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
     ancestorTags = await decryptSyncFormatTags(conflict.ancestorTags, masterKey.key);
   }
 
+  const isServerDeletion = isDeletion(conflict, await syncRepository.isJoined());
   const localContent = await decryptLocalContent(localNote, masterKey.key);
-  const offersBothDrawings = localContent !== null && serverContent !== null
+  const offersBothDrawings = !isServerDeletion && localContent !== null && serverContent !== null
     && drawingsDiffer(localContent, serverContent, await drawingIdsOf(localNote, conflict, ancestorContent, masterKey.key));
 
   return {
@@ -213,6 +230,8 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
     ancestorContent: ancestorContent ?? undefined,
     ancestorTags,
     offersBothDrawings,
+    isServerDeletion,
+    side: sideOf(conflict),
   };
 }
 
@@ -221,7 +240,8 @@ export async function getConflictInfo(noteId: string): Promise<ConflictInfo | nu
  * complete list, so what another device added would be removed by resolving this
  * conflict. Choosing a version of the text isn't a decision to delete a photo.
  */
-function withServerAttachments(note: Note, conflict: ConflictData | undefined): Attachment[] {
+function withServerAttachments(note: Note, conflict: ConflictData | undefined, joined: boolean): Attachment[] {
+  if (isDeletion(conflict, joined)) return note.attachments;
   const held = new Set(note.attachments.map(attachment => attachment.id));
   const added = (conflict?.serverAttachments ?? []).filter(attachment => !held.has(attachment.id));
   return [...note.attachments, ...(added as Attachment[])];
@@ -276,10 +296,14 @@ interface Resolution {
  * again with what is stored then.
  *
  * Once this device has joined a sealed account, `recordSettled` builds the note on the
- * server's side, so `resolve` has only its contents and date to say.
+ * server's side, so `resolve` has only its contents and date to say. It then settles only the
+ * conflict the choice was made from, and only if all that is kept can be read.
+ * @param side - The server's side that was shown, as `getConflictInfo` gives it
+ * @throws ConflictChangedError if the server's side is another one now
  */
 async function saveResolution(
   noteId: string,
+  side: string | undefined,
   resolve: (note: Note, conflict: ConflictData | undefined, joined: boolean) => Promise<Resolution>
 ): Promise<void> {
   for (;;) {
@@ -289,11 +313,15 @@ async function saveResolution(
       throw new NotFoundError('Note', noteId);
     }
     const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
+    if (joined && side !== undefined && (!conflict || sideOf(conflict) !== side)) {
+      throw new ConflictChangedError(noteId);
+    }
     const { changes, syncState, replaced, isServerSide = false, copy } = await resolve(read, conflict, joined);
     const prepared = await prepareChange(read, { ...read, ...changes }, { joined, rehash: false });
     const preparedCopy = copy && await prepareNew(copy, joined);
     // Settled already, with nothing of the note to change
     if (joined && !conflict && !prepared.isChange) return;
+    if (joined && !isServerSide) await requireReadable({ ...read, ...changes });
 
     const saved = await writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {
       const current = await readAgain(tx, read, prepared);
@@ -377,22 +405,47 @@ function isServersWhole(conflict: ConflictData): boolean {
   return conflict.serverCreatedAt !== undefined && conflict.serverAcceptedHash === undefined;
 }
 
-/**
- * What makes the server's side, taken whole in a sealed account, leave nothing to send. If
- * that side is a deletion, the note is held in the bin with the deletion's token, as one
- * that another device deleted: the person can still have it back for 30 days.
- */
+/** What makes the server's side, taken whole in a sealed account, leave nothing to send */
 function takenFromServer(conflict: ConflictData): Partial<Note> {
-  const now = new Date().toISOString();
   return {
-    syncedAt: now,
+    syncedAt: new Date().toISOString(),
     serverHash: conflict.serverContentHash,
     hashChain: repairChain({ contentHash: conflict.serverContentHash, hashChain: conflict.serverHashChain }),
     onlyBinned: false,
     deletionHeld: undefined,
-    ...(conflict.serverDeletedAt !== undefined && { deleted: true, deletedAt: now, binnedAt: undefined, deletionHeld: true }),
   };
 }
+
+/**
+ * What keeping a deletion makes of a note in a sealed account: it goes into the bin with the
+ * text it has here, as the deletion has none. If a server has that deletion, that is what the
+ * note is to the server, and the bin holds it as one that another device deleted.
+ */
+function takenDeletion(conflict: ConflictData): Pick<Resolution, 'changes' | 'syncState' | 'isServerSide'> {
+  const now = new Date().toISOString();
+  const binned = { deleted: true, deletedAt: now, binnedAt: undefined } satisfies Partial<Note>;
+  if (!isServersWhole(conflict)) {
+    return { changes: { ...binned, modifiedAt: dateToOutlast(conflict.serverDeletedAt) }, syncState: TO_BE_PUSHED };
+  }
+  return {
+    isServerSide: true,
+    changes: {
+      ...binned, ...takenFromServer(conflict),
+      contentHash: conflict.serverContentHash, parentHash: conflict.serverParentHash, needsSync: false, deletionHeld: true,
+    },
+    syncState: settledAsServers(conflict),
+  };
+}
+
+/** The conflict is over, and nothing is to be sent */
+const settledAsServers = (conflict: ConflictData) => ({
+  syncedAt: new Date().toISOString(),
+  syncHash: conflict.serverContentHash || '',
+  serverVersion: conflict.serverVersion,
+  lastSyncStatus: 'synced',
+  errorMessage: undefined,
+  conflictData: undefined,
+}) satisfies Partial<NoteSyncMetadata>;
 
 /** The fields of a note that the server's copy replaces. Conflict data holds tags in the sync format. */
 async function serverSide(conflict: ConflictData, key: CryptoKey, joined: boolean) {
@@ -411,50 +464,65 @@ async function serverSide(conflict: ConflictData, key: CryptoKey, joined: boolea
 
 /**
  * The server's copy for the note's history, as the server keeps no version of a note that a
- * push replaces. Nothing if it can't be read: nobody could open it there either.
+ * push replaces. Nothing if it can't be read: nobody could open it there either. Nor for a
+ * deletion in a sealed account, which has no contents.
  */
 export async function serverCopyForHistory(note: Note, conflict: ConflictData | undefined, key: CryptoKey, joined: boolean): Promise<Note[]> {
-  if (!conflict || (await decryptServerContent(conflict, key)) === null) return [];
+  if (!conflict || isDeletion(conflict, joined) || (await decryptServerContent(conflict, key)) === null) return [];
   return [{ ...note, ...await serverSide(conflict, key, joined) }];
+}
+
+/** Make sure of all of the server's side in a sealed account, before any of it is kept */
+async function requireReadableServerSide(note: Note, conflict: ConflictData, key: CryptoKey): Promise<void> {
+  // As they came: made into the list that is stored, those that can't be read would be gone
+  await requireReadable({ ...note, ...await serverSide(conflict, key, true), tags: conflict.serverTags });
+}
+
+/** What keeping the local version makes of the note */
+async function keepingMine(note: Note, conflict: ConflictData | undefined, joined: boolean, key: CryptoKey): Promise<Resolution> {
+  const attachments = withServerAttachments(note, conflict, joined);
+  return {
+    changes: { attachments, ...await buildingOnServer({ ...note, attachments }, conflict, joined) },
+    syncState: TO_BE_PUSHED,
+    replaced: await serverCopyForHistory(note, conflict, key, joined),
+  };
 }
 
 /**
  * Resolve conflict by keeping the local version
  * Clears conflict status and marks note for sync with updated timestamp
+ *
+ * @param side - For this and every other choice: the server's side it was made from. In a
+ *   sealed account, another one is not settled, but thrown back as a ConflictChangedError
  */
-export async function resolveKeepMine(noteId: string): Promise<void> {
+export async function resolveKeepMine(noteId: string, side?: string): Promise<void> {
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
     throw new ApplicationLockedError();
   }
 
-  await saveResolution(noteId, async (note, conflict, joined) => {
-    const attachments = withServerAttachments(note, conflict);
-    return {
-      changes: { attachments, ...await buildingOnServer({ ...note, attachments }, conflict, joined) },
-      syncState: TO_BE_PUSHED,
-      replaced: await serverCopyForHistory(note, conflict, masterKey.key, joined),
-    };
-  });
+  await saveResolution(noteId, side, (note, conflict, joined) => keepingMine(note, conflict, joined, masterKey.key));
 }
 
 /**
  * Resolve conflict by keeping the server version
  * Replaces local note with server data
  */
-export async function resolveKeepServer(noteId: string): Promise<void> {
+export async function resolveKeepServer(noteId: string, shownSide?: string): Promise<void> {
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
     throw new ApplicationLockedError();
   }
 
-  await saveResolution(noteId, async (note, conflict, joined) => {
+  await saveResolution(noteId, shownSide, async (note, conflict, joined) => {
     if (!conflict) {
       throw new NotFoundError('ConflictData', noteId);
     }
+    if (isDeletion(conflict, joined)) return { ...takenDeletion(conflict), replaced: [] };
     if ((await decryptServerContent(conflict, masterKey.key)) === null) {
       throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
     }
+    if (joined) await requireReadableServerSide(note, conflict, masterKey.key);
 
     // An unreadable note can only be repaired by this, and nobody could open it in history
     const replaced = (await decryptLocalContent(note, masterKey.key)) === null ? [] : [note];
@@ -469,7 +537,7 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     // The server may have deleted the note since. The person chose to keep it, so it has to
     // go up again, dated to come back. Not from the bin, though: another device's bin
     // needn't have it back. In a sealed account the deletion is the server's side, and is
-    // what was chosen: see `takenFromServer`.
+    // what was chosen: see `takenDeletion`.
     const goneFromServer = !joined && conflict.serverDeletedAt !== undefined && !note.deleted;
 
     // A copy that another tab had stored is still to be sent, or the next change made
@@ -489,12 +557,7 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
         ...(joined && takenFromServer(conflict)),
       },
       syncState: isStillToSend ? TO_BE_PUSHED : {
-        syncedAt: new Date().toISOString(),
-        syncHash: conflict.serverContentHash || '',
-        serverVersion: conflict.serverVersion,
-        lastSyncStatus: goneFromServer ? 'pending' : 'synced',
-        errorMessage: undefined,
-        conflictData: undefined,
+        ...settledAsServers(conflict), lastSyncStatus: goneFromServer ? 'pending' : 'synced',
       },
       replaced,
     };
@@ -530,14 +593,16 @@ async function contentsOfCopy(conflict: ConflictData, key: CryptoKey) {
 /**
  * Resolve conflict by keeping both versions
  * Creates a new note from server version, keeps local as-is
+ * @returns The new note's id, or the note's own if the server's side is a deletion, of which
+ *   there is nothing to copy
  */
-export async function resolveKeepBoth(noteId: string): Promise<string> {
+export async function resolveKeepBoth(noteId: string, side?: string): Promise<string> {
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
     throw new ApplicationLockedError();
   }
 
-  if (await syncRepository.isJoined()) return keepBothInOne(noteId, masterKey.key);
+  if (await syncRepository.isJoined()) return keepBothInOne(noteId, side, masterKey.key);
 
   const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
   if (!conflict) {
@@ -553,7 +618,7 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
 
   // The original stays as it is, and its next push builds on the server's copy
   if (await noteRepository.getById(noteId)) {
-    await saveResolution(noteId, async (note, current, joined) => ({
+    await saveResolution(noteId, side, async (note, current, joined) => ({
       changes: await buildingOnServer(note, current ?? conflict, joined),
       syncState: TO_BE_PUSHED,
       replaced: [],
@@ -568,18 +633,24 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
  * is always of the side that the conflict was settled with. It has all of that side, except
  * that it is never in the bin, where nobody would look for it.
  */
-async function keepBothInOne(noteId: string, key: CryptoKey): Promise<string> {
+async function keepBothInOne(noteId: string, side: string | undefined, key: CryptoKey): Promise<string> {
   let made: { from: ConflictData; copy: Note } | undefined;
   const discard = () => deleteUnreferencedAttachments(made?.copy.attachments.map(({ id }) => id) ?? []);
 
   try {
-    await saveResolution(noteId, async (note, conflict, joined) => {
+    await saveResolution(noteId, side, async (note, conflict, joined) => {
       if (!conflict) {
         throw new NotFoundError('ConflictData', noteId);
+      }
+      if (isDeletion(conflict, joined)) {
+        await discard();
+        made = undefined;
+        return keepingMine(note, conflict, joined, key);
       }
       if (!made || !isSameValue(made.from, conflict)) {
         await discard();
         made = undefined;
+        await requireReadableServerSide(note, conflict, key);
         const { content, tags, attachments, options } = await contentsOfCopy(conflict, key);
         const { archived, archivedAt, locked, lockedAt, color, extra } = sealedServerSide(conflict, true);
         const rest = { archived, archivedAt, locked, lockedAt, color, extra };
@@ -597,10 +668,12 @@ async function keepBothInOne(noteId: string, key: CryptoKey): Promise<string> {
     throw error;
   }
 
+  if (!made) return noteId;
+
   // Notify backup scheduler of note creation (fire and forget)
   backupSchedulerService.onNoteUpdated().catch(() => {});
 
-  return made!.copy.id;
+  return made.copy.id;
 }
 
 /**
@@ -610,7 +683,8 @@ async function keepBothInOne(noteId: string, key: CryptoKey): Promise<string> {
 export async function resolveMerge(
   noteId: string,
   mergedContent: string,
-  mergedTags: string[]
+  mergedTags: string[],
+  side?: string
 ): Promise<void> {
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
@@ -622,8 +696,8 @@ export async function resolveMerge(
     tags: [JSON.stringify(await encryptStringArray(mergedTags, masterKey.key))],
   };
 
-  await saveResolution(noteId, async (note, conflict, joined) => {
-    const merged = { ...contents, attachments: withServerAttachments(note, conflict) };
+  await saveResolution(noteId, side, async (note, conflict, joined) => {
+    const merged = { ...contents, attachments: withServerAttachments(note, conflict, joined) };
     return {
       changes: { ...merged, ...await buildingOnServer({ ...note, ...merged }, conflict, joined) },
       syncState: TO_BE_PUSHED,
@@ -639,16 +713,17 @@ export async function resolveMerge(
  * A drawing that only the server has is listed though its file isn't here: it comes with
  * the next pull, as the file of any note does.
  */
-export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
+export async function resolveKeepBothDrawings(noteId: string, side?: string): Promise<void> {
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
     throw new ApplicationLockedError();
   }
 
-  await saveResolution(noteId, async (note, conflict, joined) => {
+  await saveResolution(noteId, side, async (note, conflict, joined) => {
     if (!conflict) {
       throw new NotFoundError('ConflictData', noteId);
     }
+    if (isDeletion(conflict, joined)) return keepingMine(note, conflict, joined, masterKey.key);
 
     const local = await decryptLocalContent(note, masterKey.key);
     if (local === null) {
