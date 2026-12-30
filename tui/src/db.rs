@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 use std::path::Path;
 use tracing::{debug, info};
 
@@ -176,69 +176,79 @@ impl Database {
             (24, include_str!("../migrations/024_restart_the_bins_clock.sql")),
             (25, include_str!("../migrations/025_add_default_note_type.sql")),
             (26, include_str!("../migrations/026_remember_asked_deletions.sql")),
+            (27, include_str!("../migrations/027_add_sealed_sync_state.sql")),
         ];
 
         // Run pending migrations
         for (version, sql) in migrations {
             if version > current_version && version <= target {
-                info!("Applying migration {}", version);
-
-                // Special handling for migration 11: check if columns already exist
-                // (from a previous incomplete migration that didn't record schema version)
-                if version == 11 {
-                    let has_locked_column: bool = self.conn
-                        .query_row(
-                            "SELECT COUNT(*) > 0 FROM pragma_table_info('notes') WHERE name = 'locked'",
-                            [],
-                            |row| row.get(0),
-                        )
-                        .unwrap_or(false);
-
-                    if has_locked_column {
-                        info!("Migration 11: locked column already exists, recording schema version only");
-                        self.conn
-                            .execute(
-                                "INSERT INTO schema_version (version, applied_at) VALUES (11, datetime('now'))",
-                                [],
-                            )
-                            .context("Failed to record migration 11 version")?;
-                        continue;
-                    }
-                }
-
-                // Special handling for migration 15: check if hash chain columns already exist
-                if version == 15 {
-                    let has_content_hash_column: bool = self.conn
-                        .query_row(
-                            "SELECT COUNT(*) > 0 FROM pragma_table_info('notes') WHERE name = 'content_hash'",
-                            [],
-                            |row| row.get(0),
-                        )
-                        .unwrap_or(false);
-
-                    if has_content_hash_column {
-                        info!("Migration 15: content_hash column already exists, recording schema version only");
-                        self.conn
-                            .execute(
-                                "INSERT INTO schema_version (version, applied_at) VALUES (15, datetime('now'))",
-                                [],
-                            )
-                            .context("Failed to record migration 15 version")?;
-                        continue;
-                    }
-                }
-
-                let transaction = self.conn.unchecked_transaction()?;
-                transaction
-                    .execute_batch(sql)
-                    .context(format!("Failed to apply migration {}", version))?;
-                transaction.commit()?;
-                info!("Migration {} applied successfully", version);
+                self.apply_migration(version, sql)?;
             }
         }
 
         info!("Migrations completed successfully");
         Ok(())
+    }
+
+    /// Apply one migration, unless another process has done it since this one looked.
+    ///
+    /// The CLI and the TUI can open a vault at the same moment. Taking the write lock before
+    /// looking again makes the second wait for the first, and then find nothing to do.
+    fn apply_migration(&self, version: i32, sql: &str) -> Result<()> {
+        let transaction = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)
+            .context(format!("Failed to start migration {}", version))?;
+
+        if Self::recorded_version(&transaction)? >= version {
+            info!("Migration {} has been applied already", version);
+            return Ok(());
+        }
+        info!("Applying migration {}", version);
+
+        // 11 and 15 may have run without recording it, in builds that ran them outside a
+        // transaction
+        let done_by_column = match version {
+            11 => Some("locked"),
+            15 => Some("content_hash"),
+            _ => None,
+        };
+        let already_done = match done_by_column {
+            Some(column) => transaction.query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('notes') WHERE name = ?1",
+                [column],
+                |row| row.get(0),
+            )?,
+            None => false,
+        };
+
+        if already_done {
+            info!("Migration {}: its columns already exist, recording schema version only", version);
+        } else {
+            transaction
+                .execute_batch(sql)
+                .context(format!("Failed to apply migration {}", version))?;
+        }
+        // Each records itself, except 16
+        transaction
+            .execute("INSERT OR IGNORE INTO schema_version (version, applied_at) VALUES (?1, datetime('now'))", [version])
+            .context(format!("Failed to record migration {} version", version))?;
+        transaction.commit()?;
+        info!("Migration {} applied successfully", version);
+        Ok(())
+    }
+
+    /// The schema version, 0 for a database that has none yet. Anything that keeps it from
+    /// being read is an error, not version 0.
+    fn recorded_version(conn: &Connection) -> Result<i32> {
+        let has_versions: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_version')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_versions {
+            return Ok(0);
+        }
+        let version: Option<i32> = conn.query_row("SELECT MAX(version) FROM schema_version", [], |row| row.get(0))?;
+        Ok(version.unwrap_or(0))
     }
 
     /// Get the current schema version
@@ -401,6 +411,204 @@ mod tests {
         assert_eq!(vouched, 0);
     }
 
+    /// Fill a database with what the release before sealed sync could leave in one, at its
+    /// most awkward. The schema has to be that release's, which was 26.
+    fn fill_before_sealed_sync(conn: &Connection) {
+        conn.execute_batch(
+            r#"INSERT INTO sync_metadata (id, last_sync_at, last_pull_at, api_key, client_id, sync_enabled, sync_endpoint, user_id, pull_cursor, server_key_seen)
+                 VALUES (1, '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00', 'api', 'client', 1, 'https://example.com', 'user', 'v1.42', 'seen');
+             INSERT INTO notes (id, created_at, modified_at, synced_at, content, tags, attachments, deleted, deleted_at, sync_hash, version,
+                                content_hash, parent_hash, hash_chain, needs_sync, remote_deleted_at)
+                 VALUES ('live',      '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'c1', 't1', '[]', 0, NULL, NULL, 3, 'h2', 'h1', '["h2","h1"]', 0, NULL),
+                        ('hashless',  '2025-01-01T00:00:00+00:00', '2025-01-02T00:00:00+00:00', '2025-01-02T00:00:00+00:00', 'c2', 't2', '[]', 0, NULL, NULL, 1, NULL, NULL, NULL, 0, NULL),
+                        ('conflict',  '2026-01-01T00:00:00+00:00', '2026-01-03T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'c3', 't3', '[]', 0, NULL, NULL, 4, 'h3', 'h1', '["h3","h1"]', 1, NULL),
+                        ('binned',    '2026-01-01T00:00:00+00:00', '2026-01-04T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'c4', 't4', '[]', 1, '2026-01-04T00:00:00+00:00', 'h4', 2, 'h4', NULL, '["h4"]', 1, NULL),
+                        ('elsewhere', '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'c5', 't5', '[]', 1, '2026-01-05T00:00:00+00:00', NULL, 2, 'h5', NULL, '["h5"]', 0, '2026-01-05T00:00:00+00:00'),
+                        ('restored',  '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', NULL, 'c6', 't6', '[]', 1, '2026-01-05T00:00:00+00:00', 'h6', 2, 'h6', NULL, '["h6"]', 1, '2026-01-06T00:00:00+00:00'),
+                        ('held',      '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'c7', 't7', '[]', 0, NULL, NULL, 2, 'h7', NULL, '["h7"]', 0, NULL);
+             INSERT INTO note_versions (version_key, note_id, version, created_at, synced_at, content, tags, attachments, reason, pushed)
+                 VALUES ('live:1', 'live', 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'v1', 't', '[]', 'sync', 1),
+                        ('live:2', 'live', 2, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'v2', 't', '[]', 'manual-sync', 0),
+                        ('held:1', 'held', 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'v3', 't', '[]', 'sync', 0);
+             INSERT INTO attachments (id, filename, mime_type, size, data, pushed)
+                 VALUES ('file', 'f', 'image/png', 3, 'blob', 2);
+             INSERT INTO saved_searches (id, name, query, created_at, modified_at, deleted, needs_sync)
+                 VALUES ('search', 'n', 'q', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 0, 1),
+                        ('gone',   'n', 'q', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 1, 0);
+             INSERT INTO note_deletions (id, deleted_at, synced)
+                 VALUES ('sent', '2026-01-01T00:00:00+00:00', 1), ('unsent', '2026-01-01T00:00:00+00:00', 0);
+             INSERT INTO held_deletions (id, asked) VALUES ('held', 1);
+             INSERT INTO note_sync_metadata (note_id, synced_at, sync_hash, server_version, last_sync_status, conflict_data)
+                 VALUES ('conflict', '2026-01-02T00:00:00+00:00', '', 0, 'conflict', '{"noteId":"conflict"}');"#,
+        ).unwrap();
+    }
+
+    /// Every row of every table, by the columns named in `columns`, in a stable order.
+    fn contents(conn: &Connection, columns: &[(String, Vec<String>)]) -> Vec<String> {
+        columns.iter().flat_map(|(table, names)| {
+            let list = names.iter().map(|name| format!("quote({name})")).collect::<Vec<_>>().join(" || '|' || ");
+            conn.prepare(&format!("SELECT {list} FROM {table} ORDER BY 1")).unwrap()
+                .query_map([], |row| row.get::<_, String>(0)).unwrap()
+                .map(|row| format!("{table}: {}", row.unwrap()))
+                .collect::<Vec<_>>()
+        }).collect()
+    }
+
+    /// The tables, but for the schema's own, and their columns.
+    fn tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
+        let names: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('schema_version', 'sqlite_sequence') ORDER BY name").unwrap()
+            .query_map([], |row| row.get(0)).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        names.into_iter().map(|table| {
+            let columns = conn.prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid").unwrap()
+                .query_map([&table], |row| row.get(0)).unwrap()
+                .collect::<rusqlite::Result<_>>().unwrap();
+            (table, columns)
+        }).collect()
+    }
+
+    #[test]
+    fn a_vault_from_before_sealed_sync_keeps_every_row_as_it_was() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        Database::enforce_foreign_keys(&db.conn).unwrap();
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        let columns = tables(&db.conn);
+        let before = contents(&db.conn, &columns);
+        assert!(before.len() > 15, "the vault should hold something of everything");
+
+        db.run_migrations().unwrap();
+
+        assert_eq!(db.schema_version().unwrap(), 27);
+        assert_eq!(contents(&db.conn, &columns), before);
+    }
+
+    #[test]
+    fn what_sealed_sync_adds_starts_at_its_defaults() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+
+        db.run_migrations().unwrap();
+
+        let count = |sql: &str| -> i64 { db.conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM notes WHERE only_binned = 0 AND extra IS NULL"), 7);
+        assert_eq!(count("SELECT COUNT(*) FROM note_versions WHERE extra IS NULL"), 3);
+        assert_eq!(count("SELECT COUNT(*) FROM saved_searches WHERE content_hash IS NULL AND parent_hash IS NULL AND hash_chain IS NULL AND sync_hash IS NULL AND extra IS NULL"), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM note_deletions WHERE kind = 'note' AND token IS NULL AND hash_chain IS NULL"), 2);
+        assert_eq!(count("SELECT (SELECT COUNT(*) FROM sealed_sync) + (SELECT COUNT(*) FROM unverified_items) + (SELECT COUNT(*) FROM held_back_items)"), 0);
+
+        // What today's first sync already leaves out, as deleted by another device. Not the
+        // one a restore put in the bin, which is waiting to be sent
+        let elsewhere: Vec<String> = db.conn.prepare("SELECT id FROM notes WHERE deleted_elsewhere = 1").unwrap()
+            .query_map([], |row| row.get(0)).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(elsewhere, ["elsewhere"]);
+    }
+
+    #[test]
+    fn two_versions_with_one_number_can_be_stored() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        db.run_migrations().unwrap();
+
+        db.conn.execute(
+            "INSERT INTO note_versions (version_key, note_id, version, created_at, synced_at, content, tags, attachments, reason)
+             VALUES ('another', 'live', 2, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'v', 't', '[]', 'sync')",
+            [],
+        ).unwrap();
+    }
+
+    /// Stopped anywhere, a migration has either happened or not.
+    #[test]
+    fn a_migration_that_fails_part_way_leaves_nothing_behind() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        // The last table the migration makes is already there
+        db.conn.execute_batch("CREATE TABLE held_back_items (in_the_way TEXT)").unwrap();
+        let columns = tables(&db.conn);
+        let before = contents(&db.conn, &columns);
+
+        assert!(db.run_migrations().is_err());
+
+        assert_eq!(db.schema_version().unwrap(), 26);
+        assert_eq!(tables(&db.conn), columns);
+        assert_eq!(contents(&db.conn, &columns), before);
+
+        db.conn.execute_batch("DROP TABLE held_back_items").unwrap();
+        db.run_migrations().unwrap();
+        assert_eq!(db.schema_version().unwrap(), 27);
+    }
+
+    #[test]
+    fn a_large_vault_is_upgraded_without_touching_its_notes() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        db.conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+             INSERT INTO notes (id, created_at, modified_at, content, tags, attachments, version)
+                 SELECT 'note-' || i, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', hex(randomblob(500)), 't', '[]', 1 FROM n;",
+        ).unwrap();
+        // Any write to a note fails, so the upgrade can only pass by making none
+        db.conn.execute_batch(
+            "CREATE TRIGGER no_note_is_written BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'a note was written'); END;",
+        ).unwrap();
+
+        db.run_migrations().unwrap();
+
+        assert_eq!(db.count_notes(true).unwrap(), 20_000);
+    }
+
+    /// Upgrade the vault at `path` over several connections at once, each of which has
+    /// already found it out of date.
+    fn upgrade_at_once(path: &Path, password: &str) {
+        let mut openers: Vec<Database> = (0..4).map(|_| Database::connect(path, password).unwrap()).collect();
+        let together = std::sync::Barrier::new(openers.len());
+        std::thread::scope(|scope| {
+            for db in &mut openers {
+                let together = &together;
+                scope.spawn(move || {
+                    together.wait();
+                    db.run_migrations().unwrap();
+                });
+            }
+        });
+    }
+
+    /// The CLI and the TUI can be started at the same moment on a vault that needs upgrading.
+    #[test]
+    fn several_processes_can_upgrade_one_vault_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let password = test_password();
+        let mut old = Database::connect(&path, &password).unwrap();
+        old.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&old.conn);
+
+        upgrade_at_once(&path, &password);
+
+        assert_eq!(old.schema_version().unwrap(), 27);
+        // The one that had it open all along carries on
+        assert_eq!(old.count_notes(true).unwrap(), 7);
+    }
+
+    /// Migration 16 doesn't record itself, so it is the one most easily run twice.
+    #[test]
+    fn several_processes_can_make_one_vault_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let password = test_password();
+
+        upgrade_at_once(&path, &password);
+
+        let db = Database::connect(&path, &password).unwrap();
+        let applied: i32 = db.conn.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0)).unwrap();
+        assert_eq!((db.schema_version().unwrap(), applied), (27, 27));
+    }
+
     fn foreign_keys(db: &Database) -> bool {
         db.conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0)).unwrap()
     }
@@ -451,7 +659,7 @@ mod tests {
     fn test_in_memory_database() {
         let db = Database::in_memory(&test_password()).unwrap();
         assert!(!db.is_initialized().unwrap());
-        assert_eq!(db.schema_version().unwrap(), 26);
+        assert_eq!(db.schema_version().unwrap(), 27);
         assert_eq!(db.count_notes(false).unwrap(), 0);
     }
 
@@ -514,13 +722,13 @@ mod tests {
         // Create and close database
         {
             let db = Database::open(&db_path, &password).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 26);
+            assert_eq!(db.schema_version().unwrap(), 27);
         }
 
         // Reopen and verify
         {
             let db = Database::open(&db_path, &password).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 26);
+            assert_eq!(db.schema_version().unwrap(), 27);
         }
     }
 }
