@@ -83,6 +83,8 @@ Three values are derived from the sync key with HKDF-SHA256, empty salt: `jotter
 { "v": 2, "kdf": "pbkdf2-sha256", "iterations": 1000000, "salt": "<32 random bytes>", "iv": "…", "ciphertext": "…" }
 ```
 
+There is one accepted text: these six fields in this order, no others, no whitespace, `iterations` in plain decimal digits, and the three byte values in padded standard base64. A client that unwraps builds that text from what it read and refuses the blob if it isn't the same, byte for byte. JSON readers differ on duplicate fields, number spellings and malformed text, and this way none of that matters.
+
 The salt is random and new at every wrap, not the user id. The additional data is `jottery/2/key`, the user id and the generation, joined by line feeds, so the server can't pass an old key off as a newer one. Clients always wrap with their own iteration count and accept 100,000 to 10,000,000 when unwrapping.
 
 It is wrapped with the notes password. The rules for first upload, repair and password change (`If-Match`, `replace`) stay as they are in `docs/sync-protocol.md`.

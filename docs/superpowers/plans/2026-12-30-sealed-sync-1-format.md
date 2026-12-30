@@ -36,7 +36,7 @@
 | `rev` | b64url(first 16 bytes of HMAC-SHA256(revKey, kind LF id LF token)), kind being `note` or `search` |
 | New token | b64url of 16 random bytes |
 | Token for an old item without a hash | b64url(first 16 bytes of HMAC-SHA256(revKey, `legacy` LF kind LF id LF date)), the date exactly as stored |
-| Wrapped key | JSON `{"v":2,"kdf":"pbkdf2-sha256","iterations":n,"salt":b64,"iv":b64,"ciphertext":b64}`; key is PBKDF2-HMAC-SHA256(password as UTF-8, salt, n) |
+| Wrapped key | JSON `{"v":2,"kdf":"pbkdf2-sha256","iterations":n,"salt":b64,"iv":b64,"ciphertext":b64}`; exactly this text, compared byte for byte when unwrapping; key is PBKDF2-HMAC-SHA256(password as UTF-8, salt, n) |
 | Wrapped key additional data | `jottery/2/key` LF userId LF generation in decimal |
 
 Wrapping uses 1,000,000 iterations and a new 32-byte salt. Unwrapping accepts 100,000 to 10,000,000. A `kind`, `id`, `rev`, token or date holding an `LF` is an error, never sealed or opened.
