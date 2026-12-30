@@ -151,7 +151,7 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Hold an account's sync key, encrypted under the vault's own. Whatever was known about
     /// another key or generation goes, the cursor included, so the next pull is a full one.
-    /// No file counts as sent any more, as none has been sent under this key.
+    /// No version or file counts as sent any more, as none has been sent under this key.
     pub fn join(&self, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
         if SyncKeys::derive(sync_key).key_id() != key_id {
             bail!("The key id isn't that of the sync key");
@@ -163,7 +163,7 @@ impl<'a> SealedSyncRepository<'a> {
                 "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?1, ?2, ?3)",
                 params![stored, i64::try_from(generation)?, key_id],
             )?;
-            self.forget_sent_files()?;
+            self.forget_what_was_sent()?;
             self.forget_problems()
         })
     }
@@ -181,13 +181,13 @@ impl<'a> SealedSyncRepository<'a> {
             self.forget_problems()?;
             // What the server had is a record of that server. The rest is still to be sent
             self.conn.execute("DELETE FROM note_deletions WHERE synced = 1", [])?;
-            self.conn.execute("UPDATE note_versions SET pushed = 0", [])?;
-            self.forget_sent_files()
+            self.forget_what_was_sent()
         })
     }
 
-    /// Those the server is owed stay so, or today's sync wouldn't send them by themselves.
-    fn forget_sent_files(&self) -> Result<()> {
+    /// Files the server is owed stay so, or today's sync wouldn't send them by themselves.
+    fn forget_what_was_sent(&self) -> Result<()> {
+        self.conn.execute("UPDATE note_versions SET pushed = 0", [])?;
         self.conn.execute("UPDATE attachments SET pushed = 0 WHERE pushed = 1", [])?;
         Ok(())
     }
@@ -564,9 +564,16 @@ mod tests {
     /// A file wrongly taken for sent would be missing on every other device. One that is owed
     /// goes by itself, so it has to stay owed: nothing else may send it.
     #[test]
-    fn joining_and_leaving_both_mark_every_file_as_not_sent() {
+    fn joining_and_leaving_both_mark_every_version_and_file_as_not_sent() {
         let (db, key) = database();
         let repo = SealedSyncRepository::new(db.connection());
+        let note = Note::new("Text".to_string());
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
+        let versions = NoteVersionRepository::new(db.connection());
+        let version = versions.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap().unwrap();
+        versions.mark_pushed(std::slice::from_ref(&version)).unwrap();
+        let unsent_versions = || versions.get_unpushed_versions(&note.id, &key).unwrap().len();
+        assert_eq!(unsent_versions(), 0);
         let files = AttachmentRepository::new(db.connection());
         for id in ["sent", "owed"] {
             files.store(id, "f", "image/png", 1, b"f", &key).unwrap();
@@ -575,11 +582,14 @@ mod tests {
         files.mark_owed("owed").unwrap();
 
         join(&repo, &key);
+        assert_eq!(unsent_versions(), 1);
         assert!(!files.is_pushed("sent").unwrap());
         assert!(files.is_owed("owed").unwrap());
 
+        versions.mark_pushed(&[version]).unwrap();
         files.mark_pushed("sent").unwrap();
         repo.leave().unwrap();
+        assert_eq!(unsent_versions(), 1);
         assert!(!files.is_pushed("sent").unwrap());
         assert!(files.is_owed("owed").unwrap());
     }

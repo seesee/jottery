@@ -8,10 +8,15 @@
 -- good. remote_deleted_at isn't that: it starts the bin's 30 days for any note that
 -- arrived there from outside this device, one that is merely in the bin elsewhere too.
 --
+-- accepted_token: the hash or token of the last revision a server accepted, or that was
+-- taken from one. sync_hash isn't that: only putting a note in the bin writes it, and it
+-- stays when the note moves on.
+--
 -- extra: fields of the item's body that this version doesn't know, as ciphertext, like
 -- content.
 ALTER TABLE notes ADD COLUMN only_binned INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE notes ADD COLUMN deleted_elsewhere INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE notes ADD COLUMN accepted_token TEXT;
 ALTER TABLE notes ADD COLUMN extra TEXT;
 
 -- The two can't be told apart for what is there already, so this goes by the rule that
@@ -19,7 +24,18 @@ ALTER TABLE notes ADD COLUMN extra TEXT;
 UPDATE notes SET deleted_elsewhere = 1
 WHERE deleted = 1 AND needs_sync = 0 AND remote_deleted_at IS NOT NULL;
 
+-- A note with nothing unsent is what the server has. Of any other it isn't certain what the
+-- server had last. A device that hasn't synced may have its notes from a backup, which
+-- marks none as unsent.
+UPDATE notes SET accepted_token = content_hash
+WHERE needs_sync = 0 AND synced_at IS NOT NULL
+  AND EXISTS (SELECT 1 FROM sync_metadata WHERE last_sync_at IS NOT NULL)
+  AND id NOT IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict');
+
+-- sent_as: the number a version goes by at a server of today, which knows one only by its
+-- note and number, if its key here isn't made from its number or another has that number.
 ALTER TABLE note_versions ADD COLUMN extra TEXT;
+ALTER TABLE note_versions ADD COLUMN sent_as INTEGER;
 
 -- Two devices can each make a version with the same number
 DROP INDEX IF EXISTS idx_note_versions_composite;

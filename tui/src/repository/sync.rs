@@ -150,10 +150,16 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
-    /// Clear all sync metadata (for re-registration), and leave a sealed account
+    /// Clear all sync metadata (for re-registration), and leave a sealed account. A conflict
+    /// goes with it, and can be all that says its note is unsent, so that gets marked.
     pub fn clear_all(&self) -> Result<()> {
         atomically(self.conn, || {
             SealedSyncRepository::new(self.conn).leave()?;
+            self.conn.execute(
+                "UPDATE notes SET needs_sync = 1
+                 WHERE id IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict')",
+                [],
+            )?;
             self.conn.execute("DELETE FROM sync_metadata WHERE id = 1", [])?;
             self.conn.execute("DELETE FROM note_sync_metadata", [])?;
             Ok(())
@@ -295,5 +301,28 @@ mod tests {
         assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&conflict).unwrap());
         assert_eq!(read.server_hash_chain, Some(vec!["h".to_string(), "g".to_string()]));
         assert_eq!((read.server_in_bin, read.server_binned_at, read.server_extra), (Some(true), Some(at), Some("ciphertext".to_string())));
+    }
+
+    /// A first sync sends notes with nothing marked as unsent, so a conflict can be all that
+    /// says one is. The conflict goes when the user disconnects.
+    #[test]
+    fn disconnecting_leaves_a_note_in_conflict_marked_as_unsent() {
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let (sync, notes) = (SyncRepository::new(db.connection()), NoteRepository::new(db.connection()));
+        let key = crate::crypto::CryptoService::new().generate_master_key();
+        let ids: Vec<String> = ["In conflict", "Settled"].iter().map(|text| {
+            let mut note = Note::new(text.to_string());
+            note.needs_sync = false;
+            note.synced_at = Some(Utc::now());
+            notes.create(&note, &key).unwrap();
+            note.id
+        }).collect();
+        sync.set_conflict(&ids[0], &serde_json::from_str(TODAYS_CONFLICT).unwrap()).unwrap();
+
+        sync.clear_all().unwrap();
+
+        assert!(sync.get_conflict_note_ids().unwrap().is_empty());
+        let pending: Vec<String> = notes.get_pending(&key).unwrap().notes.into_iter().map(|note| note.id).collect();
+        assert_eq!(pending, ids[..1]);
     }
 }

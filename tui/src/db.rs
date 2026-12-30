@@ -507,6 +507,39 @@ mod tests {
         assert_eq!(elsewhere, ["elsewhere"]);
     }
 
+    fn accepted_tokens(db: &Database) -> Vec<(String, String)> {
+        db.conn.prepare("SELECT id, accepted_token FROM notes WHERE accepted_token IS NOT NULL ORDER BY id").unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?))).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    /// Only a note with nothing unsent is known to be what the server has.
+    #[test]
+    fn upgrading_records_the_accepted_token_only_where_it_is_certain() {
+        let token = |id: &str, token: &str| (id.to_string(), token.to_string());
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        db.run_migrations().unwrap();
+        assert_eq!(accepted_tokens(&db), [token("elsewhere", "h5"), token("held", "h7"), token("live", "h2")]);
+
+        // In a conflict from a first sync, which doesn't mark the note as changed
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        db.conn.execute("UPDATE notes SET needs_sync = 0 WHERE id = 'conflict'", []).unwrap();
+        db.run_migrations().unwrap();
+        assert_eq!(accepted_tokens(&db).len(), 3);
+
+        // Restored from a backup and never synced, so nothing is marked as unsent
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        db.conn.execute("UPDATE sync_metadata SET last_sync_at = NULL", []).unwrap();
+        db.run_migrations().unwrap();
+        assert!(accepted_tokens(&db).is_empty());
+    }
+
     #[test]
     fn two_versions_with_one_number_can_be_stored() {
         let mut db = Database { conn: Connection::open_in_memory().unwrap() };
@@ -544,22 +577,25 @@ mod tests {
     }
 
     #[test]
-    fn a_large_vault_is_upgraded_without_touching_its_notes() {
+    fn a_large_vault_is_upgraded_without_touching_what_its_notes_say() {
         let mut db = Database { conn: Connection::open_in_memory().unwrap() };
         db.migrate_to(26).unwrap();
         db.conn.execute_batch(
             "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
-             INSERT INTO notes (id, created_at, modified_at, content, tags, attachments, version)
-                 SELECT 'note-' || i, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', hex(randomblob(500)), 't', '[]', 1 FROM n;",
+             INSERT INTO notes (id, created_at, modified_at, synced_at, content, tags, attachments, version, content_hash, needs_sync)
+                 SELECT 'note-' || i, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00',
+                     hex(randomblob(500)), 't', '[]', 1, 'h' || i, 0 FROM n;
+             INSERT INTO sync_metadata (id, last_sync_at) VALUES (1, '2026-01-01T00:00:00+00:00');",
         ).unwrap();
-        // Any write to a note fails, so the upgrade can only pass by making none
+        // Any write to these fails, so the upgrade can only pass by making none
         db.conn.execute_batch(
-            "CREATE TRIGGER no_note_is_written BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'a note was written'); END;",
+            "CREATE TRIGGER nothing_is_written BEFORE UPDATE OF content, tags, attachments, modified_at, content_hash ON notes
+             BEGIN SELECT RAISE(ABORT, 'a note was written'); END;",
         ).unwrap();
 
         db.run_migrations().unwrap();
 
-        assert_eq!(db.count_notes(true).unwrap(), 20_000);
+        assert_eq!(accepted_tokens(&db).len(), 20_000);
     }
 
     /// Upgrade the vault at `path` over several connections at once, each of which has

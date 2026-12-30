@@ -22,9 +22,9 @@ use crate::{
     db::Database,
     models::{sync::SyncSavedSearch, Attachment, Note, SyntaxLanguage, UnknownFields, UserSettings},
     repository::{
-        attachment::AttachmentRepository, saved_search::SearchSyncState, sealed::SealedSyncRepository,
-        sync::SyncRepository, EncryptionRepository, NoteRepository, NoteVersion, NoteVersionRepository,
-        SavedSearchRepository, SettingsRepository, VersionReason,
+        attachment::AttachmentRepository, saved_search::SearchSyncState, sync::SyncRepository,
+        EncryptionRepository, NoteRepository, NoteVersion, NoteVersionRepository, SavedSearchRepository,
+        SettingsRepository, VersionReason,
     },
     sealed_body::Extra,
     ui::operations::sync::filename_from_sync,
@@ -189,6 +189,10 @@ struct BackupNote {
     needs_sync: Option<bool>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     only_binned: bool,
+    /// The accepted token, by the web app's name for it. `sync_hash` is what the TUI has always
+    /// written, and only sometimes the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_hash: Option<String>,
     /// `deletedElsewhere`, by the name the web app has always written
     #[serde(default, rename = "deletionHeld", skip_serializing_if = "std::ops::Not::not")]
     deleted_elsewhere: bool,
@@ -461,6 +465,7 @@ fn note_for_backup(crypto: &CryptoService, note: &Note, in_conflict: bool, key: 
         hash_chain: note.hash_chain.clone(),
         needs_sync: Some(note.needs_sync || in_conflict),
         only_binned: note.only_binned,
+        server_hash: note.accepted_token.clone(),
         deleted_elsewhere: note.deleted_elsewhere,
         extra: extra_for_backup(crypto, Some(&note.extra.fields), key)?,
     })?)
@@ -1092,6 +1097,18 @@ fn send_from_the_bin(crypto: &CryptoService, note: &mut Note, key: &[u8; 32]) {
     note.only_binned = true;
 }
 
+/// The last hash or token a server had accepted, as far as a backup says. The web app leaves it
+/// out when nothing was unsent, as it's then the note's own.
+///
+/// Released TUIs give only `syncHash`, which stays behind when a note moves on after it was in
+/// the bin. So that counts only if it's still the note's own.
+fn accepted_token(note: &BackupNote) -> Option<String> {
+    note.server_hash.clone().or_else(|| match note.needs_sync {
+        Some(false) if note.synced_at.is_some() => note.content_hash.clone(),
+        _ => note.sync_hash.clone().filter(|_| note.sync_hash == note.content_hash),
+    })
+}
+
 fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Note, usize)> {
     let note: BackupNote = serde_json::from_value(item)?;
 
@@ -1104,6 +1121,7 @@ fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Not
         .map(SyntaxLanguage::from_name)
         .unwrap_or_default();
 
+    let accepted_token = accepted_token(&note);
     let synced_at = optional_time(note.synced_at);
 
     Ok((Note {
@@ -1140,6 +1158,7 @@ fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Not
         attachments_complete: false,
         only_binned: note.only_binned,
         deleted_elsewhere: note.deleted_elsewhere,
+        accepted_token,
         extra,
     }, lost_tags + lost_attachments))
 }
@@ -1219,9 +1238,6 @@ pub fn restore_backup(
 ) -> Result<RestoreSummary> {
     let crypto = CryptoService::new();
     let transaction = db.connection().unchecked_transaction()?;
-
-    // A sync key belongs to the vault that joined. What comes back joins for itself
-    SealedSyncRepository::new(&transaction).leave()?;
 
     let note_repo = NoteRepository::new(&transaction);
     let version_repo = NoteVersionRepository::new(&transaction);
@@ -2057,7 +2073,7 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_made_while_joined_restores_as_not_joined() {
+    fn a_vault_made_from_a_backup_starts_not_joined() {
         use crate::repository::sealed::SealedSyncRepository;
 
         let (db, key, password, _) = joined_vault();
@@ -2066,10 +2082,22 @@ mod tests {
         let restored = empty_database();
         restore_with(&restored, &backup, &password);
         assert!(!SealedSyncRepository::new(restored.connection()).is_joined().unwrap());
+    }
 
-        // Nor is a joined vault that something is restored into
+    #[test]
+    fn merging_a_backup_leaves_the_device_joined() {
+        use crate::repository::sealed::SealedSyncRepository;
+
+        let (db, key, password, sync_key) = joined_vault();
+        let repo = SealedSyncRepository::new(db.connection());
+        repo.set_cursor(Some("v2.3.40")).unwrap();
+        let device = repo.device().unwrap();
+        let backup = create_backup(&db, &key, None).unwrap();
+
         restore_with(&db, &backup, &password);
-        assert!(!SealedSyncRepository::new(db.connection()).is_joined().unwrap());
+
+        assert_eq!(repo.device().unwrap(), device);
+        assert_eq!(repo.sync_key(&key).unwrap().unwrap(), sync_key);
     }
 
     /// The items of one kind in a backup, opened.
@@ -2190,6 +2218,61 @@ mod tests {
 
             assert!(!notes_in(&restored, &key)[0].needs_sync, "last synced {last_sync_at:?}");
         }
+    }
+
+    /// The accepted token of the one note in `backup`, once it's restored.
+    fn restored_token(backup: &BackupData, key: &[u8; 32], password: &str) -> Option<String> {
+        let restored = empty_database();
+        restore_with(&restored, backup, password);
+        let id = notes_in(&restored, key).remove(0).id;
+        NoteRepository::new(restored.connection()).accepted_token(&id).unwrap()
+    }
+
+    #[test]
+    fn the_accepted_token_comes_back_from_a_backup() {
+        let (db, key, password) = envelope_vault();
+        let repo = NoteRepository::new(db.connection());
+        let sent = repo.list(false, &key).unwrap().remove(0);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        let token = repo.accepted_token(&sent.id).unwrap();
+        assert!(token.is_some());
+        let mut edited = repo.get(&sent.id, &key).unwrap().unwrap();
+        edited.content.push_str(", edited");
+        repo.update(&edited, &key).unwrap();
+
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        assert_eq!(items_of(&backup, "notes", &key)[0]["serverHash"], json!(token));
+        assert_eq!(restored_token(&backup, &key, &password), token);
+    }
+
+    /// `syncHash` is only written by released TUIs, and only by putting a note in the bin. If
+    /// the note has moved on since, it can be older than what the server has.
+    #[test]
+    fn the_accepted_token_is_read_by_either_name_but_never_an_older_one() {
+        let (db, key, password) = envelope_vault();
+        let repo = NoteRepository::new(db.connection());
+        let sent = repo.list(false, &key).unwrap().remove(0);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        let own = sent.content_hash.clone().unwrap();
+        let token = |set: Value| {
+            let backup = with_notes(create_backup(&db, &key, None).unwrap(), &key, |note| {
+                let note = note.as_object_mut().unwrap();
+                for field in ["needsSync", "serverHash", "syncHash"] {
+                    note.remove(field);
+                }
+                note.extend(set.as_object().unwrap().clone());
+            });
+            restored_token(&backup, &key, &password)
+        };
+
+        assert_eq!(token(json!({ "needsSync": true, "serverHash": "taken", "syncHash": "older" })), Some("taken".to_string()));
+        assert_eq!(token(json!({ "syncHash": own })), Some(own.clone()));
+        assert_eq!(token(json!({ "syncHash": "older" })), None);
+        assert_eq!(token(json!({})), None);
+        // The web app names it only while something is unsent
+        assert_eq!(token(json!({ "needsSync": false })), Some(own));
+        assert_eq!(token(json!({ "needsSync": true })), None);
     }
 
     const OTHER_ID: &str = "0b9e4d6c-7a21-4f3e-8c55-1d2e3f4a5b6c";

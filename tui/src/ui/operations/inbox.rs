@@ -70,6 +70,7 @@ pub fn accept_item(app: &mut App, index: usize) -> Result<()> {
         attachments_complete: true,
         only_binned: false,
         deleted_elsewhere: false,
+        accepted_token: None,
         extra: Default::default(),
     };
 

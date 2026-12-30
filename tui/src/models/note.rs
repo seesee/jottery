@@ -74,9 +74,14 @@ pub struct Note {
     /// Putting it in the bin is its only unsent change
     #[serde(skip)]
     pub only_binned: bool,
-    /// It's in the bin because another device deleted it for good
+    /// It's only still here although another device deleted it for good. That stays so when
+    /// it leaves the bin, until a server accepts the change. So it doesn't mean that the note
+    /// is in the bin
     #[serde(skip)]
     pub deleted_elsewhere: bool,
+    /// The hash or token of the last revision a server accepted, or that was taken from one
+    #[serde(skip)]
+    pub accepted_token: Option<String>,
     #[serde(skip)]
     pub extra: UnknownFields,
 }
@@ -246,6 +251,7 @@ impl Note {
             attachments_complete: true,
             only_binned: false,
             deleted_elsewhere: false,
+            accepted_token: None,
             extra: UnknownFields::default(),
         }
     }
