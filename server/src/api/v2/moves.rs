@@ -156,7 +156,7 @@ pub async fn start(
     let ended = match VaultRepository::current_move(&mut tx, user_id, client_id).await? {
         None => None,
         Some(found) if found.mine || (take_over && is_abandoned(&found)) => {
-            Some(MoveRepository::end(&mut tx, user_id).await?)
+            MoveRepository::end(&mut tx, user_id).await?
         }
         Some(other) => return Err(MoveRepository::in_progress(other)),
     };
@@ -243,8 +243,8 @@ pub async fn abandon(
     let user_id = client.user_id.as_str();
 
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    MoveRepository::hold(&mut tx, user_id, &client.client_id, &move_id).await?;
-    let generation = MoveRepository::end(&mut tx, user_id).await?;
+    let generation = MoveRepository::hold(&mut tx, user_id, &client.client_id, &move_id).await?;
+    MoveRepository::end(&mut tx, user_id).await?;
     tx.commit().await?;
     MoveRepository::delete_copy(&state.pool, user_id, generation).await?;
 
@@ -342,7 +342,7 @@ pub async fn put_blob(
 /// Everything is checked and changed in one transaction that has the write lock from
 /// the start, so any other write is either before it, and seen here, or after it. A
 /// later one of this version of the API is refused for naming the old vault. One in
-/// the old format names none, and needs a check of its own in its own transaction.
+/// the old format names none, and checks in its own transaction with `require_open`.
 pub async fn commit(
     State(state): State<Arc<AppState>>,
     AuthClient(client): AuthClient,

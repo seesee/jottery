@@ -539,6 +539,9 @@ async fn adding_the_sealed_tables_keeps_every_existing_row() {
     let user = create_user(&db.pool, "carol@example.com", &random_password()).await;
     let (_, key) = create_device(&db.pool, &user).await;
     let app = app(&db.pool);
+    // Today's server fills the older tables, and asks this one first whether the account
+    // has moved. A real server migrates before it answers anything
+    exec(&db.pool, "CREATE TABLE vaults (user_id TEXT)", &[]).await;
     let (kept, deleted, attachment) = (new_id(), new_id(), new_id());
     push(
         &app,
@@ -565,6 +568,7 @@ async fn adding_the_sealed_tables_keeps_every_existing_row() {
     )
     .await;
     assert!(status.is_success());
+    exec(&db.pool, "DROP TABLE vaults", &[]).await;
 
     let mut expected = row_counts(&db.pool).await;
     for table in ["notes", "note_versions", "saved_searches", "note_deletions", "wrapped_keys", "attachments_data"] {

@@ -3,6 +3,7 @@ pub mod auth;
 pub mod cookies;
 pub mod extractors;
 pub mod inbox;
+pub mod old_format;
 pub mod sse;
 pub mod sync;
 pub mod user;

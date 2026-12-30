@@ -9,7 +9,9 @@ use crate::{
 
 /// The expiry of an old copy that is to go at once: a time long past rather than the
 /// current one, which a clock put back a moment later would make seem still to come.
-const ALREADY_EXPIRED: &str = "1970-01-01T00:00:00+00:00";
+/// Only a replaced key and the deletion of an account's notes set it, so it stands for
+/// the user's own wish, whatever has become of the account since.
+pub(super) const ALREADY_EXPIRED: &str = "1970-01-01T00:00:00+00:00";
 
 /// A copy that a move has prepared, and the key it is sealed under.
 ///
@@ -59,6 +61,18 @@ impl VaultRepository {
             wrapped_key: None,
             key_updated_at: None,
         })
+    }
+
+    /// Whether the account has ever moved to a sealed vault, even if it has been emptied
+    /// since. What is in the old tables is then no longer its notes.
+    pub async fn has_moved(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM vaults WHERE user_id = ?)")
+            .bind(user_id)
+            .fetch_one(conn)
+            .await
     }
 
     /// `vault_changed` unless the account is ready at exactly this generation and
@@ -269,6 +283,41 @@ impl VaultRepository {
         Ok(())
     }
 
+    /// Make the account empty, at a generation above its own and above `seen`, and
+    /// return that. From here on no route reads anything it had: the caller deletes
+    /// the rows once this has been committed, and housekeeping whatever is left.
+    ///
+    /// It works on an account that hasn't moved as well, and gives up its notes too.
+    pub async fn empty(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        seen: i64,
+    ) -> Result<i64, sqlx::Error> {
+        let generation = sqlx::query_scalar(
+            "INSERT INTO vaults (user_id, state, generation, old_copy_expires_at)
+             VALUES (?1, 'empty', ?2 + 1, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET
+               state = excluded.state,
+               generation = max(excluded.generation, vaults.generation + 1),
+               key_id = NULL,
+               wrapped_key = NULL,
+               key_updated_at = NULL,
+               old_copy_expires_at = excluded.old_copy_expires_at
+             RETURNING generation",
+        )
+        .bind(user_id)
+        .bind(seen)
+        .bind(ALREADY_EXPIRED)
+        .fetch_one(&mut *conn)
+        .await?;
+
+        sqlx::query("UPDATE users SET storage_used_bytes = 0 WHERE id = ?")
+            .bind(user_id)
+            .execute(conn)
+            .await?;
+        Ok(generation)
+    }
+
     /// Delete the wrapped key from before the account moved, if it is still kept.
     pub async fn delete_old_key(
         conn: &mut SqliteConnection,
@@ -279,6 +328,14 @@ impl VaultRepository {
             .execute(conn)
             .await?;
         Ok(())
+    }
+
+    /// Delete every generation that is neither the one in use nor held by a move.
+    pub async fn delete_unused_generations(
+        pool: &SqlitePool,
+        user_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        Self::delete_generations_below(pool, user_id, i64::MAX).await
     }
 
     /// Delete every generation below this one that nothing uses.
@@ -302,7 +359,8 @@ impl VaultRepository {
     }
 
     /// Delete what an account that has moved still has in the old tables, wrapped key
-    /// included, if the time it is kept until has passed.
+    /// included, if the time it is kept until has passed. One that hasn't moved has no
+    /// such time, so calling this for it does nothing.
     pub async fn delete_old_copy(pool: &SqlitePool, user_id: &str) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().to_rfc3339();
         while delete_in_batches(pool, user_id, Doomed::Old { now: &now }).await? {
@@ -312,7 +370,8 @@ impl VaultRepository {
             // nor a file without its metadata
             let cleared = sqlx::query(
                 "UPDATE vaults SET old_copy_expires_at = NULL
-                 WHERE user_id = ?1 AND state = 'ready' AND old_copy_expires_at <= ?2
+                 WHERE user_id = ?1 AND old_copy_expires_at <= ?2
+                   AND (state = 'ready' OR old_copy_expires_at = ?3)
                    AND NOT EXISTS (SELECT 1 FROM notes WHERE user_id = ?1)
                    AND NOT EXISTS (SELECT 1 FROM attachments_meta WHERE user_id = ?1)
                    AND NOT EXISTS (SELECT 1 FROM saved_searches WHERE user_id = ?1)
@@ -321,6 +380,7 @@ impl VaultRepository {
             )
             .bind(user_id)
             .bind(&now)
+            .bind(ALREADY_EXPIRED)
             .execute(pool)
             .await?
             .rows_affected();

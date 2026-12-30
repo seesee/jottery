@@ -1,7 +1,32 @@
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use std::collections::HashMap;
 use uuid::Uuid;
 
+use super::{ItemRepository, VaultRepository};
 use crate::{config::Config, models::User};
+
+/// How many notes an account has, `$user` being the SQL for its id. An account that has
+/// moved is counted in its sealed vault alone, as its old notes may still be kept. The
+/// server can't tell there which are in the bin, so they count until deleted for good.
+macro_rules! note_count {
+    ($user:literal) => {
+        concat!(
+            "CASE WHEN EXISTS (SELECT 1 FROM vaults v WHERE v.user_id = ",
+            $user,
+            ") THEN (
+                 SELECT COUNT(*) FROM vaults v
+                 JOIN items i ON i.user_id = v.user_id AND i.generation = v.generation
+                 WHERE v.user_id = ",
+            $user,
+            " AND v.state = 'ready' AND i.kind = 'note' AND NOT i.gone
+             ) ELSE (
+                 SELECT COUNT(*) FROM notes n WHERE n.user_id = ",
+            $user,
+            " AND n.deleted = 0
+             ) END"
+        )
+    };
+}
 
 /// User repository for database operations
 pub struct UserRepository;
@@ -130,10 +155,19 @@ impl UserRepository {
         Ok(())
     }
 
-    /// What a user holds on the server, in bytes: blobs, and the content and tags of
-    /// notes and versions. Reads every note, so it isn't for the request path.
+    /// What a user holds on the server, in bytes. For an account that has moved, that is
+    /// its vault, by the size that pushes are counted at. For any other, it is blobs, and
+    /// the content and tags of notes and versions. Reads every note, so it isn't for the
+    /// request path.
     pub async fn measure_storage(pool: &SqlitePool, user_id: &str) -> Result<i64, sqlx::Error> {
-        let bytes: i64 = sqlx::query_scalar(
+        // One transaction, so that an account that moves meanwhile isn't measured in
+        // tables it no longer uses
+        let mut tx = pool.begin().await?;
+        if VaultRepository::has_moved(&mut tx, user_id).await? {
+            return ItemRepository::stored_size(&mut tx, Some(user_id)).await;
+        }
+
+        sqlx::query_scalar(
             "SELECT
                COALESCE((SELECT SUM(LENGTH(content) + LENGTH(tags)) FROM notes WHERE user_id = ?1), 0)
              + COALESCE((SELECT SUM(LENGTH(content) + LENGTH(tags)) FROM note_versions WHERE user_id = ?1), 0)
@@ -141,10 +175,21 @@ impl UserRepository {
                          JOIN attachments_data d ON d.id = m.id WHERE m.user_id = ?1), 0)",
         )
         .bind(user_id)
-        .fetch_one(pool)
-        .await?;
+        .fetch_one(&mut *tx)
+        .await
+    }
 
-        Ok(bytes)
+    /// What the statistics give as stored, in bytes: the vaults of the accounts that have
+    /// moved, and the files of the others, by the sizes their clients gave.
+    pub async fn total_storage(pool: &SqlitePool) -> Result<i64, sqlx::Error> {
+        let mut tx = pool.begin().await?;
+        let old_files: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(size), 0) FROM attachments_meta
+             WHERE user_id NOT IN (SELECT user_id FROM vaults)",
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        Ok(old_files + ItemRepository::stored_size(&mut tx, None).await?)
     }
 
     /// Set a user's password, which also satisfies a forced change.
@@ -227,14 +272,72 @@ impl UserRepository {
 
     /// Get note count for a user
     pub async fn get_note_count(pool: &SqlitePool, user_id: &str) -> Result<i64, sqlx::Error> {
-        let result = sqlx::query!(
-            r#"SELECT COUNT(*) as count FROM notes WHERE user_id = ? AND deleted = 0"#,
-            user_id
-        )
-        .fetch_one(pool)
-        .await?;
+        sqlx::query_scalar(concat!("SELECT ", note_count!("?1")))
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+    }
 
-        Ok(result.count)
+    /// The note count of every user, by id
+    pub async fn note_counts(pool: &SqlitePool) -> Result<HashMap<String, i64>, sqlx::Error> {
+        let counts: Vec<(String, i64)> =
+            sqlx::query_as(concat!("SELECT u.id, ", note_count!("u.id"), " FROM users u"))
+                .fetch_all(pool)
+                .await?;
+        Ok(counts.into_iter().collect())
+    }
+
+    /// How many files a user's notes have, not counting deleted notes and versions, and
+    /// their size in bytes
+    pub async fn attachment_stats(
+        pool: &SqlitePool,
+        user_id: &str,
+    ) -> Result<(i64, i64), sqlx::Error> {
+        sqlx::query_as(
+            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM (
+                 SELECT m.size FROM attachments_meta m
+                 WHERE m.user_id = ?1
+                   AND NOT EXISTS (SELECT 1 FROM vaults WHERE user_id = ?1)
+                   AND EXISTS (
+                       SELECT 1 FROM note_attachments na
+                       JOIN notes n ON n.id = na.note_id AND n.user_id = na.user_id
+                       WHERE na.user_id = ?1 AND na.attachment_id = m.attachment_id
+                         AND n.deleted = 0
+                   )
+                 UNION ALL
+                 SELECT length(b.data) FROM vaults v
+                 JOIN blobs b ON b.user_id = v.user_id AND b.generation = v.generation
+                 WHERE v.user_id = ?1 AND v.state = 'ready' AND EXISTS (
+                     SELECT 1 FROM item_blobs l
+                     JOIN items i ON i.user_id = l.user_id AND i.generation = l.generation
+                                 AND i.kind = l.kind AND i.id = l.item_id
+                     WHERE l.user_id = b.user_id AND l.generation = b.generation
+                       AND l.blob_id = b.id AND l.kind = 'note' AND NOT i.gone
+                 )
+             )",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
+    }
+
+    /// When the server last stored a change to a user's notes, if it has any
+    pub async fn last_change(
+        pool: &SqlitePool,
+        user_id: &str,
+    ) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM vaults WHERE user_id = ?1) THEN (
+                 SELECT MAX(i.received_at) FROM vaults v
+                 JOIN items i ON i.user_id = v.user_id AND i.generation = v.generation
+                 WHERE v.user_id = ?1 AND v.state = 'ready'
+             ) ELSE (
+                 SELECT MAX(server_modified_at) FROM notes WHERE user_id = ?1
+             ) END",
+        )
+        .bind(user_id)
+        .fetch_one(pool)
+        .await
     }
 
     /// Get device count for a user

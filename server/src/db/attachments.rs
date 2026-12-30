@@ -273,6 +273,9 @@ impl AttachmentRepository {
     /// true it is kept for `grace` as well, and only deleted if nothing has
     /// referenced it again by then. Deleting the metadata removes the blob.
     ///
+    /// Those of an account that has moved to a sealed vault are part of its old copy,
+    /// which stays or goes whole.
+    ///
     /// Version snapshots keep attachment references as JSON. Searching that text
     /// for the id can only err towards keeping a blob.
     pub async fn purge_unreferenced(
@@ -289,7 +292,8 @@ impl AttachmentRepository {
                  SELECT 1 FROM note_attachments na
                  WHERE na.user_id = attachments_meta.user_id
                    AND na.attachment_id = attachments_meta.attachment_id
-             )",
+             )
+             AND NOT EXISTS (SELECT 1 FROM vaults v WHERE v.user_id = attachments_meta.user_id)",
             started
         )
         .execute(pool)
@@ -307,7 +311,8 @@ impl AttachmentRepository {
                    SELECT 1 FROM note_versions v
                    WHERE v.user_id = attachments_meta.user_id
                      AND instr(v.attachments, attachments_meta.attachment_id) > 0
-               )",
+               )
+               AND NOT EXISTS (SELECT 1 FROM vaults v WHERE v.user_id = attachments_meta.user_id)",
             cutoff
         )
         .execute(pool)

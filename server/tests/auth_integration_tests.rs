@@ -65,6 +65,7 @@ async fn create_test_app() -> (axum::Router, SqlitePool) {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -166,6 +167,7 @@ async fn test_user_registration_duplicate_email() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);

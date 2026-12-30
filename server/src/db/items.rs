@@ -297,6 +297,30 @@ impl ItemRepository {
         Ok(size.unwrap_or(0))
     }
 
+    /// The counted size of what is in the vaults in use, items and files: one account's,
+    /// or everybody's. An account that hasn't moved or is empty has nothing there. A
+    /// copy being prepared isn't in use.
+    pub async fn stored_size(
+        conn: &mut SqliteConnection,
+        user_id: Option<&str>,
+    ) -> Result<i64, sqlx::Error> {
+        // CROSS JOIN: the vaults first, then only what is at their generations
+        sqlx::query_scalar(concat!(
+            "SELECT coalesce((SELECT sum(",
+            counted_size!(),
+            ") FROM vaults v
+               CROSS JOIN items i ON i.user_id = v.user_id AND i.generation = v.generation
+               WHERE v.state = 'ready' AND (?1 IS NULL OR v.user_id = ?1)), 0)
+             + coalesce((
+               SELECT sum(length(b.data)) FROM vaults v
+               CROSS JOIN blobs b ON b.user_id = v.user_id AND b.generation = v.generation
+               WHERE v.state = 'ready' AND (?1 IS NULL OR v.user_id = ?1)), 0)"
+        ))
+        .bind(user_id)
+        .fetch_one(conn)
+        .await
+    }
+
     /// The id of the newest stored version of a note that is in the history of both
     /// the `pushed` revision and the server's. A version carries the revision of the
     /// state it holds, which is what makes this possible.

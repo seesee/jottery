@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 use crate::{
     api::extractors::PeerAddr,
+    api::old_format,
     api::cookies::{grant_session, CookieScope},
     db::{SessionRepository, UserRepository},
     error::AppResult,
@@ -552,11 +553,17 @@ async fn put_wrapped_key_for_user(
 ) -> AppResult<StatusCode> {
     validate_wrapped_key(&req.blob, req.kdf_version, req.kdf_iterations)?;
 
+    let condition = write_condition(headers, req.replace)?;
+
+    // The write lock from the start, so that the account can't move to a sealed vault
+    // between the check and the write
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    old_format::require_open(&mut tx, user_id, &state.config).await?;
     let now = chrono::Utc::now().to_rfc3339();
 
     // Each condition is checked by the statement that writes, so two devices
     // acting on the same read can't both succeed.
-    let written = match write_condition(headers, req.replace)? {
+    let written = match condition {
         WriteCondition::Always => sqlx::query!(
             "INSERT INTO wrapped_keys (user_id, wrapped_blob, kdf_version, kdf_iterations, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?)
@@ -572,7 +579,7 @@ async fn put_wrapped_key_for_user(
             now,
             now,
         )
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?,
         WriteCondition::IfUnchangedSince(updated_at) => sqlx::query!(
             "UPDATE wrapped_keys
@@ -585,7 +592,7 @@ async fn put_wrapped_key_for_user(
             user_id,
             updated_at,
         )
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?,
         WriteCondition::IfAbsent => sqlx::query!(
             "INSERT INTO wrapped_keys (user_id, wrapped_blob, kdf_version, kdf_iterations, created_at, updated_at)
@@ -598,7 +605,7 @@ async fn put_wrapped_key_for_user(
             now,
             now,
         )
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?,
     };
 
@@ -608,6 +615,7 @@ async fn put_wrapped_key_for_user(
             "The wrapped key has changed since it was read".to_string(),
         ));
     }
+    tx.commit().await?;
 
     tracing::info!("Wrapped key stored for user_id={}", user_id);
 

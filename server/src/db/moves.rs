@@ -1,6 +1,7 @@
 use axum::http::StatusCode;
 use sqlx::{SqliteConnection, SqlitePool};
 
+use super::vaults::ALREADY_EXPIRED;
 use crate::{
     error::{AppError, AppResult},
     models::{MoveInfo, PreparedItem},
@@ -100,7 +101,9 @@ pub(super) enum Doomed<'a> {
 impl Doomed<'_> {
     /// Whether nothing needs it. A sealed copy is needed if it is a ready account's
     /// current one or being prepared; an empty account has a generation too, but
-    /// nothing in it. The old one is all there is of an account that hasn't moved.
+    /// nothing in it. The old one is all there is of an account that hasn't moved, which
+    /// has no row here. An account can be emptied before it has gone, and is no longer
+    /// ready then; it says so by the time it sets.
     async fn may_go(self, conn: &mut SqliteConnection, user_id: &str) -> Result<bool, sqlx::Error> {
         match self {
             Doomed::Sealed(generation) => sqlx::query_scalar(
@@ -113,10 +116,12 @@ impl Doomed<'_> {
             .bind(generation),
             Doomed::Old { now } => sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM vaults
-                                WHERE user_id = ? AND state = 'ready' AND old_copy_expires_at <= ?)",
+                                WHERE user_id = ? AND old_copy_expires_at <= ?
+                                  AND (state = 'ready' OR old_copy_expires_at = ?))",
             )
             .bind(user_id)
-            .bind(now),
+            .bind(now)
+            .bind(ALREADY_EXPIRED),
         }
         .fetch_one(conn)
         .await
@@ -287,13 +292,31 @@ impl MoveRepository {
         Ok(HeldMove { move_id, generation })
     }
 
-    /// Forget the account's move, whoever holds it, and return its generation. The
-    /// copy is left for `delete_copy`, once this has been committed.
-    pub async fn end(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
+    /// Forget the account's move, whoever holds it, and return its generation if there
+    /// was one. The copy is left for `delete_copy`, once this has been committed.
+    pub async fn end(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+    ) -> Result<Option<i64>, sqlx::Error> {
         sqlx::query_scalar("DELETE FROM vault_moves WHERE user_id = ? RETURNING generation")
             .bind(user_id)
-            .fetch_one(conn)
+            .fetch_optional(conn)
             .await
+    }
+
+    /// The same for one with no activity since `cutoff`. It is one statement, so a
+    /// device that comes back at the last moment either keeps its move or finds it gone.
+    pub async fn end_idle(
+        pool: &SqlitePool,
+        user_id: &str,
+        cutoff: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let ended = sqlx::query("DELETE FROM vault_moves WHERE user_id = ? AND active_at < ?")
+            .bind(user_id)
+            .bind(cutoff)
+            .execute(pool)
+            .await?;
+        Ok(ended.rows_affected() > 0)
     }
 
     /// Count what the copy has grown by, and return its new counted size. The

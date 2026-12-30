@@ -46,6 +46,9 @@ pub const PAGE_BYTES: i64 = 16 * 1024 * 1024;
 /// How long a move may go without activity before another device can take it over.
 pub const MOVE_IDLE_MINUTES: i64 = 15;
 
+/// How long a move may go without activity before housekeeping ends it.
+pub const MOVE_RETENTION_DAYS: i64 = 7;
+
 /// How long the copy from before the upgrade is kept, for the operator to recover from.
 pub const OLD_COPY_RETENTION_DAYS: i64 = 30;
 

@@ -1,4 +1,7 @@
-use sqlx::SqliteConnection;
+use sqlx::{SqliteConnection, SqlitePool};
+
+/// How many files housekeeping deletes in one transaction, as each can be large.
+const FILE_BATCH: i64 = 20;
 
 /// Sealed files, by account and generation, and which of them no item names.
 ///
@@ -166,5 +169,61 @@ impl BlobRepository {
         .execute(conn)
         .await?;
         Ok(())
+    }
+
+    /// Delete the files of the vault in use that nothing has named since before
+    /// `cutoff`, and return how many went. Each batch looks again, under the write lock,
+    /// for a mark that is still old enough and for a live item that names the file, as
+    /// a device can send either in between.
+    ///
+    /// The files of a copy that a move is preparing are never touched: they can arrive
+    /// long before the notes that name them, and the move's device counts them.
+    pub async fn delete_unused(
+        pool: &SqlitePool,
+        user_id: &str,
+        cutoff: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let mut deleted = 0;
+        loop {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let due: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT u.generation, u.blob_id FROM vaults v
+                 JOIN unused_blobs u ON u.user_id = v.user_id AND u.generation = v.generation
+                 WHERE v.user_id = ? AND v.state = 'ready' AND u.since < ?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM item_blobs l
+                       JOIN items i ON i.user_id = l.user_id AND i.generation = l.generation
+                                   AND i.kind = l.kind AND i.id = l.item_id
+                       WHERE l.user_id = u.user_id AND l.generation = u.generation
+                         AND l.blob_id = u.blob_id AND NOT i.gone
+                   )
+                 LIMIT ?",
+            )
+            .bind(user_id)
+            .bind(cutoff)
+            .bind(FILE_BATCH)
+            .fetch_all(&mut *tx)
+            .await?;
+
+            for (generation, id) in &due {
+                for sql in [
+                    "DELETE FROM blobs WHERE user_id = ? AND generation = ? AND id = ?",
+                    "DELETE FROM unused_blobs WHERE user_id = ? AND generation = ? AND blob_id = ?",
+                ] {
+                    sqlx::query(sql)
+                        .bind(user_id)
+                        .bind(generation)
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+            tx.commit().await?;
+
+            deleted += due.len() as u64;
+            if (due.len() as i64) < FILE_BATCH {
+                return Ok(deleted);
+            }
+        }
     }
 }

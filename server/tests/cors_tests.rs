@@ -106,6 +106,14 @@ async fn the_headers_clients_send_are_allowed() {
 }
 
 #[tokio::test]
+async fn a_new_client_can_say_which_format_it_reads() {
+    let headers = preflight(Some(&["https://notes.example.com"]), "https://notes.example.com").await;
+
+    let allowed = headers[header::ACCESS_CONTROL_ALLOW_HEADERS].to_str().unwrap().to_lowercase();
+    assert!(allowed.split(',').any(|name| name.trim() == "jottery-format"), "{allowed}");
+}
+
+#[tokio::test]
 async fn credentials_are_never_allowed() {
     for allowed in [&["https://notes.example.com"][..], &["*"][..]] {
         let headers = preflight(Some(allowed), "https://notes.example.com").await;

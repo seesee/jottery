@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The largest whole number a JavaScript client holds exactly.
-const MAX_GENERATION: i64 = (1 << 53) - 1;
+pub const MAX_GENERATION: i64 = (1 << 53) - 1;
 
 /// Deliberately not `Debug`, so that a `{:?}` can't log the wrapped key or key id.
 #[derive(Deserialize)]

@@ -12,13 +12,14 @@ use jottery_server::{
     api,
     app::build_app,
     config::Config,
-    db::init_pool,
+    db::{init_pool, BlobRepository, ItemRepository, SessionRepository},
+    models::{CreateSessionParams, SealedItem, Session},
     utils::{crypto::hash_sha256, password::hash_password_with_params},
     AppState,
 };
 use serde_json::Value;
 use sqlx::SqlitePool;
-use std::{path::PathBuf, sync::Arc};
+use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use tokio::sync::broadcast;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -83,19 +84,25 @@ pub fn test_config() -> Config {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
     }
 }
 
-pub fn app_with(pool: &SqlitePool, config: Config) -> Router {
+/// What the handlers share, for a test that calls one itself or listens for events.
+pub fn state_with(pool: &SqlitePool, config: Config) -> Arc<AppState> {
     let (sync_broadcast, _) = broadcast::channel(100);
-    build_app(Arc::new(AppState {
+    Arc::new(AppState {
         pool: pool.clone(),
         config,
         sync_broadcast,
         sse_tokens: api::sse::create_token_store(),
         login_throttle: Default::default(),
         shutdown: Default::default(),
-    }))
+    })
+}
+
+pub fn app_with(pool: &SqlitePool, config: Config) -> Router {
+    build_app(state_with(pool, config))
 }
 
 pub fn app(pool: &SqlitePool) -> Router {
@@ -464,4 +471,214 @@ where
         tokio::task::yield_now().await;
     }
     tokio::join!(first, second)
+}
+
+/// Every `(method, path)` the router in `app.rs` serves under `/api/`, read from
+/// its source: each `.route("path", get(..).delete(..))` call, however it wraps.
+pub fn routes_in_router(source: &str) -> BTreeSet<(String, String)> {
+    let mut routes = BTreeSet::new();
+    for (start, _) in source.match_indices(".route(") {
+        // The call's own text, up to its closing parenthesis
+        let call = &source[start + ".route(".len()..];
+        let mut depth = 1;
+        let end = call
+            .char_indices()
+            .find(|&(_, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+                depth == 0
+            })
+            .map(|(index, _)| index)
+            .expect("unbalanced .route(");
+        let call = &call[..end];
+
+        let Some(path) = call.split('"').nth(1).filter(|path| path.starts_with("/api/")) else {
+            continue;
+        };
+        for method in ["get", "post", "put", "patch", "delete"] {
+            let token = format!("{method}(");
+            let found = call.match_indices(&token).any(|(index, _)| {
+                // A routing function, not the end of a longer name
+                index == 0 || !call[..index].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            });
+            if found {
+                routes.insert((method.to_uppercase(), path.to_string()));
+            }
+        }
+    }
+    routes
+}
+
+/// An account with one device: (user id, device id, API key).
+pub async fn account(pool: &SqlitePool) -> (String, String, String) {
+    let user = create_user(pool, &format!("{}@example.com", new_id()), &random_password()).await;
+    let (device, key) = create_device(pool, &user).await;
+    (user, device, key)
+}
+
+/// A session of an account that has just signed in, and its token.
+pub async fn sign_in(pool: &SqlitePool, user_id: &str) -> (Session, String) {
+    let token = new_id();
+    let params = CreateSessionParams {
+        user_id: user_id.to_string(),
+        token: token.clone(),
+        expires_at: "2999-01-01T00:00:00+00:00".to_string(),
+        user_agent: None,
+        ip_address: None,
+    };
+    (SessionRepository::create(pool, params).await.unwrap(), token)
+}
+
+/// Where the old format keeps an account's data, each as a table with a `user_id`.
+pub const OLD_TABLES: [&str; 8] = [
+    "notes",
+    "note_versions",
+    "note_attachments",
+    "attachments_meta",
+    "(SELECT m.user_id FROM attachments_data d JOIN attachments_meta m ON m.id = d.id)",
+    "saved_searches",
+    "note_deletions",
+    "wrapped_keys",
+];
+
+/// The old rows that `fill_old_format` makes, by `OLD_TABLES`.
+pub const OLD_COPY: [i64; 8] = [1, 1, 1, 1, 1, 1, 1, 1];
+
+/// Give an account one of everything the old format has: the note `n` with a version
+/// and the file `f`, a saved search, a deletion and a wrapped key.
+pub async fn fill_old_format(app: &Router, api_key: &str) {
+    let time = "2024-01-01T00:00:00Z";
+    let mut with_file = note_with_attachments("n", "old", time, &["f"]);
+    with_file["contentHash"] = serde_json::json!("hash-old");
+    let fields = serde_json::json!({
+        "notes": [with_file, note("deleted", "old", time)],
+        "versions": [version("n", 1, "old")],
+        "attachments": [blob("f", b"file")],
+        "savedSearches": [saved_search("s", "old", time)],
+    });
+    push(app, api_key, fields).await;
+    let deletion = serde_json::json!({ "id": "deleted", "deletedAt": "2024-02-01T00:00:00Z" });
+    push(app, api_key, serde_json::json!({ "deletions": [deletion] })).await;
+    let key = serde_json::json!({ "blob": "old wrapped", "kdfVersion": 1, "kdfIterations": 600_000 });
+    let (status, reply) =
+        call(app, "PUT", "/api/v1/auth/wrapped-key", Some(api_key), Some(key)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// How many rows an account has in each of `OLD_TABLES`.
+pub async fn old_rows(pool: &SqlitePool, user_id: &str) -> [i64; 8] {
+    let mut counts = [0; 8];
+    for (count, table) in counts.iter_mut().zip(OLD_TABLES) {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE user_id = ?");
+        *count = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(user_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    }
+    counts
+}
+
+/// How many items, links, files and marks of unused files an account has at a
+/// generation.
+pub async fn sealed_rows(pool: &SqlitePool, user_id: &str, generation: i64) -> [i64; 4] {
+    let mut counts = [0; 4];
+    for (count, table) in
+        counts.iter_mut().zip(["items", "item_blobs", "blobs", "unused_blobs"])
+    {
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE user_id = ? AND generation = ?");
+        *count = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(user_id)
+            .bind(generation)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    }
+    counts
+}
+
+/// Put sealed items and files at a generation, whatever the account's own is: as a
+/// move or an unfinished deletion has them there.
+pub async fn put_sealed(
+    pool: &SqlitePool,
+    (user_id, device): (&str, &str),
+    generation: i64,
+    items: impl IntoIterator<Item = Value>,
+    files: &[&str],
+) {
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    for item in items {
+        let item: SealedItem = serde_json::from_value(item).unwrap();
+        ItemRepository::put(&mut tx, user_id, device, generation, &item, &now).await.unwrap();
+    }
+    for file in files {
+        BlobRepository::put(&mut tx, user_id, generation, file, &[1; 40], &now).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+/// A sealed item that names these files.
+pub fn naming(mut item: Value, files: &[&str]) -> Value {
+    item["blobs"] = serde_json::json!(files);
+    item
+}
+
+/// Move an account to a new key as far as it goes without the switch: a copy of one
+/// note with one file. Returns the body of the commit.
+pub async fn prepare_move(app: &Router, api_key: &str) -> Value {
+    let next = "/api/v2/vault/next";
+    let (status, started) =
+        call(app, "POST", next, Some(api_key), Some(serde_json::json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "{started}");
+    let move_id = started["moveId"].as_str().unwrap();
+
+    let items = [naming(sealed("note", "n", "new", &[]), &["f"])];
+    let body = serde_json::json!({ "moveId": move_id, "items": items });
+    let (status, reply) =
+        call(app, "PUT", &format!("{next}/items"), Some(api_key), Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
+    let file = Request::builder()
+        .method("PUT")
+        .uri(format!("{next}/blobs/f?moveId={move_id}"))
+        .header("authorization", format!("Bearer {api_key}"))
+        .body(Body::from(vec![1; 40]))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(file).await.unwrap().status(), StatusCode::CREATED);
+
+    let (_, vault) = call(app, "GET", "/api/v2/vault", Some(api_key), None).await;
+    let (key_updated_at, cursor) = if vault["state"] == "ready" {
+        let named =
+            (vault["generation"].as_i64().unwrap(), vault["keyId"].as_str().unwrap().to_string());
+        let page = pull_sealed(app, api_key, &named, "", Some(500)).await;
+        (vault["keyUpdatedAt"].clone(), page["nextCursor"].clone())
+    } else {
+        let page = pull(app, api_key, serde_json::json!({ "cursor": "", "limit": 500 })).await;
+        let (_, key) = call(app, "GET", "/api/v1/auth/wrapped-key", Some(api_key), None).await;
+        (key["updatedAt"].clone(), page["nextCursor"].clone())
+    };
+    serde_json::json!({
+        "moveId": move_id,
+        "keyId": new_key_id(),
+        "wrappedKey": "wrapped anew",
+        "keyUpdatedAt": key_updated_at,
+        "items": 1,
+        "blobs": 1,
+        "readUpTo": cursor,
+    })
+}
+
+pub async fn commit_move(app: &Router, api_key: &str, body: &Value) -> (StatusCode, Value) {
+    call(app, "POST", "/api/v2/vault/next/commit", Some(api_key), Some(body.clone())).await
+}
+
+/// Move an account to a new key, or from the old format. Returns its new vault.
+pub async fn moved(app: &Router, api_key: &str) -> (i64, String) {
+    let body = prepare_move(app, api_key).await;
+    let (status, reply) = commit_move(app, api_key, &body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    (reply["generation"].as_i64().unwrap(), body["keyId"].as_str().unwrap().to_string())
 }
