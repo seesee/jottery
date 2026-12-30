@@ -120,7 +120,7 @@ describe('sync protocol', () => {
 
   describe('a note in a conflict whose next push is refused', () => {
     /** What the server does, for each test to set */
-    let onPush: (request: SyncPushRequest) => Response;
+    let onPush: (request: SyncPushRequest) => Response | Promise<Response>;
     let onPull: () => Response;
     /** The server's side of the conflict */
     let theirs: SyncNote;
@@ -129,6 +129,12 @@ describe('sync protocol', () => {
     const pullAnswer = (answer: PullResponse) => HttpResponse.json({ notes: [], attachments: [], versions: [], syncedAt: NOW, ...answer });
     const accept = (request: SyncPushRequest) => pushAnswer({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW, serverVersion: 1 })) });
     const refuse = (status: number) => () => new HttpResponse('refused', { status });
+    /** The server has its own version of each note, which wasn't built on what was sent */
+    const reject = (request: SyncPushRequest) => pushAnswer({ rejected: request.notes.map(({ id }) => ({
+      id, reason: 'conflict', serverModifiedAt: LATER, serverContent: theirs.content, serverTags: [], serverVersion: 2, serverAttachments: [],
+      serverPinned: false, serverContentHash: HASH('s'), serverParentHash: theirs.parentHash, serverHashChain: theirs.hashChain,
+      ancestorHash: theirs.parentHash!,
+    })) });
     const state = async (id: string) => (await syncRepository.getNoteSyncMetadata(id))!;
     const textOf = async (id: string) => (await noteService.getNote(id))?.content;
 
@@ -153,14 +159,24 @@ describe('sync protocol', () => {
       theirs = await remoteNote(1, {
         id, content: await encrypted('theirs'), contentHash: HASH('s'), parentHash: base, hashChain: [HASH('s'), base],
       });
-      onPush = () => pushAnswer({ rejected: [{
-        id, reason: 'conflict', serverModifiedAt: LATER, serverContent: theirs.content, serverTags: [], serverVersion: 2, serverAttachments: [],
-        serverPinned: false, serverContentHash: HASH('s'), serverParentHash: base, serverHashChain: [HASH('s'), base], ancestorHash: base,
-      }] });
+      onPush = reject;
       await syncService.syncNow();
       expect(await state(id)).toMatchObject({ lastSyncStatus: 'conflict' });
       expect((await noteRepository.getById(id))!.needsSync).toBe(false);
       return id;
+    }
+
+    /** Another tab of the app: the same storage, and a sync of its own */
+    const anotherTab = () => new (syncService.constructor as new () => typeof syncService)();
+
+    async function reconnect(endpoint = ENDPOINT): Promise<void> {
+      server.use(http.delete(`${ENDPOINT}/api/v1/sync/device`, () => new HttpResponse(null, { status: 204 })));
+      await syncService.disconnect();
+      await syncRepository.updateMetadata({
+        apiKey: JSON.stringify(await cryptoService.encryptText('new key', masterKey)),
+        clientId: 'again', syncEnabled: true, syncEndpoint: endpoint,
+      });
+      settings.set({ ...DEFAULT_SETTINGS, syncEnabled: true });
     }
 
     async function expectStillInConflict(id: string): Promise<void> {
@@ -300,6 +316,231 @@ describe('sync protocol', () => {
       expect(await textOf(id)).toBe(text);
       expect(await getConflicts()).toEqual([]);
       expect(await state(id)).toMatchObject({ lastSyncStatus: 'synced', conflictData: undefined });
+    });
+
+    it('stays in its conflict when it is refused after its batch was split', async () => {
+      const id = await noteInConflict();
+      const other = await noteService.createNote('beside it');
+      onPush = request => request.notes.some(note => note.id === id) ? refuse(413)() : accept(request);
+      onPull = () => pullAnswer({ notes: [theirs] });
+      const sent = pushes.length;
+
+      await syncService.syncNow(true);
+
+      expect(pushes.slice(sent).map(push => push.notes.length)).toEqual([2, 1, 1]);
+      await expectStillInConflict(id);
+      expect(await state(other.id)).toMatchObject({ lastSyncStatus: 'synced' });
+    });
+
+    describe('and the device disconnects and connects again', () => {
+      it.each([413, 500, 507])('keeps its text when a full sync gets %i and then pulls the server\'s copy', async status => {
+        const id = await noteInConflict();
+        await reconnect();
+        onPush = refuse(status);
+        onPull = () => pullAnswer({ notes: [theirs] });
+
+        await syncService.syncNow(true);
+
+        await expectStillInConflict(id);
+      });
+
+      it('is sent by an ordinary first sync, and offered again', async () => {
+        const id = await noteInConflict();
+        await reconnect();
+        onPush = reject;
+        onPull = () => pullAnswer({ notes: [theirs] });
+        const sent = pushes.length;
+
+        await syncService.syncNow();
+
+        expect(pushes.slice(sent).flatMap(push => push.notes).map(note => note.id)).toEqual([id]);
+        await expectStillInConflict(id);
+
+        await resolveKeepMine(id);
+        onPush = accept;
+        onPull = () => pullAnswer({}); // the same copy again would be older than what it is sent
+        await syncService.syncNow();
+        expect(await textOf(id)).toBe('mine');
+        expect(await state(id)).toMatchObject({ lastSyncStatus: 'synced', conflictData: undefined });
+      });
+
+      it.each<[string, (id: string) => Response]>([
+        ['refuses it', refuse(413)],
+        ['skips it as deleted', id => pushAnswer({ skippedDeleted: [id] })],
+      ])('isn\'t deleted because another device deleted it, if the server %s', async (_what, answer) => {
+        const id = await noteInConflict();
+        await reconnect();
+        onPush = () => answer(id);
+        onPull = () => pullAnswer({ deletions: [{ id, deletedAt: LATER }] });
+
+        await syncService.syncNow();
+
+        expect(await textOf(id)).toBe('mine');
+        expect(await noteRepository.getById(id)).toMatchObject({ needsSync: true, deleted: false });
+      });
+
+      it('isn\'t deleted from the bin either', async () => {
+        const id = await noteInConflict();
+        await noteService.deleteNote(id);
+        await reconnect();
+        onPush = refuse(413);
+        onPull = () => pullAnswer({ deletions: [{ id, deletedAt: LATER }] });
+
+        await syncService.syncNow();
+
+        expect(await textOf(id)).toBe('mine');
+      });
+
+      it('marks only the notes in a conflict, so that others give way to a deletion', async () => {
+        const id = await noteInConflict();
+        onPush = accept;
+        const { id: settled } = await noteService.createNote('settled');
+        await syncService.syncNow();
+
+        await reconnect();
+
+        expect((await noteRepository.getById(id))!.needsSync).toBe(true);
+        expect((await noteRepository.getById(settled))!.needsSync).toBe(false);
+      });
+    });
+
+    it('stays in its conflict when the device moves to another server', async () => {
+      const id = await noteInConflict();
+      await syncRepository.updateMetadata({ syncEndpoint: 'https://other.example.com' });
+      await expectStillInConflict(id);
+    });
+
+    describe('while an answer to an older push is on its way', () => {
+      /** The first push is answered only once `meanwhile` has run in another tab */
+      async function answeredLate(meanwhile: () => Promise<void>, sync: () => Promise<unknown>): Promise<void> {
+        onPush = async request => {
+          await meanwhile();
+          return accept(request);
+        };
+        await sync();
+      }
+
+      it('keeps a conflict raised by a newer save', async () => {
+        const id = await noteInConflict();
+        await resolveKeepMine(id);
+        await answeredLate(async () => {
+          await noteService.updateNote(id, { content: 'mine, later' });
+          onPush = reject;
+          await anotherTab().syncNow();
+          expect(await state(id)).toMatchObject({ lastSyncStatus: 'conflict' });
+        }, () => syncService.syncNow());
+
+        expect(await getConflicts()).toEqual([id]);
+
+        onPull = () => pullAnswer({ notes: [theirs] });
+        await syncService.syncNow();
+        expect(await textOf(id)).toBe('mine, later');
+        expect(await getConflicts()).toEqual([id]);
+      });
+
+      it('keeps a conflict raised over the same save', async () => {
+        const id = await noteInConflict();
+        await resolveKeepMine(id);
+        await answeredLate(async () => {
+          onPush = reject;
+          await anotherTab().syncNow();
+        }, () => syncService.syncNow());
+
+        await expectStillInConflict(id);
+      });
+
+      it('keeps a conflict raised after the older save was read, before it was sent', async () => {
+        const id = await noteInConflict();
+        await resolveKeepMine(id);
+        const versions = versionRepository.getVersionsForNote.bind(versionRepository);
+        let other = false;
+        const reads = vi.spyOn(versionRepository, 'getVersionsForNote').mockImplementation(async noteId => {
+          if (!other) {
+            other = true;
+            await noteService.updateNote(id, { content: 'mine, later' });
+            onPush = reject;
+            await anotherTab().syncNow();
+            onPush = accept;
+          }
+          return versions(noteId);
+        });
+        await syncService.syncNow();
+        reads.mockRestore();
+
+        expect(other).toBe(true);
+        expect(await textOf(id)).toBe('mine, later');
+        expect(await getConflicts()).toEqual([id]);
+      });
+
+      it('settles the conflict that the push answered, and leaves the newer save to be sent', async () => {
+        const id = await noteInConflict();
+        await answeredLate(
+          async () => { await noteService.updateNote(id, { content: 'mine, later' }); },
+          () => syncService.syncNow(true),
+        );
+
+        expect(await getConflicts()).toEqual([]);
+        expect(await noteRepository.getById(id)).toMatchObject({ needsSync: true });
+        expect(await textOf(id)).toBe('mine, later');
+      });
+
+      it('stays marked when the device disconnects as the refusal arrives', async () => {
+        const id = await noteInConflict();
+        await resolveKeepMine(id);
+        onPush = reject;
+        const read = noteRepository.getById.bind(noteRepository);
+        let disconnected = false;
+        const reads = vi.spyOn(noteRepository, 'getById').mockImplementation(async noteId => {
+          // Between storing the conflict and clearing the mark
+          if (!disconnected && (await syncRepository.getNoteSyncMetadata(id))?.conflictData) {
+            disconnected = true;
+            await syncRepository.clearAll();
+          }
+          return read(noteId);
+        });
+        await syncService.syncNow();
+        reads.mockRestore();
+
+        expect(disconnected).toBe(true);
+        expect((await noteRepository.getById(id))!.needsSync).toBe(true);
+      });
+    });
+
+    describe('settled while a pull is reading it', () => {
+      it('isn\'t raised again by what the pull had read', async () => {
+        const id = await noteInConflict();
+        onPull = () => pullAnswer({ deletions: [{ id, deletedAt: LATER }] });
+        await syncService.syncNow();
+        expect((await state(id)).conflictData?.serverDeletedAt).toBe(LATER);
+
+        const read = syncRepository.getNoteSyncMetadata.bind(syncRepository);
+        let settled = false;
+        const reads = vi.spyOn(syncRepository, 'getNoteSyncMetadata').mockImplementation(async noteId => {
+          const row = await read(noteId);
+          if (!settled) {
+            settled = true;
+            await resolveKeepMine(id);
+          }
+          return row;
+        });
+        onPull = () => pullAnswer({ notes: [theirs] });
+        await syncService.syncNow();
+        reads.mockRestore();
+
+        expect(settled).toBe(true);
+        expect(await textOf(id)).toBe('mine');
+        expect(await getConflicts()).toEqual([]);
+        expect((await state(id)).conflictData).toBeUndefined();
+      });
+
+      it('isn\'t raised again by a change to its sync state', async () => {
+        const id = await noteInConflict();
+        await Promise.all([resolveKeepMine(id), syncRepository.oweAttachments(id, [ID(50)])]);
+        const update = syncRepository.updateNoteSyncMetadata(id, { pendingAttachmentIds: [] });
+        await Promise.all([update, syncRepository.updateNoteSyncMetadata(id, { serverVersion: 7 })]);
+
+        expect(await state(id)).toMatchObject({ pendingAttachmentIds: [], serverVersion: 7, conflictData: undefined });
+      });
     });
 
     describe('once a conflict has settled itself', () => {
@@ -2710,7 +2951,7 @@ describe('sync protocol', () => {
      */
     function beforeTheSyncWrites(change: () => Promise<unknown>): { ran: () => boolean } {
       let ran = false;
-      for (const method of ['update', 'amend', 'replaceIfUnchanged', 'deleteUnlessUnsent', 'holdUnlessUnsent'] as const) {
+      for (const method of ['update', 'amend', 'amendWithSyncState', 'replaceIfUnchanged', 'deleteUnlessUnsent', 'holdUnlessUnsent'] as const) {
         const original = (noteRepository[method] as (...args: unknown[]) => Promise<unknown>).bind(noteRepository);
         vi.spyOn(noteRepository, method).mockImplementation((async (...args: unknown[]) => {
           if (!ran) {

@@ -149,6 +149,9 @@ Lists are JSON arrays, not strings holding JSON.
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`.
 
+A backup doesn't hold conflicts that wait for a choice. A note in one is written with
+`needsSync: true`, so that a sync after a restore can't replace its text.
+
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
 JSON-encoded string, so a reader has to accept both. Soft-deleted notes are included.
