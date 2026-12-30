@@ -8,9 +8,10 @@ use axum::{
     http::{Request, StatusCode},
     Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use common::*;
 use http_body_util::BodyExt;
-use jottery_server::config::Config;
+use jottery_server::{config::Config, db::{counted_size, ItemRepository}, models::SealedItem};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tower::ServiceExt;
@@ -106,6 +107,23 @@ fn gone(id: &str, rev: &str, ancestors: &[&str]) -> Value {
 
 fn version_of(note_id: &str, id: &str, rev: &str) -> Value {
     with(sealed("version", id, rev, &[]), "noteId", json!(note_id))
+}
+
+/// A note that counts for `size` bytes: its data, and `[]` for its ancestors.
+fn of_size(id: &str, rev: &str, size: usize) -> Value {
+    sealed_with_data("note", id, rev, &[], &vec![2; size - 2])
+}
+
+/// With as many earlier revisions as one item may have: a million bytes as stored,
+/// of which `data` shows nothing.
+fn long_history(item: Value) -> Value {
+    with(item, "ancestors", json!(vec![rev("old"); 40_000]))
+}
+
+/// Naming 10,000 files, which counts for over 2 MB.
+fn many_files(item: Value) -> Value {
+    let files: Vec<String> = (0..10_000).map(|n| format!("{n:036}")).collect();
+    with(item, "blobs", json!(files))
 }
 
 fn accepted(items: &[&Value]) -> Value {
@@ -245,6 +263,46 @@ async fn the_common_version_may_come_in_the_same_push() {
         .await;
 
     assert_eq!(response["rejected"][0]["ancestor"]["id"], json!("v1"));
+}
+
+#[tokio::test]
+async fn a_reply_carries_heads_only_up_to_a_pages_worth() {
+    // For each note: the size of its head, of the version both sides share, if it
+    // is stored, and whether the rejection carries them
+    let small = 100;
+    for (name, notes) in [
+        ("exactly full", vec![(8 * MB, 0, true), (8 * MB, 0, true), (small, 0, false)]),
+        // Nor does a later one that would fit
+        ("a byte over", vec![(8 * MB, 0, true), (8 * MB + 1, 0, false), (small, 0, false)]),
+        ("versions count", vec![(small, 0, true), (8 * MB, 8 * MB, false)]),
+        ("the first always goes", vec![(17 * MB, small, true), (small, 0, false)]),
+    ] {
+        let f = setup_with(Config { max_note_content_size: 17 * MB, ..test_config() }).await;
+        f.limit_storage("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
+        let mut stale = Vec::new();
+        for (head, version, _) in &notes {
+            let id = new_id();
+            // One revision as stored takes 24 bytes more than none
+            let head = of_size(&id, "theirs", head - 24);
+            f.push([with(head, "ancestors", json!([rev("shared")]))]).await;
+            if *version > 0 {
+                let shared = with(of_size(&new_id(), "shared", *version), "noteId", json!(id));
+                f.push([with(shared, "kind", json!("version"))]).await;
+            }
+            stale.push(sealed("note", &id, "mine", &["shared"]));
+        }
+
+        let response = f.push(stale.clone()).await;
+
+        let rejected = response["rejected"].as_array().unwrap();
+        assert_eq!(rejected.len(), notes.len(), "{name}");
+        for ((item, sent), (_, version, carried)) in rejected.iter().zip(&stale).zip(&notes) {
+            assert_eq!(item["id"], sent["id"], "{name}");
+            // Absent rather than null
+            assert_eq!(item.get("head").is_some(), *carried, "{name}");
+            assert_eq!(item.get("ancestor").is_some(), *carried && *version > 0, "{name}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -529,21 +587,22 @@ async fn one_bad_item_fails_the_whole_push() {
         ("a long id", with(item(), "id", json!(long(201))), bad),
         ("a line feed in an id", with(item(), "id", json!("a\nb")), bad),
         ("no revision", with(item(), "rev", json!("")), bad),
-        ("a long revision", with(item(), "rev", json!(long(65))), bad),
-        ("a revision in base64", with(item(), "rev", json!("a+b/")), bad),
-        ("a bad ancestor", with(item(), "ancestors", json!(["r0", "a b"])), bad),
+        ("a short revision", with(item(), "rev", json!(long(21))), bad),
+        ("a long revision", with(item(), "rev", json!(long(23))), bad),
+        ("a revision in base64", with(item(), "rev", json!("a+b/".to_string() + &long(18))), bad),
+        ("a bad ancestor", with(item(), "ancestors", json!([long(22), "a b".to_string() + &long(19)])), bad),
         ("a bad file id", with(item(), "blobs", json!([""])), bad),
         ("a bad note id", with(item(), "noteId", json!("a\u{0}")), bad),
         ("a version of nothing", sealed("version", "v", "r1", &[]), bad),
         ("a deleted version", with(version_of(&id, "v", "r1"), "gone", json!(true)), bad),
         ("data that isn't base64", with(item(), "data", json!("not base64!")), bad),
         ("data too short to be sealed", data(28), bad),
-        ("no data", json!({ "kind": "note", "id": id, "rev": "r1" }), bad),
+        ("no data", json!({ "kind": "note", "id": id, "rev": long(22) }), bad),
         ("no object", json!("secret"), bad),
         ("too much data", data(largest + 1), too_large),
         (
             "too many ancestors",
-            with(item(), "ancestors", json!(vec![long(64); MB / 64 + 1])),
+            with(item(), "ancestors", json!(vec![long(22); MB / 22 + 1])),
             too_large,
         ),
         (
@@ -565,8 +624,8 @@ async fn one_bad_item_fails_the_whole_push() {
     let mut most = data(largest);
     most["kind"] = json!(long(20));
     most["id"] = json!(long(200));
-    most["rev"] = json!("Az09-_".to_string() + &long(58));
-    most["ancestors"] = json!(vec![long(64); 10_000]);
+    most["rev"] = json!("Az09-_".to_string() + &long(16));
+    most["ancestors"] = json!(vec![long(22); MB / 22]);
     let least = sealed_with_data("note", &id, "r1", &[], &[2; 29]);
     f.push([most.clone(), least.clone()]).await;
     assert_eq!(f.stored().await, [most, least]);
@@ -590,14 +649,63 @@ async fn the_same_item_twice_in_one_push_is_refused() {
 async fn a_push_over_the_accounts_upload_limit_is_refused() {
     let f = setup().await;
     f.limit_storage("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
-    // Its size is that of the decoded data, which takes a third more as base64
-    let half = |size| sealed_with_data("note", &new_id(), "r1", &[], &vec![2; size]);
+    let half = |size| of_size(&new_id(), "r1", size);
 
     let (status, _) = f.try_push([half(MB / 2), half(MB / 2)]).await;
     assert_eq!(status, StatusCode::OK);
     let (status, _) = f.try_push([half(MB / 2), half(MB / 2 + 1)]).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(f.stored().await.len(), 2);
+}
+
+#[tokio::test]
+async fn the_size_counted_before_storing_is_the_one_counted_after() {
+    let f = setup().await;
+    let id = new_id();
+    // Two files, one of them twice, and ids whose bytes aren't their characters
+    let files = json!(["a", "naïve-✓", "a"]);
+    let note = with(sealed("note", &id, "r1", &["r0", "x"]), "blobs", files.clone());
+    let version = with(version_of(&id, "é:1", "r1"), "blobs", files.clone());
+    let deletion = with(gone(&new_id(), "d1", &["r1"]), "blobs", files);
+    f.push([note.clone(), version.clone(), deletion.clone()]).await;
+
+    let link = |kind: &str, id: &str, file: &str| 36 + kind.len() + id.len() + file.len();
+    for (item, links) in [
+        (note, link("note", &id, "a") + link("note", &id, "naïve-✓")),
+        (version, link("version", "é:1", "a") + link("version", "é:1", "naïve-✓")),
+        (deletion, 0),
+    ] {
+        let item: SealedItem = serde_json::from_value(item).unwrap();
+        let data = STANDARD.decode(&item.data).unwrap().len();
+        let revisions = if item.ancestors.is_empty() { 2 } else { 1 + 25 * item.ancestors.len() };
+        let mut conn = f.db.pool.acquire().await.unwrap();
+        let stored = ItemRepository::size(&mut conn, &f.user, 1, &item.kind, &item.id)
+            .await
+            .unwrap();
+
+        assert_eq!(counted_size(&f.user, &item, data), stored, "{}", item.kind);
+        assert_eq!(stored, (data + revisions + 2 * links) as i64, "{}", item.kind);
+    }
+}
+
+#[tokio::test]
+async fn long_lists_count_towards_the_upload_limit() {
+    for (name, grow, limit) in [
+        ("ancestors", long_history as fn(Value) -> Value, 1),
+        ("files", many_files, 3),
+    ] {
+        let f = setup().await;
+        sqlx::query("UPDATE users SET max_upload_size_mb = ? WHERE id = ?")
+            .bind(limit)
+            .bind(&f.user)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        let item = || grow(sealed("note", &new_id(), "r1", &[]));
+
+        assert_eq!(f.try_push([item(), item()]).await.0, StatusCode::PAYLOAD_TOO_LARGE, "{name}");
+        assert_eq!(f.try_push([item()]).await.0, StatusCode::OK, "{name}");
+    }
 }
 
 #[tokio::test]
@@ -630,6 +738,41 @@ async fn pushes_count_towards_the_quota() {
 
     assert_eq!(f.try_push([big()]).await.0, StatusCode::OK);
     assert_eq!(f.try_push([big()]).await.0, StatusCode::INSUFFICIENT_STORAGE);
+}
+
+#[tokio::test]
+async fn only_what_is_newly_stored_is_charged() {
+    let f = setup_with(Config { enforce_storage_quota: true, ..test_config() }).await;
+    f.limit_storage("UPDATE users SET storage_quota_mb = 1 WHERE id = ?").await;
+    let used = || async {
+        sqlx::query_scalar::<_, i64>("SELECT storage_used_bytes FROM users WHERE id = ?")
+            .bind(&f.user)
+            .fetch_one(&f.db.pool)
+            .await
+            .unwrap()
+    };
+    let id = new_id();
+    let note = of_size(&id, "r1", 600 * 1024);
+
+    f.push([note.clone()]).await;
+    assert_eq!(used().await, 600 * 1024);
+
+    // Sent again because the reply was lost, then two that aren't stored either
+    f.push([note]).await;
+    f.push([of_size(&id, "other", 600 * 1024)]).await;
+    let mut version = of_size("v", "r1", 600 * 1024);
+    version["kind"] = json!("version");
+    version["noteId"] = json!(new_id());
+    f.push([version]).await;
+    assert_eq!(used().await, 600 * 1024);
+
+    // The first would fit, but a push is refused whole
+    let (status, _) = f
+        .try_push([of_size(&new_id(), "r1", 1024), of_size(&new_id(), "r1", 500 * 1024)])
+        .await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(used().await, 600 * 1024);
+    assert_eq!(f.stored().await.len(), 1);
 }
 
 #[tokio::test]
@@ -722,9 +865,9 @@ async fn a_page_holds_a_hundred_items_unless_asked_and_at_most_five_hundred() {
 async fn a_page_ends_at_16_mib() {
     let f = setup_with(Config { max_note_content_size: 17 * MB, ..test_config() }).await;
     f.limit_storage("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
-    let sizes = [8 * MB, 8 * MB, 29, 17 * MB, 29];
+    let sizes = [8 * MB, 8 * MB, 31, 17 * MB, 31];
     for size in sizes {
-        f.push([sealed_with_data("note", &new_id(), "r1", &[], &vec![2; size])]).await;
+        f.push([of_size(&new_id(), "r1", size)]).await;
     }
 
     // Two that fill it exactly; then the small one alone, as the next is too large;
@@ -735,6 +878,26 @@ async fn a_page_ends_at_16_mib() {
         assert_eq!(page["items"].as_array().unwrap().len(), count);
         assert_eq!(page["hasMore"], json!(has_more));
         cursor = page["nextCursor"].as_str().unwrap().to_string();
+    }
+}
+
+#[tokio::test]
+async fn long_lists_end_a_page_early() {
+    // Hardly any data, but a page of a hundred would carry far too much
+    for (name, grow, pushes, expected) in [
+        ("ancestors", long_history as fn(Value) -> Value, 20, 16),
+        ("files", many_files, 9, 7),
+    ] {
+        let f = setup().await;
+        f.limit_storage("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
+        let items: Vec<Value> =
+            (0..pushes).map(|_| grow(sealed("note", &new_id(), "r1", &[]))).collect();
+        f.push(items).await;
+
+        let page = f.pull("", None).await;
+
+        assert_eq!(page["items"].as_array().unwrap().len(), expected, "{name}");
+        assert_eq!(page["remaining"], json!(pushes - expected), "{name}");
     }
 }
 
@@ -840,6 +1003,62 @@ async fn a_copy_being_prepared_is_not_read_or_judged_against() {
     assert_eq!(f.get(&format!("note/{id}")).await.0, StatusCode::NOT_FOUND);
     let note = sealed("note", &id, "r1", &[]);
     assert_eq!(f.push([note.clone()]).await, reply(accepted(&[&note])));
+}
+
+/// Store an item in the copy being prepared, as a move will.
+async fn prepare(f: &Fixture, item: Value) {
+    let item: SealedItem = serde_json::from_value(item).unwrap();
+    let (device,): (String,) = sqlx::query_as("SELECT id FROM clients WHERE user_id = ?")
+        .bind(&f.user)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let mut tx = f.db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    ItemRepository::put(&mut tx, &f.user, &device, 2, &item, "2026-01-01T00:00:00Z")
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_deletion_leaves_the_copy_being_prepared_alone() {
+    let f = setup().await;
+    let (id, other) = (new_id(), new_id());
+    let version = |file: &str| with(version_of(&id, "v", "r1"), "blobs", json!([file]));
+    // One whose id belongs to the deleted note only in the other copy
+    let kept = with(version_of(&other, "w", "o1"), "blobs", json!(["c"]));
+    f.push([
+        sealed("note", &id, "r1", &[]),
+        version("a"),
+        sealed("note", &other, "o1", &[]),
+        kept,
+    ])
+    .await;
+    prepare(&f, version("b")).await;
+    prepare(&f, version_of(&id, "w", "r1")).await;
+
+    f.push([gone(&id, "d1", &["r1"])]).await;
+
+    let left: Vec<i64> = sqlx::query_scalar("SELECT generation FROM items WHERE id = 'v'")
+        .fetch_all(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(left, [2]);
+    assert_eq!(f.links("v").await, ["b"]);
+    assert_eq!(f.links("w").await, ["c"]);
+}
+
+#[tokio::test]
+async fn the_common_version_is_never_one_being_prepared() {
+    let f = setup().await;
+    let id = new_id();
+    f.push([sealed("note", &id, "theirs", &["r2", "r1"]), version_of(&id, "v1", "r1")]).await;
+    // Newer, but not in the vault that the push is for
+    prepare(&f, version_of(&id, "v2", "r2")).await;
+
+    let response = f.push([sealed("note", &id, "mine", &["r2", "r1"])]).await;
+
+    assert_eq!(response["rejected"][0]["ancestor"], version_of(&id, "v1", "r1"));
 }
 
 #[tokio::test]

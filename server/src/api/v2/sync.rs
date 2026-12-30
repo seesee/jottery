@@ -10,8 +10,8 @@ use std::{
 };
 
 use super::{
-    max_item_bytes, read_body, MAX_ID_LENGTH, MAX_KIND_LENGTH, MAX_LIST_BYTES, MAX_REV_LENGTH,
-    MIN_SEALED_BYTES, PAGE_BYTES,
+    max_item_bytes, read_body, MAX_ID_LENGTH, MAX_KIND_LENGTH, MAX_LIST_BYTES, MIN_SEALED_BYTES,
+    PAGE_BYTES, REV_LENGTH,
 };
 use crate::{
     api::{
@@ -20,7 +20,7 @@ use crate::{
         sync::{cursor_start, encode_cursor, DEFAULT_PULL_LIMIT, MAX_PULL_LIMIT},
     },
     config::Config,
-    db::{ItemRepository, VaultRepository},
+    db::{counted_size, ItemRepository, VaultRepository},
     error::{AppError, AppResult},
     models::{
         AcceptedItem, RejectedItem, SealedItem, SealedPullRequest, SealedPullResponse,
@@ -37,8 +37,7 @@ fn is_id(id: &str) -> bool {
 }
 
 fn is_rev(rev: &str) -> bool {
-    !rev.is_empty()
-        && rev.len() <= MAX_REV_LENGTH
+    rev.len() == REV_LENGTH
         && rev.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
@@ -93,74 +92,93 @@ pub fn validate_item(item: &SealedItem, config: &Config) -> AppResult<Vec<u8>> {
     Ok(data)
 }
 
-/// How much data a push carries, decoded.
-struct PushSize {
-    total: i64,
-    /// What counts towards the quota. A deletion doesn't, so that a full account
-    /// can still make room.
+/// Check every item of a push, and pair each with its counted size.
+fn validate_push<'a>(
+    items: &'a [SealedItem],
+    user_id: &str,
+    config: &Config,
+) -> AppResult<Vec<(&'a SealedItem, i64)>> {
+    let mut seen = HashSet::new();
+    items
+        .iter()
+        .map(|item| {
+            let data = validate_item(item, config)?;
+            // The reply names an item by these, so it couldn't say which one it means
+            if !seen.insert((&item.kind, &item.id)) {
+                return Err(AppError::BadRequest("The same item is there twice".to_string()));
+            }
+            Ok((item, counted_size(user_id, item, data.len())))
+        })
+        .collect()
+}
+
+/// What an account may still store. It is read inside the push's transaction, so
+/// that two pushes can't both take the last of it.
+struct Allowance {
+    max_upload_mb: i64,
+    used: i64,
+    /// In bytes; `None` when quotas aren't enforced.
+    quota: Option<i64>,
+    /// What this push has stored so far.
     growth: i64,
 }
 
-fn validate_push(items: &[SealedItem], config: &Config) -> AppResult<PushSize> {
-    let mut size = PushSize { total: 0, growth: 0 };
-    let mut seen = HashSet::new();
-    for item in items {
-        let bytes = validate_item(item, config)?.len() as i64;
-        // The reply names an item by these, so it couldn't say which one it means
-        if !seen.insert((&item.kind, &item.id)) {
-            return Err(AppError::BadRequest("The same item is there twice".to_string()));
-        }
-        size.total += bytes;
-        if !item.gone {
-            size.growth += bytes;
-        }
-    }
-    Ok(size)
-}
-
-/// Refuse a push that is over the account's upload limit, or would take it past an
-/// enforced quota; otherwise count it. Housekeeping corrects the count to what is
-/// really stored, every hour.
-async fn count_storage(
-    conn: &mut SqliteConnection,
-    user_id: &str,
-    size: &PushSize,
-    config: &Config,
-) -> AppResult<()> {
-    let (max_upload_mb, quota_mb, used): (i64, Option<i64>, i64) = sqlx::query_as(
-        "SELECT max_upload_size_mb, storage_quota_mb, storage_used_bytes FROM users WHERE id = ?",
-    )
-    .bind(user_id)
-    .fetch_one(&mut *conn)
-    .await?;
-
-    if size.total > max_upload_mb * 1024 * 1024 {
-        return Err(AppError::PayloadTooLarge(format!(
-            "The upload is over your limit of {max_upload_mb}MB"
-        )));
-    }
-
-    let quota_mb = quota_mb.unwrap_or(config.default_storage_quota_mb);
-    if config.enforce_storage_quota
-        && size.growth > 0
-        && used + size.growth > quota_mb * 1024 * 1024
-    {
-        tracing::warn!(
-            "Refusing a sealed push from user {}: {} bytes used, {} more would pass the {}MB quota",
-            user_id,
-            used,
-            size.growth,
-            quota_mb
-        );
-        return Err(AppError::StorageQuotaExceeded);
-    }
-
-    sqlx::query("UPDATE users SET storage_used_bytes = storage_used_bytes + ? WHERE id = ?")
-        .bind(size.growth)
+impl Allowance {
+    async fn read(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        config: &Config,
+    ) -> Result<Self, sqlx::Error> {
+        let (max_upload_mb, quota_mb, used): (i64, Option<i64>, i64) = sqlx::query_as(
+            "SELECT max_upload_size_mb, storage_quota_mb, storage_used_bytes
+             FROM users WHERE id = ?",
+        )
         .bind(user_id)
-        .execute(conn)
+        .fetch_one(conn)
         .await?;
-    Ok(())
+        let quota_mb = quota_mb.unwrap_or(config.default_storage_quota_mb);
+
+        Ok(Self {
+            max_upload_mb,
+            used,
+            quota: config.enforce_storage_quota.then_some(quota_mb * 1024 * 1024),
+            growth: 0,
+        })
+    }
+
+    /// The limit on one request, whatever becomes of its items.
+    fn check_upload(&self, size: i64) -> AppResult<()> {
+        if size > self.max_upload_mb * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(format!(
+                "The upload is over your limit of {}MB",
+                self.max_upload_mb
+            )));
+        }
+        Ok(())
+    }
+
+    /// Count an item that is about to be stored, unless it would pass the quota. A
+    /// deletion isn't counted, so that a full account can still make room.
+    fn charge(&mut self, item: &SealedItem, size: i64) -> AppResult<()> {
+        if item.gone {
+            return Ok(());
+        }
+        self.growth += size;
+        if self.quota.is_some_and(|quota| self.used + self.growth > quota) {
+            return Err(AppError::StorageQuotaExceeded);
+        }
+        Ok(())
+    }
+
+    /// Housekeeping corrects this to what is really stored, every hour.
+    async fn save(&self, conn: &mut SqliteConnection, user_id: &str) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE users SET storage_used_bytes = storage_used_bytes + ? WHERE id = ?")
+            .bind(self.growth)
+            .bind(user_id)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
 }
 
 enum Verdict {
@@ -202,6 +220,53 @@ async fn judge(
     })
 }
 
+/// Answer each refused item with the server's copy and the common version, until
+/// the reply holds a page's worth: a small push of old revisions could otherwise
+/// ask for the whole vault at once. The first always gets both, however large, so a
+/// client that sends an item by itself always learns what it needs.
+async fn reject(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    generation: i64,
+    refused: Vec<&SealedItem>,
+) -> AppResult<Vec<RejectedItem>> {
+    let mut rejected: Vec<RejectedItem> = Vec::new();
+    let mut sent = 0;
+    let mut full = false;
+    for item in refused {
+        let (kind, id) = (item.kind.as_str(), item.id.as_str());
+        let mut reply =
+            RejectedItem { kind: kind.to_string(), id: id.to_string(), head: None, ancestor: None };
+
+        if !full {
+            let common = if kind == NOTE {
+                ItemRepository::common_version(&mut *conn, user_id, generation, item).await?
+            } else {
+                None
+            };
+            // Both or neither: a head without its version would look as if there
+            // were no version
+            sent += ItemRepository::size(&mut *conn, user_id, generation, kind, id).await?;
+            if let Some(version) = &common {
+                sent +=
+                    ItemRepository::size(&mut *conn, user_id, generation, VERSION, version).await?;
+            }
+            full = !rejected.is_empty() && sent > PAGE_BYTES;
+            if !full {
+                reply.head =
+                    ItemRepository::get(&mut *conn, user_id, generation, kind, id).await?;
+                if let Some(version) = &common {
+                    reply.ancestor =
+                        ItemRepository::get(&mut *conn, user_id, generation, VERSION, version)
+                            .await?;
+                }
+            }
+        }
+        rejected.push(reply);
+    }
+    Ok(rejected)
+}
+
 /// Store the items that are built on the server's copies, and answer the rest with
 /// those copies.
 pub async fn push(
@@ -211,15 +276,17 @@ pub async fn push(
 ) -> AppResult<Json<SealedPushResponse>> {
     let SealedPushRequest { generation, key_id, items } = read_body(body)?;
     // All that can fail on the input alone, before taking the write lock
-    let size = validate_push(&items, &state.config)?;
     let user_id = client.user_id.as_str();
+    let sized = validate_push(&items, user_id, &state.config)?;
+    let size = sized.iter().map(|(_, size)| size).sum();
 
     // One transaction, with the write lock from the start: the vault and the heads
     // can't change between being read and being written over, and a pull never sees
     // half a push
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     VaultRepository::require(&mut tx, user_id, generation, &key_id).await?;
-    count_storage(&mut tx, user_id, &size, &state.config).await?;
+    let mut allowance = Allowance::read(&mut tx, user_id, &state.config).await?;
+    allowance.check_upload(size)?;
     let now = chrono::Utc::now().to_rfc3339();
 
     let mut accepted = Vec::new();
@@ -229,10 +296,14 @@ pub async fn push(
 
     // Versions last, as each needs its note
     let (versions, others): (Vec<_>, Vec<_>) =
-        items.iter().partition(|item| item.kind == VERSION);
-    for item in others.into_iter().chain(versions) {
+        sized.into_iter().partition(|(item, _)| item.kind == VERSION);
+    for (item, size) in others.into_iter().chain(versions) {
         match judge(&mut tx, user_id, generation, item).await? {
             Verdict::Store => {
+                // A refusal here drops the transaction, and all it has stored
+                allowance.charge(item, size).inspect_err(|_| {
+                    tracing::warn!("Refusing a sealed push from user {}: over its quota", user_id)
+                })?;
                 ItemRepository::put(&mut tx, user_id, &client.client_id, generation, item, &now)
                     .await?;
                 if item.gone && item.kind == NOTE {
@@ -247,24 +318,10 @@ pub async fn push(
         }
     }
 
+    allowance.save(&mut tx, user_id).await?;
+
     // Now that every version is in, as the common one may have come with this push
-    let mut rejected = Vec::new();
-    for item in refused {
-        let head = ItemRepository::get(&mut tx, user_id, generation, &item.kind, &item.id)
-            .await?
-            .ok_or(AppError::InternalServerError)?;
-        let ancestor = if item.kind == NOTE {
-            ItemRepository::common_version(&mut tx, user_id, generation, item, &head).await?
-        } else {
-            None
-        };
-        rejected.push(RejectedItem {
-            kind: item.kind.clone(),
-            id: item.id.clone(),
-            head,
-            ancestor,
-        });
-    }
+    let rejected = reject(&mut tx, user_id, generation, refused).await?;
 
     let mut missing_blobs = BTreeSet::new();
     for item in &accepted {
@@ -281,7 +338,7 @@ pub async fn push(
         user_id,
         client.client_id,
         items.len(),
-        size.total,
+        size,
         stored,
         rejected.len(),
         skipped.len()

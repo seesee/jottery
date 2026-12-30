@@ -12,7 +12,7 @@ pub mod users;
 pub mod vaults;
 
 pub use attachments::{AttachmentRepository, BlobStored};
-pub use items::ItemRepository;
+pub use items::{counted_size, ItemRepository};
 pub use sessions::SessionRepository;
 pub use users::UserRepository;
 pub use vaults::VaultRepository;

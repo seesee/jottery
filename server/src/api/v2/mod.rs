@@ -17,8 +17,8 @@ pub const MAX_KIND_LENGTH: usize = 20;
 /// note's UUID and a number.
 pub const MAX_ID_LENGTH: usize = 200;
 
-/// The longest revision, in bytes of base64url.
-pub const MAX_REV_LENGTH: usize = 64;
+/// A revision: 16 bytes as base64url without padding.
+pub const REV_LENGTH: usize = 22;
 
 /// What sealing nothing takes: the format's byte, the nonce and the tag.
 pub const MIN_SEALED_BYTES: usize = 29;
@@ -29,7 +29,8 @@ pub const MIN_SEALED_BYTES: usize = 29;
 /// would keep the note from ever syncing again.
 pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 
-/// How much sealed data one page of a pull may carry. The first item always goes.
+/// How much one page of a pull may carry, by `counted_size`; the first item always
+/// goes. Also how much the server's copies in one push's reply may take.
 pub const PAGE_BYTES: i64 = 16 * 1024 * 1024;
 
 /// The most sealed data one item may hold: a note's content, and room for all that

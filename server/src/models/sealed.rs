@@ -112,8 +112,10 @@ pub struct AcceptedItem {
 pub struct RejectedItem {
     pub kind: String,
     pub id: String,
-    /// The server's copy.
-    pub head: SealedItem,
+    /// The server's copy. Absent, as is `ancestor`, once the reply holds as much as
+    /// it may: the client then asks for the item, or pushes this one again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<SealedItem>,
     /// The newest stored version that both sides are built on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ancestor: Option<SealedItem>,

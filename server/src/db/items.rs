@@ -1,4 +1,5 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use futures::TryStreamExt;
 use sqlx::SqliteConnection;
 use std::collections::{HashMap, HashSet};
 
@@ -7,6 +8,42 @@ use crate::{
     error::{AppError, AppResult},
     models::SealedItem,
 };
+
+/// Earlier revisions as they are stored.
+fn ancestors_text(item: &SealedItem) -> String {
+    serde_json::json!(item.ancestors).to_string()
+}
+
+fn read_ancestors(text: &str) -> AppResult<Vec<String>> {
+    serde_json::from_str(text)
+        .map_err(|e| AppError::InternalError(format!("Stored ancestors: {e}")))
+}
+
+/// What storing an item takes, `data_len` being that of its decoded data. All
+/// limits go by this, because a list of ids can take far more than the data: the
+/// text of each file's link is in the table and again in its index.
+pub fn counted_size(user_id: &str, item: &SealedItem, data_len: usize) -> i64 {
+    // As `put` stores them: none for a deletion, and each file once
+    let files: HashSet<&String> =
+        if item.gone { HashSet::new() } else { item.blobs.iter().collect() };
+    let link = user_id.len() + item.kind.len() + item.id.len();
+    let links: usize = files.into_iter().map(|file| 2 * (link + file.len())).sum();
+
+    (data_len + ancestors_text(item).len() + links) as i64
+}
+
+/// `counted_size` of the stored item `i`. It reads none of the data.
+macro_rules! counted_size {
+    () => {
+        "length(i.data) + octet_length(i.ancestors) + 2 * (
+             SELECT coalesce(sum(octet_length(l.user_id) + octet_length(l.kind)
+                                 + octet_length(l.item_id) + octet_length(l.blob_id)), 0)
+             FROM item_blobs l
+             WHERE l.user_id = i.user_id AND l.generation = i.generation
+               AND l.kind = i.kind AND l.item_id = i.id
+         )"
+    };
+}
 
 /// The stored copy that a push is judged against, without its data.
 #[derive(sqlx::FromRow)]
@@ -37,8 +74,7 @@ struct ItemRow {
 
 impl ItemRow {
     fn into_item(self, blobs: Vec<String>) -> AppResult<SealedItem> {
-        let ancestors = serde_json::from_str(&self.ancestors)
-            .map_err(|e| AppError::InternalError(format!("Stored ancestors: {e}")))?;
+        let ancestors = read_ancestors(&self.ancestors)?;
         Ok(SealedItem {
             kind: self.kind,
             id: self.id,
@@ -70,7 +106,6 @@ impl ItemRepository {
         let data = STANDARD
             .decode(&item.data)
             .map_err(|_| AppError::BadRequest("An item's data isn't base64".to_string()))?;
-        let ancestors = serde_json::json!(item.ancestors).to_string();
         let seq = next_seq(&mut *conn, user_id).await?;
 
         sqlx::query(
@@ -93,7 +128,7 @@ impl ItemRepository {
         .bind(&item.id)
         .bind(&item.note_id)
         .bind(&item.rev)
-        .bind(ancestors)
+        .bind(ancestors_text(item))
         .bind(item.gone)
         .bind(data)
         .bind(seq)
@@ -188,40 +223,70 @@ impl ItemRepository {
         .await
     }
 
-    /// The newest stored version of a note that is in the history of both the
-    /// `pushed` revision and the server's `head`. A version carries the revision
-    /// of the state it holds, which is what makes this possible.
+    /// The counted size of a stored item; nought for one that isn't there.
+    pub async fn size(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+        kind: &str,
+        id: &str,
+    ) -> Result<i64, sqlx::Error> {
+        let size: Option<i64> = sqlx::query_scalar(concat!(
+            "SELECT ",
+            counted_size!(),
+            " FROM items i WHERE i.user_id = ? AND i.generation = ? AND i.kind = ? AND i.id = ?"
+        ))
+        .bind(user_id)
+        .bind(generation)
+        .bind(kind)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?;
+        Ok(size.unwrap_or(0))
+    }
+
+    /// The id of the newest stored version of a note that is in the history of both
+    /// the `pushed` revision and the server's. A version carries the revision of the
+    /// state it holds, which is what makes this possible.
     pub async fn common_version(
         conn: &mut SqliteConnection,
         user_id: &str,
         generation: i64,
         pushed: &SealedItem,
-        head: &SealedItem,
-    ) -> AppResult<Option<SealedItem>> {
-        let versions: HashMap<String, String> = sqlx::query_as(
+    ) -> AppResult<Option<String>> {
+        let head: Option<(String, String)> = sqlx::query_as(
+            "SELECT rev, ancestors FROM items
+             WHERE user_id = ? AND generation = ? AND kind = 'note' AND id = ?",
+        )
+        .bind(user_id)
+        .bind(generation)
+        .bind(&pushed.id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let Some((head_rev, head_ancestors)) = head else {
+            return Ok(None);
+        };
+        let mut in_head: HashSet<String> = read_ancestors(&head_ancestors)?.into_iter().collect();
+        in_head.insert(head_rev);
+
+        let mut versions: HashMap<String, String> = sqlx::query_as(
             "SELECT rev, id FROM items
              WHERE user_id = ? AND generation = ? AND note_id = ? AND kind = 'version'
              ORDER BY seq",
         )
         .bind(user_id)
         .bind(generation)
-        .bind(&head.id)
-        .fetch_all(&mut *conn)
+        .bind(&pushed.id)
+        .fetch_all(conn)
         .await?
         .into_iter()
         .collect();
 
-        let in_head: HashSet<&String> = head.ancestors.iter().chain([&head.rev]).collect();
-        let common = [&pushed.rev]
+        Ok([&pushed.rev]
             .into_iter()
             .chain(&pushed.ancestors)
-            .filter(|rev| in_head.contains(rev))
-            .find_map(|rev| versions.get(rev));
-
-        match common {
-            Some(id) => Self::get(conn, user_id, generation, "version", id).await,
-            None => Ok(None),
-        }
+            .filter(|rev| in_head.contains(*rev))
+            .find_map(|rev| versions.remove(rev)))
     }
 
     /// Remove a note's versions, with their links.
@@ -284,7 +349,7 @@ impl ItemRepository {
     }
 
     /// The items after the sequence `from`: at most `limit` of them, and at most
-    /// `max_bytes` of data unless the first alone has more. Run it in a
+    /// `max_bytes` by `counted_size` unless the first alone has more. Run it in a
     /// transaction, so that all it reads is of the same moment.
     pub async fn page(
         conn: &mut SqliteConnection,
@@ -294,26 +359,29 @@ impl ItemRepository {
         limit: i64,
         max_bytes: i64,
     ) -> AppResult<ItemPage> {
-        let upcoming: Vec<(i64, i64)> = sqlx::query_as(
-            "SELECT seq, length(data) FROM items
-             WHERE user_id = ? AND generation = ? AND seq > ? ORDER BY seq LIMIT ?",
-        )
+        // Where it ends is decided before anything is loaded, and by reading sizes
+        // only as far as that
+        let mut end = from;
+        let mut bytes = 0;
+        let mut upcoming = sqlx::query_as::<_, (i64, i64)>(concat!(
+            "SELECT i.seq, ",
+            counted_size!(),
+            " FROM items i
+             WHERE i.user_id = ? AND i.generation = ? AND i.seq > ? ORDER BY i.seq LIMIT ?"
+        ))
         .bind(user_id)
         .bind(generation)
         .bind(from)
         .bind(limit)
-        .fetch_all(&mut *conn)
-        .await?;
-
-        let mut end = from;
-        let mut bytes = 0;
-        for (index, (seq, size)) in upcoming.into_iter().enumerate() {
+        .fetch(&mut *conn);
+        while let Some((seq, size)) = upcoming.try_next().await? {
             bytes += size;
-            if index > 0 && bytes > max_bytes {
+            if end > from && bytes > max_bytes {
                 break;
             }
             end = seq;
         }
+        drop(upcoming);
 
         let rows: Vec<ItemRow> = sqlx::query_as(
             "SELECT kind, id, note_id, rev, ancestors, gone, data FROM items

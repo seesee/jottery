@@ -372,7 +372,15 @@ pub async fn ready_vault(app: &Router, api_key: &str) -> (i64, String) {
     (1, key_id)
 }
 
-/// A sealed item as a client pushes it. The server can't read `data`, so it is
+/// A revision of the form a client derives, 22 characters of base64url, from a
+/// short name that a test can be read by.
+pub fn rev(name: &str) -> String {
+    assert!(name.len() <= 22, "too long for a revision: {name}");
+    format!("{name:-<22}")
+}
+
+/// A sealed item as a client pushes it, its revisions given by their short names
+/// (see `rev`). The server can't read `data`, so it is
 /// made of the kind, id and revision, which lets a test see whose came back.
 pub fn sealed(kind: &str, id: &str, rev: &str, ancestors: &[&str]) -> Value {
     let body = format!("{kind} {id} {rev}");
@@ -382,11 +390,12 @@ pub fn sealed(kind: &str, id: &str, rev: &str, ancestors: &[&str]) -> Value {
 /// As `sealed`, with these bytes as its `data`.
 pub fn sealed_with_data(kind: &str, id: &str, rev: &str, ancestors: &[&str], data: &[u8]) -> Value {
     use base64::Engine;
+    let ancestors: Vec<String> = ancestors.iter().map(|name| self::rev(name)).collect();
     serde_json::json!({
         "kind": kind,
         "id": id,
         "noteId": null,
-        "rev": rev,
+        "rev": self::rev(rev),
         "ancestors": ancestors,
         "blobs": [],
         "gone": false,
