@@ -1,6 +1,7 @@
 //! Repository pattern for database access
 //! Provides clean abstraction over database operations
 
+mod change;
 pub mod note;
 pub mod note_version;
 pub mod settings;
@@ -11,6 +12,7 @@ pub mod rekey;
 pub mod saved_search;
 pub mod sealed;
 
+pub use change::{History, ServersSide};
 pub use note::NoteRepository;
 pub use note_version::{NoteVersionRepository, NoteVersion, VersionReason};
 pub use settings::SettingsRepository;
@@ -18,15 +20,18 @@ pub use encryption::EncryptionRepository;
 pub use saved_search::{SavedSearch, SavedSearchRepository};
 
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 /// Run `work` as one transaction, which is the caller's if it has one open.
-fn atomically(conn: &Connection, work: impl FnOnce() -> Result<()>) -> Result<()> {
+///
+/// It takes the database for writing from the start, so nothing that `work` reads can
+/// change before it writes.
+pub fn atomically<T>(conn: &Connection, work: impl FnOnce() -> Result<T>) -> Result<T> {
     if !conn.is_autocommit() {
         return work();
     }
-    let transaction = conn.unchecked_transaction()?;
-    work()?;
+    let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    let done = work()?;
     transaction.commit()?;
-    Ok(())
+    Ok(done)
 }

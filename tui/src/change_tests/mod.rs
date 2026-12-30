@@ -1,5 +1,6 @@
 //! What every kind of change stores. `pinned` is a device that hasn't joined a sealed
-//! account, whose rows must stay what they always were.
+//! account, whose rows must stay what they always were. `joined` is one that has.
 
+mod joined;
 mod pinned;
 mod vault;

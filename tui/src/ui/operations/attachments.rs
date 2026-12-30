@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     models::Attachment,
-    repository::{attachment::AttachmentRepository, NoteRepository},
+    repository::{atomically, attachment::AttachmentRepository, History, NoteRepository},
 };
 
 use super::external;
@@ -399,33 +399,31 @@ pub fn delete_current_attachment(app: &mut App) -> Result<()> {
         (note.id.clone(), attachment_id, filename)
     };
 
-    // Now we can mutate app.notes
-    if let Some(note_in_list) = app.notes.iter_mut().find(|n| n.id == note_id) {
-        // Remove attachment from note
-        note_in_list.attachments.retain(|att| att.id != attachment_id);
-
-        // Update note in database
-        note_in_list.modified_at = chrono::Utc::now();
-        note_in_list.version += 1;
-
+    let note = app.notes.iter_mut().find(|n| n.id == note_id).context("Note not found in memory")?;
+    *note = atomically(db.connection(), || {
         let note_repo = NoteRepository::new(db.connection());
-        note_repo.update(note_in_list, key)?;
+        let changed = note_repo.change(note, key, History::Unchanged, |note| {
+            note.attachments.retain(|att| att.id != attachment_id);
+            note.touch();
+            Ok(())
+        })?;
 
         // Delete attachment data from database, unless a duplicate of this note shares it
         if !note_repo.attachment_in_use(&attachment_id)? {
             AttachmentRepository::new(db.connection()).delete(&attachment_id)?;
         }
+        Ok(changed)
+    })?;
 
-        // Adjust selection
-        if note_in_list.attachments.is_empty() {
-            // No more attachments, close viewer
-            app.view_mode = ViewMode::NoteList;
-        } else if app.selected_attachment >= note_in_list.attachments.len() {
-            app.selected_attachment = note_in_list.attachments.len() - 1;
-        }
-
-        app.notify(t!("attachment.deleted", name = filename).to_string());
+    // Adjust selection
+    if note.attachments.is_empty() {
+        // No more attachments, close viewer
+        app.view_mode = ViewMode::NoteList;
+    } else if app.selected_attachment >= note.attachments.len() {
+        app.selected_attachment = note.attachments.len() - 1;
     }
+
+    app.notify(t!("attachment.deleted", name = filename).to_string());
 
     Ok(())
 }
@@ -503,10 +501,6 @@ pub fn add_attachment(app: &mut App, note_id: &str, file_path: &str) -> Result<(
     let attachment_id = uuid::Uuid::new_v4().to_string();
     log_debug(&format!("add_attachment: Generated attachment ID: {}", attachment_id));
 
-    let attachment_repo = AttachmentRepository::new(db.connection());
-    attachment_repo.store(&attachment_id, &filename, &mime_type, size_bytes as i64, &data, key)?;
-    log_debug("add_attachment: Stored in attachments table");
-
     // Create Attachment struct
     let attachment = Attachment {
         id: attachment_id.clone(),
@@ -517,19 +511,21 @@ pub fn add_attachment(app: &mut App, note_id: &str, file_path: &str) -> Result<(
         thumbnail_data: None,
     };
 
-    // Load the note, add attachment, and save
-    let note_repo = NoteRepository::new(db.connection());
-    let mut note = note_repo
-        .get(note_id, key)?
-        .context("Note not found")?;
-
-    log_debug(&format!("add_attachment: Note has {} attachments before adding", note.attachments.len()));
-    note.attachments.push(attachment);
-    note.modified_at = chrono::Utc::now();
-    note.version += 1;
-
-    note_repo.update(&note, key)?;
-    log_debug(&format!("add_attachment: Updated note, now has {} attachments", note.attachments.len()));
+    // Store the file and the note that has it
+    atomically(db.connection(), || {
+        AttachmentRepository::new(db.connection())
+            .store(&attachment.id, &filename, &mime_type, size_bytes as i64, &data, key)?;
+        let note_repo = NoteRepository::new(db.connection());
+        let note = note_repo
+            .get(note_id, key)?
+            .context("Note not found")?;
+        note_repo.change(&note, key, History::Unchanged, |note| {
+            note.attachments.push(attachment);
+            note.touch();
+            Ok(())
+        })
+    })?;
+    log_debug("add_attachment: Stored the file and updated the note");
 
     // Refresh the note list to show updated note
     super::notes::load_notes(app)?;
@@ -558,39 +554,40 @@ pub fn remove_attachment_from_current_note(app: &mut App) -> Result<()> {
     let db = app.db.as_ref().context("Database not available")?;
     let key = app.key.as_ref().context("Key not available")?;
 
-    // Load the note
-    let note_repo = NoteRepository::new(db.connection());
-    let mut note = note_repo
-        .get(&note_id, key)?
-        .context("Note not found")?;
+    let selected = app.selected_attachment;
+    let note = atomically(db.connection(), || {
+        // Load the note
+        let note_repo = NoteRepository::new(db.connection());
+        let note = note_repo
+            .get(&note_id, key)?
+            .context("Note not found")?;
 
-    if note.locked {
-        anyhow::bail!("{}", t!("note.locked_cannot_edit"));
-    }
+        if note.locked {
+            anyhow::bail!("{}", t!("note.locked_cannot_edit"));
+        }
 
-    // Check if there are attachments
-    if note.attachments.is_empty() {
-        anyhow::bail!("{}", t!("attachment.no_attachments"));
-    }
+        // Check if there are attachments
+        if note.attachments.is_empty() {
+            anyhow::bail!("{}", t!("attachment.no_attachments"));
+        }
 
-    // Validate selected_attachment index
-    if app.selected_attachment >= note.attachments.len() {
-        anyhow::bail!("Invalid attachment selection");
-    }
+        // Validate selected_attachment index
+        let attachment_id = note.attachments.get(selected)
+            .map(|attachment| attachment.id.clone())
+            .context("Invalid attachment selection")?;
 
-    // Get attachment to remove
-    let attachment = note.attachments.remove(app.selected_attachment);
+        let changed = note_repo.change(&note, key, History::Unchanged, |note| {
+            note.attachments.remove(selected);
+            note.touch();
+            Ok(())
+        })?;
 
-    // Update note
-    note.modified_at = chrono::Utc::now();
-    note.version += 1;
-
-    note_repo.update(&note, key)?;
-
-    // Delete from database, unless a duplicate of this note shares it
-    if !note_repo.attachment_in_use(&attachment.id)? {
-        AttachmentRepository::new(db.connection()).delete(&attachment.id)?;
-    }
+        // Delete from database, unless a duplicate of this note shares it
+        if !note_repo.attachment_in_use(&attachment_id)? {
+            AttachmentRepository::new(db.connection()).delete(&attachment_id)?;
+        }
+        Ok(changed)
+    })?;
 
     // Adjust selected_attachment if needed
     if app.selected_attachment >= note.attachments.len() && !note.attachments.is_empty() {

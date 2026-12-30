@@ -3,7 +3,9 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use tracing::{debug, warn};
 
+use super::change::{has_same_files, Standing};
 use super::sealed::{decrypt_extra, encrypt_extra};
+use super::NoteRepository;
 use crate::crypto::{CryptoService, EncryptedData};
 use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
 
@@ -43,6 +45,22 @@ impl NoteVersion {
     /// Whether only this device may have it, as `is_named_by_number` explains
     pub fn is_device_only(&self) -> bool {
         self.version_key.strip_prefix(&self.note_id).is_some_and(|rest| rest.starts_with(":local:"))
+    }
+
+    /// Whether it holds the state a note is in, whose token is given: all that a version keeps.
+    fn holds(&self, note: &Note, token: Option<&str>) -> bool {
+        if token.is_some() && self.content_hash.as_deref() == token {
+            return true;
+        }
+        // A type this client has no variant for reads as none, so it can't be compared
+        note.syntax_unknown.is_none()
+            && self.syntax_language == Some(note.syntax_language)
+            && self.content == note.content
+            && self.tags == note.tags
+            && has_same_files(&self.attachments, &note.attachments)
+            && self.word_wrap == Some(note.word_wrap)
+            && self.color == note.color
+            && self.extra.of_present(&self.attachments) == note.extra.of_present(&note.attachments)
     }
 
     fn key_for(note_id: &str, number: i32) -> String {
@@ -175,6 +193,9 @@ impl<'a> NoteVersionRepository<'a> {
     /// The number is always the note's own. If another state has the key that makes, as other
     /// clients choose numbers too, the snapshot stays on this device: under any other number
     /// it would take that one from the version another device makes with it later.
+    ///
+    /// Once the device has joined a sealed account, a version has a random id and the token of
+    /// the state it holds, and that state goes into the history once, whichever version has it.
     pub fn create_version(
         &self,
         note: &Note,
@@ -183,6 +204,18 @@ impl<'a> NoteVersionRepository<'a> {
         key: &[u8; 32],
     ) -> Result<Option<String>> {
         let versions = self.get_versions_for_note(&note.id, key)?;
+        let note_repo = NoteRepository::new(self.conn);
+        if note_repo.is_joined()? {
+            let standing = note_repo.standing(&note.id, key)?;
+            if versions.iter().any(|version| version.holds(note, standing.content_hash.as_deref())) {
+                debug!("Skipping duplicate version for note {}", note.id);
+                return Ok(None);
+            }
+            let version_key = uuid::Uuid::new_v4().to_string();
+            self.insert_snapshot(&version_key, note, &standing, synced_at, reason, key)?;
+            return Ok(Some(version_key));
+        }
+
         let latest = versions.first();
         let own_key = NoteVersion::key_for(&note.id, note.version);
         let is_taken = self.is_number_taken(note)?;
@@ -205,7 +238,20 @@ impl<'a> NoteVersionRepository<'a> {
         }
 
         let version_key = if is_taken { NoteVersion::device_only_key(&note.id) } else { own_key };
+        let unjoined = Note { extra: UnknownFields::default(), ..note.clone() };
+        self.insert_snapshot(&version_key, &unjoined, &Standing::default(), synced_at, reason, key)?;
+        Ok(Some(version_key))
+    }
 
+    fn insert_snapshot(
+        &self,
+        version_key: &str,
+        note: &Note,
+        standing: &Standing,
+        synced_at: DateTime<Utc>,
+        reason: VersionReason,
+        key: &[u8; 32],
+    ) -> Result<()> {
         // Encrypt content and tags
         let encrypted_content = self.crypto.encrypt_text(&note.content, key)?;
         let encrypted_tags = self.crypto.encrypt_json(&note.tags, key)?;
@@ -217,10 +263,10 @@ impl<'a> NoteVersionRepository<'a> {
         self.conn.execute(
             "INSERT INTO note_versions (
                 version_key, note_id, version, created_at, synced_at, content, tags,
-                attachments, syntax_language, word_wrap, show_preview, color, reason
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                attachments, syntax_language, word_wrap, show_preview, color, reason, content_hash, parent_hash, extra
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
-                &version_key,
+                version_key,
                 &note.id,
                 note.version,
                 Utc::now().to_rfc3339(),
@@ -233,11 +279,14 @@ impl<'a> NoteVersionRepository<'a> {
                 1i32, // show_preview defaults to true
                 note.color.as_ref(),
                 reason.to_string(),
+                &standing.content_hash,
+                &standing.parent_hash,
+                encrypt_extra(&self.crypto, &note.extra, &note.attachments, key)?,
             ],
         )?;
 
         debug!("Created version {} for note {}", note.version, note.id);
-        Ok(Some(version_key))
+        Ok(())
     }
 
     /// Whether a version has the key that the note's number makes.

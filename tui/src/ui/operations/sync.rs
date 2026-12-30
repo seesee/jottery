@@ -30,8 +30,8 @@ use crate::{
         },
     },
     repository::{
-        attachment::AttachmentRepository, note::date_to_outlast, sync::SyncRepository, NoteRepository,
-        NoteVersionRepository, SavedSearchRepository, VersionReason,
+        atomically, attachment::AttachmentRepository, note::date_to_outlast, sync::SyncRepository, NoteRepository,
+        NoteVersionRepository, SavedSearchRepository, ServersSide, VersionReason,
     },
 };
 
@@ -1489,7 +1489,7 @@ fn settle_remote_deletions(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<(
         outcome.synced += note_repo.apply_held_deletions()?;
     }
 
-    note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(REMOTE_DELETION_RETENTION_DAYS))?;
+    note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(REMOTE_DELETION_RETENTION_DAYS), run.key)?;
     transaction.commit()?;
     Ok(())
 }
@@ -2149,7 +2149,8 @@ pub fn apply_held_deletions(app: &mut App) -> Result<()> {
 /// Refuse a large number of deletions: the notes stay, and go back to the server.
 pub fn refuse_held_deletions(app: &mut App) -> Result<()> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
-    NoteRepository::new(db.connection()).refuse_held_deletions()?;
+    let key = app.key.as_ref().ok_or_else(|| anyhow::anyhow!("Encryption key not available"))?;
+    NoteRepository::new(db.connection()).refuse_held_deletions(key)?;
 
     app.held_deletions = 0;
     if app.settings.sync_enabled {
@@ -2318,6 +2319,18 @@ fn server_attachments(crypto: &CryptoService, key: &[u8; 32], conflict: &Conflic
     (attachments, complete)
 }
 
+/// The server's side of a conflict as it's stored by now, once this device has joined a
+/// sealed account. A part that can't be read is an error: a token on what's left would take
+/// the rest away everywhere.
+fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Result<ServersSide> {
+    let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content)?, key)?;
+    let (attachments, complete) = server_attachments(crypto, key, conflict);
+    if !complete {
+        anyhow::bail!("Some of the server's attachments can't be read");
+    }
+    Ok(ServersSide { content, tags: decrypt_tags(crypto, key, &conflict.server_tags), attachments })
+}
+
 /// When the server deleted a note in conflict, if it has. A sync can hear of that while
 /// the conflict is open on screen.
 fn stored_server_deletion(sync_repo: &SyncRepository<'_>, note_id: &str) -> Result<Option<DateTime<Utc>>> {
@@ -2340,15 +2353,19 @@ pub fn resolve_keep_local(app: &mut App) -> Result<()> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
-    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-    let transaction = db.connection().unchecked_transaction()?;
-    if let Some(mut note) = note_repo.get(&note_id, key)? {
-        build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
-        note_repo.store(&note, key)?;
-    }
-    sync_repo.clear_conflict(&note_id)?;
-    transaction.commit()?;
+    atomically(db.connection(), || {
+        if note_repo.is_joined()? {
+            note_repo.settle_conflict(&note_id, key, |note, conflict| note_repo.settle(note, &conflict, key))?;
+            return Ok(());
+        }
+        conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
+        if let Some(mut note) = note_repo.get(&note_id, key)? {
+            build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
+            note_repo.store(&note, key)?;
+        }
+        sync_repo.clear_conflict(&note_id)
+    })?;
 
     // Clear conflict state in app
     clear_conflict_state(app);
@@ -2371,63 +2388,70 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
-    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
     let version_repo = NoteVersionRepository::new(db.connection());
 
-    let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
-
-    let transaction = db.connection().unchecked_transaction()?;
-
-    // Get the local note to save a version before overwriting
-    if let Some(local_note) = note_repo.get(&note_id, key)? {
-        // Create version snapshot of local before overwriting, or leave it as it is
-        version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
-
-        // Create updated note with server content (already decrypted in conflict_server_content)
-        let mut updated_note = local_note.clone();
-        updated_note.content = app.conflict_server_content.clone();
-        updated_note.tags = app.conflict_server_tags.clone();
-        updated_note.attachments = attachments.clone();
-        updated_note.attachments_complete = complete;
-        // The server may have deleted the note since. The user chose to keep it, so it goes
-        // up again, dated to come back. Not from the bin, though: another device's bin
-        // needn't have it back.
-        let gone_from_server = conflict_data.server_deleted_at.is_some() && !local_note.deleted;
-        updated_note.modified_at = if gone_from_server {
-            date_to_outlast(conflict_data.server_deleted_at)
-        } else {
-            conflict_data.server_modified_at
-        };
-        updated_note.synced_at = Some(Utc::now());
-        updated_note.version = conflict_data.server_version;
-        updated_note.pinned = conflict_data.server_pinned;
-        updated_note.archived = conflict_data.server_archived;
-        updated_note.archived_at = conflict_data.server_archived_at;
-        updated_note.locked = conflict_data.server_locked;
-        updated_note.locked_at = conflict_data.server_locked_at;
-        if let Some(ref lang) = conflict_data.server_syntax_language {
-            updated_note.set_syntax_name(lang);
+    atomically(db.connection(), || {
+        if note_repo.is_joined()? {
+            note_repo.settle_conflict(&note_id, key, |local_note, conflict| {
+                version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
+                let side = servers_side(&app.crypto, key, &conflict)?;
+                note_repo.settle_for_servers_side(&local_note, side, &conflict, key)
+            })?;
+            return Ok(());
         }
-        if let Some(wrap) = conflict_data.server_word_wrap {
-            updated_note.word_wrap = wrap;
+        conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
+        let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
+
+        // Get the local note to save a version before overwriting
+        if let Some(local_note) = note_repo.get(&note_id, key)? {
+            // Create version snapshot of local before overwriting, or leave it as it is
+            version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
+
+            // Create updated note with server content (already decrypted in conflict_server_content)
+            let mut updated_note = local_note.clone();
+            updated_note.content = app.conflict_server_content.clone();
+            updated_note.tags = app.conflict_server_tags.clone();
+            updated_note.attachments = attachments.clone();
+            updated_note.attachments_complete = complete;
+            // The server may have deleted the note since. The user chose to keep it, so it goes
+            // up again, dated to come back. Not from the bin, though: another device's bin
+            // needn't have it back.
+            let gone_from_server = conflict_data.server_deleted_at.is_some() && !local_note.deleted;
+            updated_note.modified_at = if gone_from_server {
+                date_to_outlast(conflict_data.server_deleted_at)
+            } else {
+                conflict_data.server_modified_at
+            };
+            updated_note.synced_at = Some(Utc::now());
+            updated_note.version = conflict_data.server_version;
+            updated_note.pinned = conflict_data.server_pinned;
+            updated_note.archived = conflict_data.server_archived;
+            updated_note.archived_at = conflict_data.server_archived_at;
+            updated_note.locked = conflict_data.server_locked;
+            updated_note.locked_at = conflict_data.server_locked_at;
+            if let Some(ref lang) = conflict_data.server_syntax_language {
+                updated_note.set_syntax_name(lang);
+            }
+            if let Some(wrap) = conflict_data.server_word_wrap {
+                updated_note.word_wrap = wrap;
+            }
+            updated_note.show_preview = conflict_data.server_show_preview;
+            updated_note.color = conflict_data.server_color.clone();
+            // It's the server's note now, history and all, so there's nothing else to push
+            updated_note.content_hash = conflict_data.server_content_hash.clone();
+            updated_note.parent_hash = conflict_data.server_parent_hash.clone();
+            updated_note.hash_chain = conflict_data.server_hash_chain.clone();
+            updated_note.needs_sync = gone_from_server;
+            updated_note.only_binned = false;
+            updated_note.accepted_token = conflict_data.server_content_hash.clone();
+            updated_note.deleted_elsewhere = conflict_data.server_deleted_at.is_some() && local_note.deleted;
+
+            note_repo.store(&updated_note, key)?;
         }
-        updated_note.show_preview = conflict_data.server_show_preview;
-        updated_note.color = conflict_data.server_color.clone();
-        // It's the server's note now, history and all, so there's nothing else to push
-        updated_note.content_hash = conflict_data.server_content_hash.clone();
-        updated_note.parent_hash = conflict_data.server_parent_hash.clone();
-        updated_note.hash_chain = conflict_data.server_hash_chain.clone();
-        updated_note.needs_sync = gone_from_server;
-        updated_note.only_binned = false;
-        updated_note.accepted_token = conflict_data.server_content_hash.clone();
-        updated_note.deleted_elsewhere = conflict_data.server_deleted_at.is_some() && local_note.deleted;
 
-        note_repo.store(&updated_note, key)?;
-    }
-
-    // Clear conflict status
-    sync_repo.clear_conflict(&note_id)?;
-    transaction.commit()?;
+        // Clear conflict status
+        sync_repo.clear_conflict(&note_id)
+    })?;
 
     // Clear conflict state in app and reload notes
     clear_conflict_state(app);
@@ -2439,8 +2463,9 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
 /// Resolve conflict by keeping both versions.
 ///
 /// The server's version becomes a new note and the local edit stays where it is, on top
-/// of what the server has. Both are pending, so both reach every device.
-pub fn resolve_keep_both(app: &mut App) -> Result<String> {
+/// of what the server has. Both are pending, so both reach every device. Returns the new
+/// note's id, or None if a sync had settled the conflict by then.
+pub fn resolve_keep_both(app: &mut App) -> Result<Option<String>> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2452,48 +2477,66 @@ pub fn resolve_keep_both(app: &mut App) -> Result<String> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
-    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-    let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
+    let new_note_id = atomically(db.connection(), || {
+        if note_repo.is_joined()? {
+            return note_repo.settle_conflict(&note_id, key, |local_note, conflict| {
+                let side = servers_side(&app.crypto, key, &conflict)?;
+                let mut new_note = copy_of_servers_side(&conflict, side);
+                new_note.extra = note_repo.servers_unknown_fields(&conflict, key);
+                note_repo.create(&new_note, key)?;
+                note_repo.settle(local_note, &conflict, key)?;
+                Ok(new_note.id)
+            });
+        }
+        conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-    // Create a new note from the server version
-    let mut new_note = Note::new(app.conflict_server_content.clone());
-    new_note.tags = app.conflict_server_tags.clone();
-    new_note.attachments = attachments.clone();
-    new_note.attachments_complete = complete;
-    new_note.pinned = conflict_data.server_pinned;
-    new_note.archived = conflict_data.server_archived;
-    new_note.archived_at = conflict_data.server_archived_at;
-    new_note.locked = conflict_data.server_locked;
-    new_note.locked_at = conflict_data.server_locked_at;
-    if let Some(ref lang) = conflict_data.server_syntax_language {
-        new_note.set_syntax_name(lang);
-    }
-    if let Some(wrap) = conflict_data.server_word_wrap {
-        new_note.word_wrap = wrap;
-    }
-    new_note.show_preview = conflict_data.server_show_preview;
-    new_note.color = conflict_data.server_color.clone();
+        // Create a new note from the server version
+        let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
+        let mut new_note = copy_of_servers_side(&conflict_data, ServersSide {
+            content: app.conflict_server_content.clone(),
+            tags: app.conflict_server_tags.clone(),
+            attachments,
+        });
+        new_note.attachments_complete = complete;
+        note_repo.create(&new_note, key)?;
 
-    let new_note_id = new_note.id.clone();
+        if let Some(mut local_note) = note_repo.get(&note_id, key)? {
+            build_on_server_version(&app.crypto, key, &mut local_note, &conflict_data);
+            note_repo.store(&local_note, key)?;
+        }
 
-    let transaction = db.connection().unchecked_transaction()?;
-    note_repo.create(&new_note, key)?;
-
-    if let Some(mut local_note) = note_repo.get(&note_id, key)? {
-        build_on_server_version(&app.crypto, key, &mut local_note, &conflict_data);
-        note_repo.store(&local_note, key)?;
-    }
-
-    // Clear conflict status on the original note
-    sync_repo.clear_conflict(&note_id)?;
-    transaction.commit()?;
+        // Clear conflict status on the original note
+        sync_repo.clear_conflict(&note_id)?;
+        Ok(Some(new_note.id))
+    })?;
 
     // Clear conflict state in app and reload notes
     clear_conflict_state(app);
     super::notes::load_notes(app)?;
 
     Ok(new_note_id)
+}
+
+/// A new note that says what the server's side of a conflict does
+fn copy_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
+    let mut copy = Note::new(side.content);
+    copy.tags = side.tags;
+    copy.attachments = side.attachments;
+    copy.pinned = conflict.server_pinned;
+    copy.archived = conflict.server_archived;
+    copy.archived_at = conflict.server_archived_at;
+    copy.locked = conflict.server_locked;
+    copy.locked_at = conflict.server_locked_at;
+    if let Some(lang) = &conflict.server_syntax_language {
+        copy.set_syntax_name(lang);
+    }
+    if let Some(wrap) = conflict.server_word_wrap {
+        copy.word_wrap = wrap;
+    }
+    copy.show_preview = conflict.server_show_preview;
+    copy.color = conflict.server_color.clone();
+    copy
 }
 
 /// Clear conflict resolution state in app
@@ -3932,8 +3975,8 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         let thirty_days_ago = Utc::now() - chrono::Duration::days(30);
-        repo.purge_expired_bin(thirty_days_ago).unwrap();
-        repo.purge_remote_deletions(thirty_days_ago).unwrap();
+        repo.purge_expired_bin(thirty_days_ago, key()).unwrap();
+        repo.purge_remote_deletions(thirty_days_ago, key()).unwrap();
 
         assert!(repo.get(&note_id(0), key()).unwrap().is_some());
     }
@@ -4327,7 +4370,7 @@ mod tests {
             note.content = "Edited, then binned".to_string();
             note.content_hash = Some("edited-here".to_string());
         });
-        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let sent = stored_note(&app, &note.id);
         let server = server_that_outranks(&sent);
         connect_to(&app, &server);
@@ -4367,7 +4410,7 @@ mod tests {
     fn a_binned_note_deleted_for_good_elsewhere_stays_in_the_bin_and_stops_being_sent() {
         let mut app = app_connected_to("http://127.0.0.1:1");
         let note = synced_note(&app, "Binned here");
-        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
 
@@ -4484,7 +4527,7 @@ mod tests {
         let source = app_connected_to("http://127.0.0.1:1");
         let live = pending_note(&source, "Live");
         let binned = pending_note(&source, "Binned");
-        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id).unwrap();
+        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id, key()).unwrap();
         let server = StubServer::start(vec![], vec![]);
         let mut app = app_restored_from(&source, &server);
 
@@ -4504,7 +4547,7 @@ mod tests {
     fn a_restored_binned_note_deleted_for_good_since_stays_in_the_bin() {
         let source = app_connected_to("http://127.0.0.1:1");
         let note = pending_note(&source, "Binned");
-        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let note = stored_note(&source, &note.id);
         let server = server_that_outranks(&note);
         let mut app = app_restored_from(&source, &server);
@@ -6539,7 +6582,7 @@ mod tests {
             data: ATTACHMENT_ID.to_string(),
         }];
 
-        let copy_id = resolve_keep_both(&mut app).unwrap();
+        let copy_id = resolve_keep_both(&mut app).unwrap().unwrap();
         perform_sync(&mut app, false).unwrap();
 
         let pushed = server.last_push();
@@ -6736,9 +6779,9 @@ mod tests {
 
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
-        assert_eq!(note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(1)).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(1), key()).unwrap(), 0);
 
-        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1)).unwrap(), 1);
+        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1), key()).unwrap(), 1);
         assert!(note_repo.get(&notes[0].id, key()).unwrap().is_none());
     }
 
@@ -6807,8 +6850,8 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
         let thirty_days_ago = Utc::now() - chrono::Duration::days(30);
-        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago).unwrap(), 0);
-        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago, key()).unwrap(), 0);
+        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago, key()).unwrap(), 0);
     }
 
     #[test]
@@ -6865,8 +6908,8 @@ mod tests {
 
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
-        note_repo.delete(&notes[0].id).unwrap();
-        note_repo.delete(&notes[1].id).unwrap();
+        note_repo.delete(&notes[0].id, key()).unwrap();
+        note_repo.delete(&notes[1].id, key()).unwrap();
 
         let outcome = perform_sync(&mut app, false).unwrap();
 
@@ -6904,8 +6947,8 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
         let thirty_days_ago = Utc::now() - chrono::Duration::days(30);
-        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago).unwrap(), 0);
-        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago).unwrap(), 0);
+        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago, key()).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago, key()).unwrap(), 0);
         assert!(note_repo.get_pending_deletions().unwrap().is_empty());
     }
 
@@ -6938,7 +6981,7 @@ mod tests {
         note.restore();
         note_repo.update(&note, key()).unwrap();
 
-        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1)).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1), key()).unwrap(), 0);
     }
 
     /// A TypeScript note from the web used to come back from an edit here as Markdown.

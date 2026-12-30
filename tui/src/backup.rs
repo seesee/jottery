@@ -1628,7 +1628,7 @@ mod tests {
         let repo = SavedSearchRepository::new(db.connection());
         repo.create("Work", "#work -done", &key).unwrap();
         let gone = repo.create("Gone", "old", &key).unwrap();
-        repo.delete(&gone.id).unwrap();
+        repo.delete(&gone.id, &key).unwrap();
 
         let backup = create_backup(&db, &key, None).unwrap();
         assert_eq!(backup.summary.as_ref().unwrap().saved_searches, 2);
@@ -1688,8 +1688,8 @@ mod tests {
         restore_with(&restored, &backup, &password);
 
         let repo = NoteRepository::new(restored.connection());
-        repo.purge_expired_bin(Utc::now() - chrono::Duration::days(30)).unwrap();
-        repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(30)).unwrap();
+        repo.purge_expired_bin(Utc::now() - chrono::Duration::days(30), &key).unwrap();
+        repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(30), &key).unwrap();
         assert!(repo.get(&old.id, &key).unwrap().is_some());
         assert!(repo.get_pending_deletions().unwrap().is_empty());
     }
@@ -2145,7 +2145,7 @@ mod tests {
                 repo.update(&note, &key).unwrap();
             }
             if note.content.ends_with("binned") {
-                repo.delete(&note.id).unwrap();
+                repo.delete(&note.id, &key).unwrap();
             }
         }
         (db, key, password)

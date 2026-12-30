@@ -189,9 +189,9 @@ pub fn unlock(app: &mut App) -> Result<()> {
 
     // What's been in the bin long enough goes now, on every client. Not being able to
     // doesn't stop the unlock, and the next one tries again.
-    if let Some(db) = &app.db {
+    if let (Some(db), Some(key)) = (&app.db, &app.key) {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(BIN_RETENTION_DAYS);
-        if let Err(e) = NoteRepository::new(db.connection()).purge_expired_bin(cutoff) {
+        if let Err(e) = NoteRepository::new(db.connection()).purge_expired_bin(cutoff, key) {
             app.debug_log(&format!("Unlock - Could not empty the old part of the bin: {e}"));
         }
     }

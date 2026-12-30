@@ -16,9 +16,11 @@ use crate::db::Database;
 use crate::export::{import_notes, ImportStrategy};
 use crate::models::sync::{AttachmentRef, ConflictData, InboxItem};
 use crate::models::{Attachment, Note};
+use crate::crypto::sealed::{generate_sync_key, SyncKeys};
 use crate::repository::attachment::AttachmentRepository;
+use crate::repository::sealed::SealedSyncRepository;
 use crate::repository::sync::SyncRepository;
-use crate::repository::{NoteRepository, NoteVersion, NoteVersionRepository, VersionReason};
+use crate::repository::{History, NoteRepository, NoteVersion, NoteVersionRepository, VersionReason};
 use crate::ui::app::App;
 use crate::ui::input::note_list::handle_note_list_key;
 use crate::ui::operations::{attachments, bulk, inbox, notes, saved_searches, sync};
@@ -55,6 +57,8 @@ const NAMES: [(&str, &str); 19] = [
     (SERVERS_PICTURE, "servers-picture"), (EARLIER_PICTURE, "earlier-picture"), (SEARCH, "search"),
     (UNSENT_SEARCH, "unsent-search"),
 ];
+
+pub const GENERATION: u64 = 4;
 
 pub fn name_of(id: &str) -> &'static str {
     NAMES.iter().find(|(known, _)| *known == id).map_or("another", |(_, name)| name)
@@ -94,6 +98,21 @@ impl Vault {
         vault.fill();
         notes::load_notes(&mut vault.app).unwrap();
         vault
+    }
+
+    /// The same vault once it has joined an account, whose key it holds from then on.
+    pub fn joined() -> (Self, SyncKeys) {
+        let vault = Self::new();
+        let keys = vault.join(GENERATION);
+        (vault, keys)
+    }
+
+    /// Join an account with a key of its own.
+    pub fn join(&self, generation: u64) -> SyncKeys {
+        let sync_key = generate_sync_key();
+        let keys = SyncKeys::derive(&sync_key);
+        SealedSyncRepository::new(self.conn()).join(&sync_key, generation, keys.key_id(), &self.key).unwrap();
+        keys
     }
 
     pub fn conn(&self) -> &Connection {
@@ -378,6 +397,15 @@ impl Vault {
         self.app.editing_note_id = None;
     }
 
+    /// Any change at all, through what the rest of these go through.
+    pub fn change(&mut self, id: &str, change: impl FnOnce(&mut Note)) {
+        self.notes().change(&self.note(id), &self.key, History::Unchanged, |note| {
+            change(note);
+            Ok(())
+        }).unwrap();
+        notes::load_notes(&mut self.app).unwrap();
+    }
+
     fn file(&self, name: &str, contents: &[u8]) -> String {
         let path = self.dir.path().join(name);
         std::fs::File::create(&path).unwrap().write_all(contents).unwrap();
@@ -460,11 +488,11 @@ impl Vault {
     }
 
     pub fn purge_expired_bin(&self, older_than: DateTime<Utc>) {
-        self.notes().purge_expired_bin(older_than).unwrap();
+        self.notes().purge_expired_bin(older_than, &self.key).unwrap();
     }
 
     pub fn purge_remote_deletions(&self, older_than: DateTime<Utc>) {
-        self.notes().purge_remote_deletions(older_than).unwrap();
+        self.notes().purge_remote_deletions(older_than, &self.key).unwrap();
     }
 }
 
@@ -475,8 +503,8 @@ pub enum Choice {
     Both,
 }
 
-type Change = (&'static str, fn(&mut Vault, &str));
-type OtherChange = (&'static str, &'static str, fn(&mut Vault, &str));
+pub type Change = (&'static str, fn(&mut Vault, &str));
+pub type OtherChange = (&'static str, &'static str, fn(&mut Vault, &str));
 
 /// What can be done to a note that is in the list, each making it another state.
 pub const EDITS: &[Change] = &[
@@ -624,3 +652,12 @@ pub const OTHERS: &[OtherChange] = &[
     ("delete an unsent search", "", |vault, _| vault.delete_search("Unsent search")),
 ];
 
+
+/// Every way to change something, for the tests that go through all of them
+pub fn all_changes() -> Vec<OtherChange> {
+    let ids = [PLAIN, EDITED, UNHASHED, LONG, CONFLICT];
+    EDITS.iter().chain(BINNINGS)
+        .flat_map(|(name, change)| ids.map(|id| (*name, id, *change)))
+        .chain(OTHERS.iter().copied())
+        .collect()
+}

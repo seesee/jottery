@@ -4,7 +4,9 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::sealed::{decrypt_extra, encrypt_extra};
+use super::atomically;
+use super::change::Standing;
+use super::sealed::{decrypt_extra, encrypt_extra, ItemKind, SealedSyncRepository};
 use crate::crypto::{CryptoService, EncryptedData};
 use crate::models::sync::SyncSavedSearch;
 use crate::models::UnknownFields;
@@ -103,7 +105,64 @@ impl<'a> SavedSearchRepository<'a> {
     }
 
     /// Save a search at the end of the list. It'll go to the server on the next sync.
+    ///
+    /// This and `delete` are the only changes to a search made on this device. Once it has
+    /// joined a sealed account, each is a revision, as `change` explains for notes.
     pub fn create(&self, name: &str, query: &str, key: &[u8; 32]) -> Result<SavedSearch> {
+        atomically(self.conn, || {
+            let made = self.insert(name, query, key)?;
+            if SealedSyncRepository::new(self.conn).is_joined()? {
+                self.revise(&made.id, &Standing::default())?;
+            }
+            Ok(made)
+        })
+    }
+
+    /// Give a search its next token on top of where it stands.
+    fn revise(&self, id: &str, standing: &Standing) -> Result<()> {
+        let revision = standing.next();
+        self.conn.execute(
+            "UPDATE saved_searches SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, sync_hash = ?4, needs_sync = 1
+             WHERE id = ?5",
+            params![
+                revision.content_hash,
+                revision.parent_hash,
+                serde_json::to_string(&revision.hash_chain)?,
+                standing.accepted_token,
+                id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Where a live search stands, or None if it's deleted already.
+    fn standing(&self, id: &str, key: &[u8; 32]) -> Result<Option<Standing>> {
+        let row = self.conn
+            .query_row(
+                "SELECT content_hash, parent_hash, hash_chain, sync_hash, modified_at FROM saved_searches
+                 WHERE id = ?1 AND deleted = 0",
+                params![id],
+                |row| {
+                    let standing = Standing {
+                        content_hash: row.get(0)?,
+                        parent_hash: row.get(1)?,
+                        hash_chain: row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok()),
+                        accepted_token: row.get(3)?,
+                    };
+                    Ok((standing, row.get::<_, String>(4)?))
+                },
+            )
+            .optional()?;
+        let Some((standing, modified_at)) = row else {
+            return Ok(None);
+        };
+        let sealed = SealedSyncRepository::new(self.conn);
+        standing
+            .completed(self.is_unsent(id)?, || sealed.legacy_token(ItemKind::Search, id, &modified_at, key))
+            .map(Some)
+    }
+
+    fn insert(&self, name: &str, query: &str, key: &[u8; 32]) -> Result<SavedSearch> {
         let next_order: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM saved_searches WHERE deleted = 0",
             [],
@@ -122,15 +181,22 @@ impl<'a> SavedSearchRepository<'a> {
     }
 
     /// Delete a search on every device. The row stays, to say so.
-    pub fn delete(&self, id: &str) -> Result<()> {
-        let now = Utc::now().to_rfc3339();
-        self.conn.execute(
-            "UPDATE saved_searches
-             SET deleted = 1, deleted_at = ?1, modified_at = ?1, version = version + 1, needs_sync = 1
-             WHERE id = ?2",
-            params![&now, id],
-        )?;
-        Ok(())
+    pub fn delete(&self, id: &str, key: &[u8; 32]) -> Result<()> {
+        atomically(self.conn, || {
+            if SealedSyncRepository::new(self.conn).is_joined()? {
+                let Some(standing) = self.standing(id, key)? else {
+                    return Ok(());
+                };
+                self.revise(id, &standing)?;
+            }
+            self.conn.execute(
+                "UPDATE saved_searches
+                 SET deleted = 1, deleted_at = ?1, modified_at = ?1, version = version + 1, needs_sync = 1
+                 WHERE id = ?2",
+                params![Utc::now().to_rfc3339(), id],
+            )?;
+            Ok(())
+        })
     }
 
     /// Rows the server hasn't got, as they go to it.
@@ -229,7 +295,6 @@ impl<'a> SavedSearchRepository<'a> {
     }
 
     /// Whether this search has something no server has accepted.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn is_unsent(&self, id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM saved_searches WHERE id = ?1 AND (needs_sync = 1 OR synced_at IS NULL))",
@@ -292,7 +357,7 @@ mod tests {
         let repo = SavedSearchRepository::new(db.connection());
         let search = repo.create("Gone", "x", &key).unwrap();
 
-        repo.delete(&search.id).unwrap();
+        repo.delete(&search.id, &key).unwrap();
 
         assert!(repo.list(&key).unwrap().is_empty());
         let pending = repo.pending().unwrap();
@@ -324,7 +389,7 @@ mod tests {
         let search = repo.create("Here", "x", &key).unwrap();
         let sent = repo.pending().unwrap().remove(0);
 
-        repo.delete(&search.id).unwrap();
+        repo.delete(&search.id, &key).unwrap();
         repo.mark_pushed(&sent, Utc::now()).unwrap();
 
         assert_eq!(repo.pending().unwrap().len(), 1);
@@ -395,7 +460,7 @@ mod tests {
         repo.mark_pushed(&repo.pending().unwrap()[0], Utc::now()).unwrap();
         assert!(!repo.is_unsent(&search.id).unwrap());
 
-        repo.delete(&search.id).unwrap();
+        repo.delete(&search.id, &key).unwrap();
         assert!(repo.is_unsent(&search.id).unwrap());
 
         db.connection().execute("UPDATE saved_searches SET needs_sync = 0, synced_at = NULL", []).unwrap();

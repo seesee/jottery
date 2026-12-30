@@ -21,11 +21,17 @@ impl UnknownFields {
     pub fn is_empty(&self) -> bool {
         self.fields.is_empty() && self.attachments.values().all(Extra::is_empty)
     }
+
+    /// Without those of a file the item no longer has
+    pub fn of_present(&self, attachments: &[Attachment]) -> Self {
+        let mut kept = self.clone();
+        kept.attachments.retain(|id, fields| !fields.is_empty() && attachments.iter().any(|attachment| attachment.id == *id));
+        kept
+    }
 }
 
 /// A date as this client writes it in JSON for a server, down to the character: `Z`, where
 /// the database has `+00:00`, and as many digits of a second as it needs.
-#[allow(dead_code)] // Nothing calls this until sealed sync is switched on
 pub fn wire_date(date: DateTime<Utc>) -> String {
     date.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }

@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use super::atomically;
 use crate::crypto::sealed::SyncKeys;
 use crate::crypto::{CryptoService, EncryptedData};
-use crate::models::{Attachment, UnknownFields};
+use crate::models::{wire_date, Attachment, UnknownFields};
 
 /// What a record is about, by the protocol's name for it. Files have no kind there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -74,6 +74,23 @@ pub struct StoredDeletion {
     pub sent: bool,
 }
 
+/// The columns every deletion query reads, in the order `StoredDeletion::read` expects.
+const DELETION_COLUMNS: &str = "kind, id, deleted_at, token, hash_chain, synced, accepted_token";
+
+impl StoredDeletion {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            kind: row.get(0)?,
+            id: row.get(1)?,
+            deleted_at: stored_time(row, 2)?,
+            token: row.get(3)?,
+            hash_chain: row.get::<_, Option<String>>(4)?.and_then(|json| serde_json::from_str(&json).ok()),
+            sent: row.get::<_, i32>(5)? != 0,
+            accepted_token: row.get(6)?,
+        })
+    }
+}
+
 /// Something the server sent that wasn't stored, because it didn't open or check out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnverifiedItem {
@@ -113,8 +130,7 @@ pub fn encrypt_extra(
     if extra.is_empty() {
         return Ok(None);
     }
-    let mut kept = extra.clone();
-    kept.attachments.retain(|id, fields| !fields.is_empty() && attachments.iter().any(|attachment| attachment.id == *id));
+    let kept = extra.of_present(attachments);
     if kept.is_empty() {
         return Ok(None);
     }
@@ -231,6 +247,14 @@ impl<'a> SealedSyncRepository<'a> {
             .transpose()
     }
 
+    /// The token of an item from before there were hashes. Every device gives it the same one.
+    /// `modified_at` is as its row has it.
+    pub fn legacy_token(&self, kind: ItemKind, id: &str, modified_at: &str, local_key: &[u8; 32]) -> Result<String> {
+        let sync_key = self.sync_key(local_key)?.context("This device hasn't joined a sealed account")?;
+        let date = modified_at.parse().map_or_else(|_| modified_at.to_string(), wire_date);
+        Ok(SyncKeys::derive(&sync_key).legacy_token(kind.as_str(), id, &date)?)
+    }
+
     /// Save how far the pull has got. This goes in one transaction with the page it follows.
     pub fn set_cursor(&self, cursor: Option<&str>) -> Result<()> {
         self.conn.execute("UPDATE sealed_sync SET cursor = ?1", params![cursor])?;
@@ -263,21 +287,22 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Every deletion this device made, sent or not.
     pub fn deletions(&self) -> Result<Vec<StoredDeletion>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT kind, id, deleted_at, token, hash_chain, synced, accepted_token FROM note_deletions ORDER BY id",
-        )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(StoredDeletion {
-                kind: row.get(0)?,
-                id: row.get(1)?,
-                deleted_at: stored_time(row, 2)?,
-                token: row.get(3)?,
-                hash_chain: row.get::<_, Option<String>>(4)?.and_then(|json| serde_json::from_str(&json).ok()),
-                sent: row.get::<_, i32>(5)? != 0,
-                accepted_token: row.get(6)?,
-            })
-        })?;
+        let mut stmt = self.conn.prepare(&format!("SELECT {DELETION_COLUMNS} FROM note_deletions ORDER BY id"))?;
+        let rows = stmt.query_map([], StoredDeletion::read)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The deletion of an item that is to exist again, which is then no longer recorded.
+    pub fn take_deletion(&self, kind: ItemKind, id: &str) -> Result<Option<StoredDeletion>> {
+        let deletion = self.conn
+            .query_row(
+                &format!("SELECT {DELETION_COLUMNS} FROM note_deletions WHERE kind = ?1 AND id = ?2"),
+                params![kind.as_str(), id],
+                StoredDeletion::read,
+            )
+            .optional()?;
+        self.conn.execute("DELETE FROM note_deletions WHERE kind = ?1 AND id = ?2", params![kind.as_str(), id])?;
+        Ok(deletion)
     }
 
     /// Record an item that couldn't be verified. A sync can still be running when the user

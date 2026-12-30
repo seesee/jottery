@@ -77,7 +77,8 @@ pub fn delete_selected(app: &mut App) -> Result<()> {
     };
 
     let db = app.db.as_ref().context("Database not available")?;
-    SavedSearchRepository::new(db.connection()).delete(&search.id)?;
+    let key = app.key.as_ref().context("Key not available")?;
+    SavedSearchRepository::new(db.connection()).delete(&search.id, key)?;
 
     load(app)?;
     app.selected_saved_search = app.selected_saved_search.min(app.saved_searches.len().saturating_sub(1));
