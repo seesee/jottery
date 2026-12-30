@@ -108,6 +108,7 @@ extension SyncRepository {
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
         try db.dbPool.write { db in
             try Self.leave(in: db)
+            try Self.forgetUploads(in: db)
             try db.execute(
                 sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?, ?, ?)",
                 arguments: [stored, generation, keyId]
@@ -123,6 +124,8 @@ extension SyncRepository {
     /// as part of `db`'s transaction. Notes, versions and searches stay, with
     /// their hashes and chains, and so do conflicts and unsent deletions.
     static func leave(in db: Database) throws {
+        // Not for an account that never joined, which goes on as it always has
+        if try isJoined(in: db) { try forgetUploads(in: db) }
         try db.execute(sql: """
             DELETE FROM sealed_sync;
             DELETE FROM sealed_unverified;
@@ -130,6 +133,12 @@ extension SyncRepository {
             UPDATE note_deletions SET sent = 0 WHERE sent = 1;
             UPDATE note_versions SET sent = 0 WHERE sent = 1;
             """)
+    }
+
+    /// Count every file as unsent until the account's own server has it. One wrongly
+    /// taken to be there would never be sent.
+    private static func forgetUploads(in db: Database) throws {
+        try db.execute(sql: "UPDATE attachments SET uploaded = 0 WHERE uploaded != 0")
     }
 
     static func setSealedCursor(_ cursor: String?, in db: Database) throws {

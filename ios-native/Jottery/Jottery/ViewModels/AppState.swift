@@ -1048,6 +1048,15 @@ final class AppState {
         pendingConflicts = []
     }
 
+    /// Start afresh with an account this device has just been registered with.
+    func beginSyncAccount(userId: String) throws {
+        try syncRepo?.beginAccount(userId: userId)
+        defaults.removeObject(forKey: Self.disconnectUnfinishedKey)
+    }
+
+    /// Set while the database still holds an account that this device has left.
+    static let disconnectUnfinishedKey = "syncDisconnectUnfinished"
+
     /// End sync on this device: the credentials, the account and the setting
     /// go, and the sync objects are let go. Notes stay. Used after the device
     /// is unlinked and after the account is deleted; neither calls the server
@@ -1055,12 +1064,28 @@ final class AppState {
     func disconnectSyncLocally() {
         KeychainService.deleteAPIKey()
         KeychainService.deleteClientId()
-        try? settingsRepo?.updateSync(enabled: false, endpoint: nil)
-        try? syncRepo?.clearAccount()
+        defaults.set(true, forKey: Self.disconnectUnfinishedKey)
+        finishDisconnecting()
+        teardownSync()
+    }
 
+    /// Clear the account a device has left from the database, the key of a sealed
+    /// one with it. If that fails, it's tried again at the next unlock.
+    private func finishDisconnecting() {
+        guard defaults.bool(forKey: Self.disconnectUnfinishedKey) else { return }
         settings.syncEnabled = false
         settings.syncEndpoint = nil
-        teardownSync()
+        guard let settingsRepo, let syncRepo else { return }
+        var isFinished = true
+        for clear in [syncRepo.clearAccount, { try settingsRepo.updateSync(enabled: false, endpoint: nil) }] {
+            do {
+                try clear()
+            } catch {
+                Log.debug("[Sync] The account this device left can't be cleared yet: \(error)")
+                isFinished = false
+            }
+        }
+        if isFinished { defaults.removeObject(forKey: Self.disconnectUnfinishedKey) }
     }
 
     // MARK: - Account Key (Face ID Unlock)
@@ -1497,14 +1522,9 @@ final class AppState {
             let newId = CryptoService.generateUUID()
             newIds[ref.id] = newId
             try attachmentRepo.storeBlob(id: newId, mimeType: ref.mimeType, size: ref.size, data: blob)
-            attachments.append(AttachmentRef(
-                id: newId,
-                filename: try AttachmentFilename.encrypted(ref.filename, key: key),
-                mimeType: ref.mimeType,
-                size: ref.size,
-                data: newId,
-                thumbnailData: nil
-            ))
+            var copy = ref.copied(to: newId)
+            copy.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
+            attachments.append(copy)
         }
 
         let duplicate = try noteRepo.create(
@@ -2069,6 +2089,7 @@ final class AppState {
     /// Set up the sync client. Pass `apiKey` directly after registration
     /// to avoid Keychain retrieval timing issues; otherwise reads from Keychain.
     func setupSync(apiKey providedKey: String? = nil) {
+        finishDisconnecting()
         guard settings.syncEnabled else {
             Log.debug("[Sync] setupSync: settings.syncEnabled is false — skipping")
             return
@@ -2479,6 +2500,7 @@ final class AppState {
         // "Not now" was an answer about the vault that's gone: the next one
         // made on this device is offered Face ID afresh.
         defaults.removeObject(forKey: Self.faceIDDeclinedKey)
+        defaults.removeObject(forKey: Self.disconnectUnfinishedKey)
         isSyncing = false
         lastSyncAt = nil
         settings = .defaults

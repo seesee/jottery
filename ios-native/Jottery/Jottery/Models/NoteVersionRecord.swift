@@ -91,9 +91,11 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
 
     /// Whether `key` can be that of a version of the note: a UUID, or from before
     /// those, the note's id and a colon followed by anything. That's what a sealed
-    /// body may say, and 200 bytes is the most that the protocol takes.
+    /// body may say, and 200 bytes without control characters is all the protocol takes.
     static func isKey(_ key: String, ofVersionOf noteId: String) -> Bool {
-        SyncValidation.isId(key) || (key.utf8.count <= 200 && key.utf8.starts(with: "\(noteId):".utf8))
+        if SyncValidation.isId(key) { return true }
+        return key.utf8.count <= 200 && key.utf8.starts(with: "\(noteId):".utf8)
+            && !key.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     static func deviceLocalKey(noteId: String) -> String { "\(noteId):local:\(UUID().uuidString)" }

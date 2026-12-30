@@ -97,6 +97,41 @@ struct SealedStateTests {
         #expect(try repo.heldBackItems().isEmpty)
     }
 
+    /// A file wrongly thought to be there would be missing on every other device.
+    @Test func filesCountAsUnsentToEachNewAccount() async throws {
+        let state = try await makeVault()
+        let repo = try #require(state.syncRepo)
+        let files = try #require(state.attachmentRepo)
+        for id in ["there", "owed", "unknown"] {
+            try files.storeBlob(id: id, mimeType: "text/plain", size: 1, data: Data("x".utf8))
+        }
+        func mark() throws {
+            try files.markUploaded(ids: ["there"])
+            try files.markOwed(ids: ["owed"])
+        }
+        func uploaded() throws -> [Int] {
+            try #require(state.db).dbPool.read { try Int.fetchAll($0, sql: "SELECT uploaded FROM attachments ORDER BY rowid") }
+        }
+
+        // An account that hasn't joined goes on as it did
+        try mark()
+        try repo.beginAccount(userId: "someone")
+        try repo.clearAccount()
+        try repo.leave()
+        #expect(try uploaded() == [1, 2, 0])
+
+        try join(state)
+        #expect(try uploaded() == [0, 0, 0])
+
+        try mark()
+        try join(state)
+        #expect(try uploaded() == [0, 0, 0], "joining again")
+
+        try mark()
+        try repo.leave()
+        #expect(try uploaded() == [0, 0, 0])
+    }
+
     enum Ending: CaseIterable { case leaving, anotherAccount, disconnecting }
 
     /// `beginAccount` is what registering calls, with another server or another account.
@@ -199,6 +234,55 @@ struct SealedStateTests {
         #expect(try repo.heldBackItems().isEmpty)
     }
 
+    /// The database can refuse just then, and what's left would include the sync key.
+    @Test func whatDisconnectingCouldNotClearGoesAtTheNextUnlock() async throws {
+        let state = try await makeVault()
+        state.defaults = try #require(UserDefaults(suiteName: "sealed-state-tests-\(UUID().uuidString)"))
+        let repo = try #require(state.syncRepo)
+        try repo.beginAccount(userId: "me")
+        try join(state)
+        try TestVaults.execute(state, "CREATE TRIGGER stop BEFORE DELETE ON sealed_sync BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+
+        state.disconnectSyncLocally()
+        #expect(try repo.isJoined())
+        #expect(!state.settings.syncEnabled)
+
+        state.lock()
+        try await state.unlock(password: password)
+        #expect(try repo.isJoined(), "still refused, and still to be done")
+
+        try TestVaults.execute(state, "DROP TRIGGER stop", [])
+        state.lock()
+        try await state.unlock(password: password)
+        #expect(try !repo.isJoined())
+        #expect(try repo.getMetadata()?.userId == nil)
+
+        // Done with, so it doesn't end the next account
+        try repo.beginAccount(userId: "me again")
+        state.lock()
+        try await state.unlock(password: password)
+        #expect(try repo.getMetadata()?.userId == "me again")
+    }
+
+    @Test func anAccountBegunAfterAFailedDisconnectionStays() async throws {
+        let state = try await makeVault()
+        state.defaults = try #require(UserDefaults(suiteName: "sealed-state-tests-\(UUID().uuidString)"))
+        let repo = try #require(state.syncRepo)
+        try repo.beginAccount(userId: "me")
+        try join(state)
+        try TestVaults.execute(state, "CREATE TRIGGER stop BEFORE DELETE ON sealed_sync BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+        state.disconnectSyncLocally()
+        #expect(throws: (any Error).self) { try state.beginSyncAccount(userId: "someone-else") }
+        try TestVaults.execute(state, "DROP TRIGGER stop", [])
+
+        try state.beginSyncAccount(userId: "someone-else")
+        state.lock()
+        try await state.unlock(password: password)
+
+        #expect(try !repo.isJoined())
+        #expect(try repo.getMetadata()?.userId == "someone-else")
+    }
+
     // MARK: - The key at rest
 
     @Test func whetherItJoinedIsKnownWhileLockedAndTheKeyIsNot() async throws {
@@ -295,6 +379,139 @@ struct SealedStateTests {
         #expect(try extras(state) == [unknown, unknown, unknown])
     }
 
+    // MARK: - The unknown fields of an attachment
+
+    /// A note with a file that has fields this client doesn't know, and a version that
+    /// lists it.
+    private func populateWithFile(_ state: AppState, content: String = "with a file") throws -> (id: String, ref: AttachmentRef) {
+        let note = try #require(try state.createNote(content: content))
+        try state.addAttachment(to: note.id, data: Data("x".utf8), filename: "file.txt", mimeType: "text/plain")
+        let sealed = try #require(try ExtraFields.seal(unknown, key: key(state)))
+        let raw = try #require(try state.noteRepo?.getRaw(id: note.id))
+        var ref = try #require(try refs(raw.attachments).first)
+        ref.extra = sealed
+        try TestVaults.execute(
+            state, "UPDATE notes SET attachments = ? WHERE id = ?",
+            [String(decoding: try JSONEncoder().encode([ref]), as: UTF8.self), note.id]
+        )
+        var stored = try #require(try state.noteRepo?.getRaw(id: note.id))
+        stored.needsSync = false
+        try state.versionRepo?.createVersion(from: stored, reason: "sync")
+        state.notes = try #require(state.noteRepo).listActive(key: key(state))
+        return (note.id, ref)
+    }
+
+    private func refs(_ json: String) throws -> [AttachmentRef] {
+        try JSONDecoder().decode([AttachmentRef].self, from: Data(json.utf8))
+    }
+
+    /// Those of every file listed in `table`, opened with the vault's key.
+    private func fileExtras(_ state: AppState, in table: String) throws -> [BodyExtra] {
+        let lists = try #require(state.db).dbPool.read { try String.fetchAll($0, sql: "SELECT attachments FROM \(table) ORDER BY rowid") }
+        return try lists.flatMap { try refs($0) }.map { try ExtraFields.open($0.extra, key: key(state)) }
+    }
+
+    @Test func anEditKeepsAnAttachmentsUnknownFields() async throws {
+        let state = try await makeVault()
+        let (id, _) = try populateWithFile(state)
+
+        var note = try #require(try state.noteRepo?.get(id: id, key: key(state)))
+        note.content = "edited"
+        try state.noteRepo?.update(note, key: key(state))
+        try state.addAttachment(to: id, data: Data("y".utf8), filename: "another.txt", mimeType: "text/plain")
+
+        #expect(try fileExtras(state, in: "notes") == [unknown, [:]])
+    }
+
+    @Test func aNewMasterKeyTakesAnAttachmentsUnknownFieldsWithIt() async throws {
+        let state = try await makeVault()
+        let (_, ref) = try populateWithFile(state)
+        // A name in plaintext, from an old build, is no reason to leave them behind
+        var plain = ref
+        plain.filename = "plain.txt"
+        let other = try #require(try state.createNote(content: "another"))
+        try TestVaults.execute(
+            state, "UPDATE notes SET attachments = ? WHERE id = ?",
+            [String(decoding: try JSONEncoder().encode([plain]), as: UTF8.self), other.id]
+        )
+
+        try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+
+        #expect(try fileExtras(state, in: "notes") == [unknown, unknown])
+        #expect(try fileExtras(state, in: "note_versions") == [unknown])
+    }
+
+    @Test func aNewMasterKeyIsRefusedIfAnAttachmentsUnknownFieldsCantFollow() async throws {
+        let state = try await makeVault()
+        var (id, ref) = try populateWithFile(state)
+        ref.extra = try TestVaults.foreignCiphertext()
+        try TestVaults.execute(
+            state, "UPDATE notes SET attachments = ? WHERE id = ?",
+            [String(decoding: try JSONEncoder().encode([ref]), as: UTF8.self), id]
+        )
+        let before = try TestVaults.snapshot(state)
+
+        await #expect(throws: VaultReKeyService.ReKeyError.self) {
+            try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+        }
+
+        #expect(try TestVaults.snapshot(state) == before)
+    }
+
+    @Test func aBackupCarriesAnAttachmentsUnknownFields() async throws {
+        let source = try await makeVault()
+        _ = try populateWithFile(source)
+
+        let other = try await makeVault()
+        #expect(try restore(backup(source), into: other).skipped == 0)
+
+        #expect(try key(other) != key(source))
+        #expect(try fileExtras(other, in: "notes") == [unknown])
+        #expect(try fileExtras(other, in: "note_versions") == [unknown])
+    }
+
+    @Test func anAttachmentsUnknownFieldsThatCantBeReadAreLeftOutOfARestore() async throws {
+        let source = try await makeVault()
+        var (id, ref) = try populateWithFile(source)
+        ref.extra = try TestVaults.foreignCiphertext()
+        try TestVaults.execute(
+            source, "UPDATE notes SET attachments = ? WHERE id = ?",
+            [String(decoding: try JSONEncoder().encode([ref]), as: UTF8.self), id]
+        )
+
+        let other = try await makeVault()
+        let result = try restore(backup(source), into: other)
+
+        #expect(result.notes == 1)
+        #expect(result.skipped == 0)
+        let restored = try refs(#require(try other.noteRepo?.getRaw(id: id)).attachments)
+        #expect(restored.map(\.id) == [ref.id])
+        #expect(restored.map(\.extra) == [nil])
+        #expect(try fileExtras(other, in: "note_versions") == [unknown])
+    }
+
+    /// Another client may come to write it another way.
+    @Test func anAttachmentWithOddUnknownFieldsIsStillAnAttachment() throws {
+        let json = #"[{"id":"a","filename":"f","mimeType":"m","size":1,"data":"a","extra":{"reminder":1}}]"#
+        #expect(try refs(json).map(\.id) == ["a"])
+        #expect(try refs(json).map(\.extra) == [nil])
+        #expect(!String(decoding: try JSONEncoder().encode(refs(json)), as: UTF8.self).contains("extra"))
+    }
+
+    @Test func combiningAndDuplicatingTakeAnAttachmentsUnknownFieldsAlong() async throws {
+        let state = try await makeVault()
+        let (first, _) = try populateWithFile(state, content: "first")
+        let (second, _) = try populateWithFile(state, content: "second")
+
+        try state.duplicateNote(id: first)
+        #expect(try fileExtras(state, in: "notes") == [unknown, unknown, unknown])
+
+        _ = try await state.combineNotes(ids: [first, second], mergeTags: true)
+        #expect(try fileExtras(state, in: "notes") == [unknown, unknown, unknown, unknown, unknown])
+    }
+
+    // MARK: - More about a new master key
+
     @Test(arguments: ["notes SET extra", "note_versions SET extra", "saved_searches SET extra", "sealed_sync SET sync_key"])
     func aNewMasterKeyIsRefusedIfSomethingCantFollow(value: String) async throws {
         let state = try await makeVault()
@@ -354,6 +571,7 @@ struct SealedStateTests {
         let other = try #require(try state.createNote(content: "in the bin already"))
         try repo.markSynced(id: other.id, syncedAt: "2026-12-01T10:00:00Z", pushedHash: try repo.getRaw(id: other.id)?.contentHash)
         try repo.softDelete(id: other.id)
+        try TestVaults.execute(state, "UPDATE notes SET only_binned = 1 WHERE id = ?", [other.id])
         try repo.markSynced(id: note.id, syncedAt: "2026-12-01T10:00:00Z")
 
         #expect(try repo.applyServerDeletion(id: note.id) == .movedToBin)
@@ -361,6 +579,8 @@ struct SealedStateTests {
 
         #expect(try repo.getRaw(id: note.id)?.deletedElsewhere == true)
         #expect(try repo.getRaw(id: other.id)?.deletedElsewhere == true)
+        #expect(try repo.getRaw(id: other.id)?.needsSync == false)
+        #expect(try repo.getRaw(id: other.id)?.onlyBinned == false, "nothing is unsent any more")
 
         try repo.restore(id: note.id)
         #expect(try repo.getRaw(id: note.id)?.deletedElsewhere == true, "until a server has accepted it")
@@ -472,13 +692,22 @@ struct SealedStateTests {
     @Test func aBackupCarriesTheNewFields() async throws {
         let source = try await makeVault()
         let noteId = try populate(source)
-        try TestVaults.execute(source, "UPDATE notes SET deleted = 1, deleted_at = modified_at WHERE id = ?", [noteId])
-        try TestVaults.execute(
-            source, "UPDATE saved_searches SET content_hash = 'c', parent_hash = 'p', hash_chain = ?", [#"["c","p"]"#]
-        )
+        try TestVaults.execute(source, """
+            UPDATE notes SET deleted = 1, deleted_at = modified_at, synced_at = modified_at, sync_hash = 'accepted'
+            WHERE id = ?
+            """, [noteId])
+        try TestVaults.execute(source, """
+            UPDATE saved_searches SET content_hash = 'c', parent_hash = 'p', hash_chain = ?, sync_hash = 'p'
+            """, [#"["c","p"]"#])
+        let url = try backup(source)
+        let written = try batches(of: url, key: key(source))
+        #expect(written["notes"]?.first?["deletionHeld"] as? Bool == true, "web's name for it")
+        #expect(written["notes"]?.first?["deletedElsewhere"] == nil)
+        #expect(written["notes"]?.first?["serverHash"] as? String == "accepted")
+        #expect(written["saved_searches"]?.first?["serverHash"] as? String == "p")
 
         let other = try await makeVault()
-        let result = try restore(backup(source), into: other)
+        let result = try restore(url, into: other)
 
         #expect(result.skipped == 0)
         #expect(try key(other) != key(source))
@@ -486,11 +715,13 @@ struct SealedStateTests {
         let note = try #require(try other.noteRepo?.getRaw(id: noteId))
         #expect(note.onlyBinned)
         #expect(note.deletedElsewhere)
+        #expect(note.syncHash == "accepted")
         let searchId = try #require(try TestVaults.snapshot(other)["saved_searches"]?.first?["id"] as String?)
         let search = try #require(try other.savedSearchRepo?.getRaw(id: searchId))
         #expect(search.contentHash == "c")
         #expect(search.parentHash == "p")
         #expect(search.hashChain == #"["c","p"]"#)
+        #expect(search.syncHash == "p")
         #expect(try other.versionRepo?.getVersions(noteId: noteId).map(\.sent) == [false])
     }
 
@@ -552,7 +783,10 @@ struct SealedStateTests {
         let uuid = UUID().uuidString
         let local = NoteVersionRecord.deviceLocalKey(noteId: noteId)
         let tooLong = "\(noteId):".padding(toLength: 201, withPad: "x", startingAt: 0)
-        let ids: [Any?] = [nil, uuid, uuid, "not an id", "\(UUID().uuidString):1", 7, "\(noteId):old", local, tooLong]
+        let ids: [Any?] = [
+            nil, uuid, uuid, "not an id", "\(UUID().uuidString):1", 7, "\(noteId):old", local, tooLong,
+            "\(noteId):a\nb", "\(noteId):\u{7F}", "\(noteId):\u{85}", "\(noteId):\u{0}",
+        ]
         let versions = try ids.enumerated().map { index, id in
             item["versionKey"] = "\(noteId):\(index)"
             item["version"] = index
@@ -568,7 +802,7 @@ struct SealedStateTests {
 
         #expect(Set(try #require(try other.versionRepo?.getVersions(noteId: noteId)).map(\.versionKey)) == [
             "\(noteId):0", uuid, "\(noteId):2", "\(noteId):3", "\(noteId):4", "\(noteId):5", "\(noteId):old",
-            local, "\(noteId):8",
+            local, "\(noteId):8", "\(noteId):9", "\(noteId):10", "\(noteId):11", "\(noteId):12",
         ])
     }
 
@@ -584,7 +818,7 @@ struct SealedStateTests {
         let items = try batches(of: backup(state), key: key(state))
 
         #expect(Set(items.keys) == ["notes", "versions", "saved_searches"])
-        let new: Set = ["extra", "onlyBinned", "deletedElsewhere", "sent"]
+        let new: Set = ["extra", "onlyBinned", "deletedElsewhere", "deletionHeld", "serverHash", "sent"]
         for item in items.values.joined() { #expect(new.isDisjoint(with: item.keys)) }
         let search = try #require(items["saved_searches"]?.first)
         #expect(Set(["contentHash", "parentHash", "hashChain"]).isDisjoint(with: search.keys))
@@ -613,6 +847,53 @@ struct SealedStateTests {
             #expect(try repo.isUnsent(#require(try repo.getRaw(id: sent.id))) == hasSynced)
             #expect(try repo.isUnsent(#require(try repo.getRaw(id: edited.id))))
         }
+    }
+
+    /// What no server had when the backup was made may have been sent since, changed or
+    /// deleted. Marking all of it would bring back the one and put the other in a conflict.
+    @Test func aNoteNoServerHadIsNotMarked() async throws {
+        let source = try await makeVault()
+        let note = try #require(try source.createNote(content: "never sent"))
+        try TestVaults.execute(source, "UPDATE notes SET only_binned = 1", [])
+        let url = try backup(source)
+
+        for hasSynced in [false, true] {
+            let other = try await makeVault()
+            if hasSynced { try other.syncRepo?.updateLastSync(at: "2026-12-02T10:00:00Z") }
+            _ = try restore(url, into: other)
+
+            let restored = try #require(try other.noteRepo?.getRaw(id: note.id))
+            #expect(restored.needsSync == hasSynced, "as before")
+            #expect(!restored.onlyBinned)
+            #expect(try other.noteRepo?.isUnsent(restored) == true)
+        }
+    }
+
+    /// Web keeps `serverHash` only while something is unsent, and it's out of date after.
+    @Test(arguments: [(true, "server"), (false, "own"), (nil, "server")] as [(Bool?, String)])
+    func theAcceptedHashOfAWebBackup(needsSync: Bool?, expected: String) async throws {
+        let source = try await makeVault()
+        let note = try #require(try source.createNote(content: "note"))
+        try source.saveSearch(name: "Work", query: "#work")
+        let url = try backup(source)
+        func asWebHasIt<T: Codable>(_ type: String, _ item: T.Type) throws -> [T] {
+            var json = try #require(try batches(of: url, key: key(source))[type]?.first)
+            json["needsSync"] = needsSync
+            json["contentHash"] = "own"
+            json["serverHash"] = "server"
+            return [try JSONDecoder().decode(T.self, from: JSONSerialization.data(withJSONObject: json))]
+        }
+        let notes = try asWebHasIt("notes", BackupService.BackupNote.self)
+        let searches = try asWebHasIt("saved_searches", BackupService.BackupSavedSearch.self)
+        try rewrite("notes", in: url, with: notes, key: key(source))
+        try rewrite("saved_searches", in: url, with: searches, key: key(source))
+
+        let other = try await makeVault()
+        #expect(try restore(url, into: other).skipped == 0)
+
+        #expect(try other.noteRepo?.getRaw(id: note.id)?.syncHash == expected)
+        let search = try #require(try TestVaults.snapshot(other)["saved_searches"]?.first)
+        #expect(search["sync_hash"] as String? == expected)
     }
 
     /// Builds before 1.5.0 wrote no mark.
@@ -650,14 +931,14 @@ struct SealedStateTests {
         #expect(try other.noteRepo?.getRaw(id: noteId)?.extra == nil)
 
         var item = try #require(try batches(of: url, key: key(source))["notes"]?.first)
-        item["deletedElsewhere"] = nil
-        item["deletionHeld"] = true
-        let web = try JSONDecoder().decode(BackupService.BackupNote.self, from: JSONSerialization.data(withJSONObject: item))
-        #expect(web.deletedElsewhere == true, "web's name for it")
+        item["deletionHeld"] = "yes"
+        item["serverHash"] = 7
+        let note = try JSONDecoder().decode(BackupService.BackupNote.self, from: JSONSerialization.data(withJSONObject: item))
+        #expect(note.id == noteId)
 
         let odd = Data(#"""
             [{"id":"s","name":"n","query":"q","order":1,"createdAt":"c","modifiedAt":"m","deleted":false,"version":1,
-              "extra":{"a":1},"hashChain":"x","contentHash":7}]
+              "extra":{"a":1},"hashChain":"x","contentHash":7,"serverHash":7}]
             """#.utf8)
         let search = try #require(try JSONDecoder().decode([BackupService.BackupSavedSearch].self, from: odd).first)
         #expect(search.extra == nil)

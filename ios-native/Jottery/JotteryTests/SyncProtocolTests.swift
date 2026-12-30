@@ -4701,6 +4701,346 @@ struct SyncProtocolTests {
         #expect(try storedConflicts(fixture).isEmpty)
     }
 
+    enum Unloaded: CaseIterable { case unreadable, storedLater }
+
+    /// A conflict over `noteId` that `service` doesn't have in memory.
+    private func storeUnloaded(_ how: Unloaded, over record: NoteRecord, for service: SyncService, in fixture: Fixture) async throws {
+        #expect(await service.pendingConflicts.isEmpty)
+        let waiting = try conflict(on: record, archived: nil, locked: nil, color: nil)
+        let holder = how == .unreadable ? SymmetricKey(size: .bits256) : key
+        try ConflictRepository(db: fixture.db).save(waiting, key: holder)
+        #expect(try storedConflicts(fixture).count == 1)
+    }
+
+    /// Left behind, it would keep the note unsent for good.
+    @Test(arguments: Unloaded.allCases)
+    func anAcceptedNoteHasNoStoredConflict(how: Unloaded) async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "mine", key: key)
+        let record = try #require(try fixture.repo.getRaw(id: note.id))
+        try await storeUnloaded(how, over: record, for: fixture.service, in: fixture)
+
+        try await fixture.service.sync()
+
+        #expect(try storedConflicts(fixture).isEmpty)
+        #expect(try !fixture.repo.isUnsent(#require(try fixture.repo.getRaw(id: note.id))))
+        #expect(await relaunch(fixture).pendingConflicts.isEmpty)
+        // It may be the last copy of the server's side
+        let reasons = try fixture.versionRepo.getVersions(noteId: note.id).map(\.reason)
+        #expect(reasons.contains("pre-overwrite") == (how == .storedLater))
+    }
+
+    @Test(arguments: Unloaded.allCases)
+    func aNoteReplacedByAPullHasNoStoredConflict(how: Unloaded) async throws {
+        let fixture = try makeFixture()
+        let record = try synced(fixture.repo)
+        try fixture.syncRepo.updateLastSync(at: hasSyncedBefore)
+        try await storeUnloaded(how, over: record, for: fixture.service, in: fixture)
+        ScriptedServerProtocol.pullReplies = [page(notes: [try remoteNote(id: record.id, contentHash: "newer")])]
+
+        try await fixture.service.sync()
+
+        #expect(try fixture.repo.getRaw(id: record.id)?.contentHash == "newer")
+        #expect(try storedConflicts(fixture).isEmpty)
+    }
+
+    /// The note and its conflict change together: here, neither.
+    @Test func acceptingANoteAndEndingItsConflictIsOneTransaction() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "mine", key: key)
+        let record = try #require(try fixture.repo.getRaw(id: note.id))
+        try await storeUnloaded(.unreadable, over: record, for: fixture.service, in: fixture)
+        try execute("CREATE TRIGGER stop BEFORE DELETE ON note_sync_metadata BEGIN SELECT RAISE(ABORT, 'disk full'); END", in: fixture)
+
+        try await fixture.service.sync()
+
+        #expect(try fixture.repo.getRaw(id: note.id)?.needsSync == true)
+        #expect(try storedConflicts(fixture).count == 1)
+    }
+
+    /// Synchronous, so GRDB's blocking `write` is used rather than its async overload.
+    private func execute(_ sql: String, in fixture: Fixture) throws {
+        try fixture.db.dbPool.write { try $0.execute(sql: sql) }
+    }
+
+    /// Do `work` while the server keeps a request waiting for its answer.
+    private static func whileWaiting(_ work: @escaping @Sendable () async throws -> Void) {
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            do { try await work() } catch { Issue.record(error) }
+            done.signal()
+        }
+        done.wait()
+    }
+
+    enum LateNews: CaseIterable { case sameCopy, newerCopy, deletion }
+
+    /// The app locked during a sync and was opened again: the first service is still
+    /// at it, with the conflict in memory that the user settles in the second.
+    @Test(arguments: LateNews.allCases, [ConflictResolutionStrategy.keepLocal, .keepServer])
+    func aStoppedServiceDoesNotBringBackASettledConflict(news: LateNews, strategy: ConflictResolutionStrategy) async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        #expect(await fixture.service.pendingConflicts.count == 1)
+
+        let old = fixture.service
+        let new = relaunch(fixture)
+        ScriptedServerProtocol.duringPull = {
+            ScriptedServerProtocol.duringPull = {}
+            Self.whileWaiting {
+                await old.stop()
+                let settled = try await new.resolveConflict(noteId: note.id, strategy: strategy)
+                #expect(settled)
+            }
+        }
+        let reply: ScriptedServerProtocol.Reply
+        switch news {
+        case .sameCopy:
+            reply = page(notes: [try remoteNote(
+                id: note.id, ciphertext: try serverCopy(), contentHash: "server-hash", hashChain: ["server-hash"]
+            )])
+        case .newerCopy:
+            reply = page(notes: [try remoteNote(
+                id: note.id, content: "newest", contentHash: "newest-hash", parentHash: "server-hash",
+                hashChain: ["newest-hash", "server-hash"]
+            )])
+        case .deletion:
+            reply = page(deletions: [SyncDeletion(id: note.id, deletedAt: "2026-11-05T10:00:00Z")])
+        }
+        ScriptedServerProtocol.pullReplies = [reply]
+        try await old.sync()
+
+        // The news counts for the note as it was settled
+        let stored = try #require(try fixture.repo.get(id: note.id, key: key))
+        switch (news, strategy) {
+        case (.newerCopy, .keepLocal):
+            #expect(stored.content == "as pushed")
+            #expect(await relaunch(fixture).pendingConflicts.map(\.serverContentHash) == ["newest-hash"], "another conflict")
+            return
+        case (.newerCopy, _): #expect(stored.content == "newest")
+        case (_, .keepLocal): #expect(stored.content == "as pushed" && !stored.deleted)
+        case (.deletion, _): #expect(stored.deleted)
+        default: #expect(stored.content == "the server's copy")
+        }
+        #expect(try storedConflicts(fixture).isEmpty)
+        #expect(await old.pendingConflicts.isEmpty)
+        #expect(await relaunch(fixture).pendingConflicts.isEmpty)
+    }
+
+    /// The same with a refusal that arrives after the other service had its own.
+    @Test func aStoppedServiceDoesNotStoreALateRefusal() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        let refuse = ScriptedServerProtocol.pushHandler
+        let old = fixture.service
+        let new = relaunch(fixture)
+        let found = try conflict(
+            on: #require(try fixture.repo.getRaw(id: note.id)), archived: nil, locked: nil, color: nil
+        )
+        ScriptedServerProtocol.pushHandler = { request in
+            ScriptedServerProtocol.pushHandler = refuse
+            Self.whileWaiting {
+                await old.stop()
+                await new.addPendingConflictForTesting(found)
+                let settled = try await new.resolveConflict(noteId: note.id, strategy: .keepLocal)
+                #expect(settled)
+            }
+            return refuse(request)
+        }
+
+        try await old.sync()
+
+        #expect(try storedConflicts(fixture).isEmpty)
+        let record = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(record.needsSync, "it goes up with the next sync")
+        #expect(record.parentHash == "server-hash")
+    }
+
+    // MARK: - A backup of a vault that had never synced
+
+    /// By the time it's restored, the first device may have synced, and others changed
+    /// what it sent. The backup knows of none of that.
+    @Test func aBackupFromBeforeTheFirstSyncBringsNothingBack() async throws {
+        let source = try makeFixture()
+        let deleted = try source.repo.create(content: "deleted since", key: key)
+        let edited = try source.repo.create(content: "edited since", key: key)
+        let hash = try #require(try source.repo.getRaw(id: edited.id)?.contentHash)
+        let url = try backup(source)
+
+        let fixture = try makeFixture()
+        try restore(url, into: fixture)
+        let chain = ["server-hash", hash]
+        let theirs = try remoteNote(
+            id: edited.id, content: "as edited there", contentHash: "server-hash", parentHash: hash, hashChain: chain
+        )
+        ScriptedServerProtocol.pushHandler = { request in
+            var response = SyncPushResponse(accepted: [], rejected: [SyncRejected(
+                id: edited.id, reason: "conflict", serverModifiedAt: theirs.modifiedAt, serverContent: theirs.content,
+                serverTags: [], serverVersion: 3, serverAttachments: [], serverPinned: false,
+                serverContentHash: "server-hash", serverHashChain: chain
+            )])
+            response.skippedDeleted = [deleted.id]
+            return .init(body: (try? JSONEncoder().encode(response)) ?? Data())
+        }
+        ScriptedServerProtocol.pullReplies = [
+            page(notes: [theirs], deletions: [SyncDeletion(id: deleted.id, deletedAt: Date().iso8601)]),
+        ]
+
+        try await fixture.service.sync()
+
+        #expect(await fixture.service.pendingConflicts.isEmpty)
+        #expect(try fixture.repo.get(id: deleted.id, key: key)?.deleted == true)
+        #expect(try fixture.repo.get(id: edited.id, key: key)?.content == "as edited there")
+        #expect(try fixture.repo.listNeedingSync().isEmpty)
+    }
+
+    /// An edit that no server has is all there is of it.
+    @Test func anUnsentEditInABackupIsStillAnEdit() async throws {
+        let source = try makeFixture()
+        let deleted = try synced(source.repo, content: "edited here, deleted there")
+        let edited = try synced(source.repo, content: "edited on both")
+        for record in [deleted, edited] {
+            var note = try #require(try source.repo.get(id: record.id, key: key))
+            note.content += ", as edited here"
+            try source.repo.update(note, key: key)
+        }
+        let url = try backup(source)
+
+        let fixture = try makeFixture()
+        try restore(url, into: fixture)
+        ScriptedServerProtocol.pushHandler = { _ in self.answer(skippedDeleted: [deleted.id]) }
+        ScriptedServerProtocol.pullReplies = [page(
+            notes: [try remoteNote(id: edited.id, contentHash: "server-hash", hashChain: ["server-hash"])],
+            deletions: [SyncDeletion(id: deleted.id, deletedAt: "2026-11-05T10:00:00Z")]
+        )]
+
+        try await fixture.service.sync()
+
+        #expect(try fixture.repo.get(id: deleted.id, key: key)?.deleted == false)
+        #expect(try fixture.repo.getRaw(id: deleted.id)?.needsSync == true)
+        #expect(await fixture.service.pendingConflicts.map(\.id) == [edited.id])
+        #expect(try fixture.repo.get(id: edited.id, key: key)?.content == "edited on both, as edited here")
+    }
+
+    private func backup(_ fixture: Fixture) throws -> URL {
+        try EncryptionRepository(db: fixture.db).store(EncryptionMetadata(
+            salt: "", iterations: 1_000, createdAt: "2026-01-01T00:00:00Z", algorithm: "AES-256-GCM"
+        ))
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("jottery-sync-\(UUID().uuidString).jottery-backup")
+        try BackupService.writeBackup(
+            to: url, noteRepo: fixture.repo, attachmentRepo: fixture.attachmentRepo,
+            savedSearchRepo: SavedSearchRepository(db: fixture.db), encryptionRepo: EncryptionRepository(db: fixture.db),
+            key: key
+        )
+        return url
+    }
+
+    /// Into a vault with the same key, which a file with no salt says nothing of.
+    private func restore(_ url: URL, into fixture: Fixture) throws {
+        let result = try BackupService.restoreBackup(
+            from: url, password: "", noteRepo: fixture.repo, versionRepo: fixture.versionRepo,
+            attachmentRepo: fixture.attachmentRepo, savedSearchRepo: SavedSearchRepository(db: fixture.db), currentKey: key
+        )
+        #expect(result.skipped == 0)
+    }
+
+    // MARK: - The unknown fields of an attachment
+
+    private let unknown: BodyExtra = ["reminder": .string("tomorrow")]
+
+    /// A note with a file that has fields this client doesn't know.
+    private func noteWithUnknownFields(in fixture: Fixture) throws -> (record: NoteRecord, ref: AttachmentRef) {
+        let note = try fixture.repo.create(content: "with a file", key: key)
+        var ref = try attach("a file", named: "file.txt", to: note.id, in: fixture)
+        ref.extra = try ExtraFields.seal(unknown, key: key)
+        var record = try #require(try fixture.repo.getRaw(id: note.id))
+        record.attachments = String(decoding: try JSONEncoder().encode([ref]), as: UTF8.self)
+        try fixture.repo.updateRaw(record)
+        return (record, ref)
+    }
+
+    private func extras(_ json: String?) throws -> [BodyExtra] {
+        try JSONDecoder().decode([AttachmentRef].self, from: Data(#require(json).utf8))
+            .map { try ExtraFields.open($0.extra, key: key) }
+    }
+
+    @Test func aPushNeverHoldsUnknownFields() async throws {
+        let fixture = try makeFixture()
+        let (record, ref) = try noteWithUnknownFields(in: fixture)
+        var sent = record
+        sent.version = 3
+        sent.needsSync = false
+        try fixture.versionRepo.createVersion(from: sent, reason: "sync")
+
+        try await fixture.service.sync()
+
+        let request = try #require(ScriptedServerProtocol.pushRequests.first)
+        #expect(request.notes.flatMap(\.attachments).map(\.id) == [ref.id])
+        #expect(request.versions.flatMap(\.attachments).map(\.id) == [ref.id])
+        let bytes = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        #expect(!bytes.contains("extra"))
+        #expect(try extras(fixture.repo.getRaw(id: record.id)?.attachments) == [unknown], "kept here")
+    }
+
+    /// Only a sealed body can vouch for them.
+    @Test func aServerCantAddUnknownFields() async throws {
+        let fixture = try makeFixture()
+        var (ref, _) = try attachmentElsewhere("theirs", named: "theirs.txt")
+        ref.extra = try ExtraFields.seal(unknown, key: key)
+        let base = try remoteNote()
+        let note = SyncNote(
+            id: base.id, createdAt: base.createdAt, modifiedAt: base.modifiedAt, content: base.content, tags: [],
+            attachments: [ref], pinned: false, archived: false, deleted: false, version: 1
+        )
+        let version = SyncNoteVersion(
+            versionKey: "\(base.id):1", noteId: base.id, version: 1, createdAt: base.createdAt, syncedAt: base.modifiedAt,
+            content: base.content, tags: [], attachments: [ref], reason: "sync"
+        )
+        let refused = try synced(fixture.repo)
+        try fixture.repo.markNeedingSync(ids: [refused.id])
+        let pulled = try synced(fixture.repo)
+        try fixture.syncRepo.updateLastSync(at: hasSyncedBefore)
+        refuseWith(serverContent: try serverCopy(), serverAttachments: [ref])
+        // Marked during the pull, so that the pull finds the conflict
+        ScriptedServerProtocol.duringPull = { try? fixture.repo.markNeedingSync(ids: [pulled.id]) }
+        let diverged = SyncNote(
+            id: pulled.id, createdAt: base.createdAt, modifiedAt: "2099-01-01T00:00:00Z", content: base.content, tags: [],
+            attachments: [ref], pinned: false, archived: false, deleted: false, version: 4, contentHash: "other",
+            hashChain: ["other"]
+        )
+        let answer = SyncPullResponse(
+            notes: [note, diverged], attachments: [], versions: [version], syncedAt: "2026-11-05T09:23:45Z"
+        )
+        ScriptedServerProtocol.pullReplies = [.init(body: try JSONEncoder().encode(answer))]
+
+        try await fixture.service.sync()
+
+        #expect(try extras(fixture.repo.getRaw(id: note.id)?.attachments) == [[:]])
+        #expect(try extras(fixture.versionRepo.getVersions(noteId: note.id).first?.attachments) == [[:]])
+        let conflicts = await fixture.service.pendingConflicts
+        #expect(Set(conflicts.map(\.id)) == [refused.id, pulled.id])
+        #expect(conflicts.flatMap(\.serverAttachments).map(\.id) == [ref.id, ref.id])
+        #expect(conflicts.flatMap(\.serverAttachments).allSatisfy { $0.extra == nil })
+    }
+
+    @Test func keepBothGivesTheCopyTheUnknownFieldsToo() async throws {
+        let fixture = try makeFixture()
+        let (record, ref) = try noteWithUnknownFields(in: fixture)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+
+        try await fixture.service.resolveConflict(noteId: record.id, strategy: .keepBoth)
+
+        let copy = try #require(try fixture.repo.listActive(key: key).first { $0.id != record.id })
+        let raw = try fixture.repo.getRaw(id: copy.id)
+        #expect(copy.attachments.map(\.id) != [ref.id])
+        #expect(try extras(raw?.attachments) == [unknown])
+    }
+
     /// They are shown as soon as sync is set up, the server reachable or not.
     @Test @MainActor func waitingConflictsShowWithoutASync() async throws {
         let (state, note, _) = try await stateWithAConflict()
@@ -4735,6 +5075,10 @@ struct SyncProtocolTests {
         )
         state.syncService = try scriptedService(for: state)
         try await state.syncService?.sync()
+        // Under sealed sync, either side's files can have fields this client doesn't know
+        var waiting = try #require(await state.syncService?.pendingConflicts.first)
+        waiting.serverAttachments[0].extra = try ExtraFields.seal(unknown, key: oldKey)
+        try ConflictRepository(db: #require(state.db)).save(waiting, key: oldKey)
 
         try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
         let newKey = try #require(state.keyManager.masterKey)
@@ -4746,6 +5090,7 @@ struct SyncProtocolTests {
         #expect(after.serverTags == ["theirs"])
         #expect(!after.serverUnreadable)
         #expect(AttachmentFilename.display(stored: try #require(after.serverAttachments.first).filename, key: newKey) == "theirs.txt")
+        #expect(try ExtraFields.open(after.serverAttachments.first?.extra, key: newKey) == unknown)
         try await service.resolveConflict(noteId: note.id, strategy: .keepServer)
         let kept = try #require(try state.noteRepo?.get(id: note.id, key: newKey))
         #expect(kept.content == "the server's copy")

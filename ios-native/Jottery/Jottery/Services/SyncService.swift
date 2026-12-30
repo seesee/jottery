@@ -226,7 +226,7 @@ actor SyncService {
             // for the sync format (web expects individually encrypted tags).
             let tagsArray: [String] = Self.storageTagsToSyncTags(record.tags, key: key)
 
-            let attachments = Self.decodeAttachments(record.attachments)
+            let attachments = Self.decodeAttachments(record.attachments).withoutExtra
 
             let hashChain: [String]?
             if let chainStr = record.hashChain, let data = chainStr.data(using: .utf8) {
@@ -277,7 +277,7 @@ actor SyncService {
                     syncedAt: ver.syncedAt,
                     content: ver.content,
                     tags: verSyncTags,
-                    attachments: (try? JSONDecoder().decode([AttachmentRef].self, from: Data(ver.attachments.utf8))) ?? [],
+                    attachments: Self.decodeAttachments(ver.attachments).withoutExtra,
                     syntaxLanguage: ver.syntaxLanguage,
                     wordWrap: ver.wordWrap,
                     showPreview: ver.showPreview,
@@ -571,6 +571,9 @@ actor SyncService {
         for rejected in response.rejected where inBatch.contains(rejected.id) {
             guard !pendingConflicts.contains(where: { $0.id == rejected.id }),
                   let record = try noteRepo.getRaw(id: rejected.id) else { continue }
+            // Once this service has been stopped, the change can be the user settling
+            // this very conflict in the next one. The note's next push says.
+            if isShutDown, record.modifiedAt != pushed[rejected.id]?.modifiedAt { continue }
 
             if !record.needsSync {
                 // Sent only because this is the first sync. If the server's copy grew
@@ -602,7 +605,7 @@ actor SyncService {
                 serverEncryptedContent: rejected.serverContent,
                 serverEncryptedTags: rejected.serverTags,
                 serverVersion: rejected.serverVersion,
-                serverAttachments: rejected.serverAttachments,
+                serverAttachments: rejected.serverAttachments.withoutExtra,
                 serverPinned: rejected.serverPinned,
                 serverSyntaxLanguage: rejected.serverSyntaxLanguage,
                 serverWordWrap: rejected.serverWordWrap,
@@ -906,7 +909,6 @@ actor SyncService {
         // Store pulled version snapshots
         for syncVersion in page.versions {
             do {
-                let attachmentsStr = String(data: (try? JSONEncoder().encode(syncVersion.attachments)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]"
                 // Never over one this device holds. A version key is only unique
                 // per client, so a match can be someone else's revision, and the
                 // server keeps whichever it heard first (R2-076).
@@ -918,7 +920,7 @@ actor SyncService {
                     syncedAt: syncVersion.syncedAt,
                     content: syncVersion.content,
                     tags: try Self.syncTagsToStorageTags(syncVersion.tags, key: key),
-                    attachments: attachmentsStr,
+                    attachments: Self.encodeAttachments(syncVersion.attachments.withoutExtra),
                     syntaxLanguage: syncVersion.syntaxLanguage,
                     wordWrap: syncVersion.wordWrap,
                     showPreview: syncVersion.showPreview,
@@ -968,7 +970,7 @@ actor SyncService {
     /// `local` is the row being replaced, for what only this device knows.
     private func buildNoteRecord(from syncNote: SyncNote, syncedAt: String, local: NoteRecord?) throws -> NoteRecord {
         let tagsString = try Self.syncTagsToStorageTags(syncNote.tags, key: key)
-        let attachments = try AttachmentFilename.encryptingPlaintext(in: syncNote.attachments, key: key)
+        let attachments = try AttachmentFilename.encryptingPlaintext(in: syncNote.attachments.withoutExtra, key: key)
         let attachmentsJSON = try JSONEncoder().encode(attachments.refs)
         let attachmentsString = String(data: attachmentsJSON, encoding: .utf8) ?? "[]"
 
@@ -1033,7 +1035,7 @@ actor SyncService {
             serverEncryptedContent: syncNote.content,
             serverEncryptedTags: syncNote.tags,
             serverVersion: syncNote.version,
-            serverAttachments: syncNote.attachments,
+            serverAttachments: syncNote.attachments.withoutExtra,
             serverPinned: syncNote.pinned,
             serverSyntaxLanguage: syncNote.syntaxLanguage,
             serverWordWrap: syncNote.wordWrap,
@@ -1075,8 +1077,8 @@ actor SyncService {
                let localRecord = try noteRepo.getRaw(id: syncNote.id) {
                 waiting = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
             }
-            try hold(waiting)
-            return
+            // If it was settled meanwhile, this is a pulled note like any other
+            if try hold(waiting) { return }
         }
 
         func take(replacing local: NoteRecord?) throws {
@@ -1191,13 +1193,23 @@ actor SyncService {
     }
 
     /// Add `conflict` to those waiting, or put it in place of the one for its note.
-    private func hold(_ conflict: ConflictInfo) throws {
-        try conflictRepo.save(conflict, key: key)
-        if let index = pendingConflicts.firstIndex(where: { $0.id == conflict.id }) {
+    ///
+    /// Returns false if that one has been settled meanwhile, and forgets it. A service
+    /// that was stopped during a sync finishes it, while the user settles the conflict
+    /// in the one that came after.
+    @discardableResult
+    private func hold(_ conflict: ConflictInfo) throws -> Bool {
+        let index = pendingConflicts.firstIndex { $0.id == conflict.id }
+        guard try conflictRepo.save(conflict, isKnown: index != nil, key: key) else {
+            pendingConflicts.removeAll { $0.id == conflict.id }
+            return false
+        }
+        if let index {
             pendingConflicts[index] = conflict
         } else {
             pendingConflicts.append(conflict)
         }
+        return true
     }
 
     /// `NoteRepository.rewrite`, with the note's conflict ending in the same
@@ -1400,9 +1412,11 @@ actor SyncService {
     /// End a waiting conflict over a note the server has now accepted: its own side
     /// was deleted for good meanwhile, and the note here is later than that. There's
     /// nothing left to choose between, but the user hadn't chosen yet, and this may be
-    /// the last copy of the server's side, so it goes into history.
+    /// the last copy of the server's side, so it goes into history. One that can't be
+    /// read has nothing to keep, and `markSynced` removes it.
     private func settleConflict(id: String, syncedAt: String) throws {
-        guard let conflict = pendingConflicts.first(where: { $0.id == id }) else { return }
+        guard let conflict = try pendingConflicts.first(where: { $0.id == id })
+            ?? conflictRepo.stored(noteId: id, key: key) else { return }
         try endConflict(over: id) { stored, db in
             if let stored { try keepServerSideInHistory(of: conflict, over: stored, syncedAt: syncedAt, in: db) }
             return []
@@ -1680,15 +1694,7 @@ actor SyncService {
         try refs.map { ref in
             let newId = CryptoService.generateUUID()
             guard try AttachmentRepository.copyBlob(id: ref.data, to: newId, in: db) else { return ref }
-            return AttachmentRef(
-                id: newId,
-                filename: ref.filename,
-                mimeType: ref.mimeType,
-                size: ref.size,
-                data: newId,
-                // Would name the original's blob, the sharing this exists to avoid.
-                thumbnailData: nil
-            )
+            return ref.copied(to: newId)
         }
     }
 

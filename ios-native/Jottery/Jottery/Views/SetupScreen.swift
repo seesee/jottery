@@ -276,7 +276,7 @@ private struct ConnectToServerView: View {
                 try appState.settingsRepo?.updateSync(enabled: true, endpoint: normalised)
 
                 // Store userId for envelope encryption
-                try appState.syncRepo?.beginAccount(userId: response.userId)
+                try appState.beginSyncAccount(userId: response.userId)
 
                 appState.settings.syncEnabled = true
                 appState.settings.syncEndpoint = normalised

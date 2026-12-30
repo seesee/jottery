@@ -258,7 +258,7 @@ struct SyncSetupView: View {
         try appState.settingsRepo?.updateSync(enabled: true, endpoint: device.endpoint)
 
         // Store userId for envelope encryption
-        try appState.syncRepo?.beginAccount(userId: device.userId)
+        try appState.beginSyncAccount(userId: device.userId)
 
         appState.settings.syncEnabled = true
         appState.settings.syncEndpoint = device.endpoint

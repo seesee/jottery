@@ -524,7 +524,9 @@ struct NoteRepository: Sendable {
             let isOnlyBinned = isDeleted && contentHash != nil && contentHash == row["sync_hash"]
             if needsSync && !isOnlyBinned { return .keptLocalEdit }
             if isDeleted {
-                try db.execute(sql: "UPDATE notes SET needs_sync = 0, deleted_elsewhere = 1 WHERE id = ?", arguments: [id])
+                try db.execute(sql: """
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 1 WHERE id = ?
+                """, arguments: [id])
                 return .nothingToDo
             }
             try db.execute(sql: """
@@ -611,7 +613,8 @@ struct NoteRepository: Sendable {
     /// row's current `modified_at` — i.e. the note hasn't been edited again
     /// since the snapshot that was actually pushed. This stops an edit made
     /// during the push round-trip from being clobbered back to "synced" when
-    /// the server never saw it.
+    /// the server never saw it. A conflict over the note is settled either way, as
+    /// what was in it is no longer what the server has.
     func markSynced(
         id: String,
         syncedAt: String,
@@ -620,6 +623,7 @@ struct NoteRepository: Sendable {
         pushedHash: String? = nil
     ) throws {
         try db.dbPool.write { db in
+            try ConflictRepository.remove(noteId: id, in: db)
             if let pushedHash {
                 try db.execute(sql: "UPDATE notes SET sync_hash = ? WHERE id = ?", arguments: [pushedHash, id])
             }
@@ -752,9 +756,10 @@ struct NoteRepository: Sendable {
 
     // MARK: - Insert Raw (for sync pull)
 
-    /// Insert or replace a raw record (from server).
+    /// Insert or replace a raw record (from server). Ends a conflict over the note.
     func insertOrReplace(_ record: NoteRecord) throws {
         try db.dbPool.write { db in
+            try ConflictRepository.remove(noteId: record.id, in: db)
             try record.save(db)
         }
     }
@@ -776,16 +781,18 @@ struct NoteRepository: Sendable {
     ///
     /// On a device that has never synced they aren't queued: the first sync sends
     /// every note anyway, and a restored note isn't an edit, which would outlast a
-    /// deletion made on another device since the backup. Those in `unsent` were
-    /// waiting to go up when the backup was made, and still are.
+    /// deletion made on another device since the backup. Those in `unsent` had an edit
+    /// waiting to go up when the backup was made. It still is, if a server had the note
+    /// before it: a note that none had may have been sent, and changed, since then.
     func restore(_ records: [NoteRecord], unsent: Set<String> = []) throws -> (restored: Int, keptNewer: Int) {
         try db.dbPool.write { db in
             let hasSynced = try Self.hasSynced(db)
             var restored = 0
             var keptNewer = 0
             for var record in records {
-                record.needsSync = hasSynced || unsent.contains(record.id)
-                record.onlyBinned = record.onlyBinned && unsent.contains(record.id)
+                let wasUnsent = unsent.contains(record.id) && record.syncedAt != nil
+                record.needsSync = hasSynced || wasUnsent
+                record.onlyBinned = record.onlyBinned && wasUnsent
                 if let existing = try NoteRecord.fetchOne(db, key: record.id),
                    !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1

@@ -18,7 +18,7 @@ import GRDB
 ///   in the attachments JSON
 /// - `attachments`: the blob data, which the server then needs again
 /// - `saved_searches`: name and query
-/// - all three of those: the fields of a sealed body this client doesn't know
+/// - all three of those, and each attachment: the fields of a sealed body this client doesn't know
 /// - `sealed_sync`: the sync key
 /// - `note_sync_metadata`: conflicts waiting for the user
 /// - `settings`: category names and tag colours
@@ -36,7 +36,8 @@ import GRDB
 /// always encrypted, so anything there that does not parse aborts the re-key.
 /// Settings are the exception: they're only preferences, so one that can't be
 /// read is left as it is rather than stopping a password change. So is a conflict:
-/// its note is still marked as changed, so the next push finds it again.
+/// nobody can settle it, but its note is still marked as changed, so the next push
+/// has the server accept the note or find the conflict again, and either replaces it.
 ///
 /// Runs synchronously on the caller's thread. Called from the main actor, that
 /// also keeps any other main-actor write (an editor save with the old key, say)
@@ -202,6 +203,7 @@ private struct ReKeyer {
             for index in conflict[keyPath: attachments].indices {
                 let name = conflict[keyPath: attachments][index].filename
                 conflict[keyPath: attachments][index].filename = preference(name) ?? name
+                conflict[keyPath: attachments][index].extra = preference(conflict[keyPath: attachments][index].extra)
             }
         }
         return try? ConflictRepository.sealed(conflict, key: newKey)
@@ -216,9 +218,9 @@ private struct ReKeyer {
         return reEncrypted
     }
 
-    /// An attachments JSON array: each filename is re-encrypted, except
-    /// plaintext ones, which are under no key, and ones already on the new
-    /// key. Returned unchanged when no filename changed.
+    /// An attachments JSON array: each filename and `extra` is re-encrypted, except
+    /// plaintext filenames, which are under no key, and what's already on the new
+    /// key. Returned unchanged when nothing in it changed.
     func attachmentList(_ json: String?, _ table: String, _ id: String) throws -> String? {
         guard let json else { return nil }
         let trimmed = json.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,6 +230,11 @@ private struct ReKeyer {
         }
         var changed = false
         for index in refs.indices {
+            let extra = try ifPresent(refs[index].extra, table, id)
+            if extra != refs[index].extra {
+                refs[index].extra = extra
+                changed = true
+            }
             guard let encrypted = try? CryptoService.parseEncryptedJSON(refs[index].filename) else { continue }
             do {
                 if let reEncrypted = try reEncrypt(encrypted) {

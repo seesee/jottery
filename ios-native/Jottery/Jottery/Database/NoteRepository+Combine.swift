@@ -25,10 +25,9 @@ extension NoteRepository {
         let copies = originals.map { ref -> AttachmentRef in
             let newId = CryptoService.generateUUID()
             newIds[ref.id] = newId
-            return AttachmentRef(
-                id: newId, filename: ref.filename, mimeType: ref.mimeType, size: ref.size,
-                data: newId, thumbnailData: ref.thumbnailData
-            )
+            var copy = ref.copied(to: newId)
+            copy.thumbnailData = ref.thumbnailData
+            return copy
         }
 
         let content = NoteCombining.content(NoteCombining.content(of: notes), followingCopies: newIds)

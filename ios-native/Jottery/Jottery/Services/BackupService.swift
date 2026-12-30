@@ -147,7 +147,10 @@ enum BackupService {
         let needsSync: Bool?
         // Sealed sync's, and left out when there's nothing to say.
         let onlyBinned: Bool?
-        let deletedElsewhere: Bool?
+        /// `NoteRecord.deletedElsewhere`
+        let deletionHeld: Bool?
+        /// `NoteRecord.syncHash`
+        let serverHash: String?
         let extra: String?
 
         init(record: NoteRecord) {
@@ -175,12 +178,10 @@ enum BackupService {
             hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
             needsSync = record.needsSync
             onlyBinned = record.onlyBinned ? true : nil
-            deletedElsewhere = record.deletedElsewhere ? true : nil
+            deletionHeld = record.deletedElsewhere ? true : nil
+            serverHash = record.syncHash
             extra = record.extra
         }
-
-        /// What web calls `deletedElsewhere`.
-        private enum WebKeys: String, CodingKey { case deletionHeld }
 
         /// Web notes leave out what they don't use, and old iOS backups hold
         /// arrays as strings.
@@ -210,8 +211,8 @@ enum BackupService {
             hashChain = try container.decodeArrayOrJSONString(String.self, forKey: .hashChain)
             needsSync = try container.decodeIfPresent(Bool.self, forKey: .needsSync)
             onlyBinned = container.decodeIfReadable(Bool.self, forKey: .onlyBinned)
-            deletedElsewhere = container.decodeIfReadable(Bool.self, forKey: .deletedElsewhere)
-                ?? (try? decoder.container(keyedBy: WebKeys.self))?.decodeIfReadable(Bool.self, forKey: .deletionHeld)
+            deletionHeld = container.decodeIfReadable(Bool.self, forKey: .deletionHeld)
+            serverHash = container.decodeIfReadable(String.self, forKey: .serverHash)
             extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
@@ -300,6 +301,7 @@ enum BackupService {
         let contentHash: String?
         let parentHash: String?
         let hashChain: [String]?
+        let serverHash: String?
         let extra: String?
 
         init(record: SavedSearchRepository.SavedSearchRecord) {
@@ -314,6 +316,7 @@ enum BackupService {
             deletedAt = record.deletedAt
             version = record.version
             needsSync = record.needsSync
+            serverHash = record.syncHash
             contentHash = record.contentHash
             parentHash = record.parentHash
             hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
@@ -336,6 +339,7 @@ enum BackupService {
             contentHash = container.decodeIfReadable(String.self, forKey: .contentHash)
             parentHash = container.decodeIfReadable(String.self, forKey: .parentHash)
             hashChain = container.decodeIfReadable([String].self, forKey: .hashChain)
+            serverHash = container.decodeIfReadable(String.self, forKey: .serverHash)
             extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
@@ -768,7 +772,8 @@ enum BackupService {
         // and the date in the file isn't this device's to go by.
         record.localDeletedAt = note.deleted ? Date().iso8601 : nil
         record.onlyBinned = note.onlyBinned ?? false
-        record.deletedElsewhere = note.deletedElsewhere ?? false
+        record.deletedElsewhere = note.deletionHeld ?? false
+        record.syncHash = acceptedHash(note.serverHash, own: note.contentHash, needsSync: note.needsSync)
         record.extra = reEncryptedExtra(note.extra, from: backupKey, to: currentKey)
         return record
     }
@@ -813,8 +818,16 @@ enum BackupService {
             contentHash: search.contentHash,
             parentHash: search.parentHash,
             hashChain: hashChain,
+            syncHash: acceptedHash(search.serverHash, own: search.contentHash, needsSync: search.needsSync),
             extra: reEncryptedExtra(search.extra, from: backupKey, to: currentKey)
         )
+    }
+
+    /// The last hash a server accepted of an item, nil if the backup doesn't say. Web
+    /// leaves an old one behind once nothing is unsent, when it's the item's own.
+    private static func acceptedHash(_ serverHash: String?, own: String?, needsSync: Bool?) -> String? {
+        guard serverHash != nil, needsSync == false else { return serverHash }
+        return own
     }
 
     /// Text encrypted with `backupKey`, encrypted with `currentKey` instead.
@@ -858,12 +871,13 @@ enum BackupService {
             .filter { !$0.isEmpty }
     }
 
-    /// Refs as JSON for the database, with their filenames moved to `currentKey`.
+    /// Refs as JSON for the database, with what's encrypted in them moved to `currentKey`.
     private static func reEncrypted(_ refs: [AttachmentRef], from backupKey: SymmetricKey, to currentKey: SymmetricKey) throws -> String {
         var moved = refs
         for index in moved.indices {
             let name = AttachmentFilename.display(stored: refs[index].filename, key: backupKey)
             moved[index].filename = try AttachmentFilename.encrypted(name, key: currentKey)
+            moved[index].extra = reEncryptedExtra(refs[index].extra, from: backupKey, to: currentKey)
         }
         return String(decoding: try JSONEncoder().encode(moved), as: UTF8.self)
     }

@@ -13,9 +13,20 @@ struct ConflictRepository: Sendable {
 
     /// Store `conflict`, replacing what was stored for its note. Does nothing if
     /// the note has gone: only the running app can still settle that one.
-    func save(_ conflict: ConflictInfo, key: SymmetricKey) throws {
+    ///
+    /// Returns false, having stored nothing, if `isKnown` says it was stored before
+    /// and it no longer is: another service has settled it, or its note was sent.
+    @discardableResult
+    func save(_ conflict: ConflictInfo, isKnown: Bool = false, key: SymmetricKey) throws -> Bool {
         let data = try Self.sealed(conflict, key: key)
-        try db.dbPool.write { db in
+        return try db.dbPool.write { db in
+            if isKnown {
+                let isSettled = try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1)
+                        AND NOT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = ?1)
+                    """, arguments: [conflict.id])
+                if isSettled == true { return false }
+            }
             try db.execute(sql: """
                 INSERT INTO note_sync_metadata
                     (note_id, synced_at, sync_hash, server_version, last_sync_status, conflict_data)
@@ -27,10 +38,23 @@ struct ConflictRepository: Sendable {
                 """, arguments: [
                     conflict.serverModifiedAt, conflict.serverContentHash ?? "", conflict.serverVersion, data, conflict.id,
                 ])
+            return true
         }
     }
 
-    /// The conflict over a note is settled, in the transaction that settles it.
+    /// The conflict stored for a note, nil if there's none or it can't be read.
+    func stored(noteId: String, key: SymmetricKey) throws -> ConflictInfo? {
+        let data = try db.dbPool.read {
+            try String.fetchOne($0, sql: """
+                SELECT conflict_data FROM note_sync_metadata WHERE note_id = ? AND conflict_data IS NOT NULL
+                """, arguments: [noteId])
+        }
+        return data.flatMap { try? Self.opened($0, key: key) }
+    }
+
+    /// The conflict over a note is settled, whether or not anyone has it in memory or
+    /// could read it. In the transaction that settles it: with the note accepted,
+    /// replaced by the server's copy or changed as the user chose.
     static func remove(noteId: String, in db: Database) throws {
         try db.execute(sql: "DELETE FROM note_sync_metadata WHERE note_id = ?", arguments: [noteId])
     }
