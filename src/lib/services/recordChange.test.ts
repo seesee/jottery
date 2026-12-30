@@ -719,6 +719,26 @@ describe('a conflict from an account that this device has left', () => {
     return { unsent: isUnsent(note, state), accepted: acceptedTokenOf(note, state) };
   };
 
+  it('leaves the server\'s side to be sent if that is kept, as the next account may not have it', async () => {
+    await joinedVault('in conflict');
+    await syncRepository.leave();
+    expect(await standing()).toEqual({ unsent: true, accepted: 'main old' });
+    await resolveKeepServer(MAIN);
+    expect(await textOf(MAIN)).toContain('theirs');
+    expect(await stored(MAIN)).toMatchObject({ needsSync: true, contentHash: 'server' });
+    expect(await standing()).toEqual({ unsent: true, accepted: 'main old' });
+  });
+
+  it('makes a new token in the next account, whichever way it came to that', async () => {
+    await joinedVault('in conflict');
+    await syncRepository.updateMetadata({ userId: ID(902) });
+    expect(await syncRepository.isJoined()).toBe(false);
+    await join();
+    await resolveKeepServer(MAIN);
+    expect(await stored(MAIN)).toMatchObject({ contentHash: expect.stringMatching(TOKEN), parentHash: 'server', color: 'green' });
+    expect(await standing()).toEqual({ unsent: true, accepted: 'main old' });
+  });
+
   it('is marked on the note, in one transaction with leaving, when all about its sync is forgotten', async () => {
     await joinedVault('in conflict');
     const transactions = vi.spyOn(getDB(), 'transaction');

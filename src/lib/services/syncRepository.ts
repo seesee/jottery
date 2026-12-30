@@ -61,7 +61,7 @@ export function acceptedTokenOf(
   const { serverContentHash, serverHashChain = [], ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
   // The other side isn't a server's, so what it knows proves nothing
   if (serverAcceptedHash !== undefined) return serverAcceptedHash;
-  if (item.serverHash && item.serverHash !== item.contentHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
+  if (item.serverHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
     return item.serverHash;
   }
   // The server's present hash would say that the note was built on it, and so that the
@@ -123,6 +123,16 @@ async function leaveIn(tx: IDBPTransaction<JotteryDB, typeof ACCOUNT_STORES, 're
   const deletions = tx.objectStore(STORES.DELETIONS);
   for (let cursor = await deletions.openCursor(); cursor; cursor = await cursor.continue()) {
     if (cursor.value.synced) await cursor.delete();
+  }
+
+  // The next account needn't have the other side of a conflict, so keeping it is to send it
+  const states = tx.objectStore(STORES.SYNC_METADATA);
+  for (const row of await states.getAll() as NoteSyncMetadata[]) {
+    if (!row.conflictData || row.conflictData.serverAcceptedHash !== undefined || !isInConflict(row)) continue;
+    const note = await tx.objectStore(STORES.NOTES).get(row.noteId);
+    if (!note) continue;
+    const conflictData = { ...row.conflictData, serverAcceptedHash: acceptedTokenOf(note, row) };
+    await states.put({ ...row, conflictData }, `note:${row.noteId}`);
   }
 }
 

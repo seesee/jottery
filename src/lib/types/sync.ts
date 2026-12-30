@@ -263,8 +263,9 @@ export interface ConflictData {
   serverContentHash?: string;
   serverParentHash?: string | null;
   serverHashChain?: string[];
-  // Set if the other side isn't known to be what a server has, but is a copy that this device
-  // had stored, such as another tab's: the last hash of the note that a server took, or null
+  // Set if the other side isn't known to be what the server has: it is a copy that this device
+  // had stored, such as another tab's, or from a sealed account that it has left. This is the
+  // last hash of the note that a server took, or null
   serverAcceptedHash?: string | null;
   // Ancestor data for 3-way merge (if divergence point found)
   ancestorHash?: string;           // Hash of common ancestor
