@@ -7,6 +7,7 @@ use crate::{
     error::{AppError, AppResult},
 };
 
+pub mod blobs;
 pub mod sync;
 pub mod vault;
 

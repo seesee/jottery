@@ -30,6 +30,8 @@ const DEVICE_ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v2/sync/push"),
     ("POST", "/api/v2/sync/pull"),
     ("GET", "/api/v2/items/{kind}/{id}"),
+    ("PUT", "/api/v2/blobs/{id}"),
+    ("GET", "/api/v2/blobs/{id}"),
 ];
 
 const USER_ROUTES: &[(&str, &str)] = &[

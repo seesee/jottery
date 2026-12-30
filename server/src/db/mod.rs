@@ -6,12 +6,14 @@ use sqlx::{
 use std::{str::FromStr, time::Duration};
 
 pub mod attachments;
+pub mod blobs;
 pub mod items;
 pub mod sessions;
 pub mod users;
 pub mod vaults;
 
 pub use attachments::{AttachmentRepository, BlobStored};
+pub use blobs::BlobRepository;
 pub use items::{counted_size, ItemRepository};
 pub use sessions::SessionRepository;
 pub use users::UserRepository;

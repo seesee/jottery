@@ -32,7 +32,7 @@ use crate::{
 const NOTE: &str = "note";
 const VERSION: &str = "version";
 
-fn is_id(id: &str) -> bool {
+pub(super) fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID_LENGTH && !id.chars().any(char::is_control)
 }
 
@@ -114,8 +114,8 @@ fn validate_push<'a>(
 
 /// What an account may still store. It is read inside the push's transaction, so
 /// that two pushes can't both take the last of it.
-struct Allowance {
-    max_upload_mb: i64,
+pub(super) struct Allowance {
+    pub(super) max_upload_mb: i64,
     used: i64,
     /// In bytes; `None` when quotas aren't enforced.
     quota: Option<i64>,
@@ -124,7 +124,7 @@ struct Allowance {
 }
 
 impl Allowance {
-    async fn read(
+    pub(super) async fn read(
         conn: &mut SqliteConnection,
         user_id: &str,
         config: &Config,
@@ -163,6 +163,11 @@ impl Allowance {
         if item.gone {
             return Ok(());
         }
+        self.add(size)
+    }
+
+    /// Count what is about to be stored against the quota.
+    pub(super) fn add(&mut self, size: i64) -> AppResult<()> {
         self.growth += size;
         if self.quota.is_some_and(|quota| self.used + self.growth > quota) {
             return Err(AppError::StorageQuotaExceeded);
@@ -171,7 +176,11 @@ impl Allowance {
     }
 
     /// Housekeeping corrects this to what is really stored, every hour.
-    async fn save(&self, conn: &mut SqliteConnection, user_id: &str) -> Result<(), sqlx::Error> {
+    pub(super) async fn save(
+        &self,
+        conn: &mut SqliteConnection,
+        user_id: &str,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query("UPDATE users SET storage_used_bytes = storage_used_bytes + ? WHERE id = ?")
             .bind(self.growth)
             .bind(user_id)
@@ -343,7 +352,8 @@ pub async fn push(
                 ItemRepository::put(&mut tx, user_id, &client.client_id, generation, item, &now)
                     .await?;
                 if item.gone && item.kind == NOTE {
-                    ItemRepository::delete_versions(&mut tx, user_id, generation, &item.id).await?;
+                    ItemRepository::delete_versions(&mut tx, user_id, generation, &item.id, &now)
+                        .await?;
                 }
                 stored += 1;
                 accepted.push(item);

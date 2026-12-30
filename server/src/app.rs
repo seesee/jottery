@@ -11,7 +11,10 @@ use axum::{
     Router,
 };
 use std::sync::Arc;
-use tower_http::compression::CompressionLayer;
+use tower_http::compression::{
+    predicate::{NotForContentType, Predicate},
+    CompressionLayer, DefaultPredicate,
+};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -116,6 +119,11 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         )
         .route("/api/v2/sync/pull", post(api::v2::sync::pull))
         .route("/api/v2/items/{kind}/{id}", get(api::v2::sync::get_item))
+        // The upload sets its own body limit, which is the account's
+        .route(
+            "/api/v2/blobs/{id}",
+            get(api::v2::blobs::get_blob).put(api::v2::blobs::put_blob),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::middleware::auth_middleware,
@@ -263,7 +271,10 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         ))
         // One shape for every API error, whoever produced it
         .layer(axum::middleware::from_fn(crate::error::json_error_bodies))
-        .layer(CompressionLayer::new())
+        // Sealed files don't compress, so trying would only cost time
+        .layer(CompressionLayer::new().compress_when(
+            DefaultPredicate::new().and(NotForContentType::const_new("application/octet-stream")),
+        ))
         .layer(build_cors_layer(config))
         // Security headers (OWASP recommended)
         .layer(SetResponseHeaderLayer::if_not_present(

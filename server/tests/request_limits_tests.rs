@@ -302,16 +302,18 @@ async fn bulk_requests_wait_for_their_turn() {
 }
 
 #[tokio::test]
-async fn sealed_pushes_and_pulls_are_bulk_requests() {
+async fn sealed_pushes_pulls_and_files_are_bulk_requests() {
     // With no turn to be had, only a request that waits for one runs out of time
     let limits = RequestLimits::new(10, 0, LONG, Duration::from_millis(20));
     let app = Router::new()
         .route("/api/v2/sync/push", get(|| async { "done" }))
         .route("/api/v2/sync/pull", get(|| async { "done" }))
+        .route("/api/v2/blobs/{id}", get(|| async { "done" }))
         .route("/api/v2/vault", get(|| async { "done" }))
         .layer(axum::middleware::from_fn_with_state(limits, enforce));
 
     assert_eq!(send(&app, "/api/v2/sync/push").await, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(send(&app, "/api/v2/sync/pull").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/blobs/f").await, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(send(&app, "/api/v2/vault").await, StatusCode::OK);
 }

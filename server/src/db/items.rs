@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{
     api::sync::next_seq,
+    db::BlobRepository,
     error::{AppError, AppResult},
     models::SealedItem,
 };
@@ -137,15 +138,16 @@ impl ItemRepository {
         .execute(&mut *conn)
         .await?;
 
-        sqlx::query(
+        let named: Vec<String> = sqlx::query_scalar(
             "DELETE FROM item_blobs
-             WHERE user_id = ? AND generation = ? AND kind = ? AND item_id = ?",
+             WHERE user_id = ? AND generation = ? AND kind = ? AND item_id = ?
+             RETURNING blob_id",
         )
         .bind(user_id)
         .bind(generation)
         .bind(&item.kind)
         .bind(&item.id)
-        .execute(&mut *conn)
+        .fetch_all(&mut *conn)
         .await?;
 
         // A deleted item needs no files, whatever it says
@@ -165,7 +167,56 @@ impl ItemRepository {
             .await?;
         }
 
+        // Those it names now are in use; of those it named, some may not be
+        BlobRepository::unmark_named_by(&mut *conn, user_id, generation, &item.kind, &item.id)
+            .await?;
+        BlobRepository::mark_unnamed(conn, user_id, generation, &named, now).await?;
+
         Ok(())
+    }
+
+    /// Give every live note that names a file a new sequence, so that the next
+    /// pull of each device brings it, and one that found the file missing fetches
+    /// it. True if there was any. Run it in a write transaction, as `put`.
+    pub async fn touch_notes_naming(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+        blob_id: &str,
+    ) -> Result<bool, sqlx::Error> {
+        // The first of a run of numbers, one for each note in the order they are
+        // in: a page of a pull ends at a number, so no two may share one
+        let first = next_seq(&mut *conn, user_id).await?;
+        let notes = sqlx::query(
+            "UPDATE items SET seq = ?1 + named.position
+             FROM (
+                 SELECT i.id, row_number() OVER (ORDER BY i.seq) - 1 AS position
+                 FROM item_blobs l
+                 JOIN items i ON i.user_id = l.user_id AND i.generation = l.generation
+                             AND i.kind = l.kind AND i.id = l.item_id
+                 WHERE l.user_id = ?2 AND l.generation = ?3 AND l.blob_id = ?4
+                   AND l.kind = 'note' AND NOT i.gone
+             ) AS named
+             WHERE items.user_id = ?2 AND items.generation = ?3 AND items.kind = 'note'
+               AND items.id = named.id",
+        )
+        .bind(first)
+        .bind(user_id)
+        .bind(generation)
+        .bind(blob_id)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+
+        // `next_seq` counted one of them
+        if notes > 1 {
+            sqlx::query("UPDATE sync_state SET last_seq = last_seq + ? WHERE user_id = ?")
+                .bind(notes as i64 - 1)
+                .bind(user_id)
+                .execute(conn)
+                .await?;
+        }
+        Ok(notes > 0)
     }
 
     pub async fn get(
@@ -295,19 +346,21 @@ impl ItemRepository {
         user_id: &str,
         generation: i64,
         note_id: &str,
+        now: &str,
     ) -> Result<(), sqlx::Error> {
         // The links first: which they are is known only while the versions are there
-        sqlx::query(
+        let named: Vec<String> = sqlx::query_scalar(
             "DELETE FROM item_blobs
              WHERE user_id = ?1 AND generation = ?2 AND kind = 'version' AND item_id IN (
                  SELECT id FROM items
                  WHERE user_id = ?1 AND generation = ?2 AND note_id = ?3 AND kind = 'version'
-             )",
+             )
+             RETURNING blob_id",
         )
         .bind(user_id)
         .bind(generation)
         .bind(note_id)
-        .execute(&mut *conn)
+        .fetch_all(&mut *conn)
         .await?;
 
         sqlx::query(
@@ -317,10 +370,10 @@ impl ItemRepository {
         .bind(user_id)
         .bind(generation)
         .bind(note_id)
-        .execute(conn)
+        .execute(&mut *conn)
         .await?;
 
-        Ok(())
+        BlobRepository::mark_unnamed(conn, user_id, generation, &named, now).await
     }
 
     /// The files an item names that the server doesn't hold: the first `limit` of
