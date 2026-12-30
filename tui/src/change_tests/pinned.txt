@@ -1,0 +1,1739 @@
+edit the text (plain)
+  + note_versions[plain:3].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + note_versions[plain:3].color: "red"
+  + note_versions[plain:3].content: "# Plain\n![p](attachment:picture)"
+  + note_versions[plain:3].created_at: "now"
+  + note_versions[plain:3].note_id: "plain"
+  + note_versions[plain:3].reason: "manual-sync"
+  + note_versions[plain:3].show_preview: 1
+  + note_versions[plain:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[plain:3].syntax_language: "markdown"
+  + note_versions[plain:3].tags: "[\"Work\"]"
+  + note_versions[plain:3].version: 3
+  + note_versions[plain:3].version_key: "plain:3"
+  + note_versions[plain:3].word_wrap: 1
+  notes[plain].content: "# Plain\n![p](attachment:picture)" -> "Typed"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+edit the text (edited)
+  + note_versions[edited:3].attachments: "[]"
+  + note_versions[edited:3].color: "red"
+  + note_versions[edited:3].content: "Edited"
+  + note_versions[edited:3].created_at: "now"
+  + note_versions[edited:3].note_id: "edited"
+  + note_versions[edited:3].reason: "manual-sync"
+  + note_versions[edited:3].show_preview: 1
+  + note_versions[edited:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[edited:3].syntax_language: "markdown"
+  + note_versions[edited:3].tags: "[\"Work\"]"
+  + note_versions[edited:3].version: 3
+  + note_versions[edited:3].version_key: "edited:3"
+  + note_versions[edited:3].word_wrap: 1
+  notes[edited].content: "Edited" -> "Typed"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+edit the text (unhashed)
+  + note_versions[unhashed:3].attachments: "[]"
+  + note_versions[unhashed:3].color: "red"
+  + note_versions[unhashed:3].content: "Unhashed"
+  + note_versions[unhashed:3].created_at: "now"
+  + note_versions[unhashed:3].note_id: "unhashed"
+  + note_versions[unhashed:3].reason: "manual-sync"
+  + note_versions[unhashed:3].show_preview: 1
+  + note_versions[unhashed:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[unhashed:3].syntax_language: "markdown"
+  + note_versions[unhashed:3].tags: "[\"Work\"]"
+  + note_versions[unhashed:3].version: 3
+  + note_versions[unhashed:3].version_key: "unhashed:3"
+  + note_versions[unhashed:3].word_wrap: 1
+  notes[unhashed].content: "Unhashed" -> "Typed"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+edit the text (long)
+  + note_versions[long:3].attachments: "[]"
+  + note_versions[long:3].color: "red"
+  + note_versions[long:3].content: "Long"
+  + note_versions[long:3].created_at: "now"
+  + note_versions[long:3].note_id: "long"
+  + note_versions[long:3].reason: "manual-sync"
+  + note_versions[long:3].show_preview: 1
+  + note_versions[long:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[long:3].syntax_language: "markdown"
+  + note_versions[long:3].tags: "[\"Work\"]"
+  + note_versions[long:3].version: 3
+  + note_versions[long:3].version_key: "long:3"
+  + note_versions[long:3].word_wrap: 1
+  notes[long].content: "Long" -> "Typed"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+edit the text (conflict)
+  + note_versions[conflict:3].attachments: "[]"
+  + note_versions[conflict:3].color: "red"
+  + note_versions[conflict:3].content: "Mine"
+  + note_versions[conflict:3].created_at: "now"
+  + note_versions[conflict:3].note_id: "conflict"
+  + note_versions[conflict:3].reason: "manual-sync"
+  + note_versions[conflict:3].show_preview: 1
+  + note_versions[conflict:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[conflict:3].syntax_language: "markdown"
+  + note_versions[conflict:3].tags: "[\"Work\"]"
+  + note_versions[conflict:3].version: 3
+  + note_versions[conflict:3].version_key: "conflict:3"
+  + note_versions[conflict:3].word_wrap: 1
+  notes[conflict].content: "Mine" -> "Typed"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+edit the tags (plain)
+  + note_versions[plain:3].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + note_versions[plain:3].color: "red"
+  + note_versions[plain:3].content: "# Plain\n![p](attachment:picture)"
+  + note_versions[plain:3].created_at: "now"
+  + note_versions[plain:3].note_id: "plain"
+  + note_versions[plain:3].reason: "manual-sync"
+  + note_versions[plain:3].show_preview: 1
+  + note_versions[plain:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[plain:3].syntax_language: "markdown"
+  + note_versions[plain:3].tags: "[\"Work\"]"
+  + note_versions[plain:3].version: 3
+  + note_versions[plain:3].version_key: "plain:3"
+  + note_versions[plain:3].word_wrap: 1
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].tags: "[\"Work\"]" -> "[\"Work\",\"More\"]"
+  notes[plain].version: 3 -> 4
+
+edit the tags (edited)
+  + note_versions[edited:3].attachments: "[]"
+  + note_versions[edited:3].color: "red"
+  + note_versions[edited:3].content: "Edited"
+  + note_versions[edited:3].created_at: "now"
+  + note_versions[edited:3].note_id: "edited"
+  + note_versions[edited:3].reason: "manual-sync"
+  + note_versions[edited:3].show_preview: 1
+  + note_versions[edited:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[edited:3].syntax_language: "markdown"
+  + note_versions[edited:3].tags: "[\"Work\"]"
+  + note_versions[edited:3].version: 3
+  + note_versions[edited:3].version_key: "edited:3"
+  + note_versions[edited:3].word_wrap: 1
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].tags: "[\"Work\"]" -> "[\"Work\",\"More\"]"
+  notes[edited].version: 3 -> 4
+
+edit the tags (unhashed)
+  + note_versions[unhashed:3].attachments: "[]"
+  + note_versions[unhashed:3].color: "red"
+  + note_versions[unhashed:3].content: "Unhashed"
+  + note_versions[unhashed:3].created_at: "now"
+  + note_versions[unhashed:3].note_id: "unhashed"
+  + note_versions[unhashed:3].reason: "manual-sync"
+  + note_versions[unhashed:3].show_preview: 1
+  + note_versions[unhashed:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[unhashed:3].syntax_language: "markdown"
+  + note_versions[unhashed:3].tags: "[\"Work\"]"
+  + note_versions[unhashed:3].version: 3
+  + note_versions[unhashed:3].version_key: "unhashed:3"
+  + note_versions[unhashed:3].word_wrap: 1
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].tags: "[\"Work\"]" -> "[\"Work\",\"More\"]"
+  notes[unhashed].version: 3 -> 4
+
+edit the tags (long)
+  + note_versions[long:3].attachments: "[]"
+  + note_versions[long:3].color: "red"
+  + note_versions[long:3].content: "Long"
+  + note_versions[long:3].created_at: "now"
+  + note_versions[long:3].note_id: "long"
+  + note_versions[long:3].reason: "manual-sync"
+  + note_versions[long:3].show_preview: 1
+  + note_versions[long:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[long:3].syntax_language: "markdown"
+  + note_versions[long:3].tags: "[\"Work\"]"
+  + note_versions[long:3].version: 3
+  + note_versions[long:3].version_key: "long:3"
+  + note_versions[long:3].word_wrap: 1
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].tags: "[\"Work\"]" -> "[\"Work\",\"More\"]"
+  notes[long].version: 3 -> 4
+
+edit the tags (conflict)
+  + note_versions[conflict:3].attachments: "[]"
+  + note_versions[conflict:3].color: "red"
+  + note_versions[conflict:3].content: "Mine"
+  + note_versions[conflict:3].created_at: "now"
+  + note_versions[conflict:3].note_id: "conflict"
+  + note_versions[conflict:3].reason: "manual-sync"
+  + note_versions[conflict:3].show_preview: 1
+  + note_versions[conflict:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[conflict:3].syntax_language: "markdown"
+  + note_versions[conflict:3].tags: "[\"Work\"]"
+  + note_versions[conflict:3].version: 3
+  + note_versions[conflict:3].version_key: "conflict:3"
+  + note_versions[conflict:3].word_wrap: 1
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].tags: "[\"Work\"]" -> "[\"Work\",\"More\"]"
+  notes[conflict].version: 3 -> 4
+
+pin (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].pinned: 0 -> 1
+
+pin (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].pinned: 0 -> 1
+
+pin (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2020-01-02T00:00:00.500+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].pinned: 0 -> 1
+
+pin (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].pinned: 0 -> 1
+
+pin (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].pinned: 0 -> 1
+
+lock (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].locked: 0 -> 1
+  notes[plain].locked_at: null -> "now"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+lock (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].locked: 0 -> 1
+  notes[edited].locked_at: null -> "now"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+lock (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].locked: 0 -> 1
+  notes[unhashed].locked_at: null -> "now"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+lock (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].locked: 0 -> 1
+  notes[long].locked_at: null -> "now"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+lock (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].locked: 0 -> 1
+  notes[conflict].locked_at: null -> "now"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+next type (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].syntax_language: "markdown" -> "json"
+
+next type (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].syntax_language: "markdown" -> "json"
+
+next type (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2020-01-02T00:00:00.500+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].syntax_language: "markdown" -> "json"
+
+next type (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].syntax_language: "markdown" -> "json"
+
+next type (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].syntax_language: "markdown" -> "json"
+
+type before (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].syntax_language: "markdown" -> "python"
+
+type before (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].syntax_language: "markdown" -> "python"
+
+type before (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2020-01-02T00:00:00.500+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].syntax_language: "markdown" -> "python"
+
+type before (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].syntax_language: "markdown" -> "python"
+
+type before (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].syntax_language: "markdown" -> "python"
+
+next colour (plain)
+  notes[plain].color: "red" -> null
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+
+next colour (edited)
+  notes[edited].color: "red" -> null
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+
+next colour (unhashed)
+  notes[unhashed].color: "red" -> null
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2020-01-02T00:00:00.500+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+
+next colour (long)
+  notes[long].color: "red" -> null
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+
+next colour (conflict)
+  notes[conflict].color: "red" -> null
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+
+colour before (plain)
+  notes[plain].color: "red" -> null
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+
+colour before (edited)
+  notes[edited].color: "red" -> null
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+
+colour before (unhashed)
+  notes[unhashed].color: "red" -> null
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2020-01-02T00:00:00.500+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+
+colour before (long)
+  notes[long].color: "red" -> null
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+
+colour before (conflict)
+  notes[conflict].color: "red" -> null
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+
+word wrap (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].word_wrap: 1 -> 0
+
+word wrap (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].word_wrap: 1 -> 0
+
+word wrap (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2020-01-02T00:00:00.500+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].word_wrap: 1 -> 0
+
+word wrap (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].word_wrap: 1 -> 0
+
+word wrap (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].word_wrap: 1 -> 0
+
+archive (plain)
+  notes[plain].archived: 0 -> 1
+  notes[plain].archived_at: null -> "now"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+archive (edited)
+  notes[edited].archived: 0 -> 1
+  notes[edited].archived_at: null -> "now"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+archive (unhashed)
+  notes[unhashed].archived: 0 -> 1
+  notes[unhashed].archived_at: null -> "now"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+archive (long)
+  notes[long].archived: 0 -> 1
+  notes[long].archived_at: null -> "now"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+archive (conflict)
+  notes[conflict].archived: 0 -> 1
+  notes[conflict].archived_at: null -> "now"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+attach a file (plain)
+  + attachments[new-1].filename: "notes.txt"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "text/plain"
+  + attachments[new-1].size: 4
+  notes[plain].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]" -> "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null},{\"id\":\"new-1\",\"filename\":\"notes.txt\",\"mime_type\":\"text/plain\",\"size\":4,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+attach a file (edited)
+  + attachments[new-1].filename: "notes.txt"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "text/plain"
+  + attachments[new-1].size: 4
+  notes[edited].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"notes.txt\",\"mime_type\":\"text/plain\",\"size\":4,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+attach a file (unhashed)
+  + attachments[new-1].filename: "notes.txt"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "text/plain"
+  + attachments[new-1].size: 4
+  notes[unhashed].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"notes.txt\",\"mime_type\":\"text/plain\",\"size\":4,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+attach a file (long)
+  + attachments[new-1].filename: "notes.txt"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "text/plain"
+  + attachments[new-1].size: 4
+  notes[long].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"notes.txt\",\"mime_type\":\"text/plain\",\"size\":4,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+attach a file (conflict)
+  + attachments[new-1].filename: "notes.txt"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "text/plain"
+  + attachments[new-1].size: 4
+  notes[conflict].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"notes.txt\",\"mime_type\":\"text/plain\",\"size\":4,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+restore a version (plain)
+  + note_versions[plain:3].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + note_versions[plain:3].color: "red"
+  + note_versions[plain:3].content: "# Plain\n![p](attachment:picture)"
+  + note_versions[plain:3].created_at: "now"
+  + note_versions[plain:3].note_id: "plain"
+  + note_versions[plain:3].reason: "manual-sync"
+  + note_versions[plain:3].show_preview: 1
+  + note_versions[plain:3].synced_at: "now"
+  + note_versions[plain:3].syntax_language: "markdown"
+  + note_versions[plain:3].tags: "[\"Work\"]"
+  + note_versions[plain:3].version: 3
+  + note_versions[plain:3].version_key: "plain:3"
+  + note_versions[plain:3].word_wrap: 1
+  notes[plain].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]" -> "[{\"id\":\"earlier-picture\",\"filename\":\"e.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"earlier-picture\",\"thumbnail_data\":null}]"
+  notes[plain].content: "# Plain\n![p](attachment:picture)" -> "An earlier text"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].syntax_language: "markdown" -> "python"
+  notes[plain].tags: "[\"Work\"]" -> "[\"Earlier\"]"
+  notes[plain].version: 3 -> 4
+  notes[plain].word_wrap: 1 -> 0
+
+restore a version (edited)
+  + note_versions[edited:3].attachments: "[]"
+  + note_versions[edited:3].color: "red"
+  + note_versions[edited:3].content: "Edited"
+  + note_versions[edited:3].created_at: "now"
+  + note_versions[edited:3].note_id: "edited"
+  + note_versions[edited:3].reason: "manual-sync"
+  + note_versions[edited:3].show_preview: 1
+  + note_versions[edited:3].synced_at: "now"
+  + note_versions[edited:3].syntax_language: "markdown"
+  + note_versions[edited:3].tags: "[\"Work\"]"
+  + note_versions[edited:3].version: 3
+  + note_versions[edited:3].version_key: "edited:3"
+  + note_versions[edited:3].word_wrap: 1
+  notes[edited].attachments: "[]" -> "[{\"id\":\"earlier-picture\",\"filename\":\"e.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"earlier-picture\",\"thumbnail_data\":null}]"
+  notes[edited].content: "Edited" -> "An earlier text"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].syntax_language: "markdown" -> "python"
+  notes[edited].tags: "[\"Work\"]" -> "[\"Earlier\"]"
+  notes[edited].version: 3 -> 4
+  notes[edited].word_wrap: 1 -> 0
+
+restore a version (unhashed)
+  + note_versions[unhashed:3].attachments: "[]"
+  + note_versions[unhashed:3].color: "red"
+  + note_versions[unhashed:3].content: "Unhashed"
+  + note_versions[unhashed:3].created_at: "now"
+  + note_versions[unhashed:3].note_id: "unhashed"
+  + note_versions[unhashed:3].reason: "manual-sync"
+  + note_versions[unhashed:3].show_preview: 1
+  + note_versions[unhashed:3].synced_at: "now"
+  + note_versions[unhashed:3].syntax_language: "markdown"
+  + note_versions[unhashed:3].tags: "[\"Work\"]"
+  + note_versions[unhashed:3].version: 3
+  + note_versions[unhashed:3].version_key: "unhashed:3"
+  + note_versions[unhashed:3].word_wrap: 1
+  notes[unhashed].attachments: "[]" -> "[{\"id\":\"earlier-picture\",\"filename\":\"e.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"earlier-picture\",\"thumbnail_data\":null}]"
+  notes[unhashed].content: "Unhashed" -> "An earlier text"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].syntax_language: "markdown" -> "python"
+  notes[unhashed].tags: "[\"Work\"]" -> "[\"Earlier\"]"
+  notes[unhashed].version: 3 -> 4
+  notes[unhashed].word_wrap: 1 -> 0
+
+restore a version (long)
+  + note_versions[long:3].attachments: "[]"
+  + note_versions[long:3].color: "red"
+  + note_versions[long:3].content: "Long"
+  + note_versions[long:3].created_at: "now"
+  + note_versions[long:3].note_id: "long"
+  + note_versions[long:3].reason: "manual-sync"
+  + note_versions[long:3].show_preview: 1
+  + note_versions[long:3].synced_at: "now"
+  + note_versions[long:3].syntax_language: "markdown"
+  + note_versions[long:3].tags: "[\"Work\"]"
+  + note_versions[long:3].version: 3
+  + note_versions[long:3].version_key: "long:3"
+  + note_versions[long:3].word_wrap: 1
+  notes[long].attachments: "[]" -> "[{\"id\":\"earlier-picture\",\"filename\":\"e.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"earlier-picture\",\"thumbnail_data\":null}]"
+  notes[long].content: "Long" -> "An earlier text"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].syntax_language: "markdown" -> "python"
+  notes[long].tags: "[\"Work\"]" -> "[\"Earlier\"]"
+  notes[long].version: 3 -> 4
+  notes[long].word_wrap: 1 -> 0
+
+restore a version (conflict)
+  + note_versions[conflict:3].attachments: "[]"
+  + note_versions[conflict:3].color: "red"
+  + note_versions[conflict:3].content: "Mine"
+  + note_versions[conflict:3].created_at: "now"
+  + note_versions[conflict:3].note_id: "conflict"
+  + note_versions[conflict:3].reason: "manual-sync"
+  + note_versions[conflict:3].show_preview: 1
+  + note_versions[conflict:3].synced_at: "now"
+  + note_versions[conflict:3].syntax_language: "markdown"
+  + note_versions[conflict:3].tags: "[\"Work\"]"
+  + note_versions[conflict:3].version: 3
+  + note_versions[conflict:3].version_key: "conflict:3"
+  + note_versions[conflict:3].word_wrap: 1
+  notes[conflict].attachments: "[]" -> "[{\"id\":\"earlier-picture\",\"filename\":\"e.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"earlier-picture\",\"thumbnail_data\":null}]"
+  notes[conflict].content: "Mine" -> "An earlier text"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].syntax_language: "markdown" -> "python"
+  notes[conflict].tags: "[\"Work\"]" -> "[\"Earlier\"]"
+  notes[conflict].version: 3 -> 4
+  notes[conflict].word_wrap: 1 -> 0
+
+tag several (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].tags: "[\"Work\"]" -> "[\"Work\",\"Bulk\"]"
+  notes[plain].version: 3 -> 4
+
+tag several (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].tags: "[\"Work\"]" -> "[\"Work\",\"Bulk\"]"
+  notes[edited].version: 3 -> 4
+
+tag several (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].tags: "[\"Work\"]" -> "[\"Work\",\"Bulk\"]"
+  notes[unhashed].version: 3 -> 4
+
+tag several (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].tags: "[\"Work\"]" -> "[\"Work\",\"Bulk\"]"
+  notes[long].version: 3 -> 4
+
+tag several (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].tags: "[\"Work\"]" -> "[\"Work\",\"Bulk\"]"
+  notes[conflict].version: 3 -> 4
+
+untag several (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].tags: "[\"Work\"]" -> "[]"
+  notes[plain].version: 3 -> 4
+
+untag several (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].tags: "[\"Work\"]" -> "[]"
+  notes[edited].version: 3 -> 4
+
+untag several (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].tags: "[\"Work\"]" -> "[]"
+  notes[unhashed].version: 3 -> 4
+
+untag several (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].tags: "[\"Work\"]" -> "[]"
+  notes[long].version: 3 -> 4
+
+untag several (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].tags: "[\"Work\"]" -> "[]"
+  notes[conflict].version: 3 -> 4
+
+colour several (plain)
+  notes[plain].color: "red" -> "yellow"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+colour several (edited)
+  notes[edited].color: "red" -> "yellow"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+colour several (unhashed)
+  notes[unhashed].color: "red" -> "yellow"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+colour several (long)
+  notes[long].color: "red" -> "yellow"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+colour several (conflict)
+  notes[conflict].color: "red" -> "yellow"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+archive several (plain)
+  notes[plain].archived: 0 -> 1
+  notes[plain].archived_at: null -> "now"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+archive several (edited)
+  notes[edited].archived: 0 -> 1
+  notes[edited].archived_at: null -> "now"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+archive several (unhashed)
+  notes[unhashed].archived: 0 -> 1
+  notes[unhashed].archived_at: null -> "now"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+archive several (long)
+  notes[long].archived: 0 -> 1
+  notes[long].archived_at: null -> "now"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+archive several (conflict)
+  notes[conflict].archived: 0 -> 1
+  notes[conflict].archived_at: null -> "now"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+import over it (plain)
+  + attachments[new-1].filename: "new.png"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "image/png"
+  + attachments[new-1].size: 3
+  notes[plain].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]" -> "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null},{\"id\":\"new-1\",\"filename\":\"new.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[plain].color: "red" -> "green"
+  notes[plain].content: "# Plain\n![p](attachment:picture)" -> "![new](attachment:new-1)"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].pinned: 0 -> 1
+  notes[plain].syntax_language: "markdown" -> "sql"
+  notes[plain].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[plain].version: 3 -> 4
+  notes[plain].word_wrap: 1 -> 0
+
+import over it (edited)
+  + attachments[new-1].filename: "new.png"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "image/png"
+  + attachments[new-1].size: 3
+  notes[edited].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"new.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[edited].color: "red" -> "green"
+  notes[edited].content: "Edited" -> "![new](attachment:new-1)"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].pinned: 0 -> 1
+  notes[edited].syntax_language: "markdown" -> "sql"
+  notes[edited].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[edited].version: 3 -> 4
+  notes[edited].word_wrap: 1 -> 0
+
+import over it (unhashed)
+  + attachments[new-1].filename: "new.png"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "image/png"
+  + attachments[new-1].size: 3
+  notes[unhashed].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"new.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[unhashed].color: "red" -> "green"
+  notes[unhashed].content: "Unhashed" -> "![new](attachment:new-1)"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2021-01-02T00:00:00+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].pinned: 0 -> 1
+  notes[unhashed].syntax_language: "markdown" -> "sql"
+  notes[unhashed].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[unhashed].version: 3 -> 4
+  notes[unhashed].word_wrap: 1 -> 0
+
+import over it (long)
+  + attachments[new-1].filename: "new.png"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "image/png"
+  + attachments[new-1].size: 3
+  notes[long].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"new.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[long].color: "red" -> "green"
+  notes[long].content: "Long" -> "![new](attachment:new-1)"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].pinned: 0 -> 1
+  notes[long].syntax_language: "markdown" -> "sql"
+  notes[long].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[long].version: 3 -> 4
+  notes[long].word_wrap: 1 -> 0
+
+import over it (conflict)
+  + attachments[new-1].filename: "new.png"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "image/png"
+  + attachments[new-1].size: 3
+  notes[conflict].attachments: "[]" -> "[{\"id\":\"new-1\",\"filename\":\"new.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  notes[conflict].color: "red" -> "green"
+  notes[conflict].content: "Mine" -> "![new](attachment:new-1)"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].pinned: 0 -> 1
+  notes[conflict].syntax_language: "markdown" -> "sql"
+  notes[conflict].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[conflict].version: 3 -> 4
+  notes[conflict].word_wrap: 1 -> 0
+
+import something newer (plain)
+  notes[plain].color: "red" -> "green"
+  notes[plain].content: "# Plain\n![p](attachment:picture)" -> "From a file"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].pinned: 0 -> 1
+  notes[plain].syntax_language: "markdown" -> "sql"
+  notes[plain].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[plain].version: 3 -> 4
+  notes[plain].word_wrap: 1 -> 0
+
+import something newer (edited)
+  notes[edited].color: "red" -> "green"
+  notes[edited].content: "Edited" -> "From a file"
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].pinned: 0 -> 1
+  notes[edited].syntax_language: "markdown" -> "sql"
+  notes[edited].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[edited].version: 3 -> 4
+  notes[edited].word_wrap: 1 -> 0
+
+import something newer (unhashed)
+  notes[unhashed].color: "red" -> "green"
+  notes[unhashed].content: "Unhashed" -> "From a file"
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2021-01-02T00:00:00+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].pinned: 0 -> 1
+  notes[unhashed].syntax_language: "markdown" -> "sql"
+  notes[unhashed].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[unhashed].version: 3 -> 4
+  notes[unhashed].word_wrap: 1 -> 0
+
+import something newer (long)
+  notes[long].color: "red" -> "green"
+  notes[long].content: "Long" -> "From a file"
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].pinned: 0 -> 1
+  notes[long].syntax_language: "markdown" -> "sql"
+  notes[long].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[long].version: 3 -> 4
+  notes[long].word_wrap: 1 -> 0
+
+import something newer (conflict)
+  notes[conflict].color: "red" -> "green"
+  notes[conflict].content: "Mine" -> "From a file"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].pinned: 0 -> 1
+  notes[conflict].syntax_language: "markdown" -> "sql"
+  notes[conflict].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[conflict].version: 3 -> 4
+  notes[conflict].word_wrap: 1 -> 0
+
+bin (plain)
+  notes[plain].deleted: 0 -> 1
+  notes[plain].deleted_at: null -> "now"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].sync_hash: null -> "-----------------plain"
+
+bin (edited)
+  notes[edited].deleted: 0 -> 1
+  notes[edited].deleted_at: null -> "now"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+
+bin (unhashed)
+  notes[unhashed].deleted: 0 -> 1
+  notes[unhashed].deleted_at: null -> "now"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+
+bin (long)
+  notes[long].deleted: 0 -> 1
+  notes[long].deleted_at: null -> "now"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+
+bin (conflict)
+  notes[conflict].deleted: 0 -> 1
+  notes[conflict].deleted_at: null -> "now"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+
+bin several (plain)
+  notes[plain].deleted: 0 -> 1
+  notes[plain].deleted_at: null -> "now"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].sync_hash: null -> "-----------------plain"
+
+bin several (edited)
+  notes[edited].deleted: 0 -> 1
+  notes[edited].deleted_at: null -> "now"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+
+bin several (unhashed)
+  notes[unhashed].deleted: 0 -> 1
+  notes[unhashed].deleted_at: null -> "now"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "now"
+  notes[unhashed].needs_sync: 0 -> 1
+
+bin several (long)
+  notes[long].deleted: 0 -> 1
+  notes[long].deleted_at: null -> "now"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+
+bin several (conflict)
+  notes[conflict].deleted: 0 -> 1
+  notes[conflict].deleted_at: null -> "now"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+
+save what was there (plain)
+
+save what was there (edited)
+
+save what was there (unhashed)
+
+save what was there (long)
+
+save what was there (conflict)
+
+import what is there (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+import what is there (edited)
+  notes[edited].content_hash: "----------------edited" -> "its-hash"
+  notes[edited].hash_chain: "[\"----------------edited\",\"------------edited-old\"]" -> "[\"its-hash\",\"----------------edited\",\"------------edited-old\"]"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[edited].parent_hash: "------------edited-old" -> "----------------edited"
+  notes[edited].version: 3 -> 4
+
+import what is there (unhashed)
+  notes[unhashed].content_hash: null -> "its-hash"
+  notes[unhashed].hash_chain: null -> "[\"its-hash\"]"
+  notes[unhashed].modified_at: "2020-01-02T00:00:00.5Z" -> "2021-01-02T00:00:00+00:00"
+  notes[unhashed].needs_sync: 0 -> 1
+  notes[unhashed].version: 3 -> 4
+
+import what is there (long)
+  notes[long].content_hash: "----------------long-0" -> "its-hash"
+  notes[long].hash_chain: "[\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\",\"---------------long-49\"]" -> "[\"its-hash\",\"----------------long-0\",\"----------------long-1\",\"----------------long-2\",\"----------------long-3\",\"----------------long-4\",\"----------------long-5\",\"----------------long-6\",\"----------------long-7\",\"----------------long-8\",\"----------------long-9\",\"---------------long-10\",\"---------------long-11\",\"---------------long-12\",\"---------------long-13\",\"---------------long-14\",\"---------------long-15\",\"---------------long-16\",\"---------------long-17\",\"---------------long-18\",\"---------------long-19\",\"---------------long-20\",\"---------------long-21\",\"---------------long-22\",\"---------------long-23\",\"---------------long-24\",\"---------------long-25\",\"---------------long-26\",\"---------------long-27\",\"---------------long-28\",\"---------------long-29\",\"---------------long-30\",\"---------------long-31\",\"---------------long-32\",\"---------------long-33\",\"---------------long-34\",\"---------------long-35\",\"---------------long-36\",\"---------------long-37\",\"---------------long-38\",\"---------------long-39\",\"---------------long-40\",\"---------------long-41\",\"---------------long-42\",\"---------------long-43\",\"---------------long-44\",\"---------------long-45\",\"---------------long-46\",\"---------------long-47\",\"---------------long-48\"]"
+  notes[long].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[long].parent_hash: "------------long-0-old" -> "----------------long-0"
+  notes[long].version: 3 -> 4
+
+import what is there (conflict)
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"--------------conflict\",\"----------conflict-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[conflict].parent_hash: "----------conflict-old" -> "--------------conflict"
+  notes[conflict].version: 3 -> 4
+
+delete a file (plain)
+  - attachments[picture]
+  notes[plain].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]" -> "[]"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+remove a file (plain)
+  - attachments[picture]
+  notes[plain].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]" -> "[]"
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+unlock (locked)
+  notes[locked].content_hash: "----------------locked" -> "its-hash"
+  notes[locked].hash_chain: "[\"----------------locked\",\"------------locked-old\"]" -> "[\"its-hash\",\"----------------locked\",\"------------locked-old\"]"
+  notes[locked].locked: 1 -> 0
+  notes[locked].locked_at: "2020-01-02T00:00:00+00:00" -> null
+  notes[locked].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[locked].needs_sync: 0 -> 1
+  notes[locked].parent_hash: "------------locked-old" -> "----------------locked"
+  notes[locked].version: 3 -> 4
+
+unarchive (archived)
+  notes[archived].archived: 1 -> 0
+  notes[archived].archived_at: "2020-01-02T00:00:00+00:00" -> null
+  notes[archived].content_hash: "--------------archived" -> "its-hash"
+  notes[archived].hash_chain: "[\"--------------archived\",\"----------archived-old\"]" -> "[\"its-hash\",\"--------------archived\",\"----------archived-old\"]"
+  notes[archived].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[archived].needs_sync: 0 -> 1
+  notes[archived].parent_hash: "----------archived-old" -> "--------------archived"
+  notes[archived].version: 3 -> 4
+
+restore from the bin (binned)
+  notes[binned].content_hash: "----------------binned" -> "its-hash"
+  notes[binned].deleted: 1 -> 0
+  notes[binned].deleted_at: "2020-02-01T00:00:00+00:00" -> null
+  notes[binned].hash_chain: "[\"----------------binned\",\"------------binned-old\"]" -> "[\"its-hash\",\"----------------binned\",\"------------binned-old\"]"
+  notes[binned].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[binned].needs_sync: 0 -> 1
+  notes[binned].parent_hash: "------------binned-old" -> "----------------binned"
+  notes[binned].version: 3 -> 4
+
+restore from the bin (gone)
+  notes[gone].content_hash: "------------------gone" -> "its-hash"
+  notes[gone].deleted: 1 -> 0
+  notes[gone].deleted_at: "2020-02-01T00:00:00+00:00" -> null
+  notes[gone].hash_chain: "[\"------------------gone\",\"--------------gone-old\"]" -> "[\"its-hash\",\"------------------gone\",\"--------------gone-old\"]"
+  notes[gone].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[gone].needs_sync: 0 -> 1
+  notes[gone].parent_hash: "--------------gone-old" -> "------------------gone"
+  notes[gone].remote_deleted_at: "2020-02-01T00:00:00+00:00" -> null
+  notes[gone].version: 3 -> 4
+
+empty the bin (binned)
+  + note_deletions[binned].deleted_at: "now"
+  + note_deletions[binned].id: "binned"
+  + note_deletions[binned].kind: "note"
+  + note_deletions[binned-conflict].deleted_at: "now"
+  + note_deletions[binned-conflict].id: "binned-conflict"
+  + note_deletions[binned-conflict].kind: "note"
+  + note_deletions[gone].deleted_at: "now"
+  + note_deletions[gone].id: "gone"
+  + note_deletions[gone].kind: "note"
+  - note_sync_metadata[binned-conflict]
+  - notes[binned]
+  - notes[binned-conflict]
+  - notes[gone]
+
+purge what was binned here (binned)
+  + note_deletions[binned].deleted_at: "now"
+  + note_deletions[binned].id: "binned"
+  + note_deletions[binned].kind: "note"
+  + note_deletions[binned-conflict].deleted_at: "now"
+  + note_deletions[binned-conflict].id: "binned-conflict"
+  + note_deletions[binned-conflict].kind: "note"
+  - note_sync_metadata[binned-conflict]
+  - notes[binned]
+  - notes[binned-conflict]
+
+purge what was deleted elsewhere (gone)
+  - notes[gone]
+
+refuse a deletion (plain)
+  note_versions[plain:1].pushed: 1 -> 0
+  notes[plain].deleted_elsewhere: 0 -> 1
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+
+combine (plain)
+  notes[edited].deleted: 0 -> 1
+  notes[edited].deleted_at: null -> "now"
+  notes[edited].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  + notes[new-1].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].content: "# Plain\n![p](attachment:picture)\n\n---\n\nEdited"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].syntax_language: "markdown"
+  + notes[new-1].tags: "[\"Work\"]"
+  + notes[new-1].version: 1
+  + notes[new-1].word_wrap: 1
+  notes[plain].deleted: 0 -> 1
+  notes[plain].deleted_at: null -> "now"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].sync_hash: null -> "-----------------plain"
+
+duplicate (plain)
+  + notes[new-1].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].color: "red"
+  + notes[new-1].content: "# Plain\n![p](attachment:picture)"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].show_preview: 1
+  + notes[new-1].syntax_language: "markdown"
+  + notes[new-1].tags: "[\"Work\"]"
+  + notes[new-1].version: 1
+  + notes[new-1].word_wrap: 1
+
+write a new one
+  + notes[new-1].attachments: "[]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].content: "New"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].syntax_language: "markdown"
+  + notes[new-1].tags: "[\"New\"]"
+  + notes[new-1].version: 1
+  + notes[new-1].word_wrap: 1
+
+accept from the inbox
+  + notes[new-1].attachments: "[]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].content: "From the inbox"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].syntax_language: "markdown"
+  + notes[new-1].tags: "[\"In\"]"
+  + notes[new-1].version: 1
+  + notes[new-1].word_wrap: 1
+
+import a new one
+  + attachments[new-1].filename: "new.png"
+  + attachments[new-1].id: "new-1"
+  + attachments[new-1].mime_type: "image/png"
+  + attachments[new-1].size: 3
+  + notes[imported].attachments: "[{\"id\":\"new-1\",\"filename\":\"new.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"new-1\",\"thumbnail_data\":null}]"
+  + notes[imported].color: "green"
+  + notes[imported].content: "![new](attachment:new-1)"
+  + notes[imported].content_hash: "its-hash"
+  + notes[imported].created_at: "2021-01-01T00:00:00+00:00"
+  + notes[imported].hash_chain: "[\"its-hash\"]"
+  + notes[imported].id: "imported"
+  + notes[imported].modified_at: "2021-01-02T00:00:00+00:00"
+  + notes[imported].needs_sync: 1
+  + notes[imported].pinned: 1
+  + notes[imported].syntax_language: "sql"
+  + notes[imported].tags: "[\"File\"]"
+  + notes[imported].version: 1
+
+import another copy (plain)
+  + notes[new-1].attachments: "[]"
+  + notes[new-1].color: "green"
+  + notes[new-1].content: "From a file"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "2021-01-01T00:00:00+00:00"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].modified_at: "2021-01-02T00:00:00+00:00"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].pinned: 1
+  + notes[new-1].syntax_language: "sql"
+  + notes[new-1].tags: "[\"File\"]"
+  + notes[new-1].version: 1
+
+import one that is in the bin (binned)
+  notes[binned].color: "red" -> "green"
+  notes[binned].content: "Binned" -> "From a file"
+  notes[binned].content_hash: "----------------binned" -> "its-hash"
+  notes[binned].hash_chain: "[\"----------------binned\",\"------------binned-old\"]" -> "[\"its-hash\",\"----------------binned\",\"------------binned-old\"]"
+  notes[binned].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[binned].needs_sync: 0 -> 1
+  notes[binned].parent_hash: "------------binned-old" -> "----------------binned"
+  notes[binned].pinned: 0 -> 1
+  notes[binned].syntax_language: "markdown" -> "sql"
+  notes[binned].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[binned].version: 3 -> 4
+  notes[binned].word_wrap: 1 -> 0
+
+import one deleted for good (binned)
+  + note_deletions[binned].deleted_at: "now"
+  + note_deletions[binned].id: "binned"
+  + note_deletions[binned].kind: "note"
+  + note_deletions[binned-conflict].deleted_at: "now"
+  + note_deletions[binned-conflict].id: "binned-conflict"
+  + note_deletions[binned-conflict].kind: "note"
+  + note_deletions[gone].deleted_at: "now"
+  + note_deletions[gone].id: "gone"
+  + note_deletions[gone].kind: "note"
+  - note_sync_metadata[binned-conflict]
+  notes[binned].accepted_token: "----------------binned" -> null
+  notes[binned].attachments_complete: 1 -> 0
+  notes[binned].color: "red" -> "green"
+  notes[binned].content: "Binned" -> "From a file"
+  notes[binned].content_hash: "----------------binned" -> "its-hash"
+  notes[binned].created_at: "2020-01-01T00:00:00+00:00" -> "2021-01-01T00:00:00+00:00"
+  notes[binned].deleted: 1 -> 0
+  notes[binned].deleted_at: "2020-02-01T00:00:00+00:00" -> null
+  notes[binned].hash_chain: "[\"----------------binned\",\"------------binned-old\"]" -> "[\"its-hash\"]"
+  notes[binned].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2021-01-02T00:00:00+00:00"
+  notes[binned].needs_sync: 0 -> 1
+  notes[binned].parent_hash: "------------binned-old" -> null
+  notes[binned].pinned: 0 -> 1
+  notes[binned].show_preview: 1 -> 0
+  notes[binned].synced_at: "2020-01-03T00:00:00+00:00" -> null
+  notes[binned].syntax_language: "markdown" -> "sql"
+  notes[binned].tags: "[\"Work\"]" -> "[\"File\"]"
+  notes[binned].version: 3 -> 1
+  notes[binned].word_wrap: 1 -> 0
+  - notes[binned-conflict]
+  - notes[gone]
+
+keep mine (conflict)
+  note_sync_metadata[conflict].last_sync_status: "conflict" -> "pending"
+  notes[conflict].accepted_token: "----------conflict-old" -> "----------------server"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"----------------server\",\"------------server-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "----------------server"
+  notes[conflict].version: 3 -> 8
+
+keep mine (bare-conflict)
+  note_sync_metadata[bare-conflict].last_sync_status: "conflict" -> "pending"
+  notes[bare-conflict].accepted_token: "--------------bare-old" -> null
+  notes[bare-conflict].content_hash: "------------------bare" -> "its-hash"
+  notes[bare-conflict].hash_chain: "[\"------------------bare\",\"--------------bare-old\"]" -> "[\"its-hash\"]"
+  notes[bare-conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[bare-conflict].version: 3 -> 8
+
+keep mine (conflict-gone)
+  note_sync_metadata[conflict-gone].last_sync_status: "conflict" -> "pending"
+  notes[conflict-gone].accepted_token: "-------------cgone-old" -> "----------------server"
+  notes[conflict-gone].content_hash: "-----------------cgone" -> "its-hash"
+  notes[conflict-gone].hash_chain: "[\"-----------------cgone\",\"-------------cgone-old\"]" -> "[\"its-hash\",\"----------------server\",\"------------server-old\"]"
+  notes[conflict-gone].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict-gone].parent_hash: "-------------cgone-old" -> "----------------server"
+  notes[conflict-gone].version: 3 -> 8
+
+keep mine (binned-conflict)
+  note_sync_metadata[binned-conflict].last_sync_status: "conflict" -> "pending"
+  notes[binned-conflict].accepted_token: "-----------cbinned-old" -> "----------------server"
+  notes[binned-conflict].content_hash: "---------------cbinned" -> "its-hash"
+  notes[binned-conflict].hash_chain: "[\"---------------cbinned\",\"-----------cbinned-old\"]" -> "[\"its-hash\",\"----------------server\",\"------------server-old\"]"
+  notes[binned-conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[binned-conflict].parent_hash: "-----------cbinned-old" -> "----------------server"
+  notes[binned-conflict].version: 3 -> 8
+
+keep the server's (conflict)
+  note_sync_metadata[conflict].last_sync_status: "conflict" -> "pending"
+  + note_versions[conflict:3].attachments: "[]"
+  + note_versions[conflict:3].color: "red"
+  + note_versions[conflict:3].content: "Mine"
+  + note_versions[conflict:3].created_at: "now"
+  + note_versions[conflict:3].note_id: "conflict"
+  + note_versions[conflict:3].reason: "sync"
+  + note_versions[conflict:3].show_preview: 1
+  + note_versions[conflict:3].synced_at: "now"
+  + note_versions[conflict:3].syntax_language: "markdown"
+  + note_versions[conflict:3].tags: "[\"Work\"]"
+  + note_versions[conflict:3].version: 3
+  + note_versions[conflict:3].version_key: "conflict:3"
+  + note_versions[conflict:3].word_wrap: 1
+  notes[conflict].accepted_token: "----------conflict-old" -> "----------------server"
+  notes[conflict].archived: 0 -> 1
+  notes[conflict].archived_at: null -> "2020-02-01T00:00:00+00:00"
+  notes[conflict].attachments: "[]" -> "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  notes[conflict].color: "red" -> "green"
+  notes[conflict].content: "Mine" -> "The server's"
+  notes[conflict].content_hash: "--------------conflict" -> "----------------server"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"----------------server\",\"------------server-old\"]"
+  notes[conflict].locked: 0 -> 1
+  notes[conflict].locked_at: null -> "2020-02-01T00:00:01+00:00"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2020-02-02T00:00:00+00:00"
+  notes[conflict].needs_sync: 1 -> 0
+  notes[conflict].parent_hash: "----------conflict-old" -> "------------server-old"
+  notes[conflict].pinned: 0 -> 1
+  notes[conflict].show_preview: 1 -> null
+  notes[conflict].synced_at: "2020-01-03T00:00:00+00:00" -> "now"
+  notes[conflict].syntax_language: "markdown" -> "rust"
+  notes[conflict].tags: "[\"Work\"]" -> "[\"Server\"]"
+  notes[conflict].version: 3 -> 7
+  notes[conflict].word_wrap: 1 -> 0
+
+keep the server's (bare-conflict)
+  note_sync_metadata[bare-conflict].last_sync_status: "conflict" -> "pending"
+  + note_versions[bare-conflict:3].attachments: "[]"
+  + note_versions[bare-conflict:3].color: "red"
+  + note_versions[bare-conflict:3].content: "Mine too"
+  + note_versions[bare-conflict:3].created_at: "now"
+  + note_versions[bare-conflict:3].note_id: "bare-conflict"
+  + note_versions[bare-conflict:3].reason: "sync"
+  + note_versions[bare-conflict:3].show_preview: 1
+  + note_versions[bare-conflict:3].synced_at: "now"
+  + note_versions[bare-conflict:3].syntax_language: "markdown"
+  + note_versions[bare-conflict:3].tags: "[\"Work\"]"
+  + note_versions[bare-conflict:3].version: 3
+  + note_versions[bare-conflict:3].version_key: "bare-conflict:3"
+  + note_versions[bare-conflict:3].word_wrap: 1
+  notes[bare-conflict].accepted_token: "--------------bare-old" -> null
+  notes[bare-conflict].attachments: "[]" -> "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  notes[bare-conflict].color: "red" -> null
+  notes[bare-conflict].content: "Mine too" -> "The server's"
+  notes[bare-conflict].content_hash: "------------------bare" -> null
+  notes[bare-conflict].hash_chain: "[\"------------------bare\",\"--------------bare-old\"]" -> null
+  notes[bare-conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2020-02-02T00:00:00+00:00"
+  notes[bare-conflict].needs_sync: 1 -> 0
+  notes[bare-conflict].parent_hash: "--------------bare-old" -> null
+  notes[bare-conflict].pinned: 0 -> 1
+  notes[bare-conflict].show_preview: 1 -> null
+  notes[bare-conflict].synced_at: "2020-01-03T00:00:00+00:00" -> "now"
+  notes[bare-conflict].tags: "[\"Work\"]" -> "[\"Server\"]"
+  notes[bare-conflict].version: 3 -> 7
+
+keep the server's (conflict-gone)
+  note_sync_metadata[conflict-gone].last_sync_status: "conflict" -> "pending"
+  + note_versions[conflict-gone:3].attachments: "[]"
+  + note_versions[conflict-gone:3].color: "red"
+  + note_versions[conflict-gone:3].content: "Mine, gone there"
+  + note_versions[conflict-gone:3].created_at: "now"
+  + note_versions[conflict-gone:3].note_id: "conflict-gone"
+  + note_versions[conflict-gone:3].reason: "sync"
+  + note_versions[conflict-gone:3].show_preview: 1
+  + note_versions[conflict-gone:3].synced_at: "now"
+  + note_versions[conflict-gone:3].syntax_language: "markdown"
+  + note_versions[conflict-gone:3].tags: "[\"Work\"]"
+  + note_versions[conflict-gone:3].version: 3
+  + note_versions[conflict-gone:3].version_key: "conflict-gone:3"
+  + note_versions[conflict-gone:3].word_wrap: 1
+  notes[conflict-gone].accepted_token: "-------------cgone-old" -> "----------------server"
+  notes[conflict-gone].archived: 0 -> 1
+  notes[conflict-gone].archived_at: null -> "2020-02-01T00:00:00+00:00"
+  notes[conflict-gone].attachments: "[]" -> "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  notes[conflict-gone].color: "red" -> "green"
+  notes[conflict-gone].content: "Mine, gone there" -> "The server's"
+  notes[conflict-gone].content_hash: "-----------------cgone" -> "----------------server"
+  notes[conflict-gone].hash_chain: "[\"-----------------cgone\",\"-------------cgone-old\"]" -> "[\"----------------server\",\"------------server-old\"]"
+  notes[conflict-gone].locked: 0 -> 1
+  notes[conflict-gone].locked_at: null -> "2020-02-01T00:00:01+00:00"
+  notes[conflict-gone].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict-gone].parent_hash: "-------------cgone-old" -> "------------server-old"
+  notes[conflict-gone].pinned: 0 -> 1
+  notes[conflict-gone].show_preview: 1 -> null
+  notes[conflict-gone].synced_at: "2020-01-03T00:00:00+00:00" -> "now"
+  notes[conflict-gone].syntax_language: "markdown" -> "rust"
+  notes[conflict-gone].tags: "[\"Work\"]" -> "[\"Server\"]"
+  notes[conflict-gone].version: 3 -> 7
+  notes[conflict-gone].word_wrap: 1 -> 0
+
+keep the server's (binned-conflict)
+  note_sync_metadata[binned-conflict].last_sync_status: "conflict" -> "pending"
+  + note_versions[binned-conflict:3].attachments: "[]"
+  + note_versions[binned-conflict:3].color: "red"
+  + note_versions[binned-conflict:3].content: "Mine, in the bin"
+  + note_versions[binned-conflict:3].created_at: "now"
+  + note_versions[binned-conflict:3].note_id: "binned-conflict"
+  + note_versions[binned-conflict:3].reason: "sync"
+  + note_versions[binned-conflict:3].show_preview: 1
+  + note_versions[binned-conflict:3].synced_at: "now"
+  + note_versions[binned-conflict:3].syntax_language: "markdown"
+  + note_versions[binned-conflict:3].tags: "[\"Work\"]"
+  + note_versions[binned-conflict:3].version: 3
+  + note_versions[binned-conflict:3].version_key: "binned-conflict:3"
+  + note_versions[binned-conflict:3].word_wrap: 1
+  notes[binned-conflict].accepted_token: "-----------cbinned-old" -> "----------------server"
+  notes[binned-conflict].archived: 0 -> 1
+  notes[binned-conflict].archived_at: null -> "2020-02-01T00:00:00+00:00"
+  notes[binned-conflict].attachments: "[]" -> "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  notes[binned-conflict].color: "red" -> "green"
+  notes[binned-conflict].content: "Mine, in the bin" -> "The server's"
+  notes[binned-conflict].content_hash: "---------------cbinned" -> "----------------server"
+  notes[binned-conflict].deleted_elsewhere: 0 -> 1
+  notes[binned-conflict].hash_chain: "[\"---------------cbinned\",\"-----------cbinned-old\"]" -> "[\"----------------server\",\"------------server-old\"]"
+  notes[binned-conflict].locked: 0 -> 1
+  notes[binned-conflict].locked_at: null -> "2020-02-01T00:00:01+00:00"
+  notes[binned-conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "2020-02-02T00:00:00+00:00"
+  notes[binned-conflict].needs_sync: 1 -> 0
+  notes[binned-conflict].parent_hash: "-----------cbinned-old" -> "------------server-old"
+  notes[binned-conflict].pinned: 0 -> 1
+  notes[binned-conflict].show_preview: 1 -> null
+  notes[binned-conflict].synced_at: "2020-01-03T00:00:00+00:00" -> "now"
+  notes[binned-conflict].syntax_language: "markdown" -> "rust"
+  notes[binned-conflict].tags: "[\"Work\"]" -> "[\"Server\"]"
+  notes[binned-conflict].version: 3 -> 7
+  notes[binned-conflict].word_wrap: 1 -> 0
+
+keep both (conflict)
+  note_sync_metadata[conflict].last_sync_status: "conflict" -> "pending"
+  notes[conflict].accepted_token: "----------conflict-old" -> "----------------server"
+  notes[conflict].content_hash: "--------------conflict" -> "its-hash"
+  notes[conflict].hash_chain: "[\"--------------conflict\",\"----------conflict-old\"]" -> "[\"its-hash\",\"----------------server\",\"------------server-old\"]"
+  notes[conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict].parent_hash: "----------conflict-old" -> "----------------server"
+  notes[conflict].version: 3 -> 8
+  + notes[new-1].archived: 1
+  + notes[new-1].archived_at: "2020-02-01T00:00:00+00:00"
+  + notes[new-1].attachments: "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].color: "green"
+  + notes[new-1].content: "The server's"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].locked: 1
+  + notes[new-1].locked_at: "2020-02-01T00:00:01+00:00"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].pinned: 1
+  + notes[new-1].syntax_language: "rust"
+  + notes[new-1].tags: "[\"Server\"]"
+  + notes[new-1].version: 1
+
+keep both (bare-conflict)
+  note_sync_metadata[bare-conflict].last_sync_status: "conflict" -> "pending"
+  notes[bare-conflict].accepted_token: "--------------bare-old" -> null
+  notes[bare-conflict].content_hash: "------------------bare" -> "its-hash"
+  notes[bare-conflict].hash_chain: "[\"------------------bare\",\"--------------bare-old\"]" -> "[\"its-hash\"]"
+  notes[bare-conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[bare-conflict].version: 3 -> 8
+  + notes[new-1].attachments: "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].content: "The server's"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].pinned: 1
+  + notes[new-1].syntax_language: "markdown"
+  + notes[new-1].tags: "[\"Server\"]"
+  + notes[new-1].version: 1
+  + notes[new-1].word_wrap: 1
+
+keep both (conflict-gone)
+  note_sync_metadata[conflict-gone].last_sync_status: "conflict" -> "pending"
+  notes[conflict-gone].accepted_token: "-------------cgone-old" -> "----------------server"
+  notes[conflict-gone].content_hash: "-----------------cgone" -> "its-hash"
+  notes[conflict-gone].hash_chain: "[\"-----------------cgone\",\"-------------cgone-old\"]" -> "[\"its-hash\",\"----------------server\",\"------------server-old\"]"
+  notes[conflict-gone].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[conflict-gone].parent_hash: "-------------cgone-old" -> "----------------server"
+  notes[conflict-gone].version: 3 -> 8
+  + notes[new-1].archived: 1
+  + notes[new-1].archived_at: "2020-02-01T00:00:00+00:00"
+  + notes[new-1].attachments: "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].color: "green"
+  + notes[new-1].content: "The server's"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].locked: 1
+  + notes[new-1].locked_at: "2020-02-01T00:00:01+00:00"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].pinned: 1
+  + notes[new-1].syntax_language: "rust"
+  + notes[new-1].tags: "[\"Server\"]"
+  + notes[new-1].version: 1
+
+keep both (binned-conflict)
+  note_sync_metadata[binned-conflict].last_sync_status: "conflict" -> "pending"
+  notes[binned-conflict].accepted_token: "-----------cbinned-old" -> "----------------server"
+  notes[binned-conflict].content_hash: "---------------cbinned" -> "its-hash"
+  notes[binned-conflict].hash_chain: "[\"---------------cbinned\",\"-----------cbinned-old\"]" -> "[\"its-hash\",\"----------------server\",\"------------server-old\"]"
+  notes[binned-conflict].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[binned-conflict].parent_hash: "-----------cbinned-old" -> "----------------server"
+  notes[binned-conflict].version: 3 -> 8
+  + notes[new-1].archived: 1
+  + notes[new-1].archived_at: "2020-02-01T00:00:00+00:00"
+  + notes[new-1].attachments: "[{\"id\":\"servers-picture\",\"filename\":\"s.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"servers-picture\",\"thumbnail_data\":null}]"
+  + notes[new-1].attachments_complete: 1
+  + notes[new-1].color: "green"
+  + notes[new-1].content: "The server's"
+  + notes[new-1].content_hash: "its-hash"
+  + notes[new-1].created_at: "now"
+  + notes[new-1].hash_chain: "[\"its-hash\"]"
+  + notes[new-1].id: "new-1"
+  + notes[new-1].locked: 1
+  + notes[new-1].locked_at: "2020-02-01T00:00:01+00:00"
+  + notes[new-1].modified_at: "now"
+  + notes[new-1].needs_sync: 1
+  + notes[new-1].pinned: 1
+  + notes[new-1].syntax_language: "rust"
+  + notes[new-1].tags: "[\"Server\"]"
+  + notes[new-1].version: 1
+
+pin and unpin (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"a-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "a-hash"
+
+edit and undo it (plain)
+  + note_versions[plain:3].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + note_versions[plain:3].color: "red"
+  + note_versions[plain:3].content: "# Plain\n![p](attachment:picture)"
+  + note_versions[plain:3].created_at: "now"
+  + note_versions[plain:3].note_id: "plain"
+  + note_versions[plain:3].reason: "manual-sync"
+  + note_versions[plain:3].show_preview: 1
+  + note_versions[plain:3].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[plain:3].syntax_language: "markdown"
+  + note_versions[plain:3].tags: "[\"Work\"]"
+  + note_versions[plain:3].version: 3
+  + note_versions[plain:3].version_key: "plain:3"
+  + note_versions[plain:3].word_wrap: 1
+  + note_versions[plain:4].attachments: "[{\"id\":\"picture\",\"filename\":\"p.png\",\"mime_type\":\"image/png\",\"size\":3,\"data\":\"picture\",\"thumbnail_data\":null}]"
+  + note_versions[plain:4].color: "red"
+  + note_versions[plain:4].content: "Typed"
+  + note_versions[plain:4].created_at: "now"
+  + note_versions[plain:4].note_id: "plain"
+  + note_versions[plain:4].reason: "manual-sync"
+  + note_versions[plain:4].show_preview: 1
+  + note_versions[plain:4].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[plain:4].syntax_language: "markdown"
+  + note_versions[plain:4].tags: "[\"Work\"]"
+  + note_versions[plain:4].version: 4
+  + note_versions[plain:4].version_key: "plain:4"
+  + note_versions[plain:4].word_wrap: 1
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"a-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "a-hash"
+  notes[plain].version: 3 -> 5
+
+bin, restore and bin again (plain)
+  notes[plain].content_hash: "-----------------plain" -> "its-hash"
+  notes[plain].deleted: 0 -> 1
+  notes[plain].deleted_at: null -> "now"
+  notes[plain].hash_chain: "[\"-----------------plain\",\"-------------plain-old\"]" -> "[\"its-hash\",\"-----------------plain\",\"-------------plain-old\"]"
+  notes[plain].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[plain].needs_sync: 0 -> 1
+  notes[plain].parent_hash: "-------------plain-old" -> "-----------------plain"
+  notes[plain].sync_hash: null -> "-----------------plain"
+  notes[plain].version: 3 -> 4
+
+bin one that is in the bin (binned)
+  notes[binned].deleted_at: "2020-02-01T00:00:00+00:00" -> "now"
+  notes[binned].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[binned].needs_sync: 0 -> 1
+  notes[binned].sync_hash: null -> "----------------binned"
+
+edit one that was brought back (gone)
+  + note_versions[gone:4].attachments: "[]"
+  + note_versions[gone:4].color: "red"
+  + note_versions[gone:4].content: "Gone elsewhere"
+  + note_versions[gone:4].created_at: "now"
+  + note_versions[gone:4].note_id: "gone"
+  + note_versions[gone:4].reason: "manual-sync"
+  + note_versions[gone:4].show_preview: 1
+  + note_versions[gone:4].synced_at: "2020-01-03T00:00:00+00:00"
+  + note_versions[gone:4].syntax_language: "markdown"
+  + note_versions[gone:4].tags: "[\"Work\"]"
+  + note_versions[gone:4].version: 4
+  + note_versions[gone:4].version_key: "gone:4"
+  + note_versions[gone:4].word_wrap: 1
+  notes[gone].content: "Gone elsewhere" -> "Typed"
+  notes[gone].content_hash: "------------------gone" -> "its-hash"
+  notes[gone].deleted: 1 -> 0
+  notes[gone].deleted_at: "2020-02-01T00:00:00+00:00" -> null
+  notes[gone].hash_chain: "[\"------------------gone\",\"--------------gone-old\"]" -> "[\"its-hash\",\"a-hash\",\"------------------gone\",\"--------------gone-old\"]"
+  notes[gone].modified_at: "2020-01-02T00:00:00.500+00:00" -> "now"
+  notes[gone].needs_sync: 0 -> 1
+  notes[gone].parent_hash: "--------------gone-old" -> "a-hash"
+  notes[gone].remote_deleted_at: "2020-02-01T00:00:00+00:00" -> null
+  notes[gone].version: 3 -> 5
+
+save a search
+  + saved_searches[new-1].created_at: "now"
+  + saved_searches[new-1].id: "new-1"
+  + saved_searches[new-1].modified_at: "now"
+  + saved_searches[new-1].name: "Saved"
+  + saved_searches[new-1].needs_sync: 1
+  + saved_searches[new-1].query: "#work"
+  + saved_searches[new-1].sort_order: 2
+  + saved_searches[new-1].version: 1
+
+delete a search
+  saved_searches[search].deleted: 0 -> 1
+  saved_searches[search].deleted_at: null -> "now"
+  saved_searches[search].modified_at: "2020-01-02T00:00:00+00:00" -> "now"
+  saved_searches[search].needs_sync: 0 -> 1
+  saved_searches[search].version: 2 -> 3
+
+delete an unsent search
+  saved_searches[unsent-search].deleted: 0 -> 1
+  saved_searches[unsent-search].deleted_at: null -> "now"
+  saved_searches[unsent-search].modified_at: "2020-01-02T00:00:00+00:00" -> "now"
+  saved_searches[unsent-search].version: 2 -> 3
+

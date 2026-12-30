@@ -1,6 +1,8 @@
 mod api;
 mod backup;
 mod chain;
+#[cfg(test)]
+mod change_tests;
 mod child;
 mod crypto;
 mod db;
