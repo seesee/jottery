@@ -43,6 +43,15 @@ const MAX_SMALL_REPLY_BYTES = 64 * KB;
  * 11 MiB that a server allows an item by default. This has room for a server that allows twice that.
  */
 export const MAX_ITEMS_REPLY_BYTES = 64 * MB;
+/**
+ * The most values and the deepest nesting in a reply as JSON, which are counted before it is read:
+ * `{}` takes three bytes as text and twenty times that once read. The most that a server can send
+ * is a rejection with two copies that each have 1 MiB of ancestors (47,662) and 1 MiB of names of
+ * files (about 353,000, as short names run out): 802,000. A page has 16 MiB at 25 bytes for each
+ * ancestor, so 671,000. The deepest are a copy's ancestors, at five.
+ */
+const MAX_JSON_VALUES = 1_000_000;
+const MAX_JSON_DEPTH = 32;
 /** What a server takes for one request by default, and so for one file */
 export const MAX_FILE_BYTES = 100 * MB;
 
@@ -78,13 +87,15 @@ export type SealedSyncReason =
   | 'old_server' // it takes the key, but has no version 2
   | 'revoked' // it doesn't take the key
   | 'disabled' // the account is closed or not approved
-  | 'too_large'
-  | 'bad_request'
+  | 'too_large' // its answer to this very request
+  | 'bad_request' // its answer to this very request
   | 'busy' // see retryAfterSeconds
   | 'timed_out' // what was sent may have been stored
   | 'server_error' // what was sent may have been stored
   | 'offline' // what was sent may have been stored
   | 'unreadable_reply' // what was sent may have been stored
+  | 'reply_too_large' // more than this client reads. What was sent may have been stored
+  | 'cannot_ask' // nothing was sent: a key that no header can hold, or an id that no address can
   | 'unexpected' // an answer that the protocol doesn't have
   | 'locked'; // the app is, or was during the request
 
@@ -184,7 +195,7 @@ async function send({ endpoint, apiKey }: SealedServer, call: Call): Promise<Rep
     if (call.bodyType) headers.set('Content-Type', call.bodyType);
     request = { url: `${normalizeEndpoint(endpoint)}${call.path}`, headers };
   } catch {
-    throw new SealedSyncError('bad_request'); // a key that no header can hold
+    throw new SealedSyncError('cannot_ask');
   }
 
   const controller = new AbortController();
@@ -223,6 +234,12 @@ async function send({ endpoint, apiKey }: SealedServer, call: Call): Promise<Rep
   }
 }
 
+/** The whole of a reply that is needed. One that was cut off isn't one that makes no sense: raising a limit would help */
+function bytesOf({ status, bytes }: Reply): Uint8Array {
+  if (!bytes) throw new SealedSyncError('reply_too_large', { status });
+  return bytes;
+}
+
 /** What a refusal means: by its code if it has one that this client knows, or else by its status */
 function refusalOf({ status, retryAfterSeconds, bytes }: Reply): SealedSyncError {
   const code = asObject(parse(bytes))?.code;
@@ -240,8 +257,14 @@ async function oldServerOrRefusal(server: SealedServer): Promise<SealedSyncError
   const reply = await send(server, {
     method: 'GET', path: '/api/v1/sync/status', maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: SMALL_ANSWER_MS,
   });
-  if (reply.status !== 200) return refusalOf(reply);
-  return typeof asObject(parse(reply.bytes))?.clientId === 'string' ? new SealedSyncError('old_server') : unreadable();
+  if (reply.status !== 200) {
+    const refusal = refusalOf(reply);
+    // Those would be taken for the answer to what was asked first
+    return refusal.reason === 'bad_request' || refusal.reason === 'too_large'
+      ? new SealedSyncError('unexpected', { status: reply.status })
+      : refusal;
+  }
+  return typeof asObject(parse(bytesOf(reply)))?.clientId === 'string' ? new SealedSyncError('old_server') : unreadable();
 }
 
 /** A reply with one of the statuses that the route has for success, and 404 where that is an answer */
@@ -261,7 +284,7 @@ const postJson = (path: string, value: unknown): Call => {
 
 /** Every part of an id is escaped, "/" and "%" too. A URL drops "." and ".." even then, so those can't be asked for */
 function pathOf(route: string, id: string, { generation, keyId }: VaultRef): string {
-  if (!isId(id) || id === '.' || id === '..') throw new SealedSyncError('bad_request');
+  if (!isId(id) || id === '.' || id === '..') throw new SealedSyncError('cannot_ask');
   return `/api/v2/${route}/${encodeURIComponent(id)}?generation=${generation}&keyId=${encodeURIComponent(keyId)}`;
 }
 
@@ -269,8 +292,42 @@ function pathOf(route: string, id: string, { generation, keyId }: VaultRef): str
 
 type Fields = Record<string, unknown>;
 
+const [QUOTE, BACKSLASH, COMMA] = [0x22, 0x5c, 0x2c];
+const [OPEN_LIST, OPEN_OBJECT, CLOSE_LIST, CLOSE_OBJECT] = [0x5b, 0x7b, 0x5d, 0x7d];
+
+/** Where the text that starts after `from` ends, or the end of the bytes if it doesn't */
+function endOfText(bytes: Uint8Array, from: number): number {
+  for (let end = bytes.indexOf(QUOTE, from); end !== -1; end = bytes.indexOf(QUOTE, end + 1)) {
+    let escapes = 0;
+    while (end - escapes > from && bytes[end - escapes - 1] === BACKSLASH) escapes++;
+    if (escapes % 2 === 0) return end;
+  }
+  return bytes.length;
+}
+
+/** Whether JSON holds no more, and no deeper, than a reply can. Of what isn't JSON it says nothing */
+function isWithinReason(bytes: Uint8Array): boolean {
+  let depth = 0;
+  let values = 1; // each comma and each bracket can bring one more
+  for (let at = 0; at < bytes.length; at++) {
+    const byte = bytes[at];
+    if (byte === QUOTE) {
+      at = endOfText(bytes, at + 1);
+    } else if (byte === COMMA) {
+      values++;
+    } else if (byte === OPEN_LIST || byte === OPEN_OBJECT) {
+      values++;
+      depth++;
+    } else if (byte === CLOSE_LIST || byte === CLOSE_OBJECT) {
+      depth--;
+    }
+    if (values > MAX_JSON_VALUES || depth > MAX_JSON_DEPTH) return false;
+  }
+  return true;
+}
+
 function parse(bytes: Uint8Array | undefined): unknown {
-  if (!bytes) return undefined;
+  if (!bytes || !isWithinReason(bytes)) return undefined;
   try {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
@@ -358,10 +415,10 @@ function readVault(value: unknown): Vault | undefined {
 }
 
 export async function getVault(server: SealedServer): Promise<Vault> {
-  const { bytes } = await ask(server, {
+  const reply = await ask(server, {
     method: 'GET', path: '/api/v2/vault', maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: SMALL_ANSWER_MS,
   }, [200]);
-  const vault = readVault(parse(bytes));
+  const vault = readVault(parse(bytesOf(reply)));
   if (!vault) throw unreadable();
   return vault;
 }
@@ -507,8 +564,9 @@ function readPushReply(value: unknown, items: SealedItem[]): PushOutcome | undef
  * as soon as it is answered. Whoever stops asking for more stops the pushing.
  *
  * A note goes in one request with its versions where they fit. Requests that the server finds
- * too large or bad are cut smaller, down to the item it is about. Any other failure is thrown:
- * what was given before it is done, and the request that failed may be too.
+ * too large or bad are cut smaller, down to the item it is about. Any other failure is thrown, one
+ * of this device's own too, as it says nothing of an item. What was given before it is done, and
+ * the request that failed may be too.
  */
 export async function* pushItems(server: SealedServer, vault: VaultRef, items: SealedItem[]): AsyncGenerator<PushOutcome, void, undefined> {
   const { generation, keyId } = vault;
@@ -523,8 +581,8 @@ export async function* pushItems(server: SealedServer, vault: VaultRef, items: S
       const sent = batch.map(({ kind, id, noteId, rev, ancestors, blobs, gone, data }) => ({
         kind, id, noteId, rev, ancestors, blobs, gone, data: arrayBufferToBase64(data),
       }));
-      const { bytes } = await ask(server, postJson('/api/v2/sync/push', { generation, keyId, items: sent }), [200]);
-      const outcome = readPushReply(parse(bytes), batch);
+      const reply = await ask(server, postJson('/api/v2/sync/push', { generation, keyId, items: sent }), [200]);
+      const outcome = readPushReply(parse(bytesOf(reply)), batch);
       if (!outcome) throw unreadable();
       yield outcome;
     } catch (error) {
@@ -586,8 +644,8 @@ export async function pullItems(
   cursor: string,
   limit = SYNC_PULL_BATCH_SIZE
 ): Promise<SealedPage> {
-  const { bytes } = await ask(server, postJson('/api/v2/sync/pull', { generation, keyId, cursor, limit }), [200]);
-  const page = readPage(parse(bytes), cursor, limit);
+  const reply = await ask(server, postJson('/api/v2/sync/pull', { generation, keyId, cursor, limit }), [200]);
+  const page = readPage(parse(bytesOf(reply)), cursor, limit);
   if (!page) throw unreadable();
   return page;
 }
@@ -596,12 +654,12 @@ export async function pullItems(
 
 /** The server's copy of an item, or null if it has none */
 export async function getItem(server: SealedServer, vault: VaultRef, kind: string, id: string): Promise<SealedItem | null> {
-  if (!isKind(kind)) throw new SealedSyncError('bad_request');
-  const { status, bytes } = await ask(server, {
+  if (!isKind(kind)) throw new SealedSyncError('cannot_ask');
+  const reply = await ask(server, {
     method: 'GET', path: pathOf(`items/${kind}`, id, vault), maxBytes: MAX_ITEMS_REPLY_BYTES, answerMs: BULK_ANSWER_MS,
   }, [200, 404]);
-  if (status === 404) return null;
-  const item = readItem(parse(bytes));
+  if (reply.status === 404) return null;
+  const item = readItem(parse(bytesOf(reply)));
   if (!item || nameOf(item) !== nameOf({ kind, id })) throw unreadable();
   return item;
 }
@@ -617,10 +675,11 @@ export async function putBlob(server: SealedServer, vault: VaultRef, id: string,
 
 /** A file to open with fileFrom, or null if the server has none */
 export async function getBlob(server: SealedServer, vault: VaultRef, id: string): Promise<Uint8Array | null> {
-  const { status, bytes } = await ask(server, {
+  const reply = await ask(server, {
     method: 'GET', path: pathOf('blobs', id, vault), maxBytes: MAX_FILE_BYTES, answerMs: BULK_ANSWER_MS,
   }, [200, 404]);
-  if (status === 404) return null;
-  if (!bytes || bytes.length < MIN_SEALED_BYTES) throw unreadable();
+  if (reply.status === 404) return null;
+  const bytes = bytesOf(reply);
+  if (bytes.length < MIN_SEALED_BYTES) throw unreadable();
   return bytes;
 }

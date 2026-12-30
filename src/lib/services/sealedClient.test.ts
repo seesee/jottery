@@ -185,7 +185,7 @@ describe('what is sent', () => {
   it.each(['.', '..', '', 'a\nb', 'a\ud83d', 'x'.repeat(201)])('asks for nothing by an id that no address can hold: %j', async id => {
     script();
     for (const call of [getItem(SERVER, VAULT, 'note', id), getBlob(SERVER, VAULT, id), putBlob(SERVER, VAULT, id, DATA)]) {
-      expect((await failure(call)).reason).toBe('bad_request');
+      expect((await failure(call)).reason).toBe('cannot_ask');
     }
     expect(received).toEqual([]);
   });
@@ -236,7 +236,6 @@ describe('the vault', () => {
     ['a move without its owner', { ...readyVault, move: { device: 'a', startedAt: 'a', lastActivity: 'b' } }],
     ['a device that is no name', { ...readyVault, move: { device: 1, startedAt: 'a', lastActivity: 'b', mine: true } }],
     ['no word on sealed sync', { ...readyVault, sealedSync: null }],
-    ['a reply longer than any', { ...readyVault, later: 'x'.repeat(MB) }],
   ])('is not taken from a reply with %s', async (_name, vault) => {
     script(json(vault));
     expect((await failure(getVault(SERVER))).reason).toBe('unreadable_reply');
@@ -324,6 +323,8 @@ describe('a refusal', () => {
       ['that is too busy to say', () => refusal(503, undefined, { 'Retry-After': '5' }), 'busy'],
       ['that has failed', () => refusal(500), 'server_error'],
       ['that has no such address', () => refusal(404), 'unexpected'],
+      ['that finds that request a bad one', () => refusal(400), 'unexpected'],
+      ['that finds that request too large', () => refusal(413), 'unexpected'],
       ['that isn\'t one of jottery', () => new HttpResponse('<html></html>'), 'unreadable_reply'],
       ['that is gone by then', () => HttpResponse.error(), 'offline'],
     ])('by one %s doesn\'t', async (_name, answer, reason) => {
@@ -373,6 +374,35 @@ describe('a refusal', () => {
     // A key that no header can hold is quoted by the browser's own error
     const error = await failure(getVault({ ...SERVER, apiKey: 'secret\nkey' }));
     expect(`${error.message} ${error.stack} ${JSON.stringify({ ...error })}`).not.toContain('secret');
+  });
+});
+
+describe('a fault on this device', () => {
+  it('is never told as what the server thinks of an item', async () => {
+    script();
+    const items = Array.from({ length: 5 }, (_, n) => item(n));
+    const server = { ...SERVER, apiKey: 'secret\nkey' };
+    const seen: PushOutcome[] = [];
+    const error = await failure((async () => {
+      for await (const outcome of pushItems(server, VAULT, items)) seen.push(outcome);
+    })());
+    expect(error).toMatchObject({ reason: 'cannot_ask', status: undefined });
+    expect(seen).toEqual([]);
+    expect(received).toEqual([]);
+    for (const call of [getVault(server), pullItems(server, VAULT, ''), getItem(server, VAULT, 'Note', ID(1)), getItem(SERVER, VAULT, 'Note', ID(1))]) {
+      expect((await failure(call)).reason).toBe('cannot_ask');
+    }
+  });
+
+  it('is not told so either if only the question about the key was refused', async () => {
+    for (const statusCode of [400, 413]) {
+      network.resetHandlers();
+      received = [];
+      status = refusal(statusCode);
+      script(refusal(404));
+      expect((await failure(all(pushItems(SERVER, VAULT, [item(1), item(2)])))).reason).toBe('unexpected');
+      expect(received).toHaveLength(2);
+    }
   });
 });
 
@@ -681,7 +711,7 @@ describe('a reply', () => {
     ['a file', () => getBlob(SERVER, VAULT, ID(1)), MAX_FILE_BYTES],
   ])('that never ends is read no further than it can be long: %s', async (_name, call, limit) => {
     const counter = endless(spaces);
-    expect((await failure(call())).reason).toBe('unreadable_reply');
+    expect((await failure(call())).reason).toBe('reply_too_large');
     expect(counter.bytes).toBeGreaterThan(limit);
     expect(counter.bytes).toBeLessThanOrEqual(limit + 2 * spaces.length);
     expect(counter.isCancelled).toBe(true);
@@ -698,6 +728,62 @@ describe('a reply', () => {
     script(json(page([onWire(item(1, { data })), onWire(item(2, { data: data.subarray(0, 5 * MB) }))])));
     const { items } = await pullItems(SERVER, VAULT, '');
     expect(items.map(each => each.data.length)).toEqual([11 * MB, 5 * MB]);
+  });
+
+  describe('that would take many times its size once it is read', () => {
+    /** The longest text that was given to the parser */
+    async function parsed(ask: () => Promise<unknown>): Promise<{ longest: number; result: unknown }> {
+      const parser = vi.spyOn(JSON, 'parse');
+      const result = await ask().catch((error: SealedSyncError) => error.reason);
+      const longest = Math.max(0, ...parser.mock.calls.map(([text]) => text.length));
+      parser.mockRestore();
+      return { longest, result };
+    }
+    const answer = (text: string) => script(new HttpResponse(text));
+    const bracket = (depth: number) => '['.repeat(depth) + ']'.repeat(depth);
+
+    it.each<[string, string]>([
+      ['of empty objects', `{"items":[${'{},'.repeat(2 * MB)}{}]}`],
+      ['of numbers', `{"items":[${'0,'.repeat(2 * MB)}0]}`],
+      ['of fields', `{${'"":0,'.repeat(MB)}"":0}`],
+      ['of brackets', bracket(4 * MB)],
+      ['of a few brackets', `{"items":${bracket(40)}}`],
+      ['after a text with escapes', `{"a":"\\\\","b":"\\"","items":[${'{},'.repeat(2 * MB)}{}]}`],
+      ['with a text that doesn\'t end after it', `[${'{},'.repeat(2 * MB)}"`],
+    ])('is not read at all: %s', async (_name, text) => {
+      for (const ask of [() => pullItems(SERVER, VAULT, ''), () => all(pushItems(SERVER, VAULT, [item(1)])), () => getItem(SERVER, VAULT, 'note', ID(1))]) {
+        network.resetHandlers();
+        answer(text);
+        expect(await parsed(ask)).toEqual({ longest: 0, result: 'unreadable_reply' });
+      }
+    });
+
+    it('is told by what is outside its texts', async () => {
+      const later = `${'{[,'.repeat(MB)}\\"${'[{,'.repeat(MB)}\\`;
+      script(json(page([onWire(item(1))], { later })));
+      expect(await pullItems(SERVER, VAULT, '')).toMatchObject({ items: [{ id: ID(1) }] });
+    });
+
+    it('is not the fullest page that a server can send', async () => {
+      // 16 MiB counted, at 25 bytes for each ancestor: 14 items with as many as one may have, and one with the rest
+      const most = 47_662;
+      const items = Array.from({ length: 15 }, (_, n) => item(n, { ancestors: Array<string>(n < 14 ? most : 3000).fill(REV(n)) }));
+      expect(items.reduce((sum, each) => sum + countedSize(each), 0)).toBeGreaterThan(16 * MB - 60 * 1024);
+      script(json(page(items.map(onWire))));
+      expect((await pullItems(SERVER, VAULT, '')).items).toHaveLength(15);
+    });
+
+    it('is not a rejection with two copies that have as many ancestors and files as an item may', async () => {
+      // Ids of three letters: 1 MiB of them is the most there can be, as there aren't enough shorter ones
+      const letters = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_!#$%&()*+./'];
+      const blobs = letters.flatMap(a => letters.flatMap(b => letters.map(c => a + b + c))).slice(0, 349_525);
+      const lists = { ancestors: Array<string>(47_662).fill(REV(5)), blobs };
+      expect(blobs).toHaveLength(349_525);
+      const rejected = [{ kind: 'note', id: ID(1), head: onWire(item(1, lists)), ancestor: onWire(version(2, 1, lists)) }];
+      script(json({ accepted: [], rejected, skipped: [], missingBlobs: [] }));
+      const [outcome] = await all(pushItems(SERVER, VAULT, [item(1)]));
+      expect(outcome.rejected[0].ancestor?.blobs).toHaveLength(349_525);
+    });
   });
 
   it('that isn\'t UTF-8 is not taken', async () => {
