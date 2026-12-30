@@ -1,14 +1,17 @@
 /** A vault that has joined an account of the fake server, and another device of it that sends whatever a test wants */
 import { vi } from 'vitest';
 import { cryptoService } from '../lib/services/crypto';
-import { initDB } from '../lib/services/db';
+import { closeDB, initDB } from '../lib/services/db';
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
 import type { Body, NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
-import { sealBody, sealDeletion } from '../lib/services/sealedItems';
+import { openSealed, sealBody, sealDeletion } from '../lib/services/sealedItems';
+import { startRun, type SealedOutcome } from '../lib/services/sealedRun';
+import { syncSealed } from '../lib/services/sealedSync';
 import { deriveSyncKeys, type SyncKeys } from '../lib/services/sealedFormat';
 import { syncRepository } from '../lib/services/syncRepository';
 import type { DeletionRecord, SealedItem } from '../lib/types';
-import { arrayBufferToBase64 } from '../lib/utils/base64';
+import { arrayBufferToBase64, base64ToArrayBuffer } from '../lib/utils/base64';
+import { cleanupTestDB } from './db-utils';
 import { FakeSealedServer } from './fakeSealedServer';
 import type { TestAccount, WireItem } from './sealedAcceptance';
 
@@ -18,7 +21,7 @@ export const EARLIER = '2026-11-01T10:00:00.000Z';
 export const DAY = 24 * 60 * 60 * 1000;
 export const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 /** A token of a readable name, as long as real ones are */
-export const token = (name: string) => name.padEnd(22, '_');
+export const token = (name: string) => name.replaceAll(' ', '-').padEnd(22, '_');
 
 export const encrypt = async (text: string) => JSON.stringify(await cryptoService.encryptText(text, requireMasterKey()));
 
@@ -43,6 +46,39 @@ export async function joinedVault(): Promise<JoinedVault> {
   vi.stubGlobal('fetch', server.fetch);
   return { server, account, keys: await deriveSyncKeys(SYNC_KEY) };
 }
+
+export async function closeVault(): Promise<void> {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  keyManager.clearMasterKey();
+  closeDB();
+  await cleanupTestDB();
+}
+
+/** A sync that has to get to its end */
+export async function synced({ account }: JoinedVault): Promise<SealedOutcome> {
+  const outcome = await syncSealed(account);
+  if (outcome.stopped) throw outcome.error ?? new Error(`stopped: ${outcome.stopped}`);
+  return outcome;
+}
+
+export const runOf = ({ account }: JoinedVault) => startRun(account);
+
+/** The body of what the server has, or none */
+export async function serverBody<Kind extends Body['type'] = 'note'>(
+  { server, account, keys }: JoinedVault, kind: 'note' | 'version' | 'search', id: string
+): Promise<Extract<Body, { type: Kind }> | undefined> {
+  const item = server.held(account, kind, id);
+  if (!item) return undefined;
+  const opened = await openSealed({ ...item, kind, data: new Uint8Array(base64ToArrayBuffer(item.data)) }, keys);
+  if (!opened.ok) throw new Error(`doesn't open: ${opened.refusal.reason}`);
+  return opened.body as Extract<Body, { type: Kind }>;
+}
+
+/** The pushes that arrived, each as the names of its items */
+export const pushes = ({ server }: Pick<JoinedVault, 'server'>): string[][] => server.requests
+  .filter(({ path }) => path === '/api/v2/sync/push')
+  .map(({ body }) => (body as { items: WireItem[] }).items.map(({ kind, id, gone }) => `${gone ? '-' : ''}${kind} ${id}`));
 
 /** An item as another device sends it */
 export const wire = ({ data, ...item }: SealedItem): WireItem => ({ ...item, data: arrayBufferToBase64(data) });

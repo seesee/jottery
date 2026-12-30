@@ -463,7 +463,11 @@ export async function changePassword(
   // Re-wrap master key for server (if sync configured)
   let serverKeyUpdated = true;
   const syncMetadata = await syncRepository.getMetadata();
-  if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
+  if (await syncRepository.isJoined()) {
+    // A sealed account keeps another key, which nothing re-wraps yet. A new device needs the old password
+    serverKeyUpdated = false;
+    await syncRepository.updateMetadata({ serverKeyStale: true });
+  } else if (syncMetadata?.syncEnabled && syncMetadata.userId && syncMetadata.apiKey && syncMetadata.syncEndpoint) {
     try {
       await uploadWrappedKey(newPassword, currentMasterKey.keyBytes, { replace: true });
       console.log('[ChangePassword] ✓ Server wrapped key updated');
@@ -627,6 +631,11 @@ async function convertLocalToEnvelope(password: string, masterKeyBytes: Uint8Arr
  * other device unable to connect.
  */
 export async function uploadWrappedKeyToServer(notesPassword: string): Promise<void> {
+  // A sealed account has a key of its own, and this one stays here
+  if (await syncRepository.isJoined()) {
+    throw new AccountKeyExistsError();
+  }
+
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
     throw new Error('Application is locked');
@@ -697,6 +706,8 @@ export async function verifyUnlockPassword(password: string): Promise<boolean> {
  */
 export async function ensureServerWrappedKey(notesPassword: string): Promise<void> {
   try {
+    if (await syncRepository.isJoined()) return;
+
     const syncMetadata = await syncRepository.getMetadata();
     if (!syncMetadata?.syncEnabled || !syncMetadata.userId || !syncMetadata.apiKey || !syncMetadata.syncEndpoint) {
       return;
@@ -780,7 +791,9 @@ export async function tryMigrateToEnvelope(password: string, masterKeyBytes: Uin
 
     console.log('[Migration] Starting legacy → envelope migration...');
 
-    if (await accountHasKey()) {
+    if (await syncRepository.isJoined()) {
+      console.log('[Migration] A sealed account has a key of its own, nothing to upload');
+    } else if (await accountHasKey()) {
       console.log('[Migration] Account already has a wrapped key, leaving it in place');
     } else {
       try {

@@ -4,6 +4,7 @@
  * history, its conflict and its deletion change in one transaction.
  */
 
+import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE } from '../constants';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
 import { STORES, getDB } from './db';
@@ -13,7 +14,7 @@ import { decidePull } from './pullRules';
 import { revise } from './recordChange';
 import type { DeletionBody, NoteBody, VersionBody } from './sealedBody';
 import { deletionFrom, noteFrom, versionFrom } from './sealedItems';
-import type { SealedRun } from './sealedRun';
+import { storeIn, type SealedRun } from './sealedRun';
 import {
   asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
@@ -233,9 +234,25 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
   });
 }
 
-/** Whether applying this now would delete a note that can be seen */
-export async function wouldDelete(run: SealedRun, held: HeldNote, body: DeletionBody): Promise<boolean> {
-  return !!held.note && !held.note.deleted && decidePull(await noteAsLocal(run.keys, held), asRemote(body)) === 'delete';
+/**
+ * Which of these deletions put their note in the bin instead. Only a device of this account can
+ * make one that opens, but it can be a lost device, or one with a fault. As in version 1's sync:
+ * judged by the page, so that one which is suspicious as a whole is held as a whole, and counted
+ * over the whole sync. What is in the bin here already doesn't count.
+ */
+export async function deletionsToHold(run: SealedRun, deletions: { id: string; body: DeletionBody }[]): Promise<Set<string>> {
+  const live: string[] = [];
+  for (const { id, body } of deletions) {
+    const held = await storeIn(run, noteIn(id));
+    if (held.note && !held.note.deleted && decidePull(await noteAsLocal(run.keys, held), asRemote(body)) === 'delete') live.push(id);
+  }
+  const budget = run.deletions;
+  if (budget.limit === null && live.length > 0) {
+    const notes = await storeIn(run, tx => tx.objectStore(STORES.NOTES).getAll());
+    budget.limit = Math.max(MASS_DELETION_MINIMUM, Math.floor(notes.filter(note => !note.deleted).length * MASS_DELETION_SHARE));
+  }
+  budget.used += live.length;
+  return new Set(budget.limit !== null && budget.used > budget.limit ? live : []);
 }
 
 /**

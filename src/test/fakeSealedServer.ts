@@ -94,9 +94,11 @@ export class FakeSealedServer {
 
   fetch = async (url: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const { pathname, searchParams } = new URL(String(url));
-    const body = typeof init.body === 'string' || !init.body ? init.body : new Uint8Array(init.body as Uint8Array);
+    const method = init.method ?? 'GET';
+    const bytes = typeof init.body === 'string' || !init.body ? init.body : new Uint8Array(init.body as Uint8Array);
+    const body = method === 'POST' && bytes instanceof Uint8Array ? new TextDecoder().decode(bytes) : bytes;
     const request: FakeRequest = {
-      method: init.method ?? 'GET',
+      method,
       path: pathname,
       query: searchParams,
       body: parse(body),

@@ -108,7 +108,8 @@ export interface SealedOutcome {
   pulled: number;
   /** Notes that are stored differently now, or not any more */
   changedNoteIds: string[];
-  arrivedFileIds: string[];
+  /** By the names that they are kept under here */
+  arrivedFiles: string[];
   /** Notes that this sync put into a conflict, or whose conflict has another server's side now */
   conflictNoteIds: string[];
   /** Notes put into the bin instead of deleted, as many went at once */
@@ -120,7 +121,8 @@ export interface SealedOutcome {
   nameless: number;
   /** Notes with files that neither this device nor the server has */
   lackingFiles: { noteId: string; attachmentIds: string[] }[];
-  inboxCount: number;
+  /** Unknown if no page was pulled */
+  inboxCount?: number;
 }
 
 export interface SealedRun {
@@ -165,8 +167,8 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
 }
 
 export const emptyOutcome = (): SealedOutcome => ({
-  pushed: 0, pulled: 0, changedNoteIds: [], arrivedFileIds: [], conflictNoteIds: [], heldDeletions: 0,
-  unverified: [], heldBack: [], nameless: 0, lackingFiles: [], inboxCount: 0,
+  pushed: 0, pulled: 0, changedNoteIds: [], arrivedFiles: [], conflictNoteIds: [], heldDeletions: 0,
+  unverified: [], heldBack: [], nameless: 0, lackingFiles: [],
 });
 
 /**
