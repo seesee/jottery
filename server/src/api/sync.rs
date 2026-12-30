@@ -1123,6 +1123,14 @@ struct DeletionRow {
     deleted_at: String,
 }
 
+/// A note and its place in the change sequence, of the same moment.
+#[derive(sqlx::FromRow)]
+struct SequencedNote {
+    change_seq: i64,
+    #[sqlx(flatten)]
+    note: crate::models::Note,
+}
+
 /// The rows one pull returns, before attachments are added.
 struct PullPage {
     notes: Vec<crate::models::Note>,
@@ -1258,8 +1266,8 @@ async fn cursor_page(
         .copied()
         .unwrap_or(from);
 
-    let mut notes: Vec<crate::models::Note> = sqlx::query_as(concat!(
-        "SELECT ",
+    let sequenced: Vec<SequencedNote> = sqlx::query_as(concat!(
+        "SELECT change_seq, ",
         note_columns!(),
         " FROM notes
          WHERE user_id = ? AND change_seq > ? AND change_seq <= ? ORDER BY change_seq"
@@ -1270,18 +1278,16 @@ async fn cursor_page(
     .fetch_all(&mut *conn)
     .await?;
 
+    let (seqs, mut notes): (Vec<i64>, Vec<crate::models::Note>) =
+        sequenced.into_iter().map(|row| (row.change_seq, row.note)).unzip();
+
     // A page is a range of the sequence, so ending it early means ending the range
     // just before the first note that doesn't fit. Everything else in the range
-    // moves to the next page with that note.
+    // moves to the next page with that note. Its place is the one it was read with: an
+    // edit since then has moved it past the others, and ending there would skip them.
     let fitting = notes_within_budget(&mut *conn, user_id, &notes, known_attachments).await?;
     if fitting < notes.len() {
-        let first_left_out = &notes[fitting].id;
-        let seq: i64 = sqlx::query_scalar("SELECT change_seq FROM notes WHERE id = ? AND user_id = ?")
-            .bind(first_left_out)
-            .bind(user_id)
-            .fetch_one(&mut *conn)
-            .await?;
-        to = seq - 1;
+        to = seqs[fitting] - 1;
         has_more = true;
         notes.truncate(fitting);
     }
