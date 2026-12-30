@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use chrono::Utc;
 use rusqlite::params;
 use serde_json::json;
 
@@ -11,10 +12,10 @@ use super::vault::*;
 use crate::crypto::sealed::SyncKeys;
 use crate::export::ImportStrategy;
 use crate::models::sync::ConflictData;
-use crate::models::{wire_date, Note, UnknownFields};
+use crate::models::{wire_date, Note, SyntaxLanguage, UnknownFields};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use crate::repository::sync::SyncRepository;
-use crate::repository::{NoteVersion, SavedSearch, SavedSearchRepository};
+use crate::repository::{NoteVersion, SavedSearch, SavedSearchRepository, VersionReason};
 use crate::ui::operations::sync;
 
 /// The hash or token a note has before a change
@@ -224,6 +225,31 @@ fn the_state_before_an_edit_goes_into_history_under_an_id_of_its_own() {
         assert_eq!(made.content_hash, Some(own_token(&before, &keys)));
         assert_eq!(made.parent_hash, before.parent_hash);
         assert_eq!(vault.versions().get_unpushed_versions(id, &vault.key).unwrap().len(), 1);
+    }
+}
+
+/// All that a version keeps, one at a time. A note's flags aren't in it.
+#[test]
+fn a_state_that_differs_in_anything_goes_into_history() {
+    let mut vault = with_unknown_fields();
+    let mut keep = |change: fn(&mut Note)| {
+        vault.change(PLAIN, change);
+        vault.versions().create_version(&vault.note(PLAIN), Utc::now(), VersionReason::ManualSync, &vault.key).unwrap()
+    };
+    keep(|_| {});
+    assert_eq!(keep(|note| note.pinned = !note.pinned), None);
+
+    let differences: [(&str, fn(&mut Note)); 7] = [
+        ("text", |note| note.content.push('.')),
+        ("tags", |note| note.tags.push("another".to_string())),
+        ("colour", |note| note.color = Some("purple".to_string())),
+        ("wrap", |note| note.word_wrap = !note.word_wrap),
+        ("language", |note| note.set_syntax(SyntaxLanguage::Python)),
+        ("unknown fields", |note| note.extra.attachments.clear()),
+        ("files", |note| note.attachments.clear()),
+    ];
+    for (what, change) in differences {
+        assert!(keep(change).is_some(), "{what}");
     }
 }
 
