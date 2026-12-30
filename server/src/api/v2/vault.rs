@@ -120,8 +120,15 @@ pub async fn put_key(
                 extra: None,
             });
         }
-        VaultRepository::replace_wrapped_key(&mut tx, &client.user_id, &req.wrapped_key, &now)
-            .await?;
+        VaultRepository::replace_wrapped_key(
+            &mut tx,
+            &client.user_id,
+            generation,
+            &req.key_id,
+            &req.wrapped_key,
+            &now,
+        )
+        .await?;
     }
     // Only once this has succeeded may the reply say that the key is stored
     tx.commit().await?;

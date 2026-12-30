@@ -62,16 +62,21 @@ impl VaultRepository {
             return Ok(());
         }
 
-        Err(AppError::Coded {
+        Err(Self::changed())
+    }
+
+    fn changed() -> AppError {
+        AppError::Coded {
             status: StatusCode::CONFLICT,
             code: "vault_changed",
             message: "The vault on the server has changed".to_string(),
             extra: None,
-        })
+        }
     }
 
-    /// Make the account ready under its first key. The caller has checked, in the
-    /// same transaction, that the account is empty.
+    /// Make the account ready under its first key; `vault_changed` if it is ready
+    /// already. The caller has checked, in the same transaction, the rest of what
+    /// makes it empty: a `legacy` account has no row for this statement to see.
     pub async fn put_first_key(
         conn: &mut SqliteConnection,
         user_id: &str,
@@ -79,8 +84,8 @@ impl VaultRepository {
         key_id: &str,
         wrapped_key: &str,
         now: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
+    ) -> AppResult<()> {
+        let written = sqlx::query(
             "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key, key_updated_at)
              VALUES (?, 'ready', ?, ?, ?, ?)
              ON CONFLICT(user_id) DO UPDATE SET
@@ -88,7 +93,8 @@ impl VaultRepository {
                generation = excluded.generation,
                key_id = excluded.key_id,
                wrapped_key = excluded.wrapped_key,
-               key_updated_at = excluded.key_updated_at",
+               key_updated_at = excluded.key_updated_at
+             WHERE vaults.state = 'empty'",
         )
         .bind(user_id)
         .bind(generation)
@@ -97,24 +103,37 @@ impl VaultRepository {
         .bind(now)
         .execute(conn)
         .await?;
+        if written.rows_affected() == 0 {
+            return Err(Self::changed());
+        }
         Ok(())
     }
 
     /// Replace the wrapped copy of a ready vault's key. The key itself, and so its
-    /// id and generation, stay. The caller has checked, in the same transaction,
-    /// that the vault is the one the client means.
+    /// id and generation, stay: `vault_changed` unless the vault is ready at
+    /// exactly these.
     pub async fn replace_wrapped_key(
         conn: &mut SqliteConnection,
         user_id: &str,
+        generation: i64,
+        key_id: &str,
         wrapped_key: &str,
         now: &str,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query("UPDATE vaults SET wrapped_key = ?, key_updated_at = ? WHERE user_id = ?")
-            .bind(wrapped_key)
-            .bind(now)
-            .bind(user_id)
-            .execute(conn)
-            .await?;
+    ) -> AppResult<()> {
+        let written = sqlx::query(
+            "UPDATE vaults SET wrapped_key = ?, key_updated_at = ?
+             WHERE user_id = ? AND state = 'ready' AND generation = ? AND key_id = ?",
+        )
+        .bind(wrapped_key)
+        .bind(now)
+        .bind(user_id)
+        .bind(generation)
+        .bind(key_id)
+        .execute(conn)
+        .await?;
+        if written.rows_affected() == 0 {
+            return Err(Self::changed());
+        }
         Ok(())
     }
 

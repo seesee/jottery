@@ -371,3 +371,22 @@ pub async fn ready_vault(app: &Router, api_key: &str) -> (i64, String) {
     assert_eq!(status, StatusCode::OK, "no first key: {response}");
     (1, key_id)
 }
+
+/// Run two requests at once, so that each can get between the other's steps.
+///
+/// A pool opens a connection only when it first needs one, so without two ready
+/// beforehand the second request is still opening its own while the first
+/// finishes, and a test of a race passes whether or not there is a lock.
+pub async fn race<A, B>(pool: &SqlitePool, first: A, second: B) -> (A::Output, B::Output)
+where
+    A: std::future::Future,
+    B: std::future::Future,
+{
+    let held = (pool.acquire().await.unwrap(), pool.acquire().await.unwrap());
+    drop(held);
+    // A dropped connection goes back to the pool in a task of its own
+    while pool.num_idle() < 2 {
+        tokio::task::yield_now().await;
+    }
+    tokio::join!(first, second)
+}

@@ -447,17 +447,31 @@ async fn of_two_first_keys_one_wins() {
 #[tokio::test]
 async fn first_keys_sent_at_once_leave_one_winner() {
     let f = setup().await;
-    let (mine, yours) = (new_key_id(), new_key_id());
 
-    let (first, second) = tokio::join!(
-        put_key(&f.app, &f.api_key, first_key(1, &mine, "mine"), None),
-        put_key(&f.app, &f.api_key, first_key(1, &yours, "yours"), None),
-    );
+    // Many times over, as one race can come out right by luck
+    for _ in 0..20 {
+        let (_, _, api_key) = account(&f.db).await;
+        let (mine, yours) = (new_key_id(), new_key_id());
 
-    let (winner, loser) = if first.0 == StatusCode::OK { (&mine, second) } else { (&yours, first) };
-    assert_eq!(loser.0, StatusCode::CONFLICT, "{}", loser.1);
-    assert_eq!(loser.1["code"], "vault_changed");
-    assert_eq!(vault(&f.app, &f.api_key).await["keyId"], json!(winner));
+        let (first, second) = race(
+            &f.db.pool,
+            put_key(&f.app, &api_key, first_key(1, &mine, "mine"), None),
+            put_key(&f.app, &api_key, first_key(1, &yours, "yours"), None),
+        )
+        .await;
+
+        let (winner, wrapped_key, loser) = if first.0 == StatusCode::OK {
+            (&mine, "mine", second)
+        } else {
+            assert_eq!(second.0, StatusCode::OK, "neither won: {} {}", first.1, second.1);
+            (&yours, "yours", first)
+        };
+        assert_eq!(loser.0, StatusCode::CONFLICT, "{}", loser.1);
+        assert_eq!(loser.1["code"], "vault_changed");
+        let stored = vault(&f.app, &api_key).await;
+        assert_eq!(stored["keyId"], json!(winner));
+        assert_eq!(stored["wrappedKey"], json!(wrapped_key));
+    }
 }
 
 #[tokio::test]
@@ -588,4 +602,63 @@ async fn one_accounts_key_is_not_anothers() {
     conflicts(&f, replacing_key(generation, &key_id, "mine"), None, "vault_changed").await;
     accepted(&f, first_key(1, &new_key_id(), "mine"), None).await;
     assert_eq!(vault(&f.app, &other_key).await["keyId"], json!(key_id));
+}
+
+// The statements themselves refuse the wrong vault, whatever their caller checked
+
+/// The write must have been refused as `vault_changed`, changing nothing.
+async fn refused_by_the_statement(f: &Fixture, written: Result<(), AppError>, before: &Value) {
+    let (status, body) = reply(written.expect_err("nothing should have been written")).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["code"], "vault_changed");
+    assert_eq!(&vault(&f.app, &f.api_key).await, before);
+}
+
+#[tokio::test]
+async fn a_first_key_is_never_written_over_a_ready_vault() {
+    let f = setup().await;
+    make_ready(&f, 2, "key-two").await;
+    let before = vault(&f.app, &f.api_key).await;
+
+    let mut conn = f.db.pool.acquire().await.unwrap();
+    let written =
+        VaultRepository::put_first_key(&mut conn, &f.user, 3, "other", "other", "now").await;
+    drop(conn);
+
+    refused_by_the_statement(&f, written, &before).await;
+}
+
+#[tokio::test]
+async fn a_wrapped_key_is_replaced_only_in_the_vault_named() {
+    let f = setup().await;
+
+    // Each in turn: no vault at all, an empty one, then a ready one named wrongly
+    let replace = |generation: i64, key_id: &'static str| {
+        let (pool, user) = (f.db.pool.clone(), f.user.clone());
+        async move {
+            let mut conn = pool.acquire().await.unwrap();
+            VaultRepository::replace_wrapped_key(&mut conn, &user, generation, key_id, "other", "now")
+                .await
+        }
+    };
+    refused_by_the_statement(&f, replace(2, "key-two").await, &untouched("empty")).await;
+
+    sqlx::query("INSERT INTO vaults (user_id, state, generation, key_id) VALUES (?, 'empty', 2, 'key-two')")
+        .bind(&f.user)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let before = vault(&f.app, &f.api_key).await;
+    refused_by_the_statement(&f, replace(2, "key-two").await, &before).await;
+
+    sqlx::query("UPDATE vaults SET state = 'ready', wrapped_key = 'wrapped' WHERE user_id = ?")
+        .bind(&f.user)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let before = vault(&f.app, &f.api_key).await;
+    refused_by_the_statement(&f, replace(1, "key-two").await, &before).await;
+    refused_by_the_statement(&f, replace(2, "key-one").await, &before).await;
+    replace(2, "key-two").await.expect("the vault named");
+    assert_eq!(vault(&f.app, &f.api_key).await["wrappedKey"], "other");
 }
