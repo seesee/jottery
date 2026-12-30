@@ -11,7 +11,7 @@ import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { versionRepository } from './versionRepository';
-import { advanceContentHash, applyContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
+import { applyContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
 import {
@@ -683,14 +683,7 @@ class NoteService {
     await this.getEditableNote(noteId);
     const missing = await this.fetchVersionAttachments(stored);
 
-    // Read again, as the note may have been edited or locked while they were fetched
-    const note = await this.getEditableNote(noteId);
-    this.refuseNewlyMissing(note, missing);
-    const { noteVersion } = await versionRepository.snapshot(note, {
-      syncedAt: new Date().toISOString(),
-      reason: 'manual-sync',
-    });
-    return await this.writeVersion(noteId, stored, noteVersion);
+    return await this.writeVersion(noteId, stored, missing, 'keep-current');
   }
 
   /**
@@ -705,48 +698,76 @@ class NoteService {
     }
 
     const missing = await this.fetchVersionAttachments(version);
-    this.refuseNewlyMissing(await this.getEditableNote(id), missing);
-    return await this.writeVersion(id, version, noteVersion);
+    return await this.writeVersion(id, version, missing, noteVersion);
   }
 
   /**
    * The write of a restore. It counts as a new change: without a new hash, other devices
    * would treat the note as identical and keep what they have, and a later edit there
    * would undo the restore.
+   *
+   * A save that lands meanwhile is what the restore then replaces, so that history keeps it.
+   * @param numbering - 'keep-current' puts the note as it was in its history, in the same
+   *   transaction. Otherwise the number to save the note with, if it is to have a new one.
    */
-  private async writeVersion(id: string, version: RestorableContents, noteVersion?: number): Promise<Note> {
+  private async writeVersion(
+    id: string,
+    version: RestorableContents,
+    missing: MissingAttachments,
+    numbering?: 'keep-current' | number
+  ): Promise<Note> {
     const masterKey = keyManager.getMasterKey();
     if (!masterKey) {
       throw new ApplicationLockedError();
     }
 
-    const note = await this.getEditableNote(id);
-    note.content = version.content;
-    // Versions pulled by older clients can hold the sync format
-    note.tags = await syncToStorage(version.tags, masterKey.key);
-    note.attachments = version.attachments;
-    note.syntaxLanguage = version.syntaxLanguage;
-    note.wordWrap = version.wordWrap;
-    if (noteVersion !== undefined) {
-      note.version = noteVersion;
-    }
+    const contents = {
+      content: version.content,
+      // Versions pulled by older clients can hold the sync format
+      tags: await syncToStorage(version.tags, masterKey.key),
+      attachments: version.attachments,
+      syntaxLanguage: version.syntaxLanguage,
+      wordWrap: version.wordWrap,
+    };
 
-    await advanceContentHash(note);
-    return await noteRepository.update(note);
+    for (;;) {
+      // Read here, as the note may have been edited or locked while its files were fetched
+      const read = await this.getEditableNote(id);
+      this.refuseNewlyMissing(read, missing);
+      const contentHash = await cryptoService.computeContentHash({ ...read, ...contents });
+
+      const saved = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
+        const current = await tx.objectStore(STORES.NOTES).get(id);
+        if (!current || !isSameSave(current, read)) return null;
+
+        const updated: Note = { ...current, ...contents };
+        if (numbering === 'keep-current') {
+          const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+          const snapshot = versionRepository.buildSnapshot(
+            current,
+            { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
+            await versions.index('noteId').getAll(id)
+          );
+          if (snapshot.version) await versions.add(snapshot.version);
+          updated.version = snapshot.noteVersion;
+        } else if (numbering !== undefined) {
+          updated.version = numbering;
+        }
+
+        applyContentHash(updated, contentHash);
+        stampChange(updated);
+        await tx.objectStore(STORES.NOTES).put(updated);
+        return updated;
+      });
+      if (saved) return saved;
+    }
   }
 
   /**
    * Toggle pin status
    */
   async togglePin(id: string): Promise<Note> {
-    const note = await noteRepository.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-
-    note.pinned = !note.pinned;
-    await advanceContentHash(note);
-    return await noteRepository.update(note);
+    return await noteRepository.change(id, note => { note.pinned = !note.pinned; });
   }
 
   /**
@@ -908,7 +929,7 @@ class NoteService {
     let purgedCount = 0;
     for (const note of await noteRepository.getDeleted()) {
       if (!note.binnedAt) {
-        await noteRepository.update({ ...note, binnedAt: now.toISOString() }, false, true);
+        await noteRepository.amend(note.id, stored => { stored.binnedAt ??= now.toISOString(); });
       } else if (Date.parse(note.binnedAt) < cutoff) {
         await this.permanentlyDeleteNote(note.id);
         purgedCount++;
