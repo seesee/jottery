@@ -2,24 +2,25 @@ import Foundation
 
 /// Holds both local and server versions of a conflicting note for resolution.
 /// Decrypted content is stored for display; raw encrypted server data is stored for applying resolutions.
-struct ConflictInfo: Identifiable, Sendable {
+/// Kept across launches by `ConflictRepository`, so a field added later has to be optional.
+struct ConflictInfo: Identifiable, Sendable, Codable {
     let id: String  // noteId
 
     // Decrypted for display
-    let localContent: String
-    let localTags: [String]
-    let localModifiedAt: String
-    let localAttachments: [AttachmentRef]
+    var localContent: String
+    var localTags: [String]
+    var localModifiedAt: String
+    var localAttachments: [AttachmentRef]
 
-    let serverContent: String
-    let serverTags: [String]
+    var serverContent: String
+    var serverTags: [String]
     let serverModifiedAt: String
 
     // Encrypted server data for applying "Keep Server" / "Keep Both"
-    let serverEncryptedContent: String
-    let serverEncryptedTags: [String]
+    var serverEncryptedContent: String
+    var serverEncryptedTags: [String]
     let serverVersion: Int
-    let serverAttachments: [AttachmentRef]
+    var serverAttachments: [AttachmentRef]
     let serverPinned: Bool
     let serverSyntaxLanguage: String?
     let serverWordWrap: Bool?
@@ -39,6 +40,9 @@ struct ConflictInfo: Identifiable, Sendable {
     /// if the server has said so since. `serverDeleted` only means that its copy was
     /// in the bin.
     var serverDeletedForGoodAt: String?
+    /// Fields of the server's body this client doesn't know. Only sealed sync has any.
+    var serverExtra: BodyExtra?
+    var serverCreatedAt: String?
     /// The version both sides came from, if the server found one that opens.
     var ancestor: ConflictAncestor?
 

@@ -1779,7 +1779,7 @@ struct SyncProtocolTests {
         #expect(await fixture.service.pendingConflicts.map(\.id) == [note.id])
         let stored = try #require(try fixture.repo.getRaw(id: note.id))
         #expect(stored.content == note.content)
-        #expect(stored.needsSync, "or the conflict would be forgotten when the app restarts")
+        #expect(stored.needsSync, "or a later pull would overwrite it")
     }
 
     /// The server lets any edit beat such a deletion, and refuses a note dated after it.
@@ -2260,8 +2260,8 @@ struct SyncProtocolTests {
         #expect(try #require(try fixture.repo.getRaw(id: record.id)).content == record.content)
     }
 
-    /// The push's refusal leaves the edit queued, so a restart, which forgets
-    /// conflicts held in memory, finds it again instead of overwriting it.
+    /// The push's refusal leaves the edit queued, so that a device that has lost the
+    /// conflict finds it again instead of overwriting the edit.
     @Test func aRefusedPushStaysAnUnsentEdit() async throws {
         let fixture = try makeFixture()
         let note = try fixture.repo.create(content: "refused by the server", key: key)
@@ -2884,8 +2884,8 @@ struct SyncProtocolTests {
         #expect(try repo.get(id: note.id, key: key)?.tags == ["staged"])
     }
 
-    /// After disconnecting and connecting again, or a change of key, the list can
-    /// show a conflict the new service has never heard of.
+    /// The list can show a conflict that's no longer stored, which a new service
+    /// has then never heard of.
     @Test(arguments: [false, true], ConflictResolutionStrategy.everyOne)
     @MainActor func aConflictTheServiceDoesntHoldChangesNothing(
         locked: Bool, strategy: ConflictResolutionStrategy
@@ -2894,6 +2894,7 @@ struct SyncProtocolTests {
         let repo = try #require(state.noteRepo)
         let versionRepo = try #require(state.versionRepo)
         state.pendingConflicts = try #require(await state.syncService?.pendingConflicts)
+        try TestVaults.execute(state, "DELETE FROM note_sync_metadata", [])
         state.syncService = try scriptedService(for: state)
         if locked {
             try repo.toggleLock(id: note.id)
@@ -3499,7 +3500,7 @@ struct SyncProtocolTests {
         #expect(copies.map(\.content) == (strategy == .keepBoth ? ["mine"] : []))
     }
 
-    /// The conflict isn't kept when the app closes, and neither is news of the deletion.
+    /// The deletion is only heard of after the app was closed and opened again.
     @Test(arguments: [DeletionNews.push, .pull])
     func aNoteWithAWaitingConflictOutlivesARelaunchAndADeletionElsewhere(news: DeletionNews) async throws {
         let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none)
@@ -3517,6 +3518,11 @@ struct SyncProtocolTests {
         let kept = try #require(try fixture.repo.getRaw(id: server.id))
         #expect(!kept.deleted)
         #expect(try fixture.repo.decrypt(kept, key: key).content == "mine")
+        #expect(await relaunched.pendingConflicts.map(\.id) == [server.id], "still the user's to decide")
+
+        try await relaunched.resolveConflict(noteId: server.id, strategy: .keepLocal)
+        try await relaunched.sync()
+
         #expect(server.note?.contentHash == kept.contentHash, "and the other devices get it back")
     }
 
@@ -4507,5 +4513,242 @@ struct SyncProtocolTests {
         try await fixture.service.pull()
 
         #expect(try fixture.repo.getRaw(id: record.id)?.showPreview == false)
+    }
+
+    // MARK: - A waiting conflict outlives the app
+
+    /// The app closed and opened again: another service, on the same database.
+    private func relaunch(_ fixture: Fixture, key: SymmetricKey? = nil) -> SyncService {
+        SyncService(
+            syncClient: scriptedClient(), noteRepo: fixture.repo, syncRepo: fixture.syncRepo,
+            versionRepo: fixture.versionRepo, attachmentRepo: fixture.attachmentRepo,
+            savedSearchRepo: SavedSearchRepository(db: fixture.db), key: key ?? self.key
+        )
+    }
+
+    private func storedConflicts(_ fixture: Fixture) throws -> [String] {
+        try fixture.db.dbPool.read {
+            try String.fetchAll($0, sql: "SELECT conflict_data FROM note_sync_metadata WHERE conflict_data IS NOT NULL")
+        }
+    }
+
+    private func tagForSync(_ tag: String) throws -> String { try CryptoService.encryptTagForSync(tag, key: key) }
+
+    @Test func aConflictSurvivesARelaunchWhole() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", tags: ["mine"], key: key)
+        let attachment = try attach("a file", named: "file.txt", to: note.id, in: fixture)
+        refuseWith(
+            serverContent: try serverCopy(), serverTags: [try tagForSync("theirs")], serverAttachments: [attachment],
+            serverLanguage: "swift", ancestorContent: try serverCopy("where both began")
+        )
+        try await fixture.service.sync()
+        let before = try #require(await fixture.service.pendingConflicts.first)
+
+        let after = try #require(await relaunch(fixture).pendingConflicts.first)
+
+        #expect(after.localContent == "as pushed")
+        #expect(after.localTags == ["mine"])
+        #expect(after.localAttachments == [attachment])
+        #expect(after.localModifiedAt == before.localModifiedAt)
+        #expect(after.serverContent == "the server's copy")
+        #expect(after.serverTags == ["theirs"])
+        #expect(after.serverEncryptedContent == before.serverEncryptedContent)
+        #expect(after.serverEncryptedTags == before.serverEncryptedTags)
+        #expect(after.serverAttachments == [attachment])
+        #expect(after.serverModifiedAt == before.serverModifiedAt)
+        #expect(after.serverVersion == 9)
+        #expect(after.serverSyntaxLanguage == "swift")
+        #expect(after.serverContentHash == "server-hash")
+        #expect(after.serverHashChain == ["server-hash"])
+        #expect(after.ancestor?.content == "where both began")
+        #expect(!after.localUnreadable && !after.serverUnreadable)
+        let raw = try #require(try fixture.repo.getRaw(id: note.id))
+        #expect(try fixture.repo.isUnsent(raw))
+    }
+
+    /// The body of the server's copy can hold what this client doesn't know.
+    @Test func aConflictKeepsFieldsThisClientDoesNotKnow() async throws {
+        let fixture = try makeFixture()
+        let record = try synced(fixture.repo)
+        var waiting = try conflict(on: record, archived: nil, locked: nil, color: nil)
+        waiting.serverExtra = ["reminder": .string("tomorrow")]
+        waiting.serverCreatedAt = "2026-10-01T00:00:00Z"
+        waiting.serverDeletedForGoodAt = "2026-11-06T00:00:00Z"
+        await fixture.service.addPendingConflictForTesting(waiting)
+
+        let relaunched = relaunch(fixture)
+        let after = try #require(await relaunched.pendingConflicts.first)
+        #expect(after.serverExtra == ["reminder": .string("tomorrow")])
+        #expect(after.serverCreatedAt == "2026-10-01T00:00:00Z")
+        #expect(after.serverDeletedForGoodAt == "2026-11-06T00:00:00Z")
+
+        try await relaunched.resolveConflict(noteId: record.id, strategy: .keepServer)
+        #expect(try ExtraFields.open(fixture.repo.getRaw(id: record.id)?.extra, key: key) == ["reminder": .string("tomorrow")])
+    }
+
+    @Test func aStoredConflictIsEncrypted() async throws {
+        let fixture = try makeFixture()
+        _ = try fixture.repo.create(content: "as pushed", tags: ["mine"], key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+
+        let stored = try #require(try storedConflicts(fixture).first)
+
+        for text in ["as pushed", "mine", "the server's copy", "server-hash"] { #expect(!stored.contains(text)) }
+        #expect(try CryptoService.parseEncryptedJSON(stored).iv.isEmpty == false)
+        #expect(await relaunch(fixture, key: SymmetricKey(size: .bits256)).pendingConflicts.isEmpty)
+        #expect(try storedConflicts(fixture) == [stored], "one that can't be read isn't thrown away")
+    }
+
+    /// The note can be edited while its conflict waits, and the app closed then.
+    @Test func aRelaunchedConflictShowsTheNoteAsItIsNow() async throws {
+        let fixture = try makeFixture()
+        var note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        note.content = "typed after the conflict"
+        try fixture.repo.update(note, key: key)
+
+        #expect(await relaunch(fixture).pendingConflicts.first?.localContent == "typed after the conflict")
+    }
+
+    @Test(arguments: ConflictResolutionStrategy.everyOne)
+    func aConflictSettledAfterARelaunchStaysSettled(strategy: ConflictResolutionStrategy) async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        let server = try serverCopy()
+        refuseWith(serverContent: server)
+        try await fixture.service.sync()
+        let relaunched = relaunch(fixture)
+
+        #expect(try await relaunched.resolveConflict(noteId: note.id, strategy: strategy))
+
+        #expect(await relaunched.pendingConflicts.isEmpty)
+        #expect(await relaunch(fixture).pendingConflicts.isEmpty)
+        #expect(try storedConflicts(fixture).isEmpty)
+        let kept = try #require(try fixture.repo.get(id: note.id, key: key))
+        #expect(kept.content == (strategy.keepsLocalText ? "as pushed" : "the server's copy"))
+        #expect(try fixture.repo.listActive(key: key).count == (strategy == .keepBoth ? 2 : 1))
+    }
+
+    @Test func aResolutionThatFailsLeavesTheConflictStored() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+        try await fixture.db.dbPool.write { db in
+            try db.execute(sql: "CREATE TRIGGER no_writes BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END")
+        }
+
+        await #expect(throws: (any Error).self) {
+            try await fixture.service.resolveConflict(noteId: note.id, strategy: .keepServer)
+        }
+
+        #expect(await relaunch(fixture).pendingConflicts.map(\.id) == [note.id])
+    }
+
+    @Test func aConflictGoesWithItsNote() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        try await fixture.service.sync()
+
+        try fixture.repo.permanentlyDelete(id: note.id)
+
+        #expect(try storedConflicts(fixture).isEmpty)
+        #expect(await relaunch(fixture).pendingConflicts.isEmpty)
+    }
+
+    /// What a pull changes about a waiting conflict is kept too.
+    @Test func theNewestServerCopySurvivesARelaunch() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "as pushed", key: key)
+        refuseWith(serverContent: try serverCopy())
+        ScriptedServerProtocol.pullReplies = [page(notes: [
+            try remoteNote(id: note.id, content: "newest on the server", contentHash: "newest-hash", hashChain: ["newest-hash"]),
+        ])]
+        try await fixture.service.sync()
+
+        let relaunched = relaunch(fixture)
+
+        #expect(await relaunched.pendingConflicts.map(\.serverContentHash) == ["newest-hash"])
+        try await relaunched.resolveConflict(noteId: note.id, strategy: .keepServer)
+        #expect(try fixture.repo.get(id: note.id, key: key)?.content == "newest on the server")
+    }
+
+    /// The deletion may never be listed again, and the choice has to outlast it.
+    @Test(arguments: [DeletionNews.push, .pull])
+    func newsOfADeletionSurvivesARelaunch(news: DeletionNews) async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: news)
+
+        let relaunched = relaunch(fixture)
+
+        #expect(await relaunched.pendingConflicts.first?.serverDeletedForGoodAt != nil)
+        try await relaunched.resolveConflict(noteId: server.id, strategy: .keepServer)
+        try await relaunched.sync()
+        #expect(server.note != nil, "the note chosen goes back up")
+    }
+
+    @Test func anAcceptedNoteHasNoConflictAfterARelaunch() async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none)
+        server.tombstone = "2026-11-05T07:00:00Z"
+
+        try await fixture.service.sync()
+
+        #expect(server.note != nil)
+        #expect(await relaunch(fixture).pendingConflicts.isEmpty)
+        #expect(try storedConflicts(fixture).isEmpty)
+    }
+
+    /// They are shown as soon as sync is set up, the server reachable or not.
+    @Test @MainActor func waitingConflictsShowWithoutASync() async throws {
+        let (state, note, _) = try await stateWithAConflict()
+        state.teardownSync()
+        #expect(state.pendingConflicts.isEmpty)
+        let service = try scriptedService(for: state)
+        state.syncService = service
+
+        await state.showWaitingConflicts(of: service)
+
+        #expect(state.pendingConflicts.map(\.id) == [note.id])
+
+        // Not once it has locked, or for a service that has gone
+        state.lock()
+        await state.showWaitingConflicts(of: service)
+        #expect(state.pendingConflicts.isEmpty)
+    }
+
+    /// The server's side is under the master key, as a pulled note is.
+    @Test @MainActor func aWaitingConflictFollowsTheMasterKey() async throws {
+        let password = "notes-password-correct-horse"
+        ScriptedServerProtocol.reset()
+        let state = try TestVaults.makeState()
+        try await state.createVault(password: password)
+        let oldKey = try #require(state.keyManager.masterKey)
+        let note = try #require(try state.createNote(content: "as pushed"))
+        let theirs = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText("the server's copy", key: oldKey))
+        let name = try AttachmentFilename.encrypted("theirs.txt", key: oldKey)
+        refuseWith(
+            serverContent: theirs, serverTags: [try CryptoService.encryptTagForSync("theirs", key: oldKey)],
+            serverAttachments: [AttachmentRef(id: "file", filename: name, mimeType: "text/plain", size: 1, data: "file")]
+        )
+        state.syncService = try scriptedService(for: state)
+        try await state.syncService?.sync()
+
+        try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: password)
+        let newKey = try #require(state.keyManager.masterKey)
+        let service = try scriptedService(for: state)
+
+        let after = try #require(await service.pendingConflicts.first)
+        #expect(after.localContent == "as pushed")
+        #expect(after.serverContent == "the server's copy")
+        #expect(after.serverTags == ["theirs"])
+        #expect(!after.serverUnreadable)
+        #expect(AttachmentFilename.display(stored: try #require(after.serverAttachments.first).filename, key: newKey) == "theirs.txt")
+        try await service.resolveConflict(noteId: note.id, strategy: .keepServer)
+        let kept = try #require(try state.noteRepo?.get(id: note.id, key: newKey))
+        #expect(kept.content == "the server's copy")
+        #expect(kept.tags == ["theirs"])
     }
 }

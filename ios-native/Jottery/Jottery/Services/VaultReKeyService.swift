@@ -18,6 +18,9 @@ import GRDB
 ///   in the attachments JSON
 /// - `attachments`: the blob data, which the server then needs again
 /// - `saved_searches`: name and query
+/// - all three of those: the fields of a sealed body this client doesn't know
+/// - `sealed_sync`: the sync key
+/// - `note_sync_metadata`: conflicts waiting for the user
 /// - `settings`: category names and tag colours
 /// - `encryption_metadata`: the verification token (replaced with `newMetadata`)
 ///
@@ -32,7 +35,8 @@ import GRDB
 /// (a backup restore stores those as-is). Content, tags and saved searches are
 /// always encrypted, so anything there that does not parse aborts the re-key.
 /// Settings are the exception: they're only preferences, so one that can't be
-/// read is left as it is rather than stopping a password change.
+/// read is left as it is rather than stopping a password change. So is a conflict:
+/// its note is still marked as changed, so the next push finds it again.
 ///
 /// Runs synchronously on the caller's thread. Called from the main actor, that
 /// also keeps any other main-actor write (an editor save with the old key, say)
@@ -76,34 +80,36 @@ enum VaultReKeyService {
         return try database.dbPool.write { db in
             var summary = Summary()
 
-            for row in try Row.fetchAll(db, sql: "SELECT id, content, tags, attachments FROM notes") {
+            for row in try Row.fetchAll(db, sql: "SELECT id, content, tags, attachments, extra FROM notes") {
                 let id: String = row["id"]
-                let old: [String?] = [row["content"], row["tags"], row["attachments"]]
+                let old: [String?] = [row["content"], row["tags"], row["attachments"], row["extra"]]
                 let new: [String?] = [
                     try keys.required(old[0], "notes", id),
                     try keys.required(old[1], "notes", id),
                     try keys.attachmentList(old[2], "notes", id),
+                    try keys.ifPresent(old[3], "notes", id),
                 ]
                 guard new != old else { summary.alreadyOnNewKey += 1; continue }
                 try db.execute(
-                    sql: "UPDATE notes SET content = ?, tags = ?, attachments = ?, needs_sync = 1 WHERE id = ?",
-                    arguments: [new[0], new[1], new[2], id]
+                    sql: "UPDATE notes SET content = ?, tags = ?, attachments = ?, extra = ?, needs_sync = 1 WHERE id = ?",
+                    arguments: [new[0], new[1], new[2], new[3], id]
                 )
                 summary.notes += 1
             }
 
-            for row in try Row.fetchAll(db, sql: "SELECT version_key, content, tags, attachments FROM note_versions") {
+            for row in try Row.fetchAll(db, sql: "SELECT version_key, content, tags, attachments, extra FROM note_versions") {
                 let key: String = row["version_key"]
-                let old: [String?] = [row["content"], row["tags"], row["attachments"]]
+                let old: [String?] = [row["content"], row["tags"], row["attachments"], row["extra"]]
                 let new: [String?] = [
                     try keys.required(old[0], "note_versions", key),
                     try keys.required(old[1], "note_versions", key),
                     try keys.attachmentList(old[2], "note_versions", key),
+                    try keys.ifPresent(old[3], "note_versions", key),
                 ]
                 guard new != old else { summary.alreadyOnNewKey += 1; continue }
                 try db.execute(
-                    sql: "UPDATE note_versions SET content = ?, tags = ?, attachments = ? WHERE version_key = ?",
-                    arguments: [new[0], new[1], new[2], key]
+                    sql: "UPDATE note_versions SET content = ?, tags = ?, attachments = ?, extra = ? WHERE version_key = ?",
+                    arguments: [new[0], new[1], new[2], new[3], key]
                 )
                 summary.versions += 1
             }
@@ -117,17 +123,18 @@ enum VaultReKeyService {
                 summary.attachments += 1
             }
 
-            for row in try Row.fetchAll(db, sql: "SELECT id, name, query FROM saved_searches") {
+            for row in try Row.fetchAll(db, sql: "SELECT id, name, query, extra FROM saved_searches") {
                 let id: String = row["id"]
-                let old: [String?] = [row["name"], row["query"]]
+                let old: [String?] = [row["name"], row["query"], row["extra"]]
                 let new: [String?] = [
                     try keys.required(old[0], "saved_searches", id),
                     try keys.required(old[1], "saved_searches", id),
+                    try keys.ifPresent(old[2], "saved_searches", id),
                 ]
                 guard new != old else { summary.alreadyOnNewKey += 1; continue }
                 try db.execute(
-                    sql: "UPDATE saved_searches SET name = ?, query = ?, needs_sync = 1 WHERE id = ?",
-                    arguments: [new[0], new[1], id]
+                    sql: "UPDATE saved_searches SET name = ?, query = ?, extra = ?, needs_sync = 1 WHERE id = ?",
+                    arguments: [new[0], new[1], new[2], id]
                 )
                 summary.savedSearches += 1
             }
@@ -136,6 +143,23 @@ enum VaultReKeyService {
                 try db.execute(
                     sql: "UPDATE settings SET color_palette = ?, tag_colors = ? WHERE id = 1",
                     arguments: [keys.preference(row["color_palette"]), keys.preference(row["tag_colors"])]
+                )
+            }
+
+            if let stored = try String.fetchOne(db, sql: "SELECT sync_key FROM sealed_sync") {
+                try db.execute(
+                    sql: "UPDATE sealed_sync SET sync_key = ?",
+                    arguments: [keys.required(stored, "sealed_sync", "1")]
+                )
+            }
+
+            for row in try Row.fetchAll(db, sql: """
+                SELECT note_id, conflict_data FROM note_sync_metadata WHERE conflict_data IS NOT NULL
+                """) {
+                let id: String = row["note_id"]
+                guard let conflict = keys.conflict(row["conflict_data"]) else { continue }
+                try db.execute(
+                    sql: "UPDATE note_sync_metadata SET conflict_data = ? WHERE note_id = ?", arguments: [conflict, id]
                 )
             }
 
@@ -159,6 +183,28 @@ private struct ReKeyer {
         } catch {
             throw VaultReKeyService.ReKeyError.unreadable(table: table, id: id)
         }
+    }
+
+    /// `required`, for a value that needn't be there.
+    func ifPresent(_ json: String?, _ table: String, _ id: String) throws -> String? {
+        try json.map { try required($0, table, id) }
+    }
+
+    /// A waiting conflict, with the ciphertext inside it that settling it can put
+    /// in the note. Nil to leave it as it is, if it doesn't open.
+    func conflict(_ stored: String) -> String? {
+        guard var conflict = (try? ConflictRepository.opened(stored, key: oldKey))
+            ?? (try? ConflictRepository.opened(stored, key: newKey)) else { return nil }
+        // The server's side may be unreadable, or under the new key already
+        conflict.serverEncryptedContent = preference(conflict.serverEncryptedContent) ?? conflict.serverEncryptedContent
+        conflict.serverEncryptedTags = conflict.serverEncryptedTags.map { preference($0) ?? $0 }
+        for attachments in [\ConflictInfo.localAttachments, \.serverAttachments] {
+            for index in conflict[keyPath: attachments].indices {
+                let name = conflict[keyPath: attachments][index].filename
+                conflict[keyPath: attachments][index].filename = preference(name) ?? name
+            }
+        }
+        return try? ConflictRepository.sealed(conflict, key: newKey)
     }
 
     /// A preference: re-encrypted if it can be, otherwise as it was.

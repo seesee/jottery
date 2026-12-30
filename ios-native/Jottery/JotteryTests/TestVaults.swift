@@ -60,7 +60,10 @@ enum TestVaults {
     static func snapshot(_ state: AppState) throws -> [String: [Row]] {
         try #require(state.db).dbPool.read { db in
             var tables: [String: [Row]] = [:]
-            for table in ["notes", "note_versions", "attachments", "saved_searches", "encryption_metadata"] {
+            for table in [
+                "notes", "note_versions", "attachments", "saved_searches", "encryption_metadata",
+                "note_sync_metadata", "sealed_sync",
+            ] {
                 tables[table] = try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY rowid")
             }
             return tables

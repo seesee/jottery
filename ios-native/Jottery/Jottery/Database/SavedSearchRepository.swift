@@ -23,6 +23,12 @@ struct SavedSearchRepository: Sendable {
         var deletedAt: String?
         var version: Int
         var needsSync: Bool
+        // As on a note. `syncHash` is the last token a server accepted.
+        var contentHash: String?
+        var parentHash: String?
+        var hashChain: String?
+        var syncHash: String?
+        var extra: String?
 
         enum CodingKeys: String, CodingKey {
             case id
@@ -36,6 +42,11 @@ struct SavedSearchRepository: Sendable {
             case deletedAt = "deleted_at"
             case version
             case needsSync = "needs_sync"
+            case contentHash = "content_hash"
+            case parentHash = "parent_hash"
+            case hashChain = "hash_chain"
+            case syncHash = "sync_hash"
+            case extra
         }
     }
 

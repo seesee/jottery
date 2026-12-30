@@ -50,7 +50,8 @@ struct SyncMetadataRecord: Codable, FetchableRecord, PersistableRecord {
     }
 }
 
-/// Per-note sync tracking.
+/// Per-note sync tracking. Only a note with a conflict waiting has a row: see
+/// `ConflictRepository`.
 struct NoteSyncRecord: Codable, FetchableRecord, PersistableRecord {
     static let databaseTableName = "note_sync_metadata"
 
@@ -140,6 +141,7 @@ struct SyncRepository: Sendable {
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """, arguments: [userId])
+            try Self.leave(in: db)
         }
     }
 
@@ -158,6 +160,7 @@ struct SyncRepository: Sendable {
                 WHERE id = 1
             """)
             try db.execute(sql: "DELETE FROM note_deletions")
+            try Self.leave(in: db)
         }
     }
 
@@ -198,7 +201,7 @@ struct SyncRepository: Sendable {
     /// Take a deletion off the queue, as part of `db`'s transaction, because its
     /// note is coming back.
     static func cancelDeletion(id: String, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM note_deletions WHERE id = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM note_deletions WHERE kind = 'note' AND id = ?", arguments: [id])
     }
 
     /// Deletions to send. A permanent deletion removes the note, so one whose note
@@ -208,7 +211,7 @@ struct SyncRepository: Sendable {
         try db.dbPool.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT id, deleted_at FROM note_deletions
-                WHERE id NOT IN (SELECT id FROM notes)
+                WHERE kind = 'note' AND sent = 0 AND id NOT IN (SELECT id FROM notes)
             """)
             return rows.map { (id: $0["id"], deletedAt: $0["deleted_at"]) }
         }
@@ -219,7 +222,7 @@ struct SyncRepository: Sendable {
         try db.dbPool.write { db in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             try db.execute(
-                sql: "DELETE FROM note_deletions WHERE id IN (\(placeholders))",
+                sql: "DELETE FROM note_deletions WHERE kind = 'note' AND id IN (\(placeholders))",
                 arguments: StatementArguments(ids)
             )
         }

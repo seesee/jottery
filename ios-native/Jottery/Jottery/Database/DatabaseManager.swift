@@ -77,8 +77,13 @@ final class DatabaseManager: Sendable {
 
     // MARK: - Migrations
 
-    /// Run all migrations matching the TUI's 15 migration files.
     private func migrate() throws {
+        try Self.migrator.migrate(dbPool)
+    }
+
+    /// All migrations. The first 15 match the TUI's migration files. Tests also
+    /// use this to make a vault as an earlier build left it.
+    static var migrator: DatabaseMigrator {
         // Migrations run at launch, and iOS kills an app that takes over 10 seconds
         // to start. Attachment data lives in its row, so never UPDATE `attachments`
         // here: changing a row's size rewrites its data, and a real vault holds
@@ -351,6 +356,74 @@ final class DatabaseManager: Sendable {
             try db.execute(sql: "ALTER TABLE settings ADD COLUMN default_syntax_language TEXT")
         }
 
-        try migrator.migrate(dbPool)
+        migrator.registerMigration("ios_010_sealed_sync", migrate: addSealedSyncState)
+
+        return migrator
+    }
+
+    /// Room for what sealed sync keeps (docs/superpowers/plans/2026-12-30-sealed-sync-3-clients.md).
+    /// Nothing uses it until a device joins. Contents aren't read, and a column
+    /// added with a constant default doesn't rewrite the rows.
+    private static func addSealedSyncState(_ db: Database) throws {
+        try db.execute(sql: """
+            ALTER TABLE notes ADD COLUMN only_binned INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE notes ADD COLUMN deleted_elsewhere INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE notes ADD COLUMN extra TEXT;
+            ALTER TABLE note_versions ADD COLUMN sent INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE note_versions ADD COLUMN extra TEXT;
+            ALTER TABLE saved_searches ADD COLUMN content_hash TEXT;
+            ALTER TABLE saved_searches ADD COLUMN parent_hash TEXT;
+            ALTER TABLE saved_searches ADD COLUMN hash_chain TEXT;
+            ALTER TABLE saved_searches ADD COLUMN sync_hash TEXT;
+            ALTER TABLE saved_searches ADD COLUMN extra TEXT;
+            """)
+
+        // What `applyServerDeletion` leaves, and nothing else does: both dates are
+        // the moment it ran, and the note's own is older. Binning a note here gives
+        // all three one date, and one binned elsewhere has the server's date.
+        try db.execute(sql: """
+            UPDATE notes SET deleted_elsewhere = 1
+            WHERE deleted = 1 AND needs_sync = 0 AND deleted_at = local_deleted_at AND modified_at <> deleted_at
+            """)
+
+        // Again rather than altered, as SQLite can't change a primary key
+        try db.execute(sql: """
+            CREATE TABLE new_note_deletions (
+                kind TEXT NOT NULL DEFAULT 'note',
+                id TEXT NOT NULL,
+                deleted_at TEXT NOT NULL,
+                token TEXT,
+                chain TEXT,
+                sent INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (kind, id)
+            );
+            INSERT INTO new_note_deletions (id, deleted_at) SELECT id, deleted_at FROM note_deletions ORDER BY rowid;
+            DROP TABLE note_deletions;
+            ALTER TABLE new_note_deletions RENAME TO note_deletions;
+
+            CREATE TABLE sealed_sync (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                sync_key TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                key_id TEXT NOT NULL,
+                cursor TEXT,
+                last_full_pull TEXT
+            );
+            CREATE TABLE sealed_unverified (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                rev TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                PRIMARY KEY (kind, id)
+            );
+            CREATE TABLE sealed_held_back (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                token TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                held_at TEXT NOT NULL,
+                PRIMARY KEY (kind, id)
+            );
+            """)
     }
 }

@@ -137,6 +137,8 @@ enum VaultFromBackup {
                 for table in restoredTables {
                     try db.execute(sql: "INSERT INTO main.\(table) SELECT * FROM staged.\(table)")
                 }
+                // Its sync key, if there is one, was under some other vault's key.
+                try SyncRepository.leave(in: db)
                 try metadata.insert(db)
                 if let (colours, key) = colours {
                     try ColourSettingsRepository.save(colours, key: key, in: db)

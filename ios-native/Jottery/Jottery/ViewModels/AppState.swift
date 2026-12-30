@@ -1044,7 +1044,7 @@ final class AppState {
         syncClient = nil
         syncService = nil
         syncEnabled = false
-        // Only that service could resolve them. The next one finds its own.
+        // Only that service could resolve them. The next one reads them again.
         pendingConflicts = []
     }
 
@@ -2109,8 +2109,10 @@ final class AppState {
         syncEnabled = true
         syncError = nil
 
-        // Wire the post-sync handler, start SSE, and run the initial sync
+        // Show what's waiting, wire the post-sync handler, start SSE, and run the
+        // initial sync
         Task { [weak self, service] in
+            await self?.showWaitingConflicts(of: service)
             await service.setPostSyncHandler { [weak self, weak service] changes in
                 guard let service else { return }
                 await self?.handlePostSyncCompletion(changes, from: service)
@@ -2121,6 +2123,15 @@ final class AppState {
 
         // Restart SSE immediately when the network recovers
         startNetworkMonitor()
+    }
+
+    /// Show the conflicts left from before the app was last closed, without waiting
+    /// for a sync: the server may be out of reach.
+    func showWaitingConflicts(of service: SyncService) async {
+        let waiting = await service.pendingConflicts
+        // Not after a lock, or for a service that has been let go.
+        guard syncService === service else { return }
+        pendingConflicts = waiting
     }
 
     /// Debounced background sync — coalesces rapid local edits into one

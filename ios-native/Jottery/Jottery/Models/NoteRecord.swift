@@ -39,6 +39,13 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
     /// Accepted from the inbox, so anyone with the inbox token wrote it. Its
     /// preview stays off until someone turns it on here. Never synced.
     var fromInbox: Bool = false
+    /// Putting the note in the bin is its only unsent change.
+    var onlyBinned: Bool = false
+    /// In the bin because another device deleted it for good, until a server
+    /// accepts a change to it.
+    var deletedElsewhere: Bool = false
+    /// Fields of a sealed body this client doesn't know (`ExtraFields`), encrypted.
+    var extra: String?
 
     // MARK: - Column Mapping
 
@@ -69,6 +76,9 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
         case syncHash = "sync_hash"
         case localDeletedAt = "local_deleted_at"
         case fromInbox = "from_inbox"
+        case onlyBinned = "only_binned"
+        case deletedElsewhere = "deleted_elsewhere"
+        case extra
     }
 
     // MARK: - Coding Keys (snake_case ↔ camelCase)
@@ -100,6 +110,9 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
         case syncHash = "sync_hash"
         case localDeletedAt = "local_deleted_at"
         case fromInbox = "from_inbox"
+        case onlyBinned = "only_binned"
+        case deletedElsewhere = "deleted_elsewhere"
+        case extra
     }
 
     // MARK: - Factory

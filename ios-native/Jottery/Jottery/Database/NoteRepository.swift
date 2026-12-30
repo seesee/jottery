@@ -524,11 +524,11 @@ struct NoteRepository: Sendable {
             let isOnlyBinned = isDeleted && contentHash != nil && contentHash == row["sync_hash"]
             if needsSync && !isOnlyBinned { return .keptLocalEdit }
             if isDeleted {
-                try db.execute(sql: "UPDATE notes SET needs_sync = 0 WHERE id = ?", arguments: [id])
+                try db.execute(sql: "UPDATE notes SET needs_sync = 0, deleted_elsewhere = 1 WHERE id = ?", arguments: [id])
                 return .nothingToDo
             }
             try db.execute(sql: """
-                UPDATE notes SET deleted = 1, deleted_at = ?, local_deleted_at = ? WHERE id = ?
+                UPDATE notes SET deleted = 1, deleted_at = ?, local_deleted_at = ?, deleted_elsewhere = 1 WHERE id = ?
             """, arguments: [now, now, id])
             return .movedToBin
         }
@@ -634,12 +634,35 @@ struct NoteRepository: Sendable {
             }
             if let ifModifiedAt {
                 try db.execute(sql: """
-                    UPDATE notes SET needs_sync = 0 WHERE id = ? AND modified_at = ?
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 0
+                    WHERE id = ? AND modified_at = ?
                 """, arguments: [id, ifModifiedAt])
             } else {
-                try db.execute(sql: "UPDATE notes SET needs_sync = 0 WHERE id = ?", arguments: [id])
+                try db.execute(sql: """
+                    UPDATE notes SET needs_sync = 0, only_binned = 0, deleted_elsewhere = 0 WHERE id = ?
+                """, arguments: [id])
             }
         }
+    }
+
+    /// Whether this device has something of the note that no server has accepted:
+    /// it's marked as changed, in a conflict that isn't settled, or was never
+    /// accepted at all. Restoring a note, or taking it through an older build,
+    /// leaves no `sync_hash`, but `synced_at` then says that a server had it.
+    static let isUnsentSQL = """
+        (notes.needs_sync = 1
+        OR (notes.sync_hash IS NULL AND notes.synced_at IS NULL)
+        OR EXISTS (SELECT 1 FROM note_sync_metadata
+                   WHERE note_id = notes.id AND conflict_data IS NOT NULL))
+        """
+
+    /// Goes by the note as it's stored now. One that isn't stored is unsent.
+    static func isUnsent(id: String, in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: "SELECT \(isUnsentSQL) FROM notes WHERE id = ?", arguments: [id]) ?? true
+    }
+
+    func isUnsent(_ note: NoteRecord) throws -> Bool {
+        try db.dbPool.read { try Self.isUnsent(id: note.id, in: $0) }
     }
 
     // MARK: - Attachment Management
@@ -753,14 +776,16 @@ struct NoteRepository: Sendable {
     ///
     /// On a device that has never synced they aren't queued: the first sync sends
     /// every note anyway, and a restored note isn't an edit, which would outlast a
-    /// deletion made on another device since the backup.
-    func restore(_ records: [NoteRecord]) throws -> (restored: Int, keptNewer: Int) {
+    /// deletion made on another device since the backup. Those in `unsent` were
+    /// waiting to go up when the backup was made, and still are.
+    func restore(_ records: [NoteRecord], unsent: Set<String> = []) throws -> (restored: Int, keptNewer: Int) {
         try db.dbPool.write { db in
             let hasSynced = try Self.hasSynced(db)
             var restored = 0
             var keptNewer = 0
             for var record in records {
-                record.needsSync = hasSynced
+                record.needsSync = hasSynced || unsent.contains(record.id)
+                record.onlyBinned = record.onlyBinned && unsent.contains(record.id)
                 if let existing = try NoteRecord.fetchOne(db, key: record.id),
                    !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1

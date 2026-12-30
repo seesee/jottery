@@ -7,8 +7,8 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
 
     // MARK: - Columns
 
-    /// The primary key: `<noteId>:<version>`, or `<noteId>:local:<uuid>` for a
-    /// state the server never had (see `isDeviceLocal`).
+    /// The primary key: `<noteId>:<version>`, `<noteId>:local:<uuid>` for a state the
+    /// server never had (see `isDeviceLocal`), or under sealed sync a UUID.
     var versionKey: String
     var noteId: String
     var version: Int
@@ -24,6 +24,11 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     var reason: String             // The values are listed in docs/backup-format.md
     var contentHash: String?
     var parentHash: String?
+    /// A server holds it, under sealed sync. False on a version that's only waiting
+    /// to go up and on one that never may: `isDeviceLocal` tells those apart.
+    var sent: Bool = false
+    /// As `NoteRecord.extra`.
+    var extra: String?
 
     var id: String { versionKey }
 
@@ -45,6 +50,8 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case reason
         case contentHash = "content_hash"
         case parentHash = "parent_hash"
+        case sent
+        case extra
     }
 
     // MARK: - Coding Keys
@@ -65,6 +72,8 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
         case reason
         case contentHash = "content_hash"
         case parentHash = "parent_hash"
+        case sent
+        case extra
     }
 
     // MARK: - Versions Only This Device Has
@@ -79,6 +88,13 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
 
     /// `isDeviceLocal`, for a query on `note_versions`.
     static let isDeviceLocalSQL = "substr(version_key, length(note_id) + 1, 7) = ':local:'"
+
+    /// Whether `key` can be that of a version of the note: a UUID, or from before
+    /// those, the note's id and a colon followed by anything. That's what a sealed
+    /// body may say, and 200 bytes is the most that the protocol takes.
+    static func isKey(_ key: String, ofVersionOf noteId: String) -> Bool {
+        SyncValidation.isId(key) || (key.utf8.count <= 200 && key.utf8.starts(with: "\(noteId):".utf8))
+    }
 
     static func deviceLocalKey(noteId: String) -> String { "\(noteId):local:\(UUID().uuidString)" }
 
