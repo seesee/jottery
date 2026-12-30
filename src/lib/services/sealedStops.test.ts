@@ -214,53 +214,54 @@ describe('stopped at any point,', () => {
 });
 
 describe('with the person at work at any point,', () => {
-  const type = (name: Name) => async () => {
+  const type = async (name: Name) => {
     if (await noteOf(at(name))) await noteService.updateNote(at(name), { content: 'typed meanwhile' });
   };
-  /** Where text that was typed is still to be found: the note, or its history */
-  const acts: [string, Name, () => Promise<unknown>, 'typed meanwhile' | undefined][] = [
-    ...(['fresh', 'changed', 'conflict', 'rebased', 'changedThere', 'deletedThere', 'binned'] as const)
-      .map((name): [string, Name, () => Promise<unknown>, 'typed meanwhile'] => [`typing in ${name}`, name, type(name), 'typed meanwhile']),
-    ['binning a changed note', 'changed', () => noteService.deleteNote(at('changed')), undefined],
-    ['restoring from the bin', 'binned', () => noteService.restoreNote(at('binned')), undefined],
-    ['deleting a new note', 'fresh', async () => noteService.permanentlyDeleteNote(at('fresh')), undefined],
-    ['settling a conflict', 'conflict', async () => {
+  const TYPED_IN: Name[] = ['fresh', 'changed', 'conflict', 'rebased', 'changedThere', 'deletedThere', 'binned'];
+
+  // Each act is on a note of its own, so all are done at the same point
+  it.each<[string, Name[], () => Promise<void>, 'typed meanwhile' | undefined]>([
+    ['typing', TYPED_IN, async () => { for (const name of TYPED_IN) await type(name); }, 'typed meanwhile'],
+    ['binning, restoring, deleting and settling a conflict', ['changed', 'binned', 'fresh', 'conflict'], async () => {
+      await noteService.deleteNote(at('changed'));
+      await noteService.restoreNote(at('binned'));
+      await noteService.permanentlyDeleteNote(at('fresh'));
       if (isInConflict((await syncRepository.getNoteSyncMetadata(at('conflict'))) ?? undefined)) await resolveKeepMine(at('conflict'));
     }, undefined],
-  ];
-
-  it.each(acts)('%s is not lost, and both sides agree in the end', async (_what, name, act, text) => {
+  ])('%s is not lost, and both sides agree in the end', async (_what, names, act, text) => {
     const { all } = await countPoints();
     for (let point = 1; point <= all.length; point++) {
       const vault = await arrange();
       let passed = 0;
-      let hadNote = true;
+      const wasHere = new Set<Name>(names);
       points.pass = async () => {
         if (++passed !== point) return;
         points.pass = undefined;
-        hadNote = !!await noteOf(at(name));
+        for (const name of names) if (!await noteOf(at(name))) wasHere.delete(name);
         await act();
       };
-      const label = `after ${all[point - 1]} ${point} of ${all.length}`;
       const first = await syncSealed(vault.account);
-      expect(first.error, label).toBeUndefined();
+      expect(first.error, `${all[point - 1]} ${point}`).toBeUndefined();
       await synced(vault);
       await synced(vault);
 
-      const note = await noteService.getNote(at(name));
-      if (text && hadNote) expect(note?.content, label).toBe(text);
-      const state = (await syncRepository.getNoteSyncMetadata(at(name))) ?? undefined;
-      const head = await serverBody<'note' | 'deletion'>(vault, 'note', at(name));
-      if (note && isInConflict(state)) {
-        expect(state?.conflictData?.serverContentHash, label).toBe(head?.contentHash);
-      } else if (note) {
-        expect(head, label).toMatchObject({ type: 'note', content: note.content, deleted: note.deleted, contentHash: note.contentHash });
-      } else {
-        expect(head?.type, label).toBe('deletion');
+      for (const name of names) {
+        const label = `${name}, after ${all[point - 1]} ${point} of ${all.length}`;
+        const note = await noteService.getNote(at(name));
+        if (text && wasHere.has(name)) expect(note?.content, label).toBe(text);
+        const state = (await syncRepository.getNoteSyncMetadata(at(name))) ?? undefined;
+        const head = await serverBody<'note' | 'deletion'>(vault, 'note', at(name));
+        if (note && isInConflict(state)) {
+          expect(state?.conflictData?.serverContentHash, label).toBe(head?.contentHash);
+        } else if (note) {
+          expect(head, label).toMatchObject({ type: 'note', content: note.content, deleted: note.deleted, contentHash: note.contentHash });
+        } else {
+          expect(head?.type, label).toBe('deletion');
+        }
       }
       vault.server.requests = [];
       await synced(vault);
-      expect(pushes(vault), label).toEqual([]);
+      expect(pushes(vault), `${all[point - 1]} ${point}`).toEqual([]);
       await closeVault();
     }
   }, 120_000);
