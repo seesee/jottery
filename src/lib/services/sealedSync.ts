@@ -13,7 +13,6 @@ import { pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
 import { readRecords } from './sealedRecords';
 
-
 const MAX_ROUNDS = 3;
 const LOCK_NAME = 'jottery-sealed-sync';
 

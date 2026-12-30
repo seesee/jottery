@@ -341,6 +341,43 @@ describe('files that come down', () => {
     expect(paths(isBlobGet)).toHaveLength(1);
   });
 
+  describe('and one that can\'t be fetched', () => {
+    /** A note with files that only the server has, some of which it answers for in its own way */
+    async function badly(texts: string[], bad: string[], answer: () => Response) {
+      const files: Attachment[] = [];
+      for (const text of texts) files.push(await file(text));
+      for (const each of files) await onlyThere(each);
+      vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ attachments: files.map(each => inBody(each)) })));
+      const ids = bad.map(text => files[texts.indexOf(text)].id);
+      vault.server.before = async request => isBlobGet(request) && ids.some(id => request.path.includes(id)) ? answer() : undefined;
+      return files.map(({ id }) => id);
+    }
+
+    it('for what the server has under its id is told of, and the sync gets to the end', async () => {
+      const [bad, good] = await badly(['bad', 'good'], ['bad'], () => new Response(new Uint8Array(3)));
+      expect(await synced(vault)).toMatchObject({
+        arrivedFiles: [good], lackingFiles: [{ noteId: ID(1), attachmentIds: [bad] }], unverified: [{ kind: 'file', id: bad, reason: 'unreadable_reply' }],
+      });
+      await synced(vault);
+      expect(paths(isBlobGet)).toEqual([bad, good]);
+    });
+
+    it('for now doesn\'t keep the others from coming, but is why the sync ends', async () => {
+      const [, good] = await badly(['bad', 'good'], ['bad'], () => json({}, 500));
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', arrivedFiles: [good] });
+      vault.server.before = undefined;
+      expect(await synced(vault)).toMatchObject({ lackingFiles: [], unverified: [] });
+    });
+
+    it('is not followed by all the others if the next can\'t either, and they come first the next time', async () => {
+      const [one, two, three] = await badly(['one', 'two', 'three'], ['one', 'two'], () => json({}, 500));
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', arrivedFiles: [] });
+      expect(paths(isBlobGet)).toEqual([one, two]);
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', arrivedFiles: [three] });
+      expect(paths(isBlobGet)).toEqual([one, two, three, one, two]);
+    });
+  });
+
   it('of a note that is deleted meanwhile are not stored', async () => {
     const attachment = await file('hello');
     await onlyThere(attachment);

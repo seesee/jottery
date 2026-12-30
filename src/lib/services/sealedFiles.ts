@@ -131,6 +131,12 @@ export async function sendNamed(run: SealedRun): Promise<number> {
 /** Files that the server didn't have, in this joining. Asked for again once an item that names one is pulled again, or the app starts */
 let notThere: { joining: string; ids: Set<string> } | undefined;
 
+/** Files that couldn't be fetched for now. They come last the next time, so that no file waits for ever behind them */
+const failedLast = new Set<string>();
+
+/** The server may fail for one file alone. Twice in a row, it is taken for the server or the connection */
+const canGoOn = (error: unknown) => error instanceof SealedSyncError && (error.reason === 'server_error' || error.reason === 'timed_out');
+
 function absent({ joining }: SealedRun): Set<string> {
   if (notThere?.joining !== joining) notThere = { joining, ids: new Set() };
   return notThere.ids;
@@ -146,7 +152,10 @@ async function namedIn(tx: RunTransaction, noteId: string): Promise<Attachment[]
   return note ? [...note.attachments ?? [], ...(isInConflict(state) && state?.conflictData?.serverAttachments as Attachment[] | undefined) || []] : [];
 }
 
-/** Fetch the files that notes name and this device lacks. What no one has is only told */
+/**
+ * Fetch the files that notes name and this device lacks. What no one has is only told.
+ * @throws what kept one from being fetched, after the others if they could be
+ */
 export async function fetchFiles(run: SealedRun): Promise<void> {
   const isLocal = new Set((await getDB().getAllKeys(STORES.ATTACHMENTS)).map(String));
   const named = await storeIn(run, async tx => {
@@ -164,15 +173,42 @@ export async function fetchFiles(run: SealedRun): Promise<void> {
   }
 
   const missing = new Map<string, string[]>();
-  for (const [id, { key, noteIds }] of lacking) {
-    if (!absent(run).has(id) && await fetchFile(run, id, key, noteIds) === 'stored') continue;
+  let failure: unknown;
+  let hasJustFailed = false;
+  for (const [id, { key, noteIds }] of [...lacking].sort(([a], [b]) => Number(failedLast.has(a)) - Number(failedLast.has(b)))) {
+    if (!absent(run).has(id)) {
+      try {
+        const found = await fetchFile(run, id, key, noteIds);
+        hasJustFailed = false;
+        failedLast.delete(id);
+        if (found === 'stored') continue;
+      } catch (error) {
+        failedLast.add(id);
+        if (hasJustFailed || !canGoOn(error)) throw error;
+        hasJustFailed = true;
+        failure ??= error;
+      }
+    }
     noteIds.forEach(noteId => missing.set(noteId, [...missing.get(noteId) ?? [], id]));
   }
   run.outcome.lackingFiles = [...missing].map(([noteId, attachmentIds]) => ({ noteId, attachmentIds }));
+  if (failure) throw failure;
 }
 
 export async function fetchFile(run: SealedRun, id: string, key: string, noteIds: string[]): Promise<'stored' | 'absent' | 'unverified'> {
-  const sealed = await getBlob(run.server, run.vault, id);
+  const refuse = async (reason: string) => {
+    absent(run).add(id); // Or it would be fetched again and again
+    await reportUnverified(run, { kind: 'file', id, reason });
+    return 'unverified' as const;
+  };
+  let sealed: Uint8Array | null;
+  try {
+    sealed = await getBlob(run.server, run.vault, id);
+  } catch (error) {
+    // Too short to be a file, or more than this client reads
+    if (error instanceof SealedSyncError && (error.reason === 'unreadable_reply' || error.reason === 'reply_too_large')) return refuse(error.reason);
+    throw error;
+  }
   if (!sealed) {
     absent(run).add(id);
     return 'absent';
@@ -182,9 +218,7 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
     file = await fileFrom(id, sealed, run.keys);
   } catch (error) {
     if (!(error instanceof SealedDataError)) throw error;
-    absent(run).add(id); // Or it would be fetched again and again
-    await reportUnverified(run, { kind: 'file', id, reason: 'sealed' });
-    return 'unverified';
+    return refuse('sealed');
   }
   await storeIn(run, async tx => {
     // The person may have removed it meanwhile
