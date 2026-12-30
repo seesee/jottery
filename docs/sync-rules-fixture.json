@@ -1,5 +1,5 @@
 {
-  "description": "What a client does with one pulled item, given what the device holds. The web client runs this from src/lib/services/pullRules.test.ts; the TUI and iOS are to run the same cases. local is what the device holds: state 'none' (no such item), 'live' (held, the bin included) or 'deleted' (this device deleted it for good). token names a revision, and chain lists revisions newest first and starts with the item's own token. The values here are short stand-ins, not real hashes. An item from before tokens has a token of null and an empty chain: null never equals, and is never in, anything. unsent says the device has a change the server has not taken. onlyBinned says the only unsent change is putting the note in the bin or taking it out. deletedElsewhere says the device holds the note, in the bin or wherever that client puts it, because another device deleted it for good. remote is the pulled item: 'live', 'gone' (a deletion), 'unverified' (it did not open or validate) or 'absent' (a complete pull, made when joining, did not bring it). The rules are tried in order and the first matching row wins; each case is named after its row. 'L in R' means the local token is in the remote chain, 'R in L' that the remote token is in the local chain.",
+  "description": "What a client does with one pulled item, given what the device holds. The web client runs this from src/lib/services/pullRules.test.ts; the TUI and iOS are to run the same cases. local is what the device holds: state 'none' (no such item), 'live' (held, the bin included) or 'deleted' (this device deleted it for good). token names a revision, and chain lists revisions newest first and starts with the item's own token. The values here are short stand-ins, not real hashes. An item from before tokens has a token of null and an empty chain: null never equals, and is never in, anything. unsent says the device has a change the server has not taken. onlyBinned says the note is in the bin and putting it there is the only unsent change; taking a note out of the bin is an edit like any other, so the flag is then false. deletedElsewhere says the device holds the note, in the bin or wherever that client puts it, because another device deleted it for good. remote is the pulled item: 'live', 'gone' (a deletion), 'unverified' (it did not open or validate) or 'absent' (a complete pull, made when joining, did not bring it). The rules are tried in order and the first matching row wins; each case is named after its row. 'L in R' means the local token is in the remote chain, 'R in L' that the remote token is in the local chain.",
   "rules": [
     "1: remote unverified: report.",
     "2: local none, remote absent or gone: ignore.",
@@ -268,6 +268,12 @@
       "action": "rebase"
     },
     {
+      "name": "row 12: a note restored from the bin here got through without a reply and was then deleted on another device",
+      "local": { "state": "live", "token": "restore", "chain": ["restore", "bin", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "restore", "bin", "t1"] },
+      "action": "rebase"
+    },
+    {
       "name": "row 13: another device deleted the note exactly as held here",
       "local": { "state": "live", "token": "t1", "chain": ["t1"], "unsent": false, "onlyBinned": false, "deletedElsewhere": false },
       "remote": { "state": "gone", "token": "d1", "chain": ["d1", "t1"] },
@@ -355,6 +361,12 @@
       "name": "row 15: a note once deleted elsewhere has an unsent change and a new deletion arrives",
       "local": { "state": "live", "token": "t3", "chain": ["t3", "d1", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": true },
       "remote": { "state": "gone", "token": "d2", "chain": ["d2", "t2", "t1"] },
+      "action": "rebase"
+    },
+    {
+      "name": "row 15: a note restored from the bin here, not yet sent, was deleted on another device while still binned there",
+      "local": { "state": "live", "token": "restore", "chain": ["restore", "bin", "t1"], "unsent": true, "onlyBinned": false, "deletedElsewhere": false },
+      "remote": { "state": "gone", "token": "d1", "chain": ["d1", "bin", "t1"] },
       "action": "rebase"
     },
     {

@@ -69,7 +69,8 @@ export function decidePull(local: LocalItem, remote: RemoteItem): PullAction {
       // Newer is tested first: chains from before tokens can each hold the other's revision
       const newer = holds(remote.chain, local.token);
       const older = holds(local.chain, remote.token);
-      // An unsent edit beats a deletion; an unsent move to or from the bin doesn't
+      // An unsent edit beats a deletion; putting the note in the bin, if that is all, doesn't.
+      // Taking it out again is an edit, or a note just restored would be deleted.
       const keepEdit = local.unsent && !local.onlyBinned;
 
       switch (remote.state) {
