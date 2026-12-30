@@ -14,9 +14,11 @@ mod password_storage;
 mod pull_rules;
 mod repository;
 mod sealed_body;
+mod sealed_client;
 #[cfg(test)]
 mod sealed_fixtures;
 mod sealed_items;
+mod sealed_replies;
 mod search;
 mod secure_temp;
 mod sse;

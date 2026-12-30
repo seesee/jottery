@@ -34,8 +34,6 @@ const MAX_REDIRECTS: usize = 5;
 /// the host the user chose is the only one they are for. A reverse proxy that moves
 /// `http://` to `https://` on the same host still works.
 pub fn client(endpoint: &str, connect: Duration, timeout: Duration) -> Result<Client> {
-    let https = reqwest::Url::parse(endpoint).is_ok_and(|url| url.scheme() == "https");
-
     let same_host_only = reqwest::redirect::Policy::custom(|attempt| {
         let same_host = attempt.previous().first().is_some_and(|first| {
             first.host_str().is_some() && first.host_str() == attempt.url().host_str()
@@ -47,10 +45,25 @@ pub fn client(endpoint: &str, connect: Duration, timeout: Duration) -> Result<Cl
         }
     });
 
+    build(endpoint, connect, timeout, same_host_only)
+}
+
+/// A client for sealed sync. `timeout` is for the start of an answer, and for each part of it.
+///
+/// It follows no redirect. One to HTTPS on the same host is to another port, so it goes without
+/// the API key, and the refusal that follows would look as if the key had been revoked. One
+/// that turns a POST into a GET loses what was sent.
+pub fn sealed_client(endpoint: &str, timeout: Duration) -> Result<Client> {
+    build(endpoint, CONNECT_TIMEOUT, timeout, reqwest::redirect::Policy::none())
+}
+
+fn build(endpoint: &str, connect: Duration, timeout: Duration, redirect: reqwest::redirect::Policy) -> Result<Client> {
+    let https = reqwest::Url::parse(endpoint).is_ok_and(|url| url.scheme() == "https");
+
     Client::builder()
         .connect_timeout(connect)
         .timeout(timeout)
-        .redirect(same_host_only)
+        .redirect(redirect)
         .https_only(https)
         .user_agent(concat!("jottery-tui/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -167,9 +180,11 @@ mod tests {
 
     #[test]
     fn an_https_endpoint_is_never_asked_over_plain_http() {
-        let client = account_client("https://notes.example.com").unwrap();
-        let error = client.get("http://notes.example.com/health").send().unwrap_err();
-        assert!(error.is_builder(), "{error:?}");
+        let endpoint = "https://notes.example.com";
+        for client in [account_client(endpoint), sealed_client(endpoint, ACCOUNT_TIMEOUT)] {
+            let error = client.unwrap().get("http://notes.example.com/health").send().unwrap_err();
+            assert!(error.is_builder(), "{error:?}");
+        }
     }
 
     #[test]

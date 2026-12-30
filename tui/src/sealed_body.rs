@@ -229,7 +229,7 @@ pub fn nearest_order(stored: i64) -> i64 {
 }
 
 /// 3.0 is 3, as it is for the other clients.
-fn whole(value: &Value) -> Option<i64> {
+pub fn whole(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| {
         value.as_f64()
             .filter(|number| number.fract() == 0.0 && number.abs() <= MAX_WHOLE as f64)
