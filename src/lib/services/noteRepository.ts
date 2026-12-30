@@ -103,7 +103,9 @@ export function acceptedTokenOf(
     return (needsPush(item) ? item.serverHash : item.contentHash) ?? null;
   }
 
-  const { serverContentHash, serverHashChain = [], ancestorHash } = syncState?.conflictData ?? {};
+  const { serverContentHash, serverHashChain = [], ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
+  // The other side isn't a server's, so what it knows proves nothing
+  if (serverAcceptedHash !== undefined) return serverAcceptedHash;
   if (item.serverHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
     return item.serverHash;
   }

@@ -31,6 +31,12 @@ export async function isJoinedIn(tx: Pick<IDBPTransaction<JotteryDB, ['sealed_sy
   return (await tx.objectStore(STORES.SEALED_SYNC).getKey(DEVICE_KEY)) !== undefined;
 }
 
+/** Whether a note with nothing unsent is what the sealed account has: it was pulled whole since this device joined */
+export async function hasPulledAllIn(tx: Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>): Promise<boolean> {
+  const device = await tx.objectStore(STORES.SEALED_SYNC).get(DEVICE_KEY) as SealedDevice | undefined;
+  return !!device?.lastFullPull;
+}
+
 /** The stores that hold facts about one account */
 const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'deletions'> = [
   STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS,

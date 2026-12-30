@@ -13,7 +13,7 @@ import { repairChain } from './chain';
 import { STORES, writeTogether } from './db';
 import { acceptedTokenOf, dateToOutlast, isSameValue, isUnsent, noteRepository } from './noteRepository';
 import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
-import { syncRepository } from './syncRepository';
+import { hasPulledAllIn, isJoinedIn, syncRepository } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { noteService } from './noteService';
@@ -264,7 +264,7 @@ interface Resolution {
   syncState: Partial<NoteSyncMetadata>;
   /** What this replaces, which goes into the note's history */
   replaced: Note[];
-  /** Whether that is the server's side whole, which is nothing to send in a sealed account */
+  /** Whether that is what the server of a sealed account has, whole, so that there is nothing to send */
   isServerSide?: boolean;
   /** A new note to store with it, as `buildNote` made it */
   copy?: Note;
@@ -376,6 +376,15 @@ function sealedServerSide(conflict: ConflictData, joined: boolean): Partial<Note
 }
 
 /**
+ * Whether the other side of a conflict is what the server of a sealed account has, with
+ * every field of it. It isn't if the conflict is from before this device joined one, or is
+ * with a copy that this device had stored.
+ */
+function isServersWhole(conflict: ConflictData): boolean {
+  return conflict.serverCreatedAt !== undefined && conflict.serverAcceptedHash === undefined;
+}
+
+/**
  * What makes the server's side, taken whole in a sealed account, leave nothing to send. If
  * that side is a deletion, the note is held in the bin with the deletion's token, as one
  * that another device deleted: the person can still have it back for 30 days.
@@ -454,6 +463,16 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
       throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
     }
 
+    // An unreadable note can only be repaired by this, and nobody could open it in history
+    const replaced = (await decryptLocalContent(note, masterKey.key)) === null ? [] : [note];
+
+    const side = await serverSide(conflict, masterKey.key, joined);
+    // The token of anything else would say that the server has this, fields that the
+    // conflict doesn't tell of included
+    if (joined && !isServersWhole(conflict)) {
+      return { changes: { ...side, ...await buildingOnServer(note, conflict, joined) }, syncState: TO_BE_PUSHED, replaced };
+    }
+
     // The server may have deleted the note since. The person chose to keep it, so it has to
     // go up again, dated to come back. Not from the bin, though: another device's bin
     // needn't have it back. In a sealed account the deletion is the server's side, and is
@@ -469,7 +488,7 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     return {
       isServerSide: true,
       changes: {
-        ...await serverSide(conflict, masterKey.key, joined),
+        ...side,
         modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
         needsSync: goneFromServer || isStillToSend,
         hashChain: conflict.serverHashChain || [],
@@ -484,8 +503,7 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
         errorMessage: undefined,
         conflictData: undefined,
       },
-      // An unreadable note can only be repaired by this, and nobody could open it in history
-      replaced: (await decryptLocalContent(note, masterKey.key)) === null ? [] : [note],
+      replaced,
     };
   });
 }
@@ -687,16 +705,21 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     throw new ApplicationLockedError();
   }
 
-  // Joining before this is stored does no harm: a conflict without the fields of a sealed
-  // account is one from before it
-  const joined = await syncRepository.isJoined();
-  const { note, syncState } = await writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => ({
+  // Joining or leaving before this is stored does no harm: a conflict without the fields of
+  // a sealed account is one from before it, and a device that has left goes by none of them
+  const { note, syncState, joined, hasPulledAll } = await writeTogether([STORES.NOTES, STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => ({
     note: await tx.objectStore(STORES.NOTES).get(noteId),
     syncState: await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined,
+    joined: await isJoinedIn(tx),
+    hasPulledAll: await hasPulledAllIn(tx),
   }));
   if (!note) {
     return;
   }
+  const contentHash = joined ? await ownTokenOf('note', note) : note.contentHash;
+  // A pulled copy, or else one that another tab or window saved. In a sealed account it can
+  // also be from before joining, with changes that the server was never told of
+  const isServers = !isUnsent(note, syncState) && (!joined || hasPulledAll);
 
   await storeConflict(noteId, {
     serverContent: note.content,
@@ -707,13 +730,11 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     serverPinned: note.pinned,
     serverSyntaxLanguage: note.syntaxLanguage,
     serverWordWrap: note.wordWrap,
-    serverContentHash: note.contentHash,
+    serverContentHash: contentHash,
     serverParentHash: note.parentHash,
     serverHashChain: note.hashChain,
-    // Then it isn't a pulled copy, but one that another tab or window saved
-    ...(isUnsent(note, syncState) && { serverAcceptedHash: acceptedTokenOf(note, syncState) }),
+    ...(!isServers && { serverAcceptedHash: acceptedTokenOf({ ...note, contentHash }, syncState) }),
     ...(joined && {
-      serverContentHash: await ownTokenOf('note', note),
       serverCreatedAt: note.createdAt,
       serverArchived: !!note.archived,
       serverArchivedAt: note.archivedAt,

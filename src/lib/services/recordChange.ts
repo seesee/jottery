@@ -200,20 +200,25 @@ export async function readAgain(tx: ChangeTransaction, read: Note, { joined }: P
 
 // ---------------------------------------------------------------- Recording it
 
-/** The new state of an item in a joined device: its token and chain, and that it is to be sent */
+/**
+ * The new state of an item in a joined device: its token and chain, and that it is to be sent.
+ * @param settled - The conflict that this ends, whose other side it is then built on
+ */
 function revise(
   current: Note | SavedSearch,
   { token, ownToken }: PreparedChange,
   syncState?: NoteSyncMetadata,
-  serverChain?: string[]
+  settled?: ConflictData
 ): Revision & Pick<Note, 'serverHash' | 'needsSync'> {
   const item = { ...current, contentHash: ownToken };
   const acceptedToken = acceptedTokenOf(item, syncState);
-  const revision = serverChain
-    ? placeOn({ ...item, acceptedToken }, serverChain, token)
+  const revision = settled
+    ? placeOn({ ...item, acceptedToken }, repairChain({ contentHash: settled.serverContentHash, hashChain: settled.serverHashChain }), token)
     : extendChain({ ...item, acceptedToken }, token);
-  // Settled, it is built on the server's side, which has to stay in the chain from then on
-  return { ...revision, serverHash: serverChain?.[0] ?? acceptedToken ?? undefined, needsSync: true };
+  // Settled, it is built on the server's side, which has to stay in the chain from then on.
+  // No server has the other side if that is a copy which this device had stored
+  const isOnServers = settled && settled.serverAcceptedHash === undefined;
+  return { ...revision, serverHash: (isOnServers && revision.parentHash) || acceptedToken || undefined, needsSync: true };
 }
 
 const syncStateOf = async (tx: ChangeTransaction, id: string) =>
@@ -264,8 +269,8 @@ function clearSealedMarks(note: Note): void {
 
 /**
  * Store what the settling of a conflict made of a note. Not joined, that is stored as it is
- * given. Joined, it gets a new token on top of the server's chain, unless it is the
- * server's side whole: that keeps its token, or two devices that both choose it would
+ * given. Joined, it gets a new token on top of the server's chain, unless it is what a
+ * server has, whole: that keeps its token, or two devices that both choose it would
  * conflict again.
  */
 export async function recordSettled(
@@ -283,8 +288,7 @@ export async function recordSettled(
   if (!prepared.joined) {
     clearSealedMarks(updated);
   } else if (conflict && !isServerSide) {
-    const serverChain = repairChain({ contentHash: conflict.serverContentHash, hashChain: conflict.serverHashChain });
-    Object.assign(updated, revise(current, prepared, await syncStateOf(tx, current.id), serverChain), { onlyBinned: false });
+    Object.assign(updated, revise(current, prepared, await syncStateOf(tx, current.id), conflict), { onlyBinned: false });
   }
   await tx.objectStore(STORES.NOTES).put(updated);
 }

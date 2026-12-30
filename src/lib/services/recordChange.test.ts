@@ -19,8 +19,11 @@ import {
   BEFORE, BINNED, differences, fillVault, fixRandomness, FRESH, HELD, ID, MAIN, NOTE_CHANGES, NOW, openVault, readRows, SEARCH,
   SEARCH_CHANGES, sealedFields, type Change, type Sealed, type Start,
 } from '../../test/changedVault';
+import { openInTab } from '../../test/editorTab';
 import bodyFixture from '../../../docs/sealed-body-fixture.json';
 import { ApplicationLockedError, NoteChangedError } from '../errors';
+import { settings } from '../stores/appStore';
+import { DEFAULT_SETTINGS } from '../types';
 import type { ConflictData, DeletionRecord, Note, NoteVersion, SavedSearch } from '../types';
 import { combineNotes } from './bulkOperationsService';
 import {
@@ -542,7 +545,13 @@ describe('joined, settling a conflict', () => {
     await noteService.archiveNote(MAIN);
     await join();
     await resolveKeepServer(MAIN);
-    expect(await stored(MAIN)).toMatchObject({ archived: true, color: 'blue', createdAt: '2026-10-01T10:00:00.000Z', pinned: true });
+    const note = await stored(MAIN);
+    expect(note).toMatchObject({ archived: true, color: 'blue', createdAt: '2026-10-01T10:00:00.000Z', pinned: true });
+    // Under the server's token, nothing would say that it doesn't know of the archive
+    expect(note.contentHash).toMatch(TOKEN);
+    expect([note.parentHash, note.hashChain]).toEqual(['server', [note.contentHash, 'server', 'main old']]);
+    expect([isUnsent(note, await syncState(MAIN)), acceptedTokenOf(note, await syncState(MAIN))]).toEqual([true, 'server']);
+    expect(await syncState(MAIN)).toMatchObject({ lastSyncStatus: 'pending', conflictData: undefined });
   });
 
   it('by keeping both copies all of the server\'s side, but not into the bin', async () => {
@@ -600,6 +609,107 @@ describe('joined, settling a conflict', () => {
       serverCreatedAt: '2026-10-01T10:00:00.000Z', serverArchived: false, serverLocked: true, serverLockedAt: NOW, serverDeleted: false,
       serverColor: 'blue', serverExtra: wasNote(MAIN).extra, serverContentHash: contentHash,
     });
+  });
+});
+
+describe('joined, settling a conflict with what this device had stored', () => {
+  beforeEach(() => settings.set({ ...DEFAULT_SETTINGS, syncEnabled: true }));
+  afterEach(() => settings.set(DEFAULT_SETTINGS));
+
+  /** Two tabs with the note open: what is typed in the second is saved over the first's */
+  async function twoTabs() {
+    const loaded = (await noteService.getNote(MAIN))!;
+    const [first, second] = [openInTab(loaded), openInTab(loaded)];
+    await first.save('typed in the first');
+    const { contentHash: firstToken } = await stored(MAIN);
+    expect(await second.save('typed in the second')).toMatchObject({ conflict: true });
+    return firstToken!;
+  }
+
+  /** A tab that holds unsaved text while a pull stores another copy */
+  async function pulledUnderTab() {
+    const tab = openInTab((await noteService.getNote(MAIN))!);
+    await getDB().put(STORES.NOTES, {
+      ...await stored(MAIN), content: await encrypt('pulled'), contentHash: 'pulled', parentHash: 'main parent',
+      hashChain: ['pulled', 'main parent'], color: 'green', needsSync: false, syncedAt: NOW,
+    });
+    await tab.save('typed');
+  }
+
+  const standing = async () => {
+    const [note, state] = [await stored(MAIN), await syncState(MAIN)];
+    return { unsent: isUnsent(note, state), accepted: acceptedTokenOf(note, state), status: state?.lastSyncStatus, conflict: state?.conflictData };
+  };
+
+  it.each<[string, (id: string) => Promise<unknown>, string]>([
+    ['the other tab\'s', resolveKeepServer, 'typed in the first'],
+    ['mine', resolveKeepMine, 'typed in the second'],
+    ['both', resolveKeepBoth, 'typed in the second'],
+  ])('by keeping %s takes nothing for accepted that no server had', async (_which, resolve, text) => {
+    await joinedVault();
+    const { contentHash: accepted } = await stored(MAIN);
+    const firstToken = await twoTabs();
+
+    await resolve(MAIN);
+
+    const { contentHash, parentHash, hashChain } = await stored(MAIN);
+    expect(await textOf(MAIN)).toBe(text);
+    expect(contentHash).toMatch(TOKEN);
+    expect(contentHash).not.toBe(firstToken);
+    expect([parentHash, hashChain?.slice(0, 3)]).toEqual([firstToken, [contentHash, firstToken, accepted]]);
+    expect(await standing()).toEqual({ unsent: true, accepted, status: 'pending', conflict: undefined });
+
+    for (let i = 0; i < 55; i++) await noteService.togglePin(MAIN);
+    expect((await stored(MAIN)).hashChain?.at(-1)).toBe(accepted);
+  });
+
+  it('knows that no server had any of a note that was never sent', async () => {
+    await joinedVault('never sent');
+    await twoTabs();
+    expect(await standing()).toMatchObject({ unsent: true, accepted: null });
+    await resolveKeepServer(MAIN);
+    expect(await standing()).toMatchObject({ unsent: true, accepted: null });
+  });
+
+  it('does not take a refused token for an accepted one, if the note was in a conflict before', async () => {
+    await joinedVault('in conflict');
+    const { contentHash: refused } = await stored(MAIN);
+    await twoTabs();
+    expect((await stored(MAIN)).hashChain).toContain(refused);
+    expect(await standing()).toMatchObject({ accepted: 'main old' });
+    await resolveKeepServer(MAIN);
+    expect(await standing()).toMatchObject({ unsent: true, accepted: 'main old' });
+  });
+
+  it('by deleting it for good records the token that was accepted', async () => {
+    await joinedVault();
+    const { contentHash: accepted } = await stored(MAIN);
+    await twoTabs();
+    await noteService.permanentlyDeleteNote(MAIN);
+    expect((await deletion(MAIN))?.acceptedToken).toBe(accepted);
+  });
+
+  it('makes no token of a copy that a pull stored', async () => {
+    await joinedVault();
+    await syncRepository.saveSealedProgress({ lastFullPull: BEFORE });
+    await pulledUnderTab();
+
+    await resolveKeepServer(MAIN);
+
+    expect(await textOf(MAIN)).toBe('pulled');
+    expect(await stored(MAIN)).toMatchObject({ contentHash: 'pulled', parentHash: 'main parent', hashChain: ['pulled', 'main parent'], color: 'green' });
+    expect(await standing()).toEqual({ unsent: false, accepted: 'pulled', status: 'synced', conflict: undefined });
+  });
+
+  it('makes one if that can be from before this device joined, as nothing has been pulled whole since', async () => {
+    await joinedVault();
+    await pulledUnderTab();
+
+    await resolveKeepServer(MAIN);
+
+    expect(await textOf(MAIN)).toBe('pulled');
+    expect(await stored(MAIN)).toMatchObject({ contentHash: expect.stringMatching(TOKEN), parentHash: 'pulled' });
+    expect(await standing()).toEqual({ unsent: true, accepted: 'pulled', status: 'pending', conflict: undefined });
   });
 });
 
