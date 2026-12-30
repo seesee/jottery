@@ -88,11 +88,6 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         return undefined; // Only for what didn't open
 
       case 'ignore': {
-        // Nothing is known of the note, so what is left of its history belongs to nobody
-        if (local.state === 'none') {
-          const hasHistory = await getDB().countFromIndex(STORES.NOTE_VERSIONS, 'noteId', id) > 0;
-          return hasHistory && remote.state === 'gone' ? { write: tx => deleteVersionsIn(tx, id) } : undefined;
-        }
         // The server has a deletion already, and it does as well as this one
         if (local.state === 'deleted' && arrival.isAnswer && body.type === 'deletion') {
           return {
@@ -102,7 +97,10 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             },
           };
         }
-        return undefined;
+        // It is gone on both sides, so versions that came by themselves belong to nobody
+        if (note || remote.state !== 'gone') return undefined;
+        const hasHistory = await getDB().countFromIndex(STORES.NOTE_VERSIONS, 'noteId', id) > 0;
+        return hasHistory ? { write: tx => deleteVersionsIn(tx, id) } : undefined;
       }
 
       case 'take': {
