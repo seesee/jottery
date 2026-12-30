@@ -25,6 +25,7 @@ const DEVICE_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/inbox"),
     ("DELETE", "/api/v1/inbox/{id}"),
     ("GET", "/api/v1/inbox/status"),
+    ("GET", "/api/v2/vault"),
 ];
 
 const USER_ROUTES: &[(&str, &str)] = &[

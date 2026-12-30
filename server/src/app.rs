@@ -106,6 +106,14 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             api::middleware::auth_middleware,
         ));
 
+    // Sealed sync, with the same device API key
+    let v2_routes = Router::new()
+        .route("/api/v2/vault", get(api::v2::vault::get_vault))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            api::middleware::auth_middleware,
+        ));
+
     // SSE routes for real-time sync notifications
     // Token endpoint exchanges API key for short-lived SSE token
     // Events endpoint uses the short-lived token (not the API key)
@@ -226,6 +234,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .merge(status_routes)
         // Merge protected routes
         .merge(sync_routes)
+        .merge(v2_routes)
         .merge(sse_routes)
         .merge(inbox_submit_routes)
         .merge(inbox_manage_routes)

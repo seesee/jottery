@@ -6,6 +6,7 @@ pub mod inbox;
 pub mod sse;
 pub mod sync;
 pub mod user;
+pub mod v2;
 
 // Middleware for API key authentication
 pub mod middleware {

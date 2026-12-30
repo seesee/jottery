@@ -8,10 +8,12 @@ use std::{str::FromStr, time::Duration};
 pub mod attachments;
 pub mod sessions;
 pub mod users;
+pub mod vaults;
 
 pub use attachments::{AttachmentRepository, BlobStored};
 pub use sessions::SessionRepository;
 pub use users::UserRepository;
+pub use vaults::VaultRepository;
 
 /// Every migration, embedded in the binary.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");

@@ -514,3 +514,105 @@ async fn the_never_used_sync_operations_table_is_gone() {
     .unwrap();
     assert_eq!(count, 0);
 }
+
+/// How many rows each table holds, apart from the migrator's own.
+async fn row_counts(pool: &SqlitePool) -> std::collections::BTreeMap<String, i64> {
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '\\_sqlx%' ESCAPE '\\'",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let mut counts = std::collections::BTreeMap::new();
+    for table in tables {
+        let rows = count(pool, &table).await;
+        counts.insert(table, rows);
+    }
+    counts
+}
+
+#[tokio::test]
+async fn adding_the_sealed_tables_keeps_every_existing_row() {
+    let db = empty_db().await;
+    migrate_to(&db.pool, 21).await;
+
+    let user = create_user(&db.pool, "carol@example.com", &random_password()).await;
+    let (_, key) = create_device(&db.pool, &user).await;
+    let app = app(&db.pool);
+    let (kept, deleted, attachment) = (new_id(), new_id(), new_id());
+    push(
+        &app,
+        &key,
+        json!({
+            "notes": [
+                note_with_attachments(&kept, "kept", "2026-01-01T00:00:00Z", &[&attachment]),
+                note(&deleted, "deleted", "2026-01-01T00:00:00Z"),
+            ],
+            "attachments": [blob(&attachment, b"file")],
+            "versions": [version(&kept, 1, "old")],
+            "savedSearches": [saved_search(&new_id(), "name", "2026-01-01T00:00:00Z")],
+        }),
+    )
+    .await;
+    let (status, _) = call(&app, "DELETE", &format!("/api/v1/sync/notes/{deleted}"), Some(&key), None).await;
+    assert!(status.is_success());
+    let (status, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/auth/wrapped-key",
+        Some(&key),
+        Some(json!({ "blob": "wrapped", "kdfVersion": 1, "kdfIterations": 1_000_000 })),
+    )
+    .await;
+    assert!(status.is_success());
+
+    let mut expected = row_counts(&db.pool).await;
+    for table in ["notes", "note_versions", "saved_searches", "note_deletions", "wrapped_keys", "attachments_data"] {
+        assert_eq!(expected[table], 1, "seeding left {table} without a row");
+    }
+    let notes_before = note_snapshot(&db.pool).await;
+
+    run_migrations(&db.pool).await.expect("migrate");
+
+    for table in ["vaults", "vault_moves", "items", "item_blobs", "blobs"] {
+        expected.insert(table.to_string(), 0);
+    }
+    assert_eq!(row_counts(&db.pool).await, expected);
+    assert_eq!(note_snapshot(&db.pool).await, notes_before);
+}
+
+/// One row in each sealed table, for `user`, written by `client`.
+async fn seed_sealed(pool: &SqlitePool, user: &str, client: &str) {
+    for sql in [
+        "INSERT INTO vaults (user_id, state, generation) VALUES (?1, 'ready', 1)",
+        "INSERT INTO vault_moves (user_id, move_id, client_id, generation, started_at, active_at)
+         VALUES (?1, 'move', ?2, 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+        "INSERT INTO items (user_id, generation, kind, id, note_id, rev, ancestors, gone, data, seq, client_id, received_at)
+         VALUES (?1, 1, 'note', 'id', 'id', 'rev', '[]', 0, x'00', 1, ?2, '2026-01-01T00:00:00Z')",
+        "INSERT INTO item_blobs (user_id, generation, kind, item_id, blob_id) VALUES (?1, 1, 'note', 'id', 'blob')",
+        "INSERT INTO blobs (user_id, generation, id, data, received_at) VALUES (?1, 1, 'blob', x'00', '2026-01-01T00:00:00Z')",
+    ] {
+        // Not every statement names the device
+        let binds: &[&str] = if sql.contains("?2") { &[user, client] } else { &[user] };
+        exec(pool, sql, binds).await;
+    }
+}
+
+#[tokio::test]
+async fn sealed_rows_outlive_their_device_and_go_with_their_account() {
+    let db = migrated_db().await;
+    let user = create_user(&db.pool, "carol@example.com", &random_password()).await;
+    let (device, _) = create_device(&db.pool, &user).await;
+    seed_sealed(&db.pool, &user, &device).await;
+    const TABLES: [&str; 5] = ["vaults", "vault_moves", "items", "item_blobs", "blobs"];
+
+    exec(&db.pool, "DELETE FROM clients WHERE id = ?", &[&device]).await;
+    for table in TABLES {
+        assert_eq!(count(&db.pool, table).await, 1, "{table} after deleting the device");
+    }
+
+    exec(&db.pool, "DELETE FROM users WHERE id = ?", &[&user]).await;
+    for table in TABLES {
+        assert_eq!(count(&db.pool, table).await, 0, "{table} after deleting the account");
+    }
+}
