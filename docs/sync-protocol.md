@@ -861,7 +861,7 @@ A device keeps these, encrypted, from before it sends anything until the move is
 
 #### 1. Start
 
-**If a pending key is saved, read the vault first.** If the vault's `keyId` is that key's, the move was committed: finish as after [a commit](#6-commit), and start nothing.
+**If a pending key is saved, read the vault first.** If the vault's `keyId` is that key's, the move was committed: finish as after [a commit](#6-commit), and start nothing. If the vault is `ready` under a key that is neither the pending one nor the one this device holds, another device has finished a move: discard the pending key and the record, start nothing, and [join](superpowers/specs/2026-12-30-sealed-sync-design.md#joining). **Never start a move of a vault whose present key this device doesn't hold.** It could convert nothing, and what a commit leaves behind is deleted.
 
 Otherwise, `POST /vault/next` with `{ "takeOver": false }`. The field may be left out, but isn't `null`, and the body has to be there: send `{}`. Returns 201:
 
@@ -1010,7 +1010,7 @@ In one transaction the server checks everything and switches. It checks in this 
 }
 ```
 
-Fetch each by its name, from [`GET /items/{kind}/{id}`](#pulling-items) and `GET /blobs/{id}`, convert it, send it and put it in the record. For a `legacy` account there is no route for one item: read again from `""`, and send everything. **Never put a name in `leftBehind` because it was in `absent`**, but only if it then turns out that it can't be converted.
+Fetch each by its name, from [`GET /items/{kind}/{id}`](#pulling-items) and `GET /blobs/{id}`, convert it, send it and put it in the record. For a `legacy` account there is no route for one item: read again from `""`, and send everything. Fetch a missing file of such an account from `GET /api/v1/sync/attachments/{id}`. A pull may name it nowhere: the server keeps a removed attachment for about seven days. **Never put a name in `leftBehind` because it was in `absent`**, but only if it then turns out that it can't be converted.
 
 A `readUpTo` that the server can't read, or that is from the other version or another generation, counts as the very start, so it gets `copy_changed` unless the account has nothing at all.
 
@@ -1109,6 +1109,6 @@ Without a code:
 | 401, 403 | On a device route, as under [Errors](#errors) | On 401, first make sure that [the server has version 2](#conventions-of-version-2), then register again. On 403, stop syncing and tell the user |
 | 404 | No such item or file, or this device has no move | See the route |
 | 405 | The wrong method | A fault in the client |
-| 408, 503 | Too slow, or too busy | Send the same request again after `Retry-After`. After a second 408, send fewer items at once. A file that takes over 15 minutes never gets through: hold it back as after a 413 |
+| 408, 503 | Too slow, or too busy | Send the same request again after `Retry-After`, [with the same two exceptions](#conventions-of-version-2) as for a 500. After a second 408, send fewer items at once. A file that takes over 15 minutes never gets through: hold it back as after a 413 |
 | 413 | Over a limit of [Items](#items) or [Files](#files) | Send less at once, and [hold back](#counted-size) what doesn't fit by itself |
 | 500 | A fault in the server | Send the same request again later, [with two exceptions](#conventions-of-version-2) |
