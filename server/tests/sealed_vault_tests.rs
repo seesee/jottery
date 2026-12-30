@@ -45,6 +45,7 @@ fn untouched(state: &str) -> Value {
         "wrappedKey": null,
         "keyUpdatedAt": null,
         "move": null,
+        "sealedSync": true,
     })
 }
 
@@ -168,6 +169,7 @@ async fn a_stored_vault_is_reported_with_its_key() {
             "wrappedKey": "wrapped",
             "keyUpdatedAt": "2026-01-01T00:00:00Z",
             "move": null,
+            "sealedSync": true,
         })
     );
 }
@@ -372,6 +374,7 @@ async fn accepted(f: &Fixture, body: Value, if_match: Option<&str>) -> String {
             "wrappedKey": body["wrappedKey"],
             "keyUpdatedAt": updated_at,
             "move": null,
+            "sealedSync": true,
         })
     );
     updated_at
@@ -710,4 +713,74 @@ async fn a_wrapped_key_is_replaced_only_in_the_vault_named() {
     refused_by_the_statement(&f, replace(2, "key-one").await, &before).await;
     replace(2, "key-two").await.expect("the vault named");
     assert_eq!(vault(&f.app, &f.api_key).await["wrappedKey"], "other");
+}
+
+// The setting
+
+/// The same database behind a server that has sealed sync turned off.
+fn turned_off(f: &Fixture) -> axum::Router {
+    app_with(&f.db.pool, jottery_server::config::Config { sealed_sync: false, ..test_config() })
+}
+
+#[tokio::test]
+async fn no_account_gets_a_sealed_vault_while_it_is_turned_off() {
+    for legacy in [false, true] {
+        let f = setup().await;
+        let off = turned_off(&f);
+        if legacy {
+            fill_old_format(&off, &f.api_key).await;
+        }
+        // What an ended move left is still housekeeping's to delete
+        put_sealed(&f.db.pool, &f.user, 1, [sealed("note", "left", "r", &[])], &[]).await;
+        let mut before = untouched(if legacy { "legacy" } else { "empty" });
+        before["sealedSync"] = json!(false);
+        assert_eq!(vault(&off, &f.api_key).await, before);
+
+        let start = json!({ "takeOver": true });
+        let (status, reply) =
+            call(&off, "POST", "/api/v2/vault/next", Some(&f.api_key), Some(start)).await;
+        assert_eq!((status, &reply["code"]), (StatusCode::FORBIDDEN, &json!("sealed_sync_off")));
+        if !legacy {
+            let key = first_key(1, &new_key_id(), "wrapped");
+            let (status, reply) = put_key(&off, &f.api_key, key, None).await;
+            assert_eq!((status, &reply["code"]), (StatusCode::FORBIDDEN, &json!("sealed_sync_off")));
+        }
+
+        assert_eq!(vault(&off, &f.api_key).await, before);
+        assert_eq!(sealed_rows(&f.db.pool, &f.user, 1).await, [1, 0, 0, 0]);
+        // Nor does anything of the old format change
+        let late = json!({ "notes": [note("late", "x", "2026-01-01T00:00:00Z")] });
+        assert_eq!(push(&off, &f.api_key, late).await["accepted"][0]["id"], "late");
+    }
+}
+
+#[tokio::test]
+async fn turning_it_off_leaves_an_account_that_has_a_vault_alone() {
+    let f = setup().await;
+    let (generation, key_id) = ready_vault(&f.app, &f.api_key).await;
+    let started = prepare_move(&f.app, &f.api_key).await;
+    let off = turned_off(&f);
+
+    push_sealed(&off, &f.api_key, &(generation, key_id.clone()), [sealed("note", "n", "r", &[])])
+        .await;
+    let page = pull_sealed(&off, &f.api_key, &(generation, key_id.clone()), "", None).await;
+    assert_eq!(page["items"][0]["id"], "n");
+    let rewrapped = json!({
+        "generation": generation, "keyId": key_id, "wrappedKey": "again", "replace": true,
+    });
+    let (status, reply) = put_key(&off, &f.api_key, rewrapped, None).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    // The first key again is refused for what it is, not for the setting
+    let (_, reply) = put_key(&off, &f.api_key, first_key(1, &key_id, "wrapped"), None).await;
+    assert_eq!(reply["code"], "key_changed");
+
+    // A move under way can be finished, but no other can begin
+    let mut body = started;
+    body["keyUpdatedAt"] = vault(&off, &f.api_key).await["keyUpdatedAt"].clone();
+    body["readUpTo"] = page["nextCursor"].clone();
+    let (status, reply) = commit_move(&off, &f.api_key, &body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (status, reply) =
+        call(&off, "POST", "/api/v2/vault/next", Some(&f.api_key), Some(json!({}))).await;
+    assert_eq!((status, &reply["code"]), (StatusCode::FORBIDDEN, &json!("sealed_sync_off")));
 }

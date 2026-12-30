@@ -48,6 +48,9 @@ pub struct VaultResponse {
     pub vault: Vault,
     #[serde(rename = "move")]
     pub in_progress: Option<MoveInfo>,
+    /// Whether an account may get a sealed vault here, or a new key for the one it has.
+    #[serde(rename = "sealedSync")]
+    pub sealed_sync: bool,
 }
 
 /// Anything synced, as it is pushed, stored and pulled. All but `data` is for the

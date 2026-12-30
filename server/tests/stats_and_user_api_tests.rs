@@ -188,6 +188,7 @@ async fn test_admin_stats_requires_authentication() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -247,6 +248,7 @@ async fn test_admin_stats_success() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -326,6 +328,7 @@ async fn test_user_login_success() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -402,6 +405,7 @@ async fn test_user_login_wrong_password() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -471,6 +475,7 @@ async fn test_user_login_nonexistent_user() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -539,6 +544,7 @@ async fn test_get_account_info_success() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -634,6 +640,7 @@ async fn test_get_account_info_requires_authentication() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -695,6 +702,7 @@ async fn test_delete_all_notes_success() {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);

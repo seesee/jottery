@@ -63,6 +63,7 @@ async fn create_test_app() -> (Router, SqlitePool) {
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
         refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);

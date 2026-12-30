@@ -30,6 +30,7 @@ fn the_defaults_are_the_documented_ones() {
     assert_eq!(config.default_storage_quota_mb, 1000);
     assert!(!config.enable_hsts);
     assert!(!config.enforce_storage_quota);
+    assert!(!config.sealed_sync);
     assert!(config.rate_limit.enabled);
     assert_eq!(config.rate_limit.trusted_proxy_hops, 0);
     assert_eq!(config.cors_allowed_origins, None);
@@ -54,6 +55,7 @@ fn settings_override_the_defaults() {
         ("TRUSTED_PROXY_HOPS", "2"),
         ("RATE_LIMIT_ENABLED", "false"),
         ("ENFORCE_STORAGE_QUOTA", "true"),
+        ("SEALED_SYNC", "true"),
     ]);
 
     assert_eq!(config.port, 8080);
@@ -63,6 +65,7 @@ fn settings_override_the_defaults() {
     assert_eq!(config.rate_limit.trusted_proxy_hops, 2);
     assert!(!config.rate_limit.enabled);
     assert!(config.enforce_storage_quota);
+    assert!(config.sealed_sync);
 }
 
 #[test]

@@ -15,7 +15,7 @@ use super::{
     blobs::{check_id, read_file},
     read_body,
     sync::{cursor_start, validate_items, Allowance},
-    vault::{validate_key, KeyResponse, MAX_GENERATION},
+    vault::{require_sealed_sync, validate_key, KeyResponse, MAX_GENERATION},
     MAX_ABSENT, MAX_LIST_BYTES, MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES, OLD_COPY_RETENTION_DAYS,
 };
 use crate::{
@@ -144,6 +144,7 @@ pub async fn start(
     body: Result<Json<StartRequest>, JsonRejection>,
 ) -> AppResult<(StatusCode, Json<StartResponse>)> {
     let StartRequest { take_over } = read_body(body)?;
+    require_sealed_sync(&state.config)?;
     let (user_id, client_id) = (client.user_id.as_str(), client.client_id.as_str());
 
     // The write lock from the start, so that of two devices only one finds no move

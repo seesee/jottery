@@ -1,6 +1,6 @@
 use axum::{
     extract::{rejection::JsonRejection, State},
-    http::{header::IF_MATCH, HeaderMap},
+    http::{header::IF_MATCH, HeaderMap, StatusCode},
     Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -13,6 +13,7 @@ use crate::{
         auth::{validate_wrapped_blob, write_condition, WriteCondition},
         extractors::AuthClient,
     },
+    config::Config,
     db::{MoveRepository, VaultRepository},
     error::{AppError, AppResult},
     models::{VaultResponse, VaultState},
@@ -52,6 +53,20 @@ pub(super) fn validate_key(key_id: &str, wrapped_key: &str) -> AppResult<()> {
     validate_wrapped_blob(wrapped_key)
 }
 
+/// Refuse what would give an account a sealed vault, or a new one, on a server where that
+/// is turned off.
+pub(super) fn require_sealed_sync(config: &Config) -> AppResult<()> {
+    if config.sealed_sync {
+        return Ok(());
+    }
+    Err(AppError::Coded {
+        status: StatusCode::FORBIDDEN,
+        code: "sealed_sync_off",
+        message: "Sealed sync is turned off on this server".to_string(),
+        extra: None,
+    })
+}
+
 /// Where the account stands, its wrapped key, and any move in progress.
 pub async fn get_vault(
     State(state): State<Arc<AppState>>,
@@ -63,7 +78,7 @@ pub async fn get_vault(
     let in_progress =
         VaultRepository::current_move(&mut tx, &client.user_id, &client.client_id).await?;
 
-    Ok(Json(VaultResponse { vault, in_progress }))
+    Ok(Json(VaultResponse { vault, in_progress, sealed_sync: state.config.sealed_sync }))
 }
 
 /// Store the account's first key, or wrap the one it has again: a repair, or a
@@ -89,7 +104,7 @@ pub async fn put_key(
     }
     let condition = write_condition(&headers, req.replace)?;
 
-    if matches!(condition, WriteCondition::IfAbsent) {
+    if matches!(condition, WriteCondition::IfAbsent) && state.config.sealed_sync {
         // What an ended move left there, if its deletion was cut short. It can be a whole
         // vault, so it goes in batches, before this takes the write lock for itself.
         // Nothing that is in use goes, whatever the account turns out to have
@@ -107,6 +122,7 @@ pub async fn put_key(
         // An account emptied at some generation doesn't go back below it
         && generation >= vault.generation
     {
+        require_sealed_sync(&state.config)?;
         // An account can be emptied during a move. What is being prepared is sealed
         // under a key of its own, and may be at the very generation named here
         let in_progress =
