@@ -584,6 +584,7 @@ describe('a page', () => {
   it.each<[string, object, object]>([
     ['data that is no base64', { data: '####' }, {}],
     ['data with a line feed', { data: `${Buffer.from(DATA).toString('base64')}\n` }, {}],
+    ['data with a line feed inside', { data: Buffer.from(DATA).toString('base64').replace(/^.{40}/, '$&\n') }, {}],
     ['data without its padding', { data: Buffer.from(DATA.slice(0, 40)).toString('base64').replace(/=+$/, '') }, {}],
     ['data with bits set where none can be', { data: `${'A'.repeat(38)}B=` }, {}],
     ['data for URLs', { data: `${'A'.repeat(38)}-_` }, {}],
@@ -596,6 +597,7 @@ describe('a page', () => {
     ['an id with a line feed', { id: 'a\nb' }, { id: undefined }],
     ['an id with a control character of eight bits', { id: 'a\u0085b' }, { id: undefined }],
     ['an id over 200 bytes', { id: 'é'.repeat(101) }, { id: undefined }],
+    ['an id of 20 MB', { id: 'a'.repeat(20 * MB) }, { id: undefined }],
     ['a kind in capitals', { kind: 'Note' }, { kind: undefined }],
     ['a kind that is too long', { kind: 'a'.repeat(21) }, { kind: undefined }],
     ['no rev', { rev: null }, { rev: undefined }],
@@ -628,6 +630,7 @@ describe('a page', () => {
     ['has an empty cursor', page([], { nextCursor: '' })],
     ['has a cursor that is no text', page([], { nextCursor: 9 })],
     ['has a cursor that is too long', page([], { nextCursor: 'x'.repeat(1025) })],
+    ['has a cursor of 20 MB', page([], { nextCursor: 'x'.repeat(20 * MB) })],
     ['doesn\'t say whether there is more', page([], { hasMore: 'no' })],
     ['doesn\'t say how much is left', page([], { remaining: null })],
     ['has less than none left', page([], { remaining: -1 })],

@@ -56,7 +56,7 @@ const SLOWEST_BYTES_PER_SECOND = 16 * KB;
 const MAX_ANSWER_MS = 16 * 60_000;
 /** While an answer comes in: a line without a byte for this long is dead */
 const IDLE_MS = 60_000;
-/** For all of an answer, so that a server can't hold a sync by a byte a minute. Enough for 57 MiB on the slowest line */
+/** For all of an answer, so that a server can't hold a sync by a byte a minute. Enough for 56 MiB on the slowest line */
 const MAX_REPLY_MS = 60 * 60_000;
 
 // ---------------------------------------------------------------- Errors
@@ -282,18 +282,19 @@ const asObject = (value: unknown): Fields | undefined =>
   typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Fields : undefined;
 
 const utf8Length = (text: string) => new TextEncoder().encode(text).length;
-/** Without control characters, and with nothing that UTF-8 can't hold */
-const isPlainText = (value: unknown): value is string => typeof value === 'string' && /^[^\p{Cc}\p{Cs}]+$/u.test(value);
-const isId = (value: unknown): value is string => isPlainText(value) && value.length <= MAX_ID_BYTES && utf8Length(value) <= MAX_ID_BYTES;
+/** Without control characters, and with nothing that UTF-8 can't hold. Its length comes first, as a reply can be one long text */
+const isPlainText = (value: unknown, maxLength = 200): value is string =>
+  typeof value === 'string' && value.length <= maxLength && /^[^\p{Cc}\p{Cs}]+$/u.test(value);
+const isId = (value: unknown): value is string => isPlainText(value, MAX_ID_BYTES) && utf8Length(value) <= MAX_ID_BYTES;
 const isKind = (value: unknown): value is string => typeof value === 'string' && /^[a-z]{1,20}$/.test(value);
 /** The form of a rev, and of a key's id */
 const isTag = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/.test(value);
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isListOf = <T>(value: unknown, isOne: (entry: unknown) => entry is T): value is T[] => Array.isArray(value) && value.every(isOne);
 
-/** Only what an encoder writes. atob also takes whitespace, a missing padding and spare bits that are set */
+/** Only what an encoder writes. atob also takes whitespace, and an end without its padding or with spare bits set */
 function fromStrictBase64(text: string): Uint8Array | undefined {
-  if (text.length % 4 !== 0 || /\s/.test(text)) return undefined;
+  if (/\s/.test(text)) return undefined;
   try {
     const bytes = base64ToUint8Array(text);
     const lastBytes = bytes.length % 3 || 3;
@@ -560,7 +561,7 @@ export interface SealedPage {
 function readPage(value: unknown, cursor: string, limit: number): SealedPage | undefined {
   const { items: entries, nextCursor, hasMore, remaining, inboxCount } = asObject(value) ?? {};
   if (!Array.isArray(entries) || entries.length > limit) return undefined;
-  if (!isPlainText(nextCursor) || nextCursor.length > MAX_CURSOR_LENGTH) return undefined;
+  if (!isPlainText(nextCursor, MAX_CURSOR_LENGTH)) return undefined;
   if (typeof hasMore !== 'boolean' || !isCount(remaining) || !isCount(inboxCount)) return undefined;
   // It would be pulled for ever
   if (hasMore && (entries.length === 0 || nextCursor === cursor)) return undefined;

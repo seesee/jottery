@@ -14,7 +14,7 @@ import { keyManager } from './keyManager';
 import { readBody, type Body, type BodyKind, type JsonObject } from './sealedBody';
 import { deriveSyncKeys, legacyToken, openItem, revisionId, SealedDataError, sealItem, type SyncKeys } from './sealedFormat';
 import {
-  bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, deletionFrom, fileFrom, noteFrom, openSealed, sealBody,
+  bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, deletionFrom, fileFrom, isKnownKind, noteFrom, openSealed, sealBody,
   sealDeletion, sealFile, searchFrom, UnwritableItem, versionFrom,
 } from './sealedItems';
 
@@ -512,6 +512,11 @@ describe('the fixtures', () => {
 });
 
 describe('an item from a server', () => {
+  it('is passed over if it is of a later kind', async () => {
+    const item = await sealNote(await fullNote());
+    expect(['note', 'version', 'search', 'drawing', 'file', ''].filter(kind => isKnownKind({ ...item, kind }))).toEqual(['note', 'version', 'search']);
+  });
+
   it.each<[string, (item: SealedItem, other: SealedItem) => Partial<SealedItem>, unknown]>([
     ['with another item\'s data', (_, other) => ({ data: other.data }), { reason: 'sealed' }],
     ['under another rev', (_, other) => ({ rev: other.rev }), { reason: 'sealed' }],
