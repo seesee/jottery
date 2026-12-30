@@ -453,11 +453,13 @@ function versionsForBackup(notes: Note[], versions: NoteVersion[]): BackupVersio
     numbers.set(version, number);
   }
 
-  return versions.map(version => {
+  // The number for a server goes by the ones here, which this may change
+  return versions.map(({ wireNumber: _wireNumber, ...kept }, index) => {
+    const version = versions[index];
     const number = numbers.get(version) ?? version.version;
     const versionKey = numberedKey(version.noteId, number);
     return {
-      ...version, version: number, versionKey,
+      ...kept, version: number, versionKey,
       versionId: version.versionKey === versionKey ? undefined : version.versionKey,
     };
   });

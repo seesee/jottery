@@ -226,7 +226,7 @@ describe('content hashes', () => {
 });
 
 /** Fields that only this device may set, or only a sealed body */
-const PLANTED = { extra: '{"ciphertext":"AA==","iv":"AA=="}', versionId: ID, onlyBinned: true, deletionHeld: true, needsSync: true, serverHash: 'x' };
+const PLANTED = { extra: '{"ciphertext":"AA==","iv":"AA=="}', versionId: ID, wireNumber: 9, onlyBinned: true, deletionHeld: true, needsSync: true, serverHash: 'x' };
 
 describe('validateRemoteVersion', () => {
   function version(overrides: Record<string, unknown> = {}): SyncNoteVersion {

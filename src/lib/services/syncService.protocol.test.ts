@@ -28,6 +28,7 @@ import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { resolveKeepBoth, resolveKeepMine, resolveKeepServer, resolveMerge, storeConflict } from './conflictService';
 import { keyManager } from './keyManager';
+import { getDB, STORES } from './db';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
@@ -35,7 +36,7 @@ import { inboxItems, isLocked, isLocking, notes as appNotes, settings } from '..
 import { registerPendingSave } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { DEFAULT_SETTINGS } from '../types';
-import type { Note, SyncNote, SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse } from '../types';
+import type { Note, NoteVersion, SyncNote, SyncNoteVersion, SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse } from '../types';
 
 const ENDPOINT = 'https://sync.example.com';
 const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -2443,6 +2444,132 @@ describe('sync protocol', () => {
 
     it('takes no preview setting, which stays per device so that a server cannot turn one on', async () => {
       expect((await pulledVersion())?.showPreview).toBeUndefined();
+    });
+  });
+
+  // From a backup, or from when this device was in a sealed account
+  describe('versions with a key of their own, or a number that another has too', () => {
+    const KEY = ID(900);
+    const OTHER_KEY = ID(901);
+    const row = async (version: number, text: string, more: Partial<NoteVersion> = {}): Promise<NoteVersion> => ({
+      versionKey: `${ID(1)}:${version}`, noteId: ID(1), version, createdAt: `2026-01-0${version}T00:00:00.000Z`, syncedAt: NOW,
+      content: await encrypted(text), tags: [], attachments: [], reason: 'manual-sync', contentHash: HASH('d'), parentHash: null, ...more,
+    });
+    /** What the server has: the first version stored under a key stays, as in server/src/api/sync.rs */
+    let onServer: Map<string, SyncNoteVersion>;
+    let isSentBack: boolean;
+
+    async function vault(...rows: NoteVersion[]) {
+      onServer = new Map();
+      isSentBack = true;
+      await noteRepository.create(createTestNote({ id: ID(1), tags: [], content: await encrypted('now'), version: 4, needsSync: true }));
+      for (const version of rows) await getDB().put(STORES.NOTE_VERSIONS, version);
+      serve(() => ({ versions: isSentBack ? [...onServer.values()] : [] }), request => {
+        for (const version of request.versions) if (!onServer.has(version.versionKey)) onServer.set(version.versionKey, version);
+        return { accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })), rejected: [] };
+      });
+    }
+    const syncAgain = async () => {
+      await noteRepository.amend(ID(1), note => { note.needsSync = true; });
+      await syncService.syncNow();
+    };
+    const history = async () => {
+      const versions = await versionRepository.getVersionsForNote(ID(1));
+      return Promise.all(versions.map(async ({ versionKey, version, content }) => [versionKey, version, await cryptoService.decryptText(JSON.parse(content), masterKey)]));
+    };
+    const sent = async () => Promise.all([...onServer.values()].map(async ({ versionKey, version, content }) =>
+      [versionKey, version, await cryptoService.decryptText(JSON.parse(content), masterKey)]));
+
+    it('are the only ones that change what is sent', async () => {
+      const [one, two] = [await row(1, 'one', { color: 'red' }), await row(2, 'two', { syntaxLanguage: 'css', wordWrap: true })];
+      await vault(one, two);
+
+      await syncService.syncNow();
+
+      const { color: _color, ...wire } = one;
+      expect(pushes[0].versions).toEqual([two, wire]);
+      expect(await versionRepository.getVersionsForNote(ID(1))).toEqual([two, one]);
+    });
+
+    it('are sent under a number, and known again when they come back', async () => {
+      await vault(await row(1, 'one'), await row(2, 'mine', { versionKey: KEY }));
+
+      await syncService.syncNow();
+      await syncAgain();
+
+      expect(await sent()).toEqual([[`${ID(1)}:2`, 2, 'mine'], [`${ID(1)}:1`, 1, 'one']]);
+      expect(await history()).toEqual([[KEY, 2, 'mine'], [`${ID(1)}:1`, 1, 'one']]);
+    });
+
+    it('that share a number are all sent, each always under the same one', async () => {
+      await vault(await row(3, 'first'), await row(3, 'second', { versionKey: KEY }), await row(3, 'third', { versionKey: OTHER_KEY, createdAt: '2026-01-03T01:00:00.000Z' }));
+      const before = await history();
+
+      await syncService.syncNow();
+      // 4 is the note's own number
+      expect((await sent()).sort()).toEqual([[`${ID(1)}:3`, 3, 'first'], [`${ID(1)}:5`, 5, 'second'], [`${ID(1)}:6`, 6, 'third']]);
+
+      // The next versions made here leave those numbers alone
+      for (const text of ['a', 'b']) {
+        await noteService.updateNote(ID(1), { content: text });
+        await noteService.keepClosingVersion(ID(1));
+        await syncAgain();
+      }
+
+      expect((await sent()).slice(3).map(([, number, text]) => [number, text])).toEqual([[7, 'a'], [8, 'b']]);
+      expect((await history()).slice(2)).toEqual(before);
+    });
+
+    it('make way for another device\'s version of that number, and are sent under the next', async () => {
+      await vault(await row(3, 'mine', { versionKey: KEY }));
+      const theirs = { ...await row(3, 'theirs', { createdAt: NOW }) } as SyncNoteVersion;
+      onServer.set(theirs.versionKey, theirs);
+
+      await syncService.syncNow();
+      expect((await history()).map(([key, , text]) => [key, text]).sort()).toEqual([[KEY, 'mine'], [`${ID(1)}:3`, 'theirs']].sort());
+
+      await syncAgain();
+      expect(await sent()).toEqual([[`${ID(1)}:3`, 3, 'theirs'], [`${ID(1)}:5`, 5, 'mine']]);
+      expect(await history()).toHaveLength(2);
+    });
+
+    it('are known by what they hold if another device sent them under another number', async () => {
+      const mine = await row(3, 'mine', { versionKey: KEY });
+      await vault(await row(3, 'first'), mine);
+      await noteRepository.amend(ID(1), note => { note.needsSync = false; note.syncedAt = NOW; });
+      onServer.set(`${ID(1)}:9`, { ...mine, versionKey: `${ID(1)}:9`, version: 9 } as SyncNoteVersion);
+
+      await syncService.syncNow();
+      expect(await history()).toHaveLength(2);
+
+      await syncAgain();
+      expect((await sent()).sort()).toEqual([[`${ID(1)}:3`, 3, 'first'], [`${ID(1)}:9`, 9, 'mine']]);
+    });
+
+    it('keep the number a server knows them by when another of that number comes', async () => {
+      const known = await row(9, 'known', { versionKey: KEY });
+      await vault(known);
+      onServer.set(`${ID(1)}:3`, { ...known, versionKey: `${ID(1)}:3`, version: 3 } as SyncNoteVersion);
+      await noteRepository.amend(ID(1), note => { note.needsSync = false; note.syncedAt = NOW; });
+      await syncService.syncNow();
+      await getDB().put(STORES.NOTE_VERSIONS, await row(3, 'another', { versionKey: OTHER_KEY }));
+
+      await syncAgain();
+
+      expect((await sent()).map(([, number, text]) => [number, text])).toEqual([[3, 'known'], [5, 'another']]);
+    });
+
+    it('give way to a version that has the number as its key', async () => {
+      await vault(await row(3, 'first'), await row(3, 'second', { versionKey: KEY }));
+      await syncService.syncNow();
+      // As a sealed account can bring
+      await getDB().put(STORES.NOTE_VERSIONS, await row(5, 'fifth'));
+      isSentBack = false;
+      onServer.clear();
+
+      await syncAgain();
+
+      expect((await sent()).map(([, number, text]) => [number, text]).sort()).toEqual([[3, 'first'], [5, 'fifth'], [6, 'second']]);
     });
   });
 

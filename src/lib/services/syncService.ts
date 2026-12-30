@@ -1594,10 +1594,7 @@ class SyncService {
       const serverVersion = validated.value;
       if (deletedHere.has(serverVersion.noteId)) continue;
 
-      const existingVersion = await versionRepository.getVersion(
-        serverVersion.noteId,
-        serverVersion.version
-      );
+      const existingVersion = await versionRepository.getByKey(`${serverVersion.noteId}:${serverVersion.version}`);
 
       if (!existingVersion) {
         await versionRepository.storeRemoteVersion({
@@ -2237,7 +2234,7 @@ class SyncService {
 
     for (const note of notes) {
       // Get all versions for this note
-      const noteVersions = await versionRepository.getVersionsForNote(note.id);
+      const noteVersions = await versionRepository.getVersionsForPush(note);
 
       // Convert to SyncNoteVersion format (versions are already encrypted in storage)
       for (const version of noteVersions) {
