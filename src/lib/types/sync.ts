@@ -76,7 +76,10 @@ export interface SealedDevice {
   keyId: string;
   /** Opaque position in the server's sealed items. Not `pullCursor`, which is for version 1 */
   cursor?: string;
+  /** When a pull from the beginning last reached the end */
   lastFullPull?: string;
+  /** A later one has begun, and the cursor is its own */
+  isPullingAll?: true;
 }
 
 export type SealedKind = 'note' | 'version' | 'search';
@@ -97,11 +100,13 @@ export interface SealedItem {
 
 /** An item from the server that couldn't be verified, and so wasn't stored */
 export interface UnverifiedItem {
-  kind: SealedKind;
+  kind: SealedKind | 'file';
   id: string;
-  /** The server's name for the revision */
-  rev: string;
+  /** The server's name for the revision, if it gave one. A file has none */
+  rev?: string;
   reason: string;
+  /** The person chose this device's copy, so the next push says that it knows that revision */
+  isReplaced?: true;
 }
 
 /** What the server refused by itself, to be tried again once it changes or a day later */
@@ -117,7 +122,12 @@ export interface HeldBackItem {
 /** What the server can say it holds. Notes and searches have `serverHash`, and deletions `synced` */
 export type SentKind = 'version' | 'file';
 
-export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | { sent: true };
+/** How often in a row the connection was lost while a file was sent. The server may have closed it on one that is too large */
+export interface LostUploads {
+  lost: number;
+}
+
+export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | { sent: true };
 
 // Current sync status for UI display
 export interface SyncStatus {

@@ -92,6 +92,11 @@ function keysUnder(prefix: string): IDBKeyRange {
   return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
+/** Where it says why an item isn't stored, or isn't sent, or how sending a file went */
+export const unverifiedKey = (kind: UnverifiedItem['kind'], id: string) => `unverified:${kind}:${id}`;
+export const heldKey = (kind: HeldBackItem['kind'], id: string) => `held:${kind}:${id}`;
+export const lostUploadsKey = (fileId: string) => `lost:file:${fileId}`;
+
 type SealedTransaction = Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>;
 
 /** `isJoined`, within a transaction, so that what else it does can't come from before this device joined or left */
@@ -112,6 +117,12 @@ export async function hasPulledAllIn(tx: SealedTransaction): Promise<boolean> {
 export async function joiningIn(tx: SealedTransaction): Promise<string | undefined> {
   const device = await tx.objectStore(STORES.SEALED_SYNC).get(DEVICE_KEY) as SealedDevice | undefined;
   return device?.wrappedSyncKey;
+}
+
+/** Store how far a pull has got. For the caller to know that this device is still joined */
+export async function saveProgressIn(tx: SealedTransaction, progress: Pick<SealedDevice, 'cursor' | 'lastFullPull' | 'isPullingAll'>): Promise<void> {
+  const store = tx.objectStore(STORES.SEALED_SYNC);
+  await store.put({ ...await store.get(DEVICE_KEY) as SealedDevice, ...progress }, DEVICE_KEY);
 }
 
 /** `updateNoteSyncMetadata`, within a transaction */
@@ -429,12 +440,17 @@ class IndexedDBSyncRepository {
 
   /** The sync key, or null if this device hasn't joined. Only while unlocked */
   async getSyncKey(): Promise<Uint8Array | null> {
+    return (await this.openDevice())?.syncKey ?? null;
+  }
+
+  /** What is stored about this device's joining, with the key of that very joining. Null if it hasn't joined. Only while unlocked */
+  async openDevice(): Promise<{ device: SealedDevice; syncKey: Uint8Array } | null> {
     const device = await this.readDevice();
     if (!device) return null;
 
     const localKey = requireMasterKey();
     try {
-      return await cryptoService.unwrapMasterKey(localKey, JSON.parse(device.wrappedSyncKey));
+      return { device, syncKey: await cryptoService.unwrapMasterKey(localKey, JSON.parse(device.wrappedSyncKey)) };
     } catch {
       throw new CryptoError('decrypt', 'the sync key does not open with the key of this vault');
     }
@@ -453,11 +469,11 @@ class IndexedDBSyncRepository {
   }
 
   async recordUnverified(item: UnverifiedItem): Promise<void> {
-    await this.whileJoined(store => store.put(item, `unverified:${item.kind}:${item.id}`));
+    await this.whileJoined(store => store.put(item, unverifiedKey(item.kind, item.id)));
   }
 
   async forgetUnverified(kind: UnverifiedItem['kind'], id: string): Promise<void> {
-    await getDB().delete(STORES.SEALED_SYNC, `unverified:${kind}:${id}`);
+    await getDB().delete(STORES.SEALED_SYNC, unverifiedKey(kind, id));
   }
 
   async getHeldBack(): Promise<HeldBackItem[]> {
@@ -465,11 +481,11 @@ class IndexedDBSyncRepository {
   }
 
   async holdBack(item: HeldBackItem): Promise<void> {
-    await this.whileJoined(store => store.put(item, `held:${item.kind}:${item.id}`));
+    await this.whileJoined(store => store.put(item, heldKey(item.kind, item.id)));
   }
 
   async release(kind: HeldBackItem['kind'], id: string): Promise<void> {
-    await getDB().delete(STORES.SEALED_SYNC, `held:${kind}:${id}`);
+    await getDB().delete(STORES.SEALED_SYNC, heldKey(kind, id));
   }
 
   /**

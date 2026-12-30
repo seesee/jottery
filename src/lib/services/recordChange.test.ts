@@ -1201,6 +1201,11 @@ describe('the code', () => {
     'noteService.ts': ['noteRepository.amend'],
     // putStored and markSynced, called below, and encrypting an old row
     'savedSearchRepository.ts': [...repeat('.put(STORES.SAVED_SEARCHES', 2), 'objectStore(STORES.SAVED_SEARCHES).put'],
+    // What the server of a sealed account has: putNote, putSearch, removeNote and removeSearch. The rest reads
+    'sealedState.ts': [
+      'objectStore(STORES.NOTES).delete', 'objectStore(STORES.NOTES).put',
+      'objectStore(STORES.SAVED_SEARCHES).delete', 'objectStore(STORES.SAVED_SEARCHES).put',
+    ],
     // What a server of version 1 sent, and that it took what was pushed
     'syncService.ts': [
       ...repeat('noteRepository.amendWithSyncState', 2), 'noteRepository.createUnlessDeleted', 'noteRepository.deleteUnlessUnsent',

@@ -1,0 +1,217 @@
+/**
+ * One sync of a sealed account: what it was started with, what it has found so far, why it can
+ * stop, and the one way in which it stores anything.
+ *
+ * Between any two requests or transactions the app may change a note, lock, or leave the
+ * account. So a sync keeps nothing for true: each transaction reads again what it goes by.
+ */
+
+import type { IDBPTransaction } from 'idb';
+import { AppError, ApplicationLockedError } from '../errors';
+import type { HeldBackItem, SealedItem, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
+import { STORES, writeTogether, type JotteryDB } from './db';
+import { keyManager } from './keyManager';
+import { getVault, SealedSyncError, type SealedServer, type SealedSyncReason, type VaultRef } from './sealedClient';
+import { deriveSyncKeys, type SyncKeys } from './sealedFormat';
+import { joiningIn, syncRepository } from './syncRepository';
+
+// ---------------------------------------------------------------- Why a sync stops
+
+export type StopReason =
+  // The account is not what this device joined
+  | 'lowerGeneration' // the server was put back to before a move. Comes before every other reason
+  | 'needsKey' // another device changed the key
+  | 'needsUpgrade' // the server has only notes from before sealed sync
+  | 'serverEmpty'
+  // The server doesn't let this device in, or doesn't sync
+  | 'oldServer'
+  | 'revoked'
+  | 'disabled'
+  | 'switchedOff'
+  | 'updateRequired'
+  | 'moving' // another device has moved the account, or is doing so. Try again
+  // It can't take what is sent. The pull was still made
+  | 'overQuota'
+  // Try again
+  | 'busy'
+  | 'offline'
+  | 'timedOut'
+  | 'serverError'
+  | 'unreadableReply'
+  | 'replyTooLarge'
+  // On this device
+  | 'locked'
+  | 'left' // it left the account or joined another, or sync was switched off here
+  | 'alreadySyncing' // in this tab or another
+  | 'failed'; // see the outcome's error
+
+export class SyncStopped extends AppError {
+  readonly reason: StopReason;
+  readonly retryAfterSeconds?: number;
+
+  constructor(reason: StopReason, retryAfterSeconds?: number) {
+    super(`Sealed sync stopped: ${reason}`);
+    this.name = 'SyncStopped';
+    this.reason = reason;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+// A reason that is added to the client fails to type-check until it is here
+const REASONS: Record<SealedSyncReason, StopReason> = {
+  vault_changed: 'moving',
+  key_changed: 'moving',
+  move_in_progress: 'moving',
+  move_lost: 'moving',
+  copy_changed: 'moving',
+  copy_incomplete: 'moving',
+  update_required: 'updateRequired',
+  storage_quota_exceeded: 'overQuota',
+  sealed_sync_off: 'switchedOff',
+  old_server: 'oldServer',
+  revoked: 'revoked',
+  disabled: 'disabled',
+  // Where no item can be to blame, the server makes no sense
+  too_large: 'unreadableReply',
+  bad_request: 'unreadableReply',
+  unexpected: 'unreadableReply',
+  unreadable_reply: 'unreadableReply',
+  reply_too_large: 'replyTooLarge',
+  busy: 'busy',
+  timed_out: 'timedOut',
+  server_error: 'serverError',
+  offline: 'offline',
+  cannot_ask: 'failed',
+  locked: 'locked',
+};
+
+/** Why an error ends a sync. Undefined for one that isn't known, which is a fault of this client */
+export function stopFor(error: unknown): SyncStopped | undefined {
+  if (error instanceof SyncStopped) return error;
+  if (error instanceof ApplicationLockedError) return new SyncStopped('locked');
+  if (error instanceof SealedSyncError) return new SyncStopped(REASONS[error.reason], error.retryAfterSeconds);
+  // Whatever fails once the key is gone fails for that
+  return keyManager.isLocked() ? new SyncStopped('locked') : undefined;
+}
+
+// ---------------------------------------------------------------- What came of it
+
+export interface SealedOutcome {
+  /** Absent if it got to the end */
+  stopped?: StopReason;
+  /** What the server asked for, if it did */
+  retryAfterSeconds?: number;
+  /** For `failed` */
+  error?: unknown;
+  /** Items that the server took, and that were stored here */
+  pushed: number;
+  pulled: number;
+  /** Notes that are stored differently now, or not any more */
+  changedNoteIds: string[];
+  arrivedFileIds: string[];
+  /** Notes that this sync put into a conflict, or whose conflict has another server's side now */
+  conflictNoteIds: string[];
+  /** Notes put into the bin instead of deleted, as many went at once */
+  heldDeletions: number;
+  /** Everything that is known not to be in step, from earlier syncs too */
+  unverified: UnverifiedItem[];
+  heldBack: HeldBackItem[];
+  /** Entries of a page that were no items, and so have no name to be recorded under */
+  nameless: number;
+  /** Notes with files that neither this device nor the server has */
+  lackingFiles: { noteId: string; attachmentIds: string[] }[];
+  inboxCount: number;
+}
+
+export interface SealedRun {
+  server: SealedServer;
+  vault: VaultRef;
+  keys: SyncKeys;
+  /** Tells this joining from another, see `joiningIn` */
+  joining: string;
+  outcome: SealedOutcome;
+  /** Live notes deleted so far, and how many that may reach */
+  deletions: { used: number; limit: number | null };
+  /** By `kind id`: items not to be pushed again in this sync, as it could only end the same way */
+  givenUp: Set<string>;
+  /** Whether something is to go up in another round */
+  hasMoreToPush: boolean;
+  /** Files the server says it lacks, though items that it has name them */
+  missing: Set<string>;
+  /** Items whose answer had no room for all the files that are missing: sent again, they say the rest */
+  askAgain: SealedItem[];
+  /** Items the server called bad, by themselves. They are only to blame if it takes something else */
+  accused: HeldBackItem[];
+}
+
+/** Start with the joining that is stored now. Asks the server nothing */
+export async function startRun(server: SealedServer): Promise<SealedRun> {
+  const opened = await syncRepository.openDevice();
+  if (!opened) throw new SyncStopped('left');
+  const { device, syncKey } = opened;
+  return {
+    server,
+    vault: { generation: device.generation, keyId: device.keyId },
+    keys: await deriveSyncKeys(syncKey),
+    joining: device.wrappedSyncKey,
+    outcome: emptyOutcome(),
+    deletions: { used: 0, limit: null },
+    givenUp: new Set(),
+    hasMoreToPush: false,
+    missing: new Set(),
+    askAgain: [],
+    accused: [],
+  };
+}
+
+export const emptyOutcome = (): SealedOutcome => ({
+  pushed: 0, pulled: 0, changedNoteIds: [], arrivedFileIds: [], conflictNoteIds: [], heldDeletions: 0,
+  unverified: [], heldBack: [], nameless: 0, lackingFiles: [], inboxCount: 0,
+});
+
+/**
+ * Ask for the vault, and go on only if it is the one that this device has joined. A server that
+ * is behind this device comes first: whatever else it says is from before what is known here.
+ */
+export async function checkVault({ server, vault }: Pick<SealedRun, 'server' | 'vault'>): Promise<void> {
+  const now = await getVault(server);
+  if (now.generation < vault.generation) throw new SyncStopped('lowerGeneration');
+  if (now.state === 'legacy') throw new SyncStopped('needsUpgrade');
+  if (now.state === 'empty') throw new SyncStopped('serverEmpty');
+  if (now.generation !== vault.generation || now.keyId !== vault.keyId) throw new SyncStopped('needsKey');
+}
+
+// ---------------------------------------------------------------- Storing
+
+type RunStore = 'notes' | 'note_versions' | 'sync_metadata' | 'sealed_sync' | 'deletions' | 'saved_searches' | 'attachments';
+export type RunTransaction = Pick<IDBPTransaction<JotteryDB, RunStore[], 'readwrite'>, 'objectStore'>;
+
+/** Always in this order and all of them, but for the files, so that no write can forget one */
+const RUN_STORES: RunStore[] = [
+  STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS, STORES.SAVED_SEARCHES,
+];
+
+/**
+ * The one way in which a sync stores anything: in one transaction, which first makes sure that
+ * this device is still in the account that the sync is of.
+ */
+export function storeIn<Result>(
+  run: Pick<SealedRun, 'joining'>,
+  write: (tx: RunTransaction) => Promise<Result>,
+  { withFiles = false }: { withFiles?: boolean } = {}
+): Promise<Result> {
+  return writeTogether(withFiles ? [...RUN_STORES, STORES.ATTACHMENTS] : RUN_STORES, async tx => {
+    const metadata = await tx.objectStore(STORES.SYNC_METADATA).get('metadata') as SyncMetadata | undefined;
+    if (await joiningIn(tx) !== run.joining || !metadata?.syncEnabled) throw new SyncStopped('left');
+    return write(tx);
+  });
+}
+
+/** Store or remove records of the sync itself */
+export async function putRecords(tx: RunTransaction, records: Record<string, SealedSyncRecord | undefined>): Promise<void> {
+  const store = tx.objectStore(STORES.SEALED_SYNC);
+  for (const [key, record] of Object.entries(records)) {
+    if (record) await store.put(record, key);
+    else await store.delete(key);
+  }
+}

@@ -790,29 +790,8 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     const isServers = !isUnsent(note, syncState) && (!joined || hasPulledAll);
 
     const conflict = conflictState(noteId, {
-      serverContent: note.content,
-      serverTags: await storageToSync(note.tags, masterKey.key),
-      serverModifiedAt: note.modifiedAt,
-      serverVersion: note.version,
-      serverAttachments: note.attachments,
-      serverPinned: note.pinned,
-      serverSyntaxLanguage: note.syntaxLanguage,
-      serverWordWrap: note.wordWrap,
-      serverContentHash: contentHash,
-      serverParentHash: note.parentHash,
-      serverHashChain: note.hashChain,
+      ...await asServerSide({ ...note, contentHash }, masterKey.key, joined),
       ...(!isServers && { serverAcceptedHash: acceptedTokenOf({ ...note, contentHash }, syncState) }),
-      ...(joined && {
-        serverCreatedAt: note.createdAt,
-        serverArchived: !!note.archived,
-        serverArchivedAt: note.archivedAt,
-        serverLocked: !!note.locked,
-        serverLockedAt: note.lockedAt,
-        serverDeleted: note.deleted,
-        serverBinnedAt: note.deletedAt,
-        serverColor: note.color,
-        serverExtra: note.extra,
-      }),
     });
 
     // Joining or leaving marks the conflicts that are stored by then. One that isn't yet would
@@ -826,8 +805,39 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
   }
 }
 
+/**
+ * A note, as it is stored here, as the other side of a conflict.
+ * @param joined - Whether with the fields that only a sealed conflict has, which make it whole
+ */
+export async function asServerSide(note: Note, key: CryptoKey, joined: boolean): Promise<Omit<ConflictData, 'noteId' | 'detectedAt'>> {
+  return {
+    serverContent: note.content,
+    serverTags: await storageToSync(note.tags, key),
+    serverModifiedAt: note.modifiedAt,
+    serverVersion: note.version,
+    serverAttachments: note.attachments,
+    serverPinned: note.pinned,
+    serverSyntaxLanguage: note.syntaxLanguage,
+    serverWordWrap: note.wordWrap,
+    serverContentHash: note.contentHash,
+    serverParentHash: note.parentHash,
+    serverHashChain: note.hashChain,
+    ...(joined && {
+      serverCreatedAt: note.createdAt,
+      serverArchived: !!note.archived,
+      serverArchivedAt: note.archivedAt,
+      serverLocked: !!note.locked,
+      serverLockedAt: note.lockedAt,
+      serverDeleted: note.deleted,
+      serverBinnedAt: note.deletedAt,
+      serverColor: note.color,
+      serverExtra: note.extra,
+    }),
+  };
+}
+
 /** The sync state of a note that is in a conflict from now on */
-function conflictState(noteId: string, serverSide: Omit<ConflictData, 'noteId' | 'detectedAt'>): Partial<NoteSyncMetadata> {
+export function conflictState(noteId: string, serverSide: Omit<ConflictData, 'noteId' | 'detectedAt'>): Partial<NoteSyncMetadata> {
   return {
     noteId,
     lastSyncStatus: 'conflict',

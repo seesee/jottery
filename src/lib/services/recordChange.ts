@@ -26,7 +26,7 @@ import { isJoinedIn, syncRepository } from './syncRepository';
 import { deleteVersionsIn } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
-type ChangeTransaction = Pick<IDBPTransaction<JotteryDB, ChangeStore[], 'readwrite'>, 'objectStore'>;
+export type ChangeTransaction = Pick<IDBPTransaction<JotteryDB, ChangeStore[], 'readwrite'>, 'objectStore'>;
 
 /** What a transaction that changes a note needs */
 export const NOTE_CHANGE_STORES: Array<'notes' | 'note_versions' | 'sync_metadata' | 'sealed_sync'> = [
@@ -205,7 +205,7 @@ export async function readAgain(tx: ChangeTransaction, read: Note, { joined }: P
  * The new state of an item in a joined device: its token and chain, and that it is to be sent.
  * @param settled - The conflict that this ends, whose other side it is then built on
  */
-function revise(
+export function revise(
   current: Note | SavedSearch,
   { token, ownToken }: PreparedChange,
   syncState?: NoteSyncMetadata,
