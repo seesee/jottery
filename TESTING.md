@@ -11,7 +11,7 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 | Web client, unit and integration | `npm run test:run` | about 3,560 | `test.yml` |
 | Web client, end to end | `npm run test:e2e` | about 290 | `test.yml` |
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
-| Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 600 | `server-tests.yml` |
+| Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 830 | `server-tests.yml` |
 | TUI | `cd tui && cargo test --no-fail-fast` | about 770 | `tui-tests.yml` |
 | iOS | `xcodebuild test`, see below | about 1,500 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |

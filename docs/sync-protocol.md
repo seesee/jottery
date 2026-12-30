@@ -506,3 +506,522 @@ To adopt these additions, a client needs to:
 6. Honour `Retry-After` on 429.
 7. Say what it wants on every `PUT /auth/wrapped-key`, as described under [Wrapped master key](#wrapped-master-key), and treat 409 as "read it again".
 8. Read `skippedDeleted`, treating its absence as an empty list, and keep or remove those notes as set out under [What a client does with a deletion](#what-a-client-does-with-a-deletion).
+
+## Version 2, not yet in use
+
+The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
+
+This section is what the server does: routes, fields, limits and refusals. For the rest, see:
+
+- [the design](superpowers/specs/2026-12-30-sealed-sync-design.md): keys, what is sealed, revisions, and what a client does when it joins or moves. Where it and this section differ about the server, this section is right.
+- [sealed-item-fixture.json](sealed-item-fixture.json): the format, byte by byte.
+- [sync-rules-fixture.json](sync-rules-fixture.json): what a client does with each pulled item.
+
+### Conventions of version 2
+
+- Every `/api/v2` route takes a device's key: `Authorization: Bearer <apiKey>`. The 401 and 403 are those of [Errors](#errors).
+- **An older server, which has no version 2, answers these paths with 401**, even to a working key, and usually with `code: "session_expired"`, which no device route sends. So a 401 from `GET /api/v2/vault` doesn't yet mean that the device was revoked: ask `GET /api/v1/sync/status` with the same key. If that works, the server is an older one and needs updating. Don't discard the key.
+- Accounts, devices, sign-in, the inbox and live events stay under `/api/v1`, and work the same before and after a move.
+- Bodies are JSON in camelCase, sent with `Content-Type: application/json`, except files, which are raw bytes. Request fields the server doesn't know are ignored. Clients ignore response fields they don't know.
+- "May be missing" below means that a field can be left out or `null`. Every other request field is required. In a response every field listed is present, and `null` where the table says so; the only two that can be absent are `head` and `ancestor` of a [rejection](#how-a-push-is-judged).
+- Text in a path or query is percent-encoded. An id can hold `/`, `:` or `%`.
+- A request that can't be read gets 400, whatever is wrong with it: not JSON, no `application/json`, a missing or mistyped field, a missing query parameter. `PUT /vault/key` is the exception: there a wrong content type gets 415, and a missing or mistyped field 422.
+- Times in responses are RFC 3339 text. Treat `keyUpdatedAt` as opaque: compare it and send it back exactly as it came.
+- Nothing a refused request asked for is stored: every write is one transaction.
+
+**Time limits.** A request gets 60 seconds, counting its body, and then 408. The routes marked **bulk** get 15 minutes. The server handles 8 bulk requests at once, version 1's push and pull included, and the wait for a turn counts towards the 15 minutes. Past 256 requests of any kind at once it answers 503. Both 408 and 503 have `Retry-After`. A 408 doesn't say whether the request took effect, and nor does a lost connection, a 500 or a proxy's 502 or 504. Every write below can be sent again safely, and its section says what comes back.
+
+### The account's state and generation
+
+An account is in one of three states:
+
+| `state` | Meaning |
+|---|---|
+| `legacy` | It has notes, versions, saved searches, deletions or a wrapped key of version 1, and has never moved. [A move](#moving-an-account) converts them |
+| `empty` | It has nothing and no key. It takes a [first key](#the-wrapped-key) |
+| `ready` | It has a key, and syncs with version 2 |
+
+Its **generation** is a whole number that goes up whenever the key is replaced or the server's notes are deleted. It is 0 until the account has its first sealed vault, and it can skip numbers. The largest is 2^53 − 1. The **key id** names the key the generation is sealed under: 16 bytes as base64url without padding, so 22 characters.
+
+Every request for items or files names both. If the account isn't `ready` at exactly that generation and key id, the answer is 409 with `code: "vault_changed"`. The client then reads the vault again and acts on what it finds: a `legacy` account needs upgrading, a new key needs joining, an `empty` one was deleted, and a generation lower than one this device has seen means that the server was restored from a backup, or is lying.
+
+An account that is `empty` at generation 0 is still open to both versions: a version 1 push makes it `legacy`, and a first key makes it `ready`.
+
+```
+GET /api/v2/vault
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `state` | string | As above |
+| `generation` | integer | As above |
+| `keyId` | string or null | `null` unless `ready` |
+| `wrappedKey` | string or null | Exactly as it was sent. `null` unless `ready` |
+| `keyUpdatedAt` | string or null | Changes at every write of the wrapped key. `null` unless `ready`: for a `legacy` account the wrapped key and its time are still at [`GET /auth/wrapped-key`](#wrapped-master-key) |
+| `move` | object or null | The [move](#moving-an-account) in progress, if there is one |
+| `move.device` | string or null | The name of the device doing it. `null` if that device has been deleted |
+| `move.startedAt`, `move.lastActivity` | string | |
+| `move.mine` | boolean | Whether the device asking is the one doing it |
+
+### Items
+
+| Field | Type | Meaning and limits |
+|---|---|---|
+| `kind` | string | `note`, `version`, `search`, or one the server has never heard of: 1–20 letters `a`–`z`. Pass over kinds you don't know |
+| `id` | string | 1–200 bytes of UTF-8, no control characters. Unique within its kind, so a note and a search can share one |
+| `noteId` | string or null | The note a version belongs to, by the same limits as `id`. Required for a `version`; may be missing for the rest |
+| `rev` | string | The revision: exactly 22 of `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_` |
+| `ancestors` | string[] | Earlier revisions, newest first. Each as `rev`. Together at most 1 MiB of text, which is 47,662 revisions |
+| `blobs` | string[] | Ids of the files it refers to. Each as `id`. Together at most 1 MiB of text |
+| `gone` | boolean | Deleted for good. Not allowed for a `version`, which goes with its note |
+| `data` | string | The sealed body, in standard base64 with padding. Decoded, at least 29 bytes, and at most `MAX_NOTE_CONTENT_SIZE` + 1 MiB, which is 11 MiB unless the operator changed it |
+
+The server returns an item as it was sent, except that `blobs` comes back sorted and without repeats, and is empty for one that is `gone`. It keeps a deletion for as long as the account's vault lasts.
+
+An item that breaks a rule fails the whole request, with 400, or with 413 for a list or `data` that is too long. A device that has been offline for a very long time could in theory pass the 1 MiB of ancestors, so a client needs an answer to a 413 for a single item.
+
+#### Counted size
+
+The limits on size go by an item's **counted size**, which is what storing it takes, in bytes:
+
+- the decoded length of `data`, plus
+- the length of `ancestors` as compact JSON text: 2 for none, otherwise 25 for each revision, plus 1; plus
+- for each different id in `blobs`, twice the combined length of the user id, `kind`, the item's `id` and the file's id. Nothing for an item that is `gone`.
+
+The user id is the `userId` from registering the device, 36 characters. A file counts as its length.
+
+| Limit | Goes by | Over it |
+|---|---|---|
+| The account's upload limit, for one request | The counted size of all its items together, whatever becomes of them | 413 |
+| The same limit, for one file | Its length | 413 |
+| The largest request (`MAX_PAYLOAD_SIZE`, 100 MiB by default) | The body as sent, base64 and all. For a file, whichever of this and the upload limit is lower | 413 |
+| The quota, where the server enforces one | [Below](#what-counts-towards-the-quota) | 507, `storage_quota_exceeded` |
+| A page of a pull, and the copies in one push's reply | 16 MiB | The rest waits, or is left out |
+
+An account's upload limit is 5 MB unless the operator changed it, so it is often lower than the largest item. No field gives it. After a 413 for several items, send them again in halves. For one item by itself, hold it back for a while, sync everything else, and tell the user.
+
+### Pushing items
+
+```
+POST /api/v2/sync/push                                                  (bulk)
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `generation` | integer | |
+| `keyId` | string | |
+| `items` | [Item](#items)[] | At most 1,000; over that, 413. The same `kind` and `id` twice gets 400 |
+
+```json
+{
+  "generation": 1,
+  "keyId": "9zKDgsQSvjsn5iAmQCwYcQ",
+  "items": [
+    {
+      "kind": "note",
+      "id": "2f0c1f0e-6a53-4a52-9d2e-0f3a6b7c8d9e",
+      "noteId": null,
+      "rev": "N3jJkX0thim_2E9ngLPpdQ",
+      "ancestors": ["mlG2uXxxsgmVbmr-_2v73w"],
+      "blobs": ["7d1b6a52-3c1f-4d0b-8a55-1f2e3d4c5b6a"],
+      "gone": false,
+      "data": "AsqyPG1koa+9NrwLn7FCb8FtUf+KNCFEZ7qBsR/K0Sq7fxaw9T6M2LY="
+    }
+  ]
+}
+```
+
+The answer is 200 when the push was judged, even if every item was rejected:
+
+| Response field | Type | Meaning |
+|---|---|---|
+| `accepted` | `{ kind, id, rev }`[] | Stored, or held already. `rev` is the one that was pushed |
+| `rejected` | `{ kind, id, head, ancestor }`[] | Not built on the server's copy |
+| `skipped` | `{ kind, id }`[] | Versions whose note the server lacks, or has as deleted |
+| `missingBlobs` | string[] | Files that the accepted items name and the server doesn't hold, sorted, at most 1,000 |
+
+```json
+{
+  "accepted": [
+    { "kind": "note", "id": "2f0c1f0e-6a53-4a52-9d2e-0f3a6b7c8d9e", "rev": "N3jJkX0thim_2E9ngLPpdQ" }
+  ],
+  "rejected": [],
+  "skipped": [],
+  "missingBlobs": ["7d1b6a52-3c1f-4d0b-8a55-1f2e3d4c5b6a"]
+}
+```
+
+Each item is in exactly one of the first three lists. They aren't in the order of the request, so match them by `kind` and `id`.
+
+Sending the same push again is safe: what was stored the first time is accepted and changes nothing.
+
+Other refusals: 400, 409 `vault_changed`, 413, 507 `storage_quota_exceeded`.
+
+#### How a push is judged
+
+The push is one transaction that holds the write lock from its start, so of two pushes built on the same revision one is accepted and the other rejected. No clocks are involved. Versions are judged last, wherever they are in the request, so a note and its versions can go in the same push in any order.
+
+For anything but a version, against the server's copy of that `kind` and `id`:
+
+1. The server has none: accepted.
+2. It has the same `rev`: accepted, and nothing changes.
+3. Its `rev` is in the pushed `ancestors`: accepted, and replaces it.
+4. Otherwise: rejected.
+
+A deletion is a revision like any other. So one that isn't built on the server's copy is rejected, and an edit built on a deletion brings the item back. When a deleted note is accepted, the server removes the note's versions. No message says so: the other devices learn it from the note's deletion.
+
+For a version:
+
+1. The server has one of that `id`: accepted, and nothing changes, **even if its `rev` is another**. A version is never overwritten, so `accepted` says that a version is held under that id, not that it is this one.
+2. Its note is there and not `gone`: accepted, even if the note itself was rejected in this push.
+3. Otherwise: `skipped`. Nothing needs doing: its note is deleted, or was never sent.
+
+**A rejection** has the server's copy:
+
+- `head`: the server's item, which may be `gone`.
+- `ancestor`: for a note, the newest stored version whose revision is in the history of both the pushed note and the server's, counting each one's own `rev`. It is absent if there is no such version, and for other kinds.
+
+The copies in one reply take at most 16 MiB of counted size, except that the first rejection always has them, however large. From the first that doesn't fit, **the rest come without `head` and without `ancestor`**. A rejection without `head` says only that the item was refused. Push that item again **by itself**, and the reply has both. Don't fetch the item instead: that gives the head without the ancestor, which looks as if there were none.
+
+**`missingBlobs`** covers the accepted items only, including those held already. The list is complete only if it has **fewer than 1,000** ids. Otherwise upload what you hold of those and push the same items again, which changes nothing and gives the next ones. Always act on it: it is how a server that has lost a file gets it back.
+
+#### What counts towards the quota
+
+Only on a server that enforces quotas (`ENFORCE_STORAGE_QUOTA`). A push may not take the account's storage past its quota:
+
+- Each item that is stored counts by its whole counted size. An edit counts in full, although it replaces something, until the server measures the storage again, which it does every hour.
+- What the server holds already, what it rejects and what it skips count for nothing.
+- Deletions count for nothing, so a full account can still make room.
+- Each new file counts by its length.
+
+A copy being prepared by a move has a [limit of its own](#5-send-the-items-and-files). The old copy that is kept after an upgrade doesn't count.
+
+### Pulling items
+
+```
+POST /api/v2/sync/pull                                                  (bulk)
+```
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `generation` | integer | |
+| `keyId` | string | |
+| `cursor` | string | The last page's `nextCursor`, or `""` to start from the beginning |
+| `limit` | integer | May be missing. The most items in the page: 100 by default, and clamped to 1–500 |
+
+| Response field | Type | Meaning |
+|---|---|---|
+| `items` | [Item](#items)[] | What has changed since the cursor, in the order the server stored it |
+| `nextCursor` | string | Always present. The cursor for the next page, or for the next pull |
+| `hasMore` | boolean | Pull again at once with `nextCursor` |
+| `remaining` | integer | How many items come after this page |
+| `inboxCount` | integer | Items waiting in the inbox. Fetch them with [`GET /inbox`](INBOX-API.md#list-inbox-items) |
+
+```json
+{ "generation": 1, "keyId": "9zKDgsQSvjsn5iAmQCwYcQ", "cursor": "" }
+```
+
+```json
+{
+  "items": [
+    {
+      "kind": "version",
+      "id": "2f0c1f0e-6a53-4a52-9d2e-0f3a6b7c8d9e:1",
+      "noteId": "2f0c1f0e-6a53-4a52-9d2e-0f3a6b7c8d9e",
+      "rev": "mlG2uXxxsgmVbmr-_2v73w",
+      "ancestors": [],
+      "blobs": [],
+      "gone": false,
+      "data": "AsqyPG1koa+9NrwLn7FCb8FtUf+KNCFEZ7qBsR/K0Sq7fxaw9T6M2LY="
+    }
+  ],
+  "nextCursor": "v1.2",
+  "hasMore": true,
+  "remaining": 2,
+  "inboxCount": 0
+}
+```
+
+Refusals: 400, 409 `vault_changed`.
+
+- **The cursor is opaque**, and the rules under [Cursor mode](#cursor-mode) apply: save it only once the page has been applied, and go by `hasMore` alone. There is no timestamp mode.
+- **A cursor belongs to one generation.** When the generation changes, start again from `""`. The server can't tell that a cursor is from an earlier generation, and it doesn't refuse one: it would silently leave out items. Don't use a version 1 cursor here either.
+- A cursor the server can't read, or one ahead of all it has stored because it was restored from a backup, starts from the beginning.
+- A page ends at 16 MiB of counted size, though its first item always goes, so it can hold fewer items than `limit` and still have more behind it. As JSON it can be a third larger.
+- An item that changes again while a client is paging moves to the end, and is sent there.
+- A device's own pushes come back to it on its next pull.
+- An item can come before one it refers to: a version before its note, or an item before its files have arrived.
+
+```
+GET /api/v2/items/{kind}/{id}?generation=<generation>&keyId=<keyId>
+```
+
+Returns one [item](#items), for a client whose copy didn't open. Refusals: 400, 404 if there is none, 409 `vault_changed`. For example, version 3 of a note is `/api/v2/items/version/2f0c1f0e-6a53-4a52-9d2e-0f3a6b7c8d9e%3A3`.
+
+### Files
+
+```
+PUT /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>            (bulk)
+GET /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>            (bulk)
+```
+
+The body, each way, is the sealed file as raw bytes, `application/octet-stream`. The id has the limits of an item's `id`. A file is at least 29 bytes, and at most the account's upload limit, up to the server's largest request.
+
+| Answer to `PUT` | Meaning |
+|---|---|
+| 201, empty | The file is stored |
+| 200, empty | The server already has a file under this id, and has kept that one. **It doesn't say that it is the same file**: ids are never reused, so a client has no reason to send another |
+| 400 | The id isn't allowed, the file is shorter than 29 bytes, or the request can't be read |
+| 409 `vault_changed` | Checked before the body is read, and again before the file is stored |
+| 413 | Over the limit. Don't send it again at once |
+| 507 `storage_quota_exceeded` | |
+
+`GET` answers 200 with the file, 400, 404 if the server hasn't got it, or 409 `vault_changed`. A 404 isn't a removed attachment: another device may still be uploading it.
+
+- A file may be sent before or after the items that name it.
+- **A late file.** When a new file arrives that live items already name, versions included, the server moves those items to the end of the sequence, so every device gets them again on its next pull and can fetch the file. They are otherwise unchanged. It also sends a [live event](#live-events), and the commit of a move notices.
+- **A file that nothing names** is deleted after seven days. The time runs from when the last item naming it went, or from when it arrived. Sending such a file again starts it afresh, so send again, rather than assume, a file uploaded some time before its note. A version names its files too, which keeps them for as long as the version lasts.
+
+### The wrapped key
+
+```
+PUT /api/v2/vault/key
+```
+
+Stores the account's first key, or a new wrapping of the key it has, after a change of password or as a repair. It can't replace the key itself: that takes a [move](#moving-an-account).
+
+| Request field | Type | Meaning |
+|---|---|---|
+| `generation` | integer | From 1 to 2^53 − 1 |
+| `keyId` | string | |
+| `wrappedKey` | string | Opaque to the server. Not empty, at most 8,192 bytes |
+| `replace` | boolean | May be missing if the request has `If-Match` |
+
+A request has to say what it means to write over, as on the [old route](#wrapped-master-key). There, a write that doesn't say overwrites; here it gets 400.
+
+| Purpose | Send | Fails with |
+|---|---|---|
+| First key, of an `empty` account | `"replace": false` | `vault_changed` if the account is `legacy`, or has another key by now, or if `generation` is below the account's. `key_changed` if it has this very key already |
+| Repair | Header `If-Match: <keyUpdatedAt>` | `key_changed` if the wrapped key has been written since. `vault_changed` if the generation or key id isn't the account's |
+| Password change | `"replace": true` | `vault_changed`, as above |
+
+`If-Match` takes the `keyUpdatedAt` that `GET /vault` or the last write returned, with or without double quotes. There is no `ETag` header: that field stands in for it. `If-Match` wins if a request has both.
+
+Returns 200 with `{ "generation": 1, "keyUpdatedAt": "…" }`.
+
+**The first key's generation** is the client's to choose: 1 for a new account, and otherwise the `generation` of the empty account or, if this device has seen a higher one, one above that. If two devices send a first key at once, the second gets `vault_changed`, reads the vault and joins. If the reply to a first key is lost, send it again or read the vault: with `key_changed`, or this device's own `keyId` in the vault, it was stored.
+
+**During a move**, the account's present key can still be wrapped again, and the move's commit then gets [`key_changed`](#6-commit). A first key for an `empty` account gets 409 `move_in_progress` if a move is still recorded for it, which is rare, as deleting the server's notes ends one. A [start request](#1-start) from the device that has the move, or from another that may take it over, ends it, and answers `vault_changed`.
+
+Other refusals: 400 for a generation or key id that isn't allowed, an empty `wrappedKey`, or no condition; 413 for a longer one; 415 and 422 as under [Conventions](#conventions-of-version-2).
+
+### Moving an account
+
+A move makes a second copy of the account's data, sealed under a new key, beside the one in use, and then switches to it. It does two jobs: the **upgrade** of a `legacy` account, and the **replacement of the key** of a `ready` one. One device does it. Until the commit nothing else changes: every device can go on pushing and pulling the copy in use, that one included.
+
+| Route | | Purpose |
+|---|---|---|
+| `POST /api/v2/vault/next` | bulk | Start, or carry on |
+| `GET /api/v2/vault/next?after=<after>` | bulk | What has arrived |
+| `PUT /api/v2/vault/next/items` | bulk | Send items |
+| `PUT /api/v2/vault/next/blobs/{id}?moveId=<moveId>` | bulk | Send a file |
+| `POST /api/v2/vault/next/commit` | bulk | Switch |
+| `DELETE /api/v2/vault/next?moveId=<moveId>` | bulk | Give up |
+
+`moveId` stands in for the generation and key id. If this device doesn't hold that move any more, because another took it over, because it ended after seven days without activity, or because the server's notes were deleted, each of these but the first two answers 409 `move_lost`. The device then reads the vault. If the vault's `keyId` is that of its own pending key, the move had been committed. If not, it discards the pending key and starts again, if a move is still wanted.
+
+#### 1. Start
+
+`POST /vault/next` with `{ "takeOver": false }`. The field may be missing, but not the body: send `{}`. Returns 201:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `moveId` | string | |
+| `generation` | integer | The generation the new copy will have. The new key is wrapped for this number, so take it from here and don't work it out: it is 1 or more above the present one |
+
+- **If this device already has a move, it gets that one back**, with the same `moveId` and everything already sent, also as a 201. Sending the request again after a lost reply is therefore safe.
+- 409 `move_in_progress`: another device has a move. The body also has `device` (string or null) and `lastActivity` (string). Tell the user which device it is. Go to step 2 if they want this one to do it.
+- 409 `vault_changed`: the account is `empty`, so there is nothing to move. It takes a first key.
+
+#### 2. Taking over
+
+`{ "takeOver": true }` ends another device's move, deletes its copy and starts afresh, with a new `moveId` and usually a new generation. It is allowed once the other move has had no activity for 15 minutes, or at once if its device has been deleted; a device that is only revoked still counts. Before that the answer is `move_in_progress` again. For a device's own move `takeOver` changes nothing.
+
+Activity is a start, items or a file that the server took, or the beginning of a file's upload. Refused requests, reading the list and reading the account's data aren't. A device that needs longer than that to read or convert something sends the start request again meanwhile.
+
+#### 3. Make the new key, or find the pending one
+
+For a new move, make a key and save it as pending, with the `moveId` and generation, before sending anything. For one it got back, the device needs the key that the copy so far was sealed under. If it no longer has that key, it has to give the move up (`DELETE`, below) and start again, as nothing would open what it sent before.
+
+**What has arrived.** `GET /vault/next` lists it, a page of up to 2,000 entries at a time, the items first and then the files:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `moveId`, `generation` | | As from the start |
+| `items` | `{ kind, id, rev }`[] | |
+| `blobs` | string[] | |
+| `after` | string or null | Send it as `after` for the next page. `null` on the last |
+
+**Leave `after` out for the first page.** It is opaque. Refusals: 400 for an `after` the server didn't give, an empty one included; 404 if this device has no move.
+
+#### 4. Read the copy in use
+
+Read all of it, page by page, and keep the cursor it was read up to together with the pending key. If the cursor is lost, read everything again from the start; what was sent already does no harm.
+
+- **`ready`**: [pull](#pulling-items) from `""` with the present generation and key id, and `GET /blobs/{id}` for the files that the items name.
+- **`legacy`**: first the [wrapped key](#wrapped-master-key), keeping its `updatedAt`, then `POST /api/v1/sync/pull` in [cursor mode](#cursor-mode) from `""`, without `lastSyncAt`, and `GET /api/v1/sync/attachments/{id}` for files the pull didn't bring, such as those of a version. Send the header [`Jottery-Format: 2`](#what-old-clients-get) with all three.
+
+A file that gets 404 was lost by the server or hasn't arrived yet. Convert the item all the same: the file isn't an obstacle.
+
+#### 5. Send the items and files
+
+`PUT /vault/next/items` with `{ "moveId": string, "items": Item[] }`, and one `PUT /vault/next/blobs/{id}` for each file, as raw bytes. The checks and limits are those of an ordinary [push](#pushing-items) and [file](#files): 1,000 items and the upload limit for each request, the same limits on each item, no item twice in one request. The differences:
+
+- Items aren't judged. Each replaces what the new copy has under its `kind` and `id`, whatever the revisions, so the order doesn't matter, and sending again is safe. Nothing can be taken out of the copy again.
+- Versions are taken without their note.
+- Items get 204 and no body, with nothing about missing files. A file gets 201, or 200 if the copy has one under that id.
+- **Quota.** On a server that enforces quotas, the whole new copy may take as much as the quota, or twice what the account's data takes now as the server reckons it, whichever is more. So a full account can still move. Over it: 507 `storage_quota_exceeded`. The move stays as it was, and the user has to make room, or ask the operator for a higher quota.
+- Files that nothing names aren't deleted while the move lasts.
+
+Refusals: 400, 409 `move_lost`, 413, 507. An item or file that gets 413 by itself can't be moved while the account's upload limit is what it is. Treat it like one that can't be opened: finish the rest, and leave it behind only if the user agrees.
+
+#### 6. Commit
+
+`POST /vault/next/commit`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `moveId` | string | |
+| `keyId` | string | The new key's |
+| `wrappedKey` | string | The new key, wrapped for the new generation. Limits as under [The wrapped key](#the-wrapped-key) |
+| `keyUpdatedAt` | string | The time of the wrapped key **that is being replaced**, as read before this move: `keyUpdatedAt` from `GET /vault` for a `ready` account, `updatedAt` from `GET /auth/wrapped-key` for a `legacy` one. Missing or `null` only if the account has no wrapped key, which an old one may not |
+| `items` | integer | How many different items the new copy holds: everything sent, deletions and all versions included |
+| `blobs` | integer | How many files it holds |
+| `readUpTo` | string | The last `nextCursor` from step 4, from whichever version was read |
+
+An example, with the wrapped key's three values cut short, and its answer:
+
+```json
+{
+  "moveId": "4d40b780-67b3-4cd6-988c-3c2f8a718c8a",
+  "keyId": "qLr0mYc3Tn2sVd8xWk1b5g",
+  "wrappedKey": "{\"v\":2,\"kdf\":\"pbkdf2-sha256\",\"iterations\":1000000,\"salt\":\"…\",\"iv\":\"…\",\"ciphertext\":\"…\"}",
+  "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00",
+  "items": 1204,
+  "blobs": 87,
+  "readUpTo": "v1.2210"
+}
+```
+
+```json
+{ "generation": 2, "keyUpdatedAt": "2026-12-30T17:31:48.733706+00:00" }
+```
+
+In one transaction the server checks everything and switches. It checks in this order, and gives the first thing that is wrong. A refusal changes nothing, and the move and its copy stay:
+
+| Refusal | Why | What to do |
+|---|---|---|
+| 400 | The request can't be read, the key id isn't allowed, or `wrappedKey` is empty. Also if `keyId` is the account's present one: a key can't be replaced by itself | A fault in the client |
+| 413 | `wrappedKey` is too long | A fault in the client |
+| 409 `move_lost` | As above | Read the vault, as above |
+| 409 `vault_changed` | The account is empty | Read the vault. There is nothing left to move |
+| 409 `key_changed` | The wrapped key was written during the move, usually by a change of password on another device | Read the wrapped key and its time again. Ask for the password that opens it, wrap the **same** pending key with that, and commit again with the new `keyUpdatedAt`. The copy is still good |
+| 409 `copy_changed` | Something in the copy in use has changed since `readUpTo`: a push, a file that arrived late, or for a `legacy` account anything a pull returns | Read on from `readUpTo`, convert and send what comes, and commit again with the new counts and cursor |
+| 409 `copy_incomplete` | The new copy doesn't hold `items` items and `blobs` files | Go through [the list](#3-make-the-new-key-or-find-the-pending-one), send what is missing, correct the counts and commit again |
+
+A `readUpTo` that the server can't read counts as the very start, so it gets `copy_changed` unless the account has nothing at all.
+
+**If the reply is lost, send the same commit again.** If the switch was made, the answer is 200 with the vault's present `generation` and `keyUpdatedAt`, for as long as that key is the account's. The server recognises the commit by its `keyId`. Should another device have replaced the key again since, the answer is `move_lost`, and the vault says the rest. A 408 or 500 can also come after the switch, because the reply waits for earlier copies to be deleted; sending the commit again finishes that too.
+
+**After the counts have been checked**, the server drops the versions of every note that is `gone` in the new copy, as a push would have. Count them all the same.
+
+The device then marks its pending key as current, forgets its cursor and pulls everything from `""`. The other devices get a live event, and `vault_changed` on their next request.
+
+#### Giving up
+
+`DELETE /vault/next?moveId=<moveId>` ends the move and deletes its copy. Returns 204. Sent again, it gets `move_lost`, which here means that it is done. The account is as it was.
+
+#### If the account is emptied during a move
+
+Deleting the server's notes ends the move, whichever state the account was in, so the device gets `move_lost`. It must not bring the notes back by itself: it reads the vault, and does what it does for any account whose notes were deleted.
+
+### What happens to earlier copies
+
+**After an upgrade** the version 1 data, with its wrapped key, is kept for 30 days, so that the operator can recover from it. No route reads or writes it any more, whatever headers are sent, and it doesn't count towards the quota. Then the server deletes it.
+
+**When a key is replaced**, everything sealed under earlier keys is deleted, with their wrapped keys, and so is a kept version 1 copy, even if its 30 days aren't over. The wrapped keys go with the switch itself, and the commit's reply waits for the rest. What is cut short is finished by the next commit sent again, or within the hour. The operator's backups are beyond the server's reach, so a client must not promise more than this.
+
+### Deleting the server's notes
+
+```
+DELETE /api/v1/user/notes
+```
+
+This stays a version 1 route, and takes a user session and the password as [described above](#dashboard-sessions). It gains one field:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `currentPassword` | string | As before |
+| `atLeastGeneration` | integer | May be missing. The highest generation this device has seen, from 0 to 2^53 − 2 |
+
+For an account that has a sealed vault, or once had one, it deletes everything synced: items, files, the wrapped key, a move and its copy, and a kept version 1 copy. The account becomes `empty`, at the first generation above both its own and `atLeastGeneration`. Without that field, a device that has seen a higher generation, because the server was restored from a backup, would go on refusing the account.
+
+Returns 204 without a body, so read the vault for the generation. 400 means an `atLeastGeneration` out of range, or that no generation is left, and nothing was deleted. A 408 can come although the account is already empty: read the vault.
+
+For any other account it does what it always has: the notes, attachments and versions go, and saved searches, deletions and the wrapped key stay, so the account is usually still `legacy`. It also ends a move and deletes its copy. `atLeastGeneration` is checked but not used.
+
+### What old clients get
+
+Once an account has a sealed vault, from a move or from a first key, and for good, even if it is emptied later, these answer 426 with `code: "update_required"` and an `error` that asks the user to update Jottery:
+
+| Route | Read with `Jottery-Format: 2` |
+|---|---|
+| `POST /api/v1/sync/push` | |
+| `POST /api/v1/sync/pull` | yes |
+| `GET /api/v1/sync/attachments/{id}` | yes |
+| `DELETE /api/v1/sync/notes/{id}` | |
+| `GET /api/v1/auth/wrapped-key` | yes |
+| `PUT /api/v1/auth/wrapped-key` | |
+| `GET` and `PUT /api/v1/user/wrapped-key` | |
+
+`POST /api/v1/user/change-password` does too if it carries a `wrappedBlob`, and then the password isn't changed either. Without one it works.
+
+The server also has a switch that closes these routes to **every** account, moved or not. It is off, and no setting turns it on: it is a constant in the code, for a later release. While it is on, an account that is still `legacy` can be read, but not written, through the three routes marked "yes" if the request has the header `Jottery-Format: 2`, exactly once and with exactly that value. That is how a new client will fetch what it has to convert, so send it now with those three. While the switch is off the header changes nothing, and it never opens an account that has moved. With the switch on, `DELETE /user/notes` also makes any account `empty`, as if it had moved.
+
+Everything else in version 1 stays open. For an account with a sealed vault, `noteCount` in `GET /sync/status` and `GET /user/account` counts the notes that aren't `gone`, **including those in the bin**, which the server can't see. `attachmentCount` counts the files those notes name and the server holds, and `storageUsedBytes` is the counted size of the vault in use, without a copy being prepared or a kept old one.
+
+### Live events
+
+The [stream](#live-updates) is the same, and so is its one event. The other devices are told when a push stores something, when a late file arrives, and when a move is committed. When a sealed vault is emptied, every device is told, as no device did it. A new wrapping of the key, and the progress of a move, aren't announced. An event says only that something changed: pull, and if that gets `vault_changed`, read the vault.
+
+### Error codes
+
+An error is `{ "error": "message", "code": "…" }`. Go by `code`, and by the status where there is none. The message may change.
+
+| Status | `code` | Meaning | What a client does |
+|---|---|---|---|
+| 409 | `vault_changed` | The account isn't `ready` at the generation and key id named. From a start or a commit: it is `empty`. From a first key: it isn't empty, or its generation is higher | Read the vault and act on its state and generation. Don't repeat the request as it is |
+| 409 | `key_changed` | The wrapped key was written since the time named, or the account has its first key already | Read the wrapped key again and decide again. In a commit, wrap the pending key again |
+| 409 | `move_in_progress` | Another device is moving the account; from a first key, any device. Also has `device` and `lastActivity` | Tell the user which device. Offer to take over after 15 minutes |
+| 409 | `move_lost` | This device doesn't hold the move it named | Read the vault: with the pending key's id there, the move was committed. If not, discard the pending key |
+| 409 | `copy_changed` | The copy in use has changed since `readUpTo` | Read on from there, convert, send, commit again |
+| 409 | `copy_incomplete` | The new copy doesn't hold as much as the commit says | Compare with the list, send what is missing, commit again |
+| 426 | `update_required` | A version 1 route, for an account that has a sealed vault | An old client: tell the user to update. A client that knows version 2: read the vault, and use version 2 |
+| 507 | `storage_quota_exceeded` | What was sent doesn't fit in the quota | Tell the user to make room. Deletions still work. For a move, see [step 5](#5-send-the-items-and-files) |
+| 401 | `session_expired` | From `DELETE /user/notes`: no session, or it has ended. A 401 without a code is a wrong password | Sign in again |
+| 403 | `password_required` | From `DELETE /user/notes`: no password sent, and the session isn't fresh | Ask for the account password |
+| 403 | `password_change_required` | From `DELETE /user/notes`: the account must change its password first | Send the user to change it |
+| 403 | `account_inactive` | From `DELETE /user/notes`: the account is deactivated or not approved | Sign out and show the message |
+| 429 | `rate_limited` | Too many wrong passwords, or too many event streams. Also has `retryAfter`, in seconds | Wait that long |
+
+Without a code:
+
+| Status | Meaning | What a client does |
+|---|---|---|
+| 400, 415, 422 | The request can't be read, or breaks a rule above | A fault in the client. Don't repeat it |
+| 401, 403 | On a device route, as under [Errors](#errors) | On 401, first make sure that [the server has version 2](#conventions-of-version-2), then register again. On 403, stop syncing and tell the user |
+| 404 | No such item or file, or this device has no move | See the route |
+| 405 | The wrong method | A fault in the client |
+| 408, 503 | Too slow, or too busy | Send the same request again after `Retry-After` |
+| 413 | Over a limit of [Items](#items) or [Files](#files) | Send less at once |
+| 500 | A fault in the server | Send the same request again later |
