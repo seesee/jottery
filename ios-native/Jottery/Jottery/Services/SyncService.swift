@@ -572,8 +572,10 @@ actor SyncService {
             guard !pendingConflicts.contains(where: { $0.id == rejected.id }),
                   let record = try noteRepo.getRaw(id: rejected.id) else { continue }
             // Once this service has been stopped, the change can be the user settling
-            // this very conflict in the next one. The note's next push says.
-            if isShutDown, record.modifiedAt != pushed[rejected.id]?.modifiedAt { continue }
+            // this very conflict in the next one. The note's next push says. Taking the
+            // server's side moves the hash and not the date, and a flag the date alone.
+            if isShutDown, let sent = pushed[rejected.id],
+               record.modifiedAt != sent.modifiedAt || record.contentHash != sent.contentHash { continue }
 
             if !record.needsSync {
                 // Sent only because this is the first sync. If the server's copy grew

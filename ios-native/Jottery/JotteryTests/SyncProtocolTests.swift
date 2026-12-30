@@ -2311,7 +2311,7 @@ struct SyncProtocolTests {
 
     private func refuseWith(
         serverContent: String, serverTags: [String] = [], serverAttachments: [AttachmentRef] = [],
-        serverLanguage: String? = nil, ancestorContent: String? = nil
+        serverLanguage: String? = nil, serverChain: [String]? = ["server-hash"], ancestorContent: String? = nil
     ) {
         ScriptedServerProtocol.pushHandler = { request in
             let rejected = request.notes.map { note in
@@ -2319,7 +2319,7 @@ struct SyncProtocolTests {
                     id: note.id, reason: "conflict", serverModifiedAt: "2026-11-05T09:00:00Z",
                     serverContent: serverContent, serverTags: serverTags, serverVersion: 9,
                     serverAttachments: serverAttachments, serverPinned: false, serverSyntaxLanguage: serverLanguage,
-                    serverContentHash: "server-hash", serverHashChain: ["server-hash"], ancestorContent: ancestorContent
+                    serverContentHash: "server-hash", serverHashChain: serverChain, ancestorContent: ancestorContent
                 )
             }
             return .init(body: (try? JSONEncoder().encode(SyncPushResponse(accepted: [], rejected: rejected))) ?? Data())
@@ -4829,11 +4829,13 @@ struct SyncProtocolTests {
         #expect(await relaunch(fixture).pendingConflicts.isEmpty)
     }
 
-    /// The same with a refusal that arrives after the other service had its own.
-    @Test func aStoppedServiceDoesNotStoreALateRefusal() async throws {
+    /// The same with a refusal that arrives after the other service had its own. Taking
+    /// the server's side leaves the note's date alone, and moves its hash.
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    func aStoppedServiceDoesNotStoreALateRefusal(strategy: ConflictResolutionStrategy) async throws {
         let fixture = try makeFixture()
         let note = try fixture.repo.create(content: "as pushed", key: key)
-        refuseWith(serverContent: try serverCopy())
+        refuseWith(serverContent: try serverCopy(), serverChain: nil)
         let refuse = ScriptedServerProtocol.pushHandler
         let old = fixture.service
         let new = relaunch(fixture)
@@ -4845,7 +4847,7 @@ struct SyncProtocolTests {
             Self.whileWaiting {
                 await old.stop()
                 await new.addPendingConflictForTesting(found)
-                let settled = try await new.resolveConflict(noteId: note.id, strategy: .keepLocal)
+                let settled = try await new.resolveConflict(noteId: note.id, strategy: strategy)
                 #expect(settled)
             }
             return refuse(request)
@@ -4855,8 +4857,13 @@ struct SyncProtocolTests {
 
         #expect(try storedConflicts(fixture).isEmpty)
         let record = try #require(try fixture.repo.getRaw(id: note.id))
-        #expect(record.needsSync, "it goes up with the next sync")
-        #expect(record.parentHash == "server-hash")
+        if strategy.keepsLocalText {
+            #expect(record.needsSync, "it goes up with the next sync")
+            #expect(record.parentHash == "server-hash")
+        } else {
+            #expect(!record.needsSync, "it's what the server has")
+            #expect(record.contentHash == "server-hash")
+        }
     }
 
     // MARK: - A backup of a vault that had never synced

@@ -825,6 +825,10 @@ enum BackupService {
 
     /// The last hash a server accepted of an item, nil if the backup doesn't say. Web
     /// leaves an old one behind once nothing is unsent, when it's the item's own.
+    ///
+    /// That is no proof that a server accepted the item: released web also clears
+    /// `needsSync` on a note that the server refused, for as long as it's in a conflict,
+    /// and the backup doesn't tell such a note from one that was accepted.
     private static func acceptedHash(_ serverHash: String?, own: String?, needsSync: Bool?) -> String? {
         guard serverHash != nil, needsSync == false else { return serverHash }
         return own
