@@ -542,6 +542,38 @@ describe('the cursor', () => {
     expect(cursors()).toHaveLength(1);
   });
 
+  it('that comes back in the same pull is a reply that makes no sense, and nothing of its page is stored', async () => {
+    await many(1);
+    const item = vault.server.held(vault.account, 'note', ID(100))!;
+    // Each page has something, and moves on from the one before it
+    vault.server.before = async request => {
+      if (!isPull(request)) return undefined;
+      if (cursors().length > 10) throw new Error('round and round');
+      const from = cursors().at(-1);
+      return json({ items: [item], nextCursor: from === 'one' ? 'two' : 'one', hasMore: true, remaining: 1, inboxCount: 0 });
+    };
+    expect((await syncSealed(vault.account)).stopped).toBe('unreadableReply');
+    expect(cursors()).toEqual(['', 'one', 'two']);
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ cursor: 'two' });
+    expect((await syncRepository.getSealedDevice())!.lastFullPull).toBeUndefined();
+
+    // Nor does the next pull go round, and one that finds an end is as any other
+    vault.server.requests = [];
+    expect((await syncSealed(vault.account)).stopped).toBe('unreadableReply');
+    expect(cursors()).toEqual(['two', 'one']);
+    vault.server.before = undefined;
+    await synced(vault);
+  });
+
+  it('may stay where it is on the last page', async () => {
+    await many(1);
+    await synced(vault);
+    vault.server.requests = [];
+    await synced(vault);
+    expect(cursors()).toEqual(['v2.1.1']);
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ cursor: 'v2.1.1' });
+  });
+
   it('starts again every 30 days, and finds what was missed', async () => {
     await many(1);
     await synced(vault);

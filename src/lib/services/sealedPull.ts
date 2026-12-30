@@ -43,8 +43,12 @@ async function begin(run: SealedRun): Promise<{ cursor: string; isWhole: boolean
 export async function pull(run: SealedRun, onPage?: (applied: number, remaining: number) => void): Promise<void> {
   const { cursor: start, isWhole } = await begin(run);
   let cursor = start;
+  const followed = new Set<string>();
   for (let hasMore = true; hasMore;) {
+    followed.add(cursor);
     const page = await pullItems(run.server, run.vault, cursor);
+    // Each page may look right by itself while the server goes round in a circle
+    if (page.hasMore && followed.has(page.nextCursor)) throw new SyncStopped('unreadableReply');
     await holdAccused(run);
     run.outcome.inboxCount = page.inboxCount;
     await applyPage(run, page.items);
