@@ -1,5 +1,3 @@
-use std::collections::{HashMap, HashSet};
-
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -29,6 +27,13 @@ pub struct NoteVersion {
     pub content_hash: Option<String>,
     pub parent_hash: Option<String>,
     pub extra: UnknownFields,
+}
+
+impl NoteVersion {
+    /// Whether its key is made from its number, as every version's was before sealed sync
+    pub fn is_named_by_number(&self) -> bool {
+        self.version_key == format!("{}:{}", self.note_id, self.version)
+    }
 }
 
 /// Reason why a version was created
@@ -128,14 +133,6 @@ impl StoredVersion {
             extra: decrypt_extra(crypto, self.extra.as_deref(), key),
         })
     }
-}
-
-/// The numbers a note's versions go by at a server of today
-pub struct SyncNumbers {
-    /// Of every version, by its key here
-    pub by_key: HashMap<String, i32>,
-    /// Those that `keep_numbers` still has to store
-    pub new: Vec<(String, i32)>,
 }
 
 /// Repository for note version operations
@@ -248,7 +245,7 @@ impl<'a> NoteVersionRepository<'a> {
         let mut stmt = self.conn.prepare(
             "SELECT version_key FROM note_versions WHERE note_id = ?1 AND pushed = 0"
         )?;
-        let unpushed: HashSet<String> = stmt
+        let unpushed: std::collections::HashSet<String> = stmt
             .query_map(params![note_id], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
 
@@ -260,96 +257,6 @@ impl<'a> NoteVersionRepository<'a> {
             .into_iter()
             .filter(|version| unpushed.contains(&version.version_key))
             .collect())
-    }
-
-    /// The number each of a note's versions goes by at a server of today.
-    ///
-    /// Such a server knows a version only as `<noteId>:<number>`, and keeps the first it gets
-    /// under one. Here two can share a number, or have an id for a key, after a sealed account
-    /// or a backup of one. A version whose key is made from its number goes by that. Of the
-    /// others the oldest keeps a number nobody has, and the rest get the next free one, as in
-    /// a backup. `current` is the note's own number, which isn't free.
-    pub fn numbers_for_sync(&self, note_id: &str, current: i32) -> Result<SyncNumbers> {
-        let mut stmt = self.conn.prepare(
-            "SELECT version_key, version, sent_as FROM note_versions
-             WHERE note_id = ?1 ORDER BY version, created_at, version_key",
-        )?;
-        let versions: Vec<(String, i32, Option<i32>)> = stmt
-            .query_map(params![note_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<rusqlite::Result<_>>()?;
-
-        let mut numbers: HashMap<String, i32> = versions.iter()
-            .filter_map(|(key, _, sent_as)| Some((key.clone(), (*sent_as)?)))
-            .collect();
-        let mut held: HashSet<i32> = numbers.values().copied().collect();
-        for (key, number, sent_as) in &versions {
-            if sent_as.is_none() && *key == format!("{note_id}:{number}") && held.insert(*number) {
-                numbers.insert(key.clone(), *number);
-            }
-        }
-
-        let mut taken: HashSet<i32> = versions.iter().map(|(_, number, _)| *number).chain([current]).collect();
-        taken.extend(&held);
-        let mut new = Vec::new();
-        for (key, number, _) in versions {
-            if numbers.contains_key(&key) {
-                continue;
-            }
-            let mut number = number;
-            if !held.insert(number) {
-                while !taken.insert(number) {
-                    number = number.wrapping_add(1);
-                }
-                held.insert(number);
-            }
-            numbers.insert(key.clone(), number);
-            new.push((key, number));
-        }
-        Ok(SyncNumbers { by_key: numbers, new })
-    }
-
-    /// Store the numbers versions go by, before they go: if the answer is lost, they have to
-    /// go again under the same ones.
-    pub fn keep_numbers(&self, numbers: &[(String, i32)]) -> Result<()> {
-        for (version_key, number) in numbers {
-            self.conn.execute(
-                "UPDATE note_versions SET sent_as = ?1 WHERE version_key = ?2",
-                params![number, version_key],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Whether this device already has a version the server calls `<noteId>:<number>`, made at
-    /// `created_at`, under a key of its own.
-    ///
-    /// If another device's got that number first, the server dropped this one's without saying
-    /// so. This one then has to go again, by another number.
-    pub fn recognise_own_version(&self, note_id: &str, server_key: &str, created_at: DateTime<Utc>) -> Result<bool> {
-        let number = server_key.strip_prefix(note_id)
-            .and_then(|rest| rest.strip_prefix(':'))
-            .and_then(|number| number.parse::<i32>().ok());
-        let own: Option<(String, String)> = self.conn
-            .query_row(
-                "SELECT version_key, created_at FROM note_versions WHERE note_id = ?1 AND sent_as = ?2",
-                params![note_id, number],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let Some((version_key, own_created_at)) = own else {
-            return Ok(false);
-        };
-
-        // To the millisecond, which is as much as every client keeps
-        let is_same = own_created_at.parse::<DateTime<Utc>>()
-            .is_ok_and(|own| own.timestamp_millis() == created_at.timestamp_millis());
-        if !is_same {
-            self.conn.execute(
-                "UPDATE note_versions SET sent_as = NULL, pushed = 0 WHERE version_key = ?1",
-                params![version_key],
-            )?;
-        }
-        Ok(is_same)
     }
 
     /// Note that the server has these versions.

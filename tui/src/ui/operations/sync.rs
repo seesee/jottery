@@ -512,14 +512,14 @@ fn note_for_sync(run: &Run<'_>, note: &Note) -> Result<SyncNote> {
     })
 }
 
-/// A version as it goes to the server, by the number it has there.
-fn version_for_sync(run: &Run<'_>, version: &crate::repository::NoteVersion, number: i32) -> Result<SyncNoteVersion> {
+/// A version as it goes to the server.
+fn version_for_sync(run: &Run<'_>, version: &crate::repository::NoteVersion) -> Result<SyncNoteVersion> {
     let encrypted_content = run.crypto.encrypt_text(&version.content, run.key)?;
 
     Ok(SyncNoteVersion {
-        version_key: format!("{}:{}", version.note_id, number),
+        version_key: version.version_key.clone(),
         note_id: version.note_id.clone(),
-        version: number,
+        version: version.version,
         created_at: version.created_at,
         synced_at: version.synced_at,
         content: serde_json::to_string(&encrypted_content)?,
@@ -555,8 +555,6 @@ fn with_hash(run: &Run<'_>, mut note: Note) -> Result<Note> {
 struct PushBatch {
     notes: Vec<Note>,
     request: SyncPushRequest,
-    /// The versions in the request: the note of each, and its key here
-    versions: Vec<(String, String)>,
     /// Blobs the notes need that go later, in pushes of their own
     deferred: HashSet<String>,
     bytes: usize,
@@ -575,17 +573,12 @@ impl PushBatch {
         self.bytes += sync_note.content.len();
         self.request.notes.push(sync_note);
 
-        let version_repo = run.version_repo();
-        let unpushed = version_repo.get_unpushed_versions(&note.id, run.key)?;
-        if !unpushed.is_empty() {
-            let numbers = version_repo.numbers_for_sync(&note.id, note.version)?;
-            if !numbers.new.is_empty() {
-                run.link.write(|| version_repo.keep_numbers(&numbers.new))?;
-            }
-            for version in unpushed {
-                let number = numbers.by_key.get(&version.version_key).copied().unwrap_or(version.version);
-                self.request.versions.push(version_for_sync(run, &version, number)?);
-                self.versions.push((version.note_id, version.version_key));
+        // A server of today knows a version only by its number, and keeps the first it gets
+        // under one. A version from a sealed account needn't be named by its number, so it
+        // stays here, unsent, until it can go by its own id
+        for version in run.version_repo().get_unpushed_versions(&note.id, run.key)? {
+            if version.is_named_by_number() {
+                self.request.versions.push(version_for_sync(run, &version)?);
             }
         }
 
@@ -745,9 +738,9 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
         }
 
         // The server drops the versions of a note it didn't accept, so those go again
-        let sent_versions: Vec<String> = batch.versions.iter()
-            .filter(|(note_id, _)| *note_id == note.id)
-            .map(|(_, version_key)| version_key.clone())
+        let sent_versions: Vec<String> = batch.request.versions.iter()
+            .filter(|version| version.note_id == note.id)
+            .map(|version| version.version_key.clone())
             .collect();
         version_repo.mark_pushed(&sent_versions)?;
 
@@ -1363,9 +1356,7 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
 fn apply_remote_version(run: &Run<'_>, server_version: &SyncNoteVersion) -> Result<()> {
     let version_repo = run.version_repo();
 
-    if version_repo.recognise_own_version(&server_version.note_id, &server_version.version_key, server_version.created_at)?
-        || version_repo.get_version_by_key(&server_version.version_key)?.is_some()
-    {
+    if version_repo.get_version_by_key(&server_version.version_key)?.is_some() {
         return Ok(());
     }
 
@@ -6095,121 +6086,92 @@ mod tests {
         texts
     }
 
-    /// A note at version 5, and versions of it with ids of their own: two with the number 3,
-    /// which one named by its number has as well, and one with 2 to itself.
-    fn app_with_versions_that_have_ids(server: &StubServer) -> (App, Note) {
+    /// A note at version 5 and five versions of it: one named by its number, 3, and four that
+    /// only a sealed account can have made. Two of those have that number as well, one has 2
+    /// to itself, and one is named by a number it doesn't have. Returns those four's keys.
+    fn app_with_versions_from_a_sealed_account(server: &StubServer) -> (App, Note, Vec<String>) {
         let app = app_connected_to(&server.endpoint);
         let note = Note { version: 5, ..Note::new("Now".to_string()) };
         NoteRepository::new(app.db.as_ref().unwrap().connection()).create(&note, key()).unwrap();
-        add_version(&app, &note, &uuid::Uuid::new_v4().to_string(), 2, "2");
-        add_version(&app, &note, &uuid::Uuid::new_v4().to_string(), 3, "33");
-        add_version(&app, &note, &format!("{}:3", note.id), 3, "333");
-        add_version(&app, &note, &format!("{}:local:{}", note.id, uuid::Uuid::new_v4()), 3, "3333");
-        (app, note)
-    }
+        add_version(&app, &note, &format!("{}:3", note.id), 3, "Named by its number");
 
-    #[test]
-    fn versions_with_ids_of_their_own_go_once_each_under_a_number_of_their_own() {
-        let server = StubServer::start(vec![], vec![]);
-        let (mut app, note) = app_with_versions_that_have_ids(&server);
-
-        perform_sync(&mut app, false).unwrap();
-
-        let push = server.last_push();
-        let sent = push["versions"].as_array().unwrap();
-        let numbers: std::collections::BTreeSet<i64> = sent.iter().map(|version| version["version"].as_i64().unwrap()).collect();
-        assert_eq!((sent.len(), numbers.len()), (4, 4));
-        // Neither the note's own number nor one that a version has is given to another
-        assert!(numbers.contains(&2) && numbers.contains(&3) && !numbers.contains(&5));
-        for version in sent {
-            assert_eq!(version["versionKey"], json!(format!("{}:{}", note.id, version["version"])));
+        let mut sealed = vec![
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+            format!("{}:local:{}", note.id, uuid::Uuid::new_v4()),
+            format!("{}:90", note.id),
+        ];
+        for (version_key, number) in sealed.iter().zip([2, 3, 3, 4]) {
+            add_version(&app, &note, version_key, number, &format!("Sealed {version_key}"));
         }
-        // The one named by its number keeps it
-        let named = sent.iter().find(|version| version["version"] == json!(3)).unwrap();
-        assert_eq!(named["createdAt"], json!("2026-01-01T00:00:03Z"));
-
-        // None goes a second time
-        let sent_before: Vec<String> = sent_versions(&push, &note.id);
-        assert_eq!(unpushed_versions(&app, &note.id), [format!("{}:5", note.id)]);
-        edit_note(&app, &note.id, |note| note.content = "Later".to_string());
-        perform_sync(&mut app, false).unwrap();
-        let sent_after = sent_versions(&server.last_push(), &note.id);
-        assert_eq!(sent_after, [format!("{}:5", note.id)]);
-        assert!(!sent_before.contains(&sent_after[0]));
+        sealed.sort();
+        (app, note, sealed)
     }
 
-    /// If the answer to a push is lost, the server has the versions and this device has to
-    /// send them again. Under other numbers they would be other versions.
+    /// Under a number made up for it, it would take that number from the version another
+    /// device makes later, whose text would then be in no history.
     #[test]
-    fn a_version_goes_again_under_the_number_it_first_went_by() {
+    fn a_version_not_named_by_its_number_never_goes_to_a_server_of_today() {
         let server = StubServer::start(vec![], vec![]);
-        let (mut app, note) = app_with_versions_that_have_ids(&server);
-        server.pass_over(&note.id);
-        perform_sync(&mut app, false).unwrap();
-        let names = |push: &Value| -> std::collections::BTreeMap<String, String> {
-            push["versions"].as_array().unwrap().iter()
-                .map(|version| (version["createdAt"].to_string(), version["versionKey"].to_string()))
-                .collect()
+        let (mut app, note, sealed) = app_with_versions_from_a_sealed_account(&server);
+        let still_unsent = |app: &App| {
+            let mut unsent = unpushed_versions(app, &note.id);
+            unsent.retain(|version_key| sealed.contains(version_key));
+            unsent.sort();
+            unsent
         };
-        let first = names(&server.last_push());
-        assert_eq!(first.len(), 4);
 
-        // Another with the same number, older than the rest, comes from another backup
-        add_version(&app, &note, &uuid::Uuid::new_v4().to_string(), 3, "");
-        edit_note(&app, &note.id, |note| note.content = "Later".to_string());
         perform_sync(&mut app, false).unwrap();
 
-        let second = names(&server.last_push());
-        assert_eq!(second.len(), 5);
-        assert!(first.iter().all(|(made, name)| second.get(made) == Some(name)));
+        // The note goes, and the version that can
+        assert_eq!(sent_versions(&server.last_push(), &note.id), [format!("{}:3", note.id)]);
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert!(!unpushed_versions(&app, &note.id).contains(&format!("{}:3", note.id)));
+        assert_eq!(still_unsent(&app), sealed);
+
+        // Nor later, when only what's new does
+        edit_note(&app, &note.id, |note| note.content = "Later".to_string());
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_versions(&server.last_push(), &note.id), [format!("{}:5", note.id)]);
+        assert_eq!(still_unsent(&app), sealed);
+
+        let everything = json!(server.all_pushes()).to_string();
+        assert!(sealed.iter().all(|version_key| !everything.contains(version_key.as_str())));
+
+        // They're in the history and can be restored
+        app.notes = vec![stored_note(&app, &note.id)];
+        app.versions_note_id = Some(note.id.clone());
+        for version_key in &sealed {
+            crate::ui::operations::notes::restore_version(&mut app, version_key).unwrap();
+            assert_eq!(stored_note(&app, &note.id).content, format!("Sealed {version_key}"));
+        }
     }
 
     #[test]
-    fn a_version_this_device_sent_is_not_stored_again_when_it_comes_back() {
+    fn a_pulled_version_is_stored_by_its_key_whatever_numbers_are_held() {
         let server = StubServer::start(vec![], vec![]);
-        let (mut app, note) = app_with_versions_that_have_ids(&server);
+        let (mut app, note, _) = app_with_versions_from_a_sealed_account(&server);
         perform_sync(&mut app, false).unwrap();
         let before = history(&app, &note.id);
 
-        let mut page = cursor_page(vec![], "c9", false);
-        page["versions"] = server.last_push()["versions"].clone();
-        server.script(vec![page]);
-        perform_sync(&mut app, true).unwrap();
-
-        assert_eq!(history(&app, &note.id), before);
-    }
-
-    /// The server keeps the first version it gets under a number and says nothing of a second.
-    #[test]
-    fn another_devices_version_under_the_same_number_is_kept_and_this_one_goes_again() {
-        let server = StubServer::start(vec![], vec![]);
-        let mut app = app_connected_to(&server.endpoint);
-        let note = pending_note(&app, "Now");
-        let own = uuid::Uuid::new_v4().to_string();
-        add_version(&app, &note, &own, 3, "Mine");
-        perform_sync(&mut app, false).unwrap();
-        assert!(!unpushed_versions(&app, &note.id).contains(&own));
-
+        // One under a number that a sealed one has, and one this device has already
         let mut theirs = server.last_push()["versions"][0].clone();
-        theirs["createdAt"] = json!("2026-02-01T00:00:00Z");
+        let known = theirs.clone();
+        theirs["versionKey"] = json!(format!("{}:2", note.id));
+        theirs["version"] = json!(2);
         theirs["content"] = json!(encrypted("Theirs"));
-        let taken = theirs["versionKey"].as_str().unwrap().to_string();
         let mut page = cursor_page(vec![], "c9", false);
-        page["versions"] = json!([theirs]);
+        page["versions"] = json!([theirs, known]);
         server.script(vec![page]);
         perform_sync(&mut app, true).unwrap();
 
-        let texts = history(&app, &note.id);
-        assert!(texts.contains(&"Mine".to_string()) && texts.contains(&"Theirs".to_string()));
-        assert!(unpushed_versions(&app, &note.id).contains(&own));
-        edit_note(&app, &note.id, |note| note.content = "Later".to_string());
-        perform_sync(&mut app, false).unwrap();
-        let sent = sent_versions(&server.last_push(), &note.id);
-        assert!(!sent.is_empty() && !sent.contains(&taken));
-        assert!(!unpushed_versions(&app, &note.id).contains(&own));
+        let mut expected = before;
+        expected.push("Theirs".to_string());
+        expected.sort();
+        assert_eq!(history(&app, &note.id), expected);
     }
 
-    /// For a vault without ids like that, what goes to the server is what always went.
+    /// For a vault without versions like that, what goes to the server is what always went.
     #[test]
     fn a_version_named_by_its_number_goes_as_it_always_has() {
         let server = StubServer::start(vec![], vec![]);
@@ -6233,9 +6195,6 @@ mod tests {
             "color": null, "reason": "sync",
         });
         assert_eq!(sent, [expected(4), expected(1)]);
-        let numbered: i64 = app.db.as_ref().unwrap().connection()
-            .query_row("SELECT COUNT(*) FROM note_versions WHERE sent_as IS NOT NULL", [], |row| row.get(0)).unwrap();
-        assert_eq!(numbered, 0);
     }
 
     /// The server only stores the versions of a note it accepts.

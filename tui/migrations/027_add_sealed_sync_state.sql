@@ -32,10 +32,7 @@ WHERE needs_sync = 0 AND synced_at IS NOT NULL
   AND EXISTS (SELECT 1 FROM sync_metadata WHERE last_sync_at IS NOT NULL)
   AND id NOT IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict');
 
--- sent_as: the number a version goes by at a server of today, which knows one only by its
--- note and number, if its key here isn't made from its number or another has that number.
 ALTER TABLE note_versions ADD COLUMN extra TEXT;
-ALTER TABLE note_versions ADD COLUMN sent_as INTEGER;
 
 -- Two devices can each make a version with the same number
 DROP INDEX IF EXISTS idx_note_versions_composite;
