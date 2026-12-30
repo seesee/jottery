@@ -731,11 +731,11 @@ describe('a reply', () => {
   });
 
   describe('that would take many times its size once it is read', () => {
-    /** The longest text that was given to the parser */
-    async function parsed(ask: () => Promise<unknown>): Promise<{ longest: number; result: unknown }> {
+    /** The longest part of the reply that was given to the parser. Node's fetch parses texts of its own when it opens connections */
+    async function parsed(reply: string, ask: () => Promise<unknown>): Promise<{ longest: number; result: unknown }> {
       const parser = vi.spyOn(JSON, 'parse');
       const result = await ask().catch((error: SealedSyncError) => error.reason);
-      const longest = Math.max(0, ...parser.mock.calls.map(([text]) => text.length));
+      const longest = Math.max(0, ...parser.mock.calls.filter(([text]) => reply.includes(text)).map(([text]) => text.length));
       parser.mockRestore();
       return { longest, result };
     }
@@ -754,7 +754,7 @@ describe('a reply', () => {
       for (const ask of [() => pullItems(SERVER, VAULT, ''), () => all(pushItems(SERVER, VAULT, [item(1)])), () => getItem(SERVER, VAULT, 'note', ID(1))]) {
         network.resetHandlers();
         answer(text);
-        expect(await parsed(ask)).toEqual({ longest: 0, result: 'unreadable_reply' });
+        expect(await parsed(text, ask)).toEqual({ longest: 0, result: 'unreadable_reply' });
       }
     });
 
