@@ -37,6 +37,7 @@
 | `sent` | version, deletion, file | A server holds it |
 | `token`, `chain`, `kind` | deletion | Of the deletion itself. Rows are kept, sent or not, until the device disconnects |
 | unverified items | the device | `kind`, `id`, the server's `rev`, and why |
+| held back | the device | `kind`, `id`, the token or file it was refused with, why, and when |
 
 *Unsent* is one function in each client, used everywhere: marked as changed, or in an unsettled conflict, or never accepted.
 
@@ -63,6 +64,12 @@
 4. **Files** that notes refer to and the device lacks, then `missingBlobs`. A round that uploads nothing ends it.
 5. What step 3 decided to push goes up in the next round. A sync has at most three rounds.
 
+The protocol document says what to do after each refusal; these are the points that touch stored state:
+
+- **Held back**: an item or file refused by itself (413, or 400 found by halving) is recorded with the token it had, reported, and tried again when it changes or after a day. Everything else syncs.
+- **Files**: one is marked `sent` when the server answers, and unmarked when `missingBlobs` names it. An item pulled again with an equal token still means that a file it names may have arrived: a missing one is asked for again.
+- **Versions**: one that was `skipped` isn't sent. When a note that was deleted is brought back, by `rebase` or by its user, its versions become unsent, as the server dropped them.
+
 **Accepted**: `acceptedToken` becomes the pushed token. If the item's token is still that one, it is no longer unsent, and `onlyBinned` and `deletedElsewhere` become false. A version accepted under another `rev` than its own is a collision (below).
 
 **Rejected**: the returned head goes through the same rules as a pulled item. A rejection without a head is pushed again by itself. A head those rules would push over is `unverified`: the server contradicts itself. A deletion whose head is another deletion is dropped as done; one whose head is live is dropped and the note taken.
@@ -77,7 +84,7 @@
 - `take` on a deleted note removes the deletion. `delete` goes through the client's own guard against mass deletion.
 - `rebase` gives the unsent edit a new token on top of the deletion's chain, and takes the note out of the bin only if the edit had.
 - `unverified` stores nothing, records the item, and leaves the cursor free to move on. The record goes when the item later opens, or is gone.
-- Unknown kinds are passed over.
+- Unknown kinds are passed over. An item may arrive before what it refers to: a version before its note, a note before its files.
 - Searches: a conflict is settled without asking. The later `modifiedAt` wins; on a tie, the server's. The device's own, if it wins, gets a new token on top of the server's chain.
 
 **Versions**: a new one gets a UUID. A pulled one is stored if its id isn't held. If its id is held with another `contentHash`, the device's own gets a new UUID, stays unsent, and the pulled one is stored. A version keeps the `contentHash` of the note state it holds; one made before this plan without a hash is pushed under the legacy token of its id and `createdAt`.
