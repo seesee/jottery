@@ -47,6 +47,8 @@ struct ConflictInfo: Identifiable, Sendable, Codable {
     /// sealed sync sets it. If that side is a deletion, `serverDeletedForGoodAt` is set, the
     /// hash and chain are the deletion's, and the rest is the last copy there was.
     var serverKeyId: String?
+    /// The account's generation then, set with it.
+    var serverGeneration: Int?
     /// The version both sides came from, if the server found one that opens.
     var ancestor: ConflictAncestor?
 

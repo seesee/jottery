@@ -72,9 +72,10 @@ struct NoteRepository: Sendable {
     }
 
     /// Queue notes for the next push.
-    func markNeedingSync(ids: Set<String>) throws {
+    func markNeedingSync(ids: Set<String>, key: SymmetricKey? = nil) throws {
         try db.dbPool.write { db in
             for id in ids {
+                try NoteRecord.noteAccepted(id: id, key: key, in: db)
                 try db.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [id])
             }
         }
@@ -286,7 +287,7 @@ struct NoteRepository: Sendable {
             return edited
         }
         if BodyComparison(key: key).difference(from: record, to: edited) == .none { return nil }
-        let item = try record.chainItem(isUnsent: Self.isUnsent(id: record.id, in: db), key: key, in: db)
+        let item = try record.chainItem(key: key, in: db)
         try edited.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
         edited.modifiedAt = Date().iso8601
         return edited
@@ -405,7 +406,7 @@ struct NoteRepository: Sendable {
         guard let note = try NoteRecord.fetchOne(db, key: id) else { return }
         var deletion = DeletionRecord(kind: NoteRecord.kind, id: id, deletedAt: deletedAt)
         if try SyncRepository.isJoined(in: db) {
-            let item = try note.chainItem(isUnsent: isUnsent(id: id, in: db), key: key, in: db)
+            let item = try note.chainItem(key: key, in: db)
             let revision = Chain.extend(item, with: SyncKeys.newToken())
             deletion.token = revision.contentHash
             deletion.chain = try NoteRecord.encoded(revision.hashChain)
@@ -675,6 +676,7 @@ struct NoteRepository: Sendable {
             }
 
             for id in noteIds {
+                try NoteRecord.noteAccepted(id: id, key: key, in: db)
                 try db.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [id])
             }
             return noteIds.count

@@ -80,6 +80,8 @@ enum VaultReKeyService {
         let keys = ReKeyer(oldKey: oldKey, newKey: newKey)
         return try database.dbPool.write { db in
             var summary = Summary()
+            // The sync key can be on the new key already, like any other row
+            let keyOfSyncKey = (try? SyncRepository.syncKey(key: oldKey, in: db)) == nil ? newKey : oldKey
 
             for row in try Row.fetchAll(db, sql: "SELECT id, content, tags, attachments, extra FROM notes") {
                 let id: String = row["id"]
@@ -91,6 +93,7 @@ enum VaultReKeyService {
                     try keys.ifPresent(old[3], "notes", id),
                 ]
                 guard new != old else { summary.alreadyOnNewKey += 1; continue }
+                try NoteRecord.noteAccepted(id: id, key: keyOfSyncKey, in: db)
                 try db.execute(
                     sql: "UPDATE notes SET content = ?, tags = ?, attachments = ?, extra = ?, needs_sync = 1 WHERE id = ?",
                     arguments: [new[0], new[1], new[2], new[3], id]
@@ -133,6 +136,7 @@ enum VaultReKeyService {
                     try keys.ifPresent(old[2], "saved_searches", id),
                 ]
                 guard new != old else { summary.alreadyOnNewKey += 1; continue }
+                try SavedSearchRepository.SavedSearchRecord.noteAccepted(id: id, key: keyOfSyncKey, in: db)
                 try db.execute(
                     sql: "UPDATE saved_searches SET name = ?, query = ?, extra = ?, needs_sync = 1 WHERE id = ?",
                     arguments: [new[0], new[1], new[2], id]

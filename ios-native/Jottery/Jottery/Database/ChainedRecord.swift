@@ -8,6 +8,7 @@ protocol ChainedRecord {
     static var kind: String { get }
     var id: String { get }
     var modifiedAt: String { get }
+    var syncedAt: String? { get }
     var contentHash: String? { get set }
     var parentHash: String? { get set }
     /// A JSON array.
@@ -43,14 +44,23 @@ extension ChainedRecord {
         return try SyncKeys(syncKey: syncKey).legacyToken(kind: Self.kind, id: id, date: modifiedAt)
     }
 
-    func chainItem(isUnsent: Bool, key: SymmetricKey?, in db: Database) throws -> ChainItem {
-        let token = try ownToken(key: key, in: db)
-        return ChainItem(
-            contentHash: token,
+    /// Whether this holds something that no server has accepted: it's marked as changed, or
+    /// never was accepted at all. For a search, that's all that "unsent" means. A note in a
+    /// conflict is unsent as well: `NoteRepository.isUnsent`.
+    var isMarkedUnsent: Bool { needsSync || (syncHash == nil && syncedAt == nil) }
+
+    /// The last token of the item that a server accepted. With nothing marked as unsent
+    /// that's its own, conflict or not, and `syncHash` can be out of date.
+    func acceptedToken(key: SymmetricKey?, in db: Database) throws -> String? {
+        isMarkedUnsent ? syncHash : try ownToken(key: key, in: db)
+    }
+
+    func chainItem(key: SymmetricKey?, in db: Database) throws -> ChainItem {
+        ChainItem(
+            contentHash: try ownToken(key: key, in: db),
             parentHash: parentHash,
             hashChain: hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) },
-            // With nothing unsent, the server has the item as it is
-            acceptedToken: isUnsent ? syncHash : token
+            acceptedToken: try acceptedToken(key: key, in: db)
         )
     }
 
@@ -65,6 +75,27 @@ extension ChainedRecord {
 
     static func encoded(_ chain: [String]) throws -> String {
         String(decoding: try JSONEncoder().encode(chain), as: UTF8.self)
+    }
+}
+
+extension ChainedRecord where Self: FetchableRecord & TableRecord {
+
+    /// Call this before marking an item to be sent again just as it is: from then on, only
+    /// `syncHash` says which state the server has. Not joined, it does nothing.
+    static func noteAccepted(id: String, key: SymmetricKey?, in db: Database) throws {
+        guard try SyncRepository.isJoined(in: db), let item = try fetchOne(db, key: id), !item.needsSync else { return }
+        try db.execute(
+            sql: "UPDATE \(databaseTableName) SET sync_hash = ? WHERE id = ?",
+            arguments: [item.acceptedToken(key: key, in: db), id]
+        )
+    }
+}
+
+extension String {
+    /// Whether both are the same bytes of UTF-8. `==` takes an é that's one character for
+    /// one made of an e and an accent, but text in a body is never normalised.
+    func hasSameBytes(as other: String) -> Bool {
+        utf8.count == other.utf8.count && Data(utf8) == Data(other.utf8)
     }
 }
 
@@ -92,12 +123,12 @@ struct BodyComparison {
             && before.archived == after.archived && sameDate(before.archivedAt, after.archivedAt)
             && before.locked == after.locked && sameDate(before.lockedAt, after.lockedAt)
             && before.wordWrap == after.wordWrap
-            && before.syntaxLanguage == after.syntaxLanguage
+            && before.syntaxLanguage.hasSameBytes(as: after.syntaxLanguage)
             && sameName(before.color, after.color)
             && sameDate(before.createdAt, after.createdAt)
             && sameAttachments(before.attachments, after.attachments)
             && sameText(before.extra, after.extra)
-            && same(before.tags, after.tags) { try NoteRepository.decryptTags($0, key: $1) }
+            && same(before.tags, after.tags) { try NoteRepository.decryptTags($0, key: $1).map { Data($0.utf8) } }
             && sameText(before.content, after.content)
         return binDifference(
             isSame, before: (before.deleted, before.deletedAt), after: (after.deleted, after.deletedAt)
@@ -128,36 +159,40 @@ struct BodyComparison {
 
     /// Clients don't format their dates alike.
     private func sameDate(_ before: String?, _ after: String?) -> Bool {
-        if before == after { return true }
-        guard let before, let after, let was = Date(iso8601: before) else { return false }
+        guard let before, let after else { return before == nil && after == nil }
+        if before.hasSameBytes(as: after) { return true }
+        guard let was = Date(iso8601: before) else { return false }
         return was == Date(iso8601: after)
     }
 
     /// An empty name isn't written into a body.
     private func sameName(_ before: String?, _ after: String?) -> Bool {
-        (before ?? "") == (after ?? "")
+        (before ?? "").hasSameBytes(as: after ?? "")
     }
 
     private func sameText(_ before: String?, _ after: String?) -> Bool {
-        same(before, after) { try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0), key: $1) }
+        same(before, after) {
+            Data(try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0), key: $1).utf8)
+        }
     }
 
     private func same<Value: Equatable>(
         _ before: String?, _ after: String?, opened: (String, SymmetricKey) throws -> Value
     ) -> Bool {
-        if before == after { return true }
-        guard let before, let after, let key,
+        guard let before, let after else { return before == nil && after == nil }
+        if before.hasSameBytes(as: after) { return true }
+        guard let key,
               let was = try? opened(before, key), let `is` = try? opened(after, key) else { return false }
         return was == `is`
     }
 
     private func sameAttachments(_ before: String, _ after: String) -> Bool {
-        if before == after { return true }
+        if before.hasSameBytes(as: after) { return true }
         guard let was = try? JSONDecoder().decode([AttachmentRef].self, from: Data(before.utf8)),
               let now = try? JSONDecoder().decode([AttachmentRef].self, from: Data(after.utf8)),
               was.count == now.count else { return false }
         return zip(was, now).allSatisfy {
-            $0.id == $1.id && $0.mimeType == $1.mimeType && $0.size == $1.size
+            $0.id.hasSameBytes(as: $1.id) && $0.mimeType.hasSameBytes(as: $1.mimeType) && $0.size == $1.size
                 && sameText($0.filename, $1.filename) && sameText($0.extra, $1.extra)
         }
     }

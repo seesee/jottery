@@ -333,6 +333,14 @@ struct UnjoinedChangeTests {
 
     // MARK: - What isn't a change
 
+    @Test(arguments: ChangeVault.Start.allCases)
+    func markingANoteOnlyMarksIt(start: ChangeVault.Start) throws {
+        let vault = try ChangeVault(start)
+        let before = try #require(try vault.note(asStored: noteId))
+        try vault.notes.markNeedingSync(ids: [noteId], key: key)
+        #expect(try vault.note(asStored: noteId) == before.merging(["needs_sync": "1"]) { $1 })
+    }
+
     /// It goes up all the same, as the server's copy has to be replaced.
     @Test func encryptingAPlaintextFilenameMarksTheNote() throws {
         let vault = try ChangeVault(.clean)

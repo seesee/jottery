@@ -307,6 +307,16 @@ struct JoinedChangeTests {
         #expect(try vault.storedVersions().isEmpty)
     }
 
+    /// They look alike, and Swift calls them equal, but a body holds the text as it's written.
+    @Test func anImportOfTheSameLettersWrittenAnotherWayIsStored() throws {
+        let vault = try ChangeVault(.clean, joined: true)
+        try vault.set("content = ?", [try ChangeVault.sealed("cafe\u{301}")])
+        try importing(exported(id: noteId, content: "caf\u{E9}", locked: false, language: "markdown"), .replace, into: vault)
+        #expect(try Array(vault.note().content.utf8) == Array("caf\u{E9}".utf8))
+        #expect(try vault.note(asStored: noteId)?["content_hash"] == "token")
+        #expect(try vault.versions.getVersions(noteId: noteId).count == 1)
+    }
+
     /// The server has the deletion by now, or is about to.
     @Test(arguments: [false, true])
     func anImportedNoteThatWasDeletedForGoodGoesOnFromTheDeletion(isSent: Bool) throws {
@@ -395,6 +405,7 @@ struct JoinedChangeTests {
         conflict.serverExtra = theirExtra
         conflict.serverCreatedAt = "2026-01-01T12:00:00.000Z"
         conflict.serverKeyId = try SyncKeys(syncKey: ChangeVault.syncKey).keyId
+        conflict.serverGeneration = 1
         change(&conflict)
         return conflict
     }
@@ -425,9 +436,9 @@ struct JoinedChangeTests {
     /// What the server accepted last stays in the chain: another device may hold it.
     private func onServersChain(_ start: ChangeVault.Start) -> [String: String] {
         let accepted = switch start {
-        case .clean: ",earlier"
+        case .clean: ",own"
         case .unsent: ",accepted"
-        case .unhashed: ""
+        case .unhashed: ",legacy"
         }
         return [
             "modified_at": "new", "needs_sync": "1", "content_hash": "token", "parent_hash": "server",
@@ -468,16 +479,18 @@ struct JoinedChangeTests {
 
     /// What it's sure of is then not enough to say that a server has the note so: the
     /// conflict is from before joining, from another account, or lacks a part.
-    @Test(arguments: ["before joining", "another account", "no hash", "no flags"], [false, true])
+    @Test(arguments: ["before joining", "another account", "no hash", "no flags", "no date"], [false, true])
     func keepingAServersSideThatIsNotWholeMakesAToken(what: String, isDeleted: Bool) async throws {
         let vault = try ChangeVault(.unsent, joined: true)
         var conflict = try what == "before joining" ? ChangeVault.conflict() : theirs {
             if what == "another account" { $0.serverKeyId = "another" }
             if what == "no flags" { $0.serverLocked = nil }
+            if what == "no date" { $0.serverCreatedAt = "yesterday" }
         }
         if what == "no hash" {
             conflict = try withoutHash()
             conflict.serverKeyId = try theirs().serverKeyId
+            conflict.serverGeneration = 1
         }
         if isDeleted { conflict.serverDeletedForGoodAt = "2026-01-06T01:00:00.000Z" }
 
@@ -575,18 +588,85 @@ struct JoinedChangeTests {
         let mine = try ChangeVault(.clean, joined: true)
         try await settle(theirs(), .keepLocal, in: mine, unsavedEdit: edit)
         #expect(try mine.note().content == "not saved")
-        #expect(try mine.note(asStored: noteId)?["hash_chain"] == "token,server,server-parent,earlier")
+        #expect(try mine.note(asStored: noteId)?["hash_chain"] == "token,server,server-parent,own")
+    }
+
+    /// Nor is one that differs from the note only in how its letters are written.
+    @Test func anUnsavedEditOfTheSameLettersGoesIntoHistory() async throws {
+        let vault = try ChangeVault(.clean, joined: true)
+        try vault.set("content = ?", [try ChangeVault.sealed("cafe\u{301}")])
+        var edit = NoteEditorFields(note: try vault.note())
+        edit.content = "caf\u{E9}"
+        try await settle(theirs(), .keepServer, in: vault, unsavedEdit: edit)
+        #expect(try vault.versions.getVersions(noteId: noteId).count == 3)
+    }
+
+    /// A body leaves out what it has nothing for. The note's own value under the server's
+    /// token would be a state that no other device has.
+    @Test(arguments: [false, true])
+    func whatTheServersSideLeavesOutIsNotTakenFromTheNote(isBinned: Bool) async throws {
+        let vault = try ChangeVault(.clean, joined: true)
+        try vault.addFile()
+        try vault.set("""
+            syntax_language = 'swift', word_wrap = 0, color = 'blue', show_preview = 1, pinned = 1,
+            archived = 1, archived_at = '2026-01-01T00:00:00.000Z', locked = 1, locked_at = '2026-01-01T00:00:00.000Z',
+            deleted = 1, deleted_at = '2026-01-01T00:00:00.000Z', local_deleted_at = '2026-01-01T00:00:00.000Z'
+            """)
+        var conflict = try saidLess(contentHash: "server")
+        conflict.serverKeyId = try theirs().serverKeyId
+        conflict.serverGeneration = 1
+        conflict.serverCreatedAt = "2026-01-01T12:00:00.000Z"
+        conflict.serverArchived = false
+        conflict.serverLocked = false
+        conflict.serverDeleted = isBinned
+
+        try await settle(conflict, .keepServer, in: vault)
+
+        let stored = try #require(try vault.note(asStored: noteId))
+        let expected = [
+            // As a pull stores them
+            "syntax_language": "markdown", "word_wrap": "1", "color": "-", "extra": "-", "attachments": "",
+            "pinned": "0", "archived": "0", "archived_at": "-", "locked": "0", "locked_at": "-",
+            "deleted": isBinned ? "1" : "0", "deleted_at": "-",
+            "local_deleted_at": isBinned ? "2026-01-01T00:00:00.000Z" : "-",
+            "content_hash": "server", "parent_hash": "-", "hash_chain": "server", "sync_hash": "server", "needs_sync": "0",
+            // Every device has its own
+            "show_preview": "1",
+        ]
+        for (column, value) in expected { #expect(stored[column] == value, "\(column)") }
+        let version = try #require(try vault.versions.getVersions(noteId: noteId).first { $0.contentHash == "server" })
+        #expect(version.syntaxLanguage == "markdown" && version.wordWrap == true && version.color == nil && version.extra == nil)
+    }
+
+    /// The server's notes were deleted, or its key replaced, while the conflict waited.
+    @Test(arguments: [false, true], [false, true])
+    func aConflictFromAnotherGenerationMakesAToken(hasNewKey: Bool, leavesFirst: Bool) async throws {
+        let vault = try ChangeVault(.unsent, joined: true)
+        await vault.service.addPendingConflictForTesting(try theirs())
+
+        if leavesFirst { try vault.sync.leave() }
+        let syncKey = hasNewKey ? Data(repeating: 10, count: 32) : ChangeVault.syncKey
+        try vault.sync.join(syncKey: syncKey, generation: 2, keyId: SyncKeys(syncKey: syncKey).keyId, key: key)
+        #expect(try await vault.service.resolveConflict(noteId: noteId, strategy: .keepServer))
+
+        let stored = try #require(try vault.note(asStored: noteId))
+        #expect(stored["content"] == "theirs")
+        #expect(stored["hash_chain"] == "token,server,server-parent,accepted")
+        #expect(stored["needs_sync"] == "1")
     }
 
     /// Found by an older server, which said less.
-    private func withoutHash() throws -> ConflictInfo {
+    private func withoutHash() throws -> ConflictInfo { try saidLess(contentHash: nil) }
+
+    private func saidLess(contentHash: String?) throws -> ConflictInfo {
         let full = try theirs()
         return ConflictInfo(
             id: noteId, localContent: "before", localTags: [], localModifiedAt: full.localModifiedAt, localAttachments: [],
             serverContent: "theirs", serverTags: [], serverModifiedAt: full.serverModifiedAt,
             serverEncryptedContent: full.serverEncryptedContent, serverEncryptedTags: [], serverVersion: 7,
             serverAttachments: [], serverPinned: false, serverSyntaxLanguage: nil, serverWordWrap: nil,
-            serverShowPreview: nil, serverContentHash: nil, serverParentHash: nil, serverHashChain: nil
+            serverShowPreview: nil, serverContentHash: contentHash, serverParentHash: nil,
+            serverHashChain: contentHash.map { [$0] }
         )
     }
 
@@ -625,6 +705,13 @@ struct JoinedChangeTests {
         #expect(try vault.searches.getRaw(id: ChangeVault.searchId)?.needsSync == false)
     }
 
+    @Test func aSearchRenamedToTheSameLettersWrittenAnotherWayIsStored() throws {
+        let vault = try ChangeVault(.clean, joined: true)
+        try vault.set("name = ?", [try ChangeVault.sealed("cafe\u{301}")], on: "saved_searches")
+        try vault.searches.update(id: ChangeVault.searchId, name: "caf\u{E9}", query: "#one", key: key)
+        #expect(try vault.storedSearch()?["content_hash"] == "token")
+    }
+
     @Test func aNewSearchHasAToken() throws {
         let vault = try ChangeVault(.clean, joined: true)
         let id = try vault.searches.create(name: "new one", query: "dog", key: key).id
@@ -635,14 +722,45 @@ struct JoinedChangeTests {
 
     // MARK: - What isn't a change
 
-    @Test func whatOnlySendsAgainMakesNoToken() throws {
-        let vault = try ChangeVault(.clean, joined: true)
+    /// What the server has is noted, as it's only known from there once a note is marked.
+    @Test(arguments: ChangeVault.Start.allCases)
+    func whatOnlySendsAgainMakesNoToken(start: ChangeVault.Start) throws {
+        let vault = try ChangeVault(start, joined: true)
+        let sentAgain = ["needs_sync": "1", "sync_hash": revision(of: start).accepted]
+        let marked = try ChangeVault(start, joined: true)
+        let asItWas = try #require(try marked.note(asStored: noteId))
+        try marked.notes.markNeedingSync(ids: [noteId], key: key)
+        #expect(try marked.note(asStored: noteId) == asItWas.merging(sentAgain) { $1 })
+
         let ref = AttachmentRef(
             id: ChangeVault.fileId, filename: "plan.txt", mimeType: "text/plain", size: 4, data: ChangeVault.fileId)
         try vault.set("attachments = ?", [String(decoding: try JSONEncoder().encode([ref]), as: UTF8.self)])
         let before = try #require(try vault.note(asStored: noteId))
         #expect(try vault.notes.encryptPlaintextAttachmentFilenames(key: key) == 1)
-        #expect(try vault.note(asStored: noteId) == before.merging(["needs_sync": "1"]) { $1 })
+        #expect(try vault.note(asStored: noteId) == before.merging(sentAgain) { $1 })
+    }
+
+    @Test(arguments: ChangeVault.Start.allCases)
+    func anotherVaultKeyKeepsWhatTheServerHas(start: ChangeVault.Start) throws {
+        let vault = try ChangeVault(start, joined: true)
+        let newKey = SymmetricKey(data: Data(repeating: 8, count: 32))
+        try VaultReKeyService.reKey(
+            database: vault.db, from: key, to: newKey,
+            newMetadata: EncryptionMetadata(salt: "", iterations: 1, createdAt: "", algorithm: "")
+        )
+        let note = try #require(try vault.notes.getRaw(id: noteId))
+        #expect(note.needsSync)
+        #expect(note.syncHash == (start == .unhashed ? ChangeVault.legacyToken : revision(of: start).accepted))
+        let search = try #require(try vault.searches.getRaw(id: ChangeVault.searchId))
+        #expect(search.syncHash == (start == .unsent ? nil : ChangeVault.legacySearchToken))
+    }
+
+    /// A conflict makes the note unsent, but its hash is still what the server had.
+    @Test func aChangeDuringAConflictKeepsWhatTheServerHas() throws {
+        let vault = try ChangeVault(.clean, joined: true)
+        try ConflictRepository(db: vault.db).save(ChangeVault.conflict(), key: key)
+        try vault.edit { $0.content = "after" }
+        #expect(try vault.note(asStored: noteId)?["sync_hash"] == "own")
     }
 
     // MARK: - Leaving
@@ -808,6 +926,55 @@ struct BodyComparisonTests {
     }
 }
 
+extension BodyComparisonTests {
+
+    /// docs/sealed-body-fixture.json: text is never normalised.
+    @Test func textIsItsBytes() throws {
+        let composed = "caf\u{E9}", combining = "cafe\u{301}"
+        #expect(composed == combining, "as Swift has it")
+        func sealed(_ text: String) throws -> String { try ChangeVault.sealed(text) }
+        func file(_ name: String = "f", id: String = "a", mimeType: String = "m", extra: String = "{}") throws -> String {
+            let ref = AttachmentRef(id: id, filename: name, mimeType: mimeType, size: 1, data: "a", extra: try sealed(extra))
+            return String(decoding: try JSONEncoder().encode([ref]), as: UTF8.self)
+        }
+        let name = try sealed("f")
+        let fields: [(String, WritableKeyPath<NoteRecord, String>, (String) throws -> String)] = [
+            ("content", \.content, sealed),
+            ("tags", \.tags, { try sealed(#"["a","\#($0)"]"#) }),
+            ("syntaxLanguage", \.syntaxLanguage, { $0 }),
+            ("file name", \.attachments, { try file(sealed($0)) }),
+            ("plaintext file name", \.attachments, { #"[{"id":"a","filename":"\#($0)","mimeType":"m","size":1,"data":"a"}]"# }),
+            ("file id", \.attachments, { try file(name, id: $0) }),
+            ("file type", \.attachments, { try file(name, mimeType: $0) }),
+            ("file extra", \.attachments, { try file(name, extra: $0) }),
+        ]
+        for (field, path, make) in fields {
+            #expect(try compare(path, make(composed), make(combining)) == .other, "\(field)")
+            #expect(try compare(path, make(composed), make(composed)) == .none, "\(field)")
+        }
+        for path in [\NoteRecord.color, \.extra] {
+            var before = record
+            var after = record
+            before[keyPath: path] = path == \.extra ? try sealed(composed) : composed
+            after[keyPath: path] = path == \.extra ? try sealed(combining) : combining
+            #expect(BodyComparison(key: key).difference(from: before, to: after) == .other)
+        }
+
+        func search(name: String = "n", query: String = "q", extra: String = "{}") throws -> SavedSearchRepository.SavedSearchRecord {
+            .init(
+                id: "s", name: try sealed(name), query: try sealed(query), displayOrder: 1, createdAt: "", modifiedAt: "",
+                syncedAt: nil, deleted: false, deletedAt: nil, version: 1, needsSync: false, extra: try sealed(extra)
+            )
+        }
+        for (was, now) in [
+            (try search(name: composed), try search(name: combining)), (try search(query: composed), try search(query: combining)),
+            (try search(extra: composed), try search(extra: combining)),
+        ] {
+            #expect(BodyComparison(key: key).difference(from: was, to: now) == .other)
+        }
+    }
+}
+
 /// That nothing writes a note or a search but `recordChange` and its like, and those listed
 /// here, which make no change to one.
 struct ChangeSitesTests {
@@ -831,6 +998,8 @@ struct ChangeSitesTests {
 
     /// Of these files, everything that writes a record of any kind, and why it's no change.
     private static let allowed: [String: [String]] = [
+        // `noteAccepted`, which says what the server has
+        "ChainedRecord.swift": ["UPDATE \\("],
         // The place itself
         "NoteRepository+Change.swift": [
             ".cancelDeletion(", ".cancelDeletion(", "after.update(db", "made.insert(db", "shown.update(db", "stampEdit(",
@@ -868,20 +1037,42 @@ struct ChangeSitesTests {
         "VersionRepository.swift": ["record.insert(db", "version.insert(db", "version.insert(db"],
     ]
 
-    @Test func nothingElseWritesANoteOrASearch() throws {
-        let sources = try sources()
-        #expect(sources.count > 100)
-        let tables = "(?:notes|saved_searches)\\b"
-        let pattern = [
-            "UPDATE (?:OR \\w+ )?\(tables)", "(?:INSERT|REPLACE)(?: OR \\w+)? INTO \(tables)", "DELETE FROM \(tables)",
-            "[\\w)]*\\.(?:insert|save|update|upsert|delete|updateAll|deleteAll|insertAndFetch|updateAndFetch)\\(db",
+    private static let writes: String = {
+        // The two tables, or one that's named by a constant
+        let tables = "\\s+(?:[\"`\\[]?(?:notes|saved_searches)\\b|\\\\\\()"
+        return [
+            "(?i:\\bUPDATE(?:\\s+OR\\s+\\w+)?\(tables)", "\\b(?:INSERT|REPLACE)(?:\\s+OR\\s+\\w+)?\\s+INTO\(tables)",
+            "\\bDELETE\\s+FROM\(tables))",
+            // Every method of GRDB's that writes, given a database by any usual name
+            "[\\w)]*\\.(?:insert|save|update|upsert|delete|perform)\\w*\\(\\s*(?:db|database|\\$0)\\b",
             "\\.(?:rewrite|updateRaw|insertOrReplace|markNeedingSync|markSynced|cancelDeletion)\\(",
             "(?<!func )\\.?\\bstampEdit\\(",
         ].joined(separator: "|")
+    }()
 
+    @Test func everyWayToWriteIsSeen() throws {
+        for write in [
+            "note.insert(db)", "note.insert($0)", "note.save($0)", "note.update($0)", "note.upsert($0)", "note.delete($0)",
+            "note.updateChanges(db, from: old)", "note.updateChanges($0) {", "note.saveAndFetch(db)", "note.insertAndFetch($0)",
+            "note.upsertAndFetch(db)", "note.updateAndFetch(db)", "note.updateChangesAndFetch(db)", "note.inserted(db)",
+            "note.saved($0)", "note.upserted(db)", "NoteRecord.deleteOne(db, key: id)", "NoteRecord.deleteAll($0)",
+            "request.updateAll(db, [])", "request.updateAndFetchAll(db)", "request.deleteAndFetchIds(db)",
+            "note.insert(\n    db", "note.update(database)", "note.performSave(db)",
+            "UPDATE notes SET", "UPDATE OR IGNORE notes", "UPDATE \"notes\"", "UPDATE\n    saved_searches", "update notes set",
+            "INSERT INTO notes", "INSERT OR REPLACE INTO saved_searches", "REPLACE INTO notes", "DELETE FROM notes",
+            "DELETE FROM `saved_searches`", "UPDATE \\(table) SET", "DELETE FROM \\(Self.databaseTableName)",
+        ] {
+            #expect(try uses(of: Self.writes, in: write).count == 1, "\(write)")
+        }
+    }
+
+    @Test func nothingElseWritesANoteOrASearch() throws {
+        let sources = try sources()
+        #expect(sources.count > 100)
         var found: [String: [String]] = [:]
         for (name, text) in sources {
-            let uses = try uses(of: pattern, in: text)
+            // Every set of what has been seen is named so
+            let uses = try uses(of: Self.writes, in: text).filter { $0 != "seen.insert($0" }
             if !uses.isEmpty { found[name, default: []] += uses }
         }
 
@@ -894,7 +1085,7 @@ struct ChangeSitesTests {
     /// notes, `restore(records…`, come back in the state they had.
     @Test func everyChangeIsGivenTheKey() throws {
         let changes = "softDelete|restore|permanentlyDelete|togglePin|toggleLock|archive|unarchive|delete|reorder"
-            + "|purgeOldDeletedNotes|createVersion"
+            + "|purgeOldDeletedNotes|createVersion|markNeedingSync"
         var count = 0
         for (name, text) in try sources() {
             for use in try uses(of: "[rR]epo\\??\\.(?:\(changes))\\((?!records)[^\\n]*", in: text) {

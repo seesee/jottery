@@ -16,8 +16,7 @@ extension SavedSearchRepository {
 
         if try SyncRepository.isJoined(in: db) {
             if BodyComparison(key: key).difference(from: before, to: after) == .none { return }
-            let isUnsent = before.needsSync || (before.syncHash == nil && before.syncedAt == nil)
-            let item = try before.chainItem(isUnsent: isUnsent, key: key, in: db)
+            let item = try before.chainItem(key: key, in: db)
             try after.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
         }
         after.modifiedAt = now

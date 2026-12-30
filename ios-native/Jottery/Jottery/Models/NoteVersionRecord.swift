@@ -108,17 +108,17 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     func isSameState(as note: NoteRecord) -> Bool {
         guard hasSameAttachments(as: note) else { return false }
         guard contentHash != nil || note.contentHash != nil else {
-            return content == note.content && tags == note.tags
+            return content.hasSameBytes(as: note.content) && tags.hasSameBytes(as: note.tags)
         }
         return contentHash == note.contentHash
     }
 
     func hasSameAttachments(as note: NoteRecord) -> Bool {
-        if attachments == note.attachments { return true }
+        if attachments.hasSameBytes(as: note.attachments) { return true }
         guard let mine = Self.attachmentIds(attachments), let theirs = Self.attachmentIds(note.attachments) else {
             return false
         }
-        return mine == theirs
+        return mine.elementsEqual(theirs) { $0.hasSameBytes(as: $1) }
     }
 
     private static func attachmentIds(_ json: String) -> [String]? {

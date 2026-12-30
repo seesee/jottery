@@ -492,14 +492,14 @@ extension SealedBody {
         let rev: String?
         switch body {
         case .note(let note):
-            isItsOwn = isSame(note.id, item.id)
+            isItsOwn = note.id.hasSameBytes(as: item.id)
             rev = try? keys.revisionId(.note, id: note.id, token: note.contentHash)
         case .version(let version):
-            isItsOwn = isSame(version.versionKey, item.id)
+            isItsOwn = version.versionKey.hasSameBytes(as: item.id)
             // That of the state it holds
             rev = try? keys.revisionId(.note, id: version.noteId, token: version.contentHash)
         case .search(let search):
-            isItsOwn = isSame(search.id, item.id)
+            isItsOwn = search.id.hasSameBytes(as: item.id)
             rev = try? keys.revisionId(.search, id: search.id, token: search.contentHash)
         case .deletion(let deletion):
             // It has no id: the rev is made from the item's
@@ -526,11 +526,6 @@ extension SealedBody {
         case .note: return .note(try NoteBody(&fields))
         case .search: return .search(try SearchBody(&fields))
         }
-    }
-
-    /// By bytes: `==` would call a composed and a decomposed é the same.
-    private static func isSame(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
     }
 
     private static func parse(_ bytes: Data) throws -> BodyExtra {

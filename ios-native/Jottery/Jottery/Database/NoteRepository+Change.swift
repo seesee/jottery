@@ -65,7 +65,7 @@ extension NoteRepository {
 
         if isJoined {
             let isUnsent = try Self.isUnsent(id: id, in: db)
-            let item = try before.chainItem(isUnsent: isUnsent, key: key, in: db)
+            let item = try before.chainItem(key: key, in: db)
             try after.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
             after.onlyBinned = isBinning && !isUnsent
             after.modifiedAt = date ?? Date().iso8601
@@ -142,13 +142,14 @@ extension NoteRepository {
     /// Joined: a note settled in a conflict, on top of the server's chain. `stored` is the
     /// note as it was, nil if it had been deleted for good here.
     func settled(
-        _ note: NoteRecord, over stored: NoteRecord?, onto conflict: ConflictInfo, at date: String, in db: Database
+        _ note: NoteRecord, over stored: NoteRecord?, onto conflict: ConflictInfo, at date: String,
+        key: SymmetricKey, in db: Database
     ) throws -> NoteRecord {
         let serverChain = conflict.repairedServerChain
         // Sent or on its way, the deletion may be what the server has by now
         let deletion = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": note.id])
         if stored == nil { try SyncRepository.cancelDeletion(id: note.id, in: db) }
-        let accepted = stored == nil ? deletion?.token : stored?.syncHash
+        let accepted = try stored.map { try $0.acceptedToken(key: key, in: db) } ?? deletion?.token
 
         var settled = note
         try settled.revise(
@@ -175,10 +176,14 @@ extension ConflictInfo {
     }
 
     /// Whether the other side is just what the server of this device's sealed account had.
-    /// One found before joining isn't, nor one that lacks a part.
+    /// One found before joining isn't, nor in another generation, nor one that lacks a part.
     func holdsServerSideWhole(in db: Database) throws -> Bool {
-        guard let serverKeyId, serverContentHash?.isEmpty == false, serverHashChain != nil, serverCreatedAt != nil,
+        guard let serverKeyId, let serverGeneration, serverContentHash?.isEmpty == false, serverHashChain != nil,
+              let serverCreatedAt, SyncValidation.isTimestamp(serverCreatedAt), SyncValidation.isTimestamp(serverModifiedAt),
               serverArchived != nil, serverLocked != nil, serverDeleted != nil else { return false }
-        return try String.fetchOne(db, sql: "SELECT key_id FROM sealed_sync") == serverKeyId
+        return try Bool.fetchOne(
+            db, sql: "SELECT EXISTS (SELECT 1 FROM sealed_sync WHERE key_id = ? AND generation = ?)",
+            arguments: [serverKeyId, serverGeneration]
+        ) == true
     }
 }

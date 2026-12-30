@@ -582,7 +582,7 @@ actor SyncService {
                 // out of this one, the pull brings it. If not, this one can hold an
                 // edit from before a backup, and has to last as long as any other.
                 if let hash = record.contentHash, rejected.serverHashChain?.contains(hash) == true { continue }
-                try noteRepo.markNeedingSync(ids: [rejected.id])
+                try noteRepo.markNeedingSync(ids: [rejected.id], key: key)
             }
 
             // Decrypt local content for display
@@ -851,7 +851,7 @@ actor SyncService {
 
         let overlapped = (startedAt ?? Date()).addingTimeInterval(-Self.pullOverlap)
         // The next sync isn't a first one, and only sends what's queued.
-        try noteRepo.markNeedingSync(ids: undelivered)
+        try noteRepo.markNeedingSync(ids: undelivered, key: key)
         undelivered = []
         try syncRepo.updateLastSync(at: overlapped.iso8601)
         try syncRepo.updateLastPull(at: Date().iso8601)
@@ -1262,7 +1262,7 @@ actor SyncService {
                 }
                 if isJoined {
                     local.version = conflict.serverVersion.oneMoreOrMost
-                    return [try noteRepo.settled(local, over: stored, onto: conflict, at: date, in: db)]
+                    return [try noteRepo.settled(local, over: stored, onto: conflict, at: date, key: key, in: db)]
                 }
                 if stored == nil { local = try bringingBack(local, at: date, in: db) }
                 // The choice is an edit made now. With its old time the note would
@@ -1304,7 +1304,7 @@ actor SyncService {
                     var copy = try Self.copyOfLocalSide(local, key: key, in: db)
                     copy.extra = local.extra
                     try NoteRepository.giveFirstToken(&copy, in: db)
-                    return [try noteRepo.settled(updated, over: stored, onto: conflict, at: date, in: db), copy]
+                    return [try noteRepo.settled(updated, over: stored, onto: conflict, at: date, key: key, in: db), copy]
                 }
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [
@@ -1403,12 +1403,12 @@ actor SyncService {
         _ updated: NoteRecord, of conflict: ConflictInfo, over stored: NoteRecord?, at date: String, in db: Database
     ) throws -> NoteRecord {
         guard try conflict.holdsServerSideWhole(in: db) else {
-            return try noteRepo.settled(updated, over: stored, onto: conflict, at: date, in: db)
+            return try noteRepo.settled(updated, over: stored, onto: conflict, at: date, key: key, in: db)
         }
         if stored == nil {
             let isSent = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": updated.id])?.sent == true
             // What the server has is this device's own deletion by now
-            if isSent { return try noteRepo.settled(updated, over: nil, onto: conflict, at: date, in: db) }
+            if isSent { return try noteRepo.settled(updated, over: nil, onto: conflict, at: date, key: key, in: db) }
             try SyncRepository.cancelDeletion(id: updated.id, in: db)
         }
         guard conflict.serverDeletedForGoodAt != nil else { return updated }
@@ -1489,7 +1489,8 @@ actor SyncService {
 
     /// `record` as the server has it. Later pulls skip a note whose hash matches,
     /// so anything left out here would stay different for good. Joined, that's its dates
-    /// and its whole chain as well.
+    /// and its whole chain as well, and what it leaves out is stored as a pull would. Only
+    /// the preview is then the note's own, as every device has its own and no body has it.
     private func applyingServerCopy(
         from conflict: ConflictInfo, to record: NoteRecord, syncedAt: String, in db: Database
     ) throws -> NoteRecord {
@@ -1531,6 +1532,10 @@ actor SyncService {
         updated.syncedAt = syncedAt
         if try SyncRepository.isJoined(in: db) {
             updated.hashChain = try NoteRecord.encoded(conflict.repairedServerChain)
+            updated.syntaxLanguage = conflict.serverSyntaxLanguage ?? "markdown"
+            updated.wordWrap = conflict.serverWordWrap ?? true
+            updated.color = conflict.serverColor
+            if updated.deleted { updated.deletedAt = conflict.serverDeletedAt }
             if let createdAt = conflict.serverCreatedAt, SyncValidation.isTimestamp(createdAt) {
                 updated.createdAt = createdAt
             }
@@ -1574,7 +1579,9 @@ actor SyncService {
             try VersionRepository.createVersion(from: record, reason: "pre-overwrite", key: key, in: db)
         }
 
-        guard let unsavedEdit, unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
+        // Joined, `editing` says whether it's any different.
+        guard let unsavedEdit, try SyncRepository.isJoined(in: db)
+            || unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
         guard let edited = try noteRepo.editing(record, with: unsavedEdit, key: key, in: db) else { return }
         try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)
     }
