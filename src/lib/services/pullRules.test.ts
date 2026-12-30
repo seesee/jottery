@@ -34,13 +34,20 @@ describe('pull rules fixture', () => {
   it('has a case for every row of the table', () => {
     const rows = new Set(fixture.cases.map(c => Number(/^row (\d+): /.exec(c.name)?.[1])));
 
-    expect([...rows].sort((a, b) => a - b)).toEqual(Array.from({ length: 18 }, (_, i) => i + 1));
+    expect([...rows].sort((a, b) => a - b)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1));
   });
 
   it('expects every action somewhere', () => {
     const expected = new Set(fixture.cases.map(c => c.action));
 
     expect([...expected].sort()).toEqual(Object.keys(ACTIONS).sort());
+  });
+
+  it('describes only items that can arise', () => {
+    for (const { name, local } of fixture.cases) {
+      if (local.state === 'deleted') expect(local.token, name).toBeTruthy();
+      if (local.state === 'live' && local.onlyBinned) expect(local.unsent, name).toBe(true);
+    }
   });
 
   it('gives each item a chain that starts with its token, or none without one', () => {
