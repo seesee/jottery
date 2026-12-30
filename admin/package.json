@@ -1,6 +1,6 @@
 {
   "name": "jottery-admin",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "type": "module",
   "engines": {
     "node": ">=24"
