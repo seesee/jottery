@@ -39,24 +39,29 @@ enum CryptoService {
     /// with nothing to show for it.
     static func deriveKey(password: String, salt: Data, iterations: UInt32) throws -> SymmetricKey {
         guard !salt.isEmpty else { throw CryptoError.keyDerivationFailed }
-        let effectiveIterations = max(iterations, minIterations)
+        return try pbkdf2(password: password, salt: salt, iterations: max(iterations, minIterations))
+    }
+
+    /// PBKDF2 with the count exactly as given, for a caller that has already
+    /// refused a bad one. Everything else wants `deriveKey`.
+    static func pbkdf2(password: String, salt: Data, iterations: UInt32) throws -> SymmetricKey {
         let passwordData = Array(password.utf8)
+        // An array, as an empty `Data` may have no address to pass
+        let saltData = Array(salt)
 
         var derivedKey = Data(count: keyLength)
         let status = derivedKey.withUnsafeMutableBytes { derivedKeyPtr in
-            salt.withUnsafeBytes { saltPtr in
-                CCKeyDerivationPBKDF(
-                    CCPBKDFAlgorithm(kCCPBKDF2),
-                    passwordData,
-                    passwordData.count,
-                    saltPtr.bindMemory(to: UInt8.self).baseAddress!,
-                    salt.count,
-                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
-                    effectiveIterations,
-                    derivedKeyPtr.bindMemory(to: UInt8.self).baseAddress!,
-                    keyLength
-                )
-            }
+            CCKeyDerivationPBKDF(
+                CCPBKDFAlgorithm(kCCPBKDF2),
+                passwordData,
+                passwordData.count,
+                saltData,
+                saltData.count,
+                CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                iterations,
+                derivedKeyPtr.bindMemory(to: UInt8.self).baseAddress!,
+                keyLength
+            )
         }
         guard status == kCCSuccess else { throw CryptoError.keyDerivationFailed }
         return SymmetricKey(data: derivedKey)
