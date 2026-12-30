@@ -65,12 +65,26 @@ function needsPush(item: Pick<Note, 'needsSync' | 'syncedAt'>): boolean {
 }
 
 /**
+ * Whether a note has a conflict that isn't settled. A later push of it that fails puts
+ * `error` over the status, and only the conflict's data still tells.
+ *
+ * Resolving a conflict removes the data. A push or a pull that settles one leaves it, with
+ * the status `synced`. If `error` follows that, the old conflict looks like a waiting one:
+ * the note then counts as unsent, and an older hash as the accepted one, which can raise a
+ * conflict that isn't one but hides none.
+ */
+function isInConflict(syncState: NoteSyncMetadata | undefined): boolean {
+  return syncState?.lastSyncStatus === 'conflict'
+    || (!!syncState?.conflictData && syncState.lastSyncStatus !== 'synced');
+}
+
+/**
  * Whether a note or a search holds something no server has accepted: it is marked as
  * changed, or in an unsettled conflict, or was never accepted at all.
  * @param syncState - The note's, without which a conflict can't be seen. A search has none
  */
 export function isUnsent(item: Pick<Note, 'needsSync' | 'syncedAt'>, syncState?: NoteSyncMetadata): boolean {
-  return syncState?.lastSyncStatus === 'conflict' || needsPush(item);
+  return isInConflict(syncState) || needsPush(item);
 }
 
 /**
@@ -85,11 +99,11 @@ export function acceptedTokenOf(
   item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'serverHash'>,
   syncState?: NoteSyncMetadata
 ): string | null {
-  if (syncState?.lastSyncStatus !== 'conflict') {
+  if (!isInConflict(syncState)) {
     return (needsPush(item) ? item.serverHash : item.contentHash) ?? null;
   }
 
-  const { serverContentHash, serverHashChain = [], ancestorHash } = syncState.conflictData ?? {};
+  const { serverContentHash, serverHashChain = [], ancestorHash } = syncState?.conflictData ?? {};
   if (item.serverHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
     return item.serverHash;
   }
@@ -104,8 +118,9 @@ export function acceptedTokenOf(
  * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
  */
 function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
-  if (!isUnsent(note, syncState)) return false;
+  // Not isUnsent, which would change what version 1's sync does with a deletion
   if (syncState?.lastSyncStatus === 'conflict') return true;
+  if (!needsPush(note)) return false;
 
   const onlyBinned = note.deleted && note.syncedAt != null
     && note.contentHash !== undefined && note.contentHash === note.serverHash;

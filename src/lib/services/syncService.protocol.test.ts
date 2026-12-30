@@ -21,7 +21,7 @@ import { setupServer } from 'msw/node';
 import { get } from 'svelte/store';
 import { syncService } from './syncService';
 import { syncRepository } from './syncRepository';
-import { noteRepository } from './noteRepository';
+import { acceptedTokenOf, isUnsent, noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { versionRepository } from './versionRepository';
 import { attachmentRepository } from './attachmentRepository';
@@ -114,6 +114,106 @@ describe('sync protocol', () => {
 
   /** A device that has pulled before and already moved to the cursor */
   const onCursor = (cursor: string) => syncRepository.updateMetadata({ lastSyncAt: NOW, pullCursor: cursor, cursorFullPullDone: true });
+
+  // For sealed sync, which will build on what version 1's sync left behind
+  describe('the last accepted hash of a note', () => {
+    const reply: { push: (request: SyncPushRequest) => Response } = { push: () => HttpResponse.json({ accepted: [], rejected: [] }) };
+    const accepts = (request: SyncPushRequest) => HttpResponse.json({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })), rejected: [] });
+    const refusesNote = (status: number) => () => new HttpResponse('refused', { status });
+
+    const stateOf = async (id: string) => (await syncRepository.getNoteSyncMetadata(id)) ?? undefined;
+    const accepted = async (id: string) => acceptedTokenOf((await noteRepository.getById(id))!, await stateOf(id));
+    const unsent = async (id: string) => isUnsent((await noteRepository.getById(id))!, await stateOf(id));
+    const hashOf = async (id: string) => (await noteRepository.getById(id))!.contentHash!;
+
+    /** A note the server took, then edited here and refused as a conflict */
+    async function noteInConflict(): Promise<{ id: string; base: string; refused: string }> {
+      serve(() => ({}));
+      server.use(http.post(`${ENDPOINT}/api/v1/sync/push`, async ({ request }) => {
+        const body = await request.json() as SyncPushRequest;
+        pushes.push(body);
+        return reply.push(body);
+      }));
+      const { id } = await noteService.createNote('base', ['tag']);
+      reply.push = accepts;
+      await syncService.syncNow();
+      const base = await hashOf(id);
+      expect(await accepted(id)).toBe(base);
+
+      await noteService.updateNote(id, { content: 'mine' });
+      const refused = await hashOf(id);
+      const serverContent = await encrypted('theirs');
+      reply.push = () => HttpResponse.json({ accepted: [], rejected: [{
+        id, reason: 'conflict', serverModifiedAt: LATER, serverContent, serverTags: [], serverVersion: 3, serverAttachments: [],
+        serverPinned: false, serverContentHash: HASH('s'), serverHashChain: [HASH('s'), base], ancestorHash: base,
+      }] });
+      await syncService.syncNow();
+      expect((await stateOf(id))?.lastSyncStatus).toBe('conflict');
+      expect(await accepted(id)).toBe(base);
+      return { id, base, refused };
+    }
+
+    it.each([400, 413])('is not a refused one, once a later push of the note alone gets %i', async status => {
+      const { id, base, refused } = await noteInConflict();
+      await noteService.updateNote(id, { content: 'mine again' });
+      reply.push = refusesNote(status);
+      await syncService.syncNow();
+
+      expect(await stateOf(id)).toMatchObject({ lastSyncStatus: 'error', conflictData: { serverContentHash: HASH('s') } });
+      expect((await noteRepository.getById(id))!.serverHash).toBe(refused);
+      expect(await accepted(id)).toBe(base);
+      expect(await unsent(id)).toBe(true);
+    });
+
+    it('is not a refused one, once the tags of the note can\'t be read', async () => {
+      const { id, base } = await noteInConflict();
+      await noteService.updateNote(id, { content: 'mine again' });
+      await noteRepository.amend(id, note => { note.tags = ['{"ciphertext":"AAAA","iv":"AAAAAAAAAAAAAAAA"}']; });
+      await syncService.syncNow();
+
+      expect(await stateOf(id)).toMatchObject({ lastSyncStatus: 'error', errorMessage: 'Tags could not be read' });
+      expect(await accepted(id)).toBe(base);
+    });
+
+    it('knows that a note in a conflict is unsent, though a full push of it failed and nothing else says so', async () => {
+      const { id, base } = await noteInConflict();
+      reply.push = refusesNote(413);
+      await syncService.syncNow(true);
+
+      expect((await stateOf(id))?.lastSyncStatus).toBe('error');
+      expect((await noteRepository.getById(id))!.needsSync).toBe(false);
+      expect(await unsent(id)).toBe(true);
+      expect(await accepted(id)).toBe(base);
+    });
+
+    it('is the note\'s own once the server takes it, which settles a conflict and leaves its data', async () => {
+      const { id, base } = await noteInConflict();
+      await noteService.updateNote(id, { content: 'mine again' });
+      reply.push = accepts;
+      await syncService.syncNow();
+
+      expect(await stateOf(id)).toMatchObject({ lastSyncStatus: 'synced', conflictData: { serverContentHash: HASH('s') } });
+      const taken = await hashOf(id);
+      expect([await unsent(id), await accepted(id)]).toEqual([false, taken]);
+      await noteService.updateNote(id, { content: 'later' });
+      expect([await unsent(id), await accepted(id)]).toEqual([true, taken]);
+
+      // Now the old conflict can't be told from a waiting one, so the older hash is given:
+      // it can raise a conflict that isn't one, but never hides one
+      reply.push = refusesNote(413);
+      await syncService.syncNow();
+      expect(await accepted(id)).toBe(base);
+    });
+
+    it('is the note\'s own once the conflict is resolved and sent', async () => {
+      const { id } = await noteInConflict();
+      await resolveKeepMine(id);
+      expect(await stateOf(id)).toMatchObject({ lastSyncStatus: 'pending', conflictData: undefined });
+      reply.push = accepts;
+      await syncService.syncNow();
+      expect(await accepted(id)).toBe(await hashOf(id));
+    });
+  });
 
   describe('the pull cursor', () => {
     it('starts with an empty cursor, and always sends the fields older servers require', async () => {
