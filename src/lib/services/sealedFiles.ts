@@ -163,18 +163,17 @@ export async function fetchFiles(run: SealedRun): Promise<void> {
 
   const missing = new Map<string, string[]>();
   for (const [id, { key, noteIds }] of lacking) {
-    if (!absent(run).has(id) && await fetchFile(run, id, key, noteIds)) continue;
+    if (!absent(run).has(id) && await fetchFile(run, id, key, noteIds) === 'stored') continue;
     noteIds.forEach(noteId => missing.set(noteId, [...missing.get(noteId) ?? [], id]));
   }
   run.outcome.lackingFiles = [...missing].map(([noteId, attachmentIds]) => ({ noteId, attachmentIds }));
 }
 
-/** @returns Whether nothing is lacking any more */
-export async function fetchFile(run: SealedRun, id: string, key: string, noteIds: string[]): Promise<boolean> {
+export async function fetchFile(run: SealedRun, id: string, key: string, noteIds: string[]): Promise<'stored' | 'absent' | 'unverified'> {
   const sealed = await getBlob(run.server, run.vault, id);
   if (!sealed) {
     absent(run).add(id);
-    return false;
+    return 'absent';
   }
   let file: ArrayBuffer;
   try {
@@ -183,7 +182,7 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
     if (!(error instanceof SealedDataError)) throw error;
     absent(run).add(id); // Or it would be fetched again and again
     await reportUnverified(run, { kind: 'file', id, reason: 'sealed' });
-    return false;
+    return 'unverified';
   }
   await storeIn(run, async tx => {
     // The person may have removed it meanwhile
@@ -194,5 +193,5 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
     await putRecords(tx, { [sentKey('file', id)]: { sent: true } });
     run.outcome.arrivedFiles.push(key);
   }, { withFiles: true });
-  return true;
+  return 'stored';
 }

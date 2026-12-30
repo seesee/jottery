@@ -35,7 +35,7 @@ import { searchService } from './searchService';
 import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
-import { recordRejectedRemoteRecord, reportServerMissingAttachments } from './vaultHealthService';
+import { recordRejectedRemoteRecord, reportServerMissingAttachments, sealedProblems, serverMissingAttachments } from './vaultHealthService';
 import {
   isTimestamp,
   isUuid,
@@ -518,7 +518,9 @@ class SyncService {
       if (!keyManager.isLocked() && stopped !== 'left') {
         await this.refreshNoteList(outcome.changedNoteIds, outcome.changedNoteIds.length, outcome.pushed);
         if (outcome.arrivedFiles.length > 0) arrivedAttachments.set(new Set(outcome.arrivedFiles));
-        if (outcome.lackingFiles.length > 0) reportServerMissingAttachments(outcome.lackingFiles);
+        // All that there are, so one that is no longer missing goes
+        if (hasPulled) serverMissingAttachments.set(outcome.lackingFiles);
+        sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack });
         if (outcome.heldDeletions > 0) {
           toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(outcome.heldDeletions) } }));
         }

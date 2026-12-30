@@ -5,6 +5,7 @@
  */
 
 import type { HeldBackItem, SealedKind, UnverifiedItem } from '../types';
+import { STORES } from './db';
 import { putRecords, storeIn, SyncStopped, type RunTransaction, type SealedRun } from './sealedRun';
 import { heldKey, lostUploadsKey, syncRepository, unverifiedKey } from './syncRepository';
 
@@ -27,7 +28,13 @@ export async function holdBack(run: SealedRun, item: Omit<HeldBackItem, 'at'>): 
 
 /** An item from the server isn't what it says, or the server contradicts itself. Nothing of it is stored */
 export async function reportUnverified(run: SealedRun, item: UnverifiedItem): Promise<void> {
-  await storeIn(run, tx => putRecords(tx, { [unverifiedKey(item.kind, item.id)]: item }));
+  await storeIn(run, async tx => {
+    const key = unverifiedKey(item.kind, item.id);
+    const known = await tx.objectStore(STORES.SEALED_SYNC).get(key) as UnverifiedItem | undefined;
+    // The person has chosen what to do about this very one, and it is still to go up
+    const isReplaced = !!known?.isReplaced && known.rev === item.rev;
+    await putRecords(tx, { [key]: { ...item, ...(isReplaced && { isReplaced }) } });
+  });
 }
 
 /** The same of an answer to a push. The item isn't pushed again in this sync, and a pull that finds nothing wrong doesn't settle it */
