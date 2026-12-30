@@ -333,6 +333,7 @@ impl<'a> NoteVersionRepository<'a> {
     }
 
     /// Get the latest version for a note
+    #[allow(dead_code)] // Only tests call this
     pub fn get_latest_version(&self, note_id: &str, key: &[u8; 32]) -> Result<Option<NoteVersion>> {
         let versions = self.get_versions_for_note(note_id, key)?;
         Ok(versions.into_iter().next())
