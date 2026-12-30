@@ -56,6 +56,7 @@ export type {
   NoteSyncMetadata,
   DeletionRecord,
   SealedDevice,
+  SealedItem,
   SealedKind,
   SealedSyncRecord,
   SentKind,

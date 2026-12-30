@@ -135,6 +135,18 @@ const date: Read<string> = value => {
   return read;
 };
 
+/** Whether a body can hold this date as it is written */
+export function isBodyDate(value: string): boolean {
+  try {
+    return date(value) === value;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether a reader keeps this entry of a chain */
+export const isToken = (value: string): boolean => TOKEN.test(value);
+
 function dayExists(day: string): boolean {
   const start = new Date(`${day}T00:00:00Z`);
   return !Number.isNaN(start.getTime()) && start.toISOString().startsWith(day);

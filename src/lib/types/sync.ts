@@ -81,6 +81,20 @@ export interface SealedDevice {
 
 export type SealedKind = 'note' | 'version' | 'search';
 
+/** An item of version 2 of the sync protocol, as it is sent and received (docs/sync-protocol.md) */
+export interface SealedItem {
+  /** A SealedKind, or one that a later client has added */
+  kind: string;
+  id: string;
+  noteId: string | null;
+  rev: string;
+  ancestors: string[];
+  blobs: string[];
+  gone: boolean;
+  /** The sealed body, as bytes. Base64 is for the request only */
+  data: Uint8Array;
+}
+
 /** An item from the server that couldn't be verified, and so wasn't stored */
 export interface UnverifiedItem {
   kind: SealedKind;

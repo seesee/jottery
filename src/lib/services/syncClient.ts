@@ -58,7 +58,7 @@ export class SyncApiError extends Error {
 /** Bounded, because a server shouldn't be able to stop a client syncing for a year */
 const MAX_RETRY_AFTER_SECONDS = 3600;
 
-function retryAfterSeconds(response: Response): number | undefined {
+export function retryAfterSeconds(response: Response): number | undefined {
   const seconds = Number(response.headers.get('Retry-After'));
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS) : undefined;
 }
