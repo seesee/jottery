@@ -149,10 +149,10 @@ Lists are JSON arrays, not strings holding JSON.
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`.
 
-iOS writes `needsSync` since 1.5.0, and after 1.6.2 a note it says was unsent is unsent
-again once restored. Earlier versions ignore it. iOS also writes `extra`, `onlyBinned` and
-`deletedElsewhere`, each only when there's something to say, and reads web's `deletionHeld`
-as `deletedElsewhere`.
+iOS writes `needsSync` since 1.5.0, and goes by it after 1.6.2: a note that it says was
+unsent is unsent again once restored, if it also has a `syncedAt`. One that no server had when
+the backup was made may have been sent since then, and changed or deleted on another device,
+so it is restored like any other. iOS writes `serverHash` whether or not anything is unsent.
 
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
