@@ -1,6 +1,6 @@
 /** The window that settles a conflict, with a server's side that changes while it is open */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { addMessages, locale } from 'svelte-i18n';
 
 vi.mock('uuid', () => ({ v4: () => crypto.randomUUID() }));
@@ -11,7 +11,7 @@ import { BEFORE, fillVault, fixRandomness, MAIN, openVault, sealedFields } from 
 import { cleanupTestDB } from '../../test/db-utils';
 import type { ConflictData } from '../types';
 import { backupSchedulerService } from '../services/backupSchedulerService';
-import { resolveKeepMine, storeConflict } from '../services/conflictService';
+import { conflictService, resolveKeepMine, storeConflict } from '../services/conflictService';
 import { cryptoService } from '../services/crypto';
 import { closeDB } from '../services/db';
 import { keyManager } from '../services/keyManager';
@@ -71,6 +71,32 @@ it('shows the new server\'s side instead of settling with one that nobody saw', 
   button('Keep mine').click();
   await vi.waitFor(() => expect(onResolved).toHaveBeenCalledOnce());
   expect((await noteRepository.getById(MAIN))?.parentHash).toBe('server 2');
+});
+
+it('offers no choice before both sides are shown', async () => {
+  const decrypt = cryptoService.decryptText.bind(cryptoService);
+  const read = conflictService.getConflictInfo;
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  let isAsked = false;
+  // The conflict is known, and the window still has to read this device's own text
+  vi.spyOn(conflictService, 'getConflictInfo').mockImplementation(async id => {
+    const info = await read(id);
+    vi.spyOn(cryptoService, 'decryptText').mockImplementation(async (data, key) => {
+      isAsked = true;
+      await held;
+      return decrypt(data, key);
+    });
+    return info;
+  });
+  view = mount(ConflictResolutionModal, { target: document.body, props: { show: true, noteId: MAIN, onClose, onResolved } });
+  await vi.waitFor(() => expect(isAsked).toBe(true));
+  await tick();
+  expect(text()).not.toContain('theirs');
+  for (const name of ['Keep mine', 'Keep server', 'Keep both']) expect(button(name).disabled).toBe(true);
+  release();
+  await vi.waitFor(() => expect(button('Keep mine').disabled).toBe(false));
+  expect(text()).toContain('theirs');
 });
 
 it('closes if the conflict was settled elsewhere', async () => {

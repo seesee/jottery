@@ -310,14 +310,14 @@
           <div class="flex flex-wrap gap-2">
             <button
               on:click={handleKeepMine}
-              disabled={resolving || !conflictInfo}
+              disabled={resolving || loading || !conflictInfo}
               class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepMine')}
             </button>
             <button
               on:click={handleKeepServer}
-              disabled={resolving || !conflictInfo || !serverReadable}
+              disabled={resolving || loading || !conflictInfo || !serverReadable}
               class="px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepServer')}
@@ -325,7 +325,7 @@
             {#if conflictInfo?.offersBothDrawings}
               <button
                 on:click={handleKeepBothDrawings}
-                disabled={resolving}
+                disabled={resolving || loading}
                 aria-describedby="keep-both-drawings-description"
                 data-testid="btn-keep-both-drawings"
                 class="px-4 py-2 bg-green-700 text-white rounded-md hover:bg-green-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
@@ -335,7 +335,7 @@
             {/if}
             <button
               on:click={handleKeepBoth}
-              disabled={resolving || !conflictInfo || !serverReadable}
+              disabled={resolving || loading || !conflictInfo || !serverReadable}
               class="px-4 py-2 bg-gray-600 text-white rounded-md hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepBoth')}
