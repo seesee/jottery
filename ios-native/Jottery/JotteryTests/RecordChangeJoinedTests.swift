@@ -1038,8 +1038,10 @@ struct ChangeSitesTests {
     ]
 
     private static let writes: String = {
-        // The two tables, or one that's named by a constant
-        let tables = "\\s+(?:[\"`\\[]?(?:notes|saved_searches)\\b|\\\\\\()"
+        // The two tables, or one that's named by a constant. A quote has a backslash before
+        // it in an ordinary literal, and the database's name can come first
+        let quote = "\\\\?[\"`\\[\\]]?"
+        let tables = "\\s+(?:(?:\(quote)main\(quote)\\s*\\.\\s*)?\(quote)(?:notes|saved_searches)\\b|\\\\\\()"
         return [
             "(?i:\\bUPDATE(?:\\s+OR\\s+\\w+)?\(tables)", "\\b(?:INSERT|REPLACE)(?:\\s+OR\\s+\\w+)?\\s+INTO\(tables)",
             "\\bDELETE\\s+FROM\(tables))",
@@ -1061,6 +1063,8 @@ struct ChangeSitesTests {
             "UPDATE notes SET", "UPDATE OR IGNORE notes", "UPDATE \"notes\"", "UPDATE\n    saved_searches", "update notes set",
             "INSERT INTO notes", "INSERT OR REPLACE INTO saved_searches", "REPLACE INTO notes", "DELETE FROM notes",
             "DELETE FROM `saved_searches`", "UPDATE \\(table) SET", "DELETE FROM \\(Self.databaseTableName)",
+            "UPDATE \\\"notes\\\" SET", "INSERT INTO \\\"saved_searches\\\"", "UPDATE main.notes SET", "DELETE FROM main.saved_searches",
+            "UPDATE \"main\".\"notes\"", "UPDATE \\\"main\\\".\\\"notes\\\"", "update Main . notes set",
         ] {
             #expect(try uses(of: Self.writes, in: write).count == 1, "\(write)")
         }

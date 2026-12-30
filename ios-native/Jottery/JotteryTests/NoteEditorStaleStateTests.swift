@@ -201,7 +201,7 @@ struct NoteEditorStaleStateTests {
         state.pendingEditorNote = edited
         state.lock()
         await editor.leave()
-        #expect(state.pendingEditorNote?.content == "typed start")
+        #expect(state.waitingEdits.map(\.note.content) == ["typed start"])
 
         try TestVaults.execute(state, "DROP TRIGGER no_writes", [])
         try await state.unlock(password: "correct-horse-battery-staple")
@@ -222,7 +222,8 @@ struct NoteEditorStaleStateTests {
         #expect(!state.saveEditorEdits(toNotes: [note.id]))
         fields.content = "the later edit"
         #expect(!state.saveEditorEdit(fields))
-        #expect(state.pendingEditorNote?.content == "the later edit")
+        #expect(state.waitingEdits.last?.note.content == "the later edit")
+        #expect(state.pendingEditorNote == nil)
         #expect(state.userErrorMessage == L.errorCouldntSaveNote)
 
         try await state.unlock(password: password)

@@ -191,8 +191,8 @@ final class AppState {
     /// Current unsaved editor state — NoteEditorView keeps this updated so
     /// `lock()` can flush pending changes before wiping the encryption key.
     @ObservationIgnored var pendingEditorNote: DecryptedNote?
-    /// Edits from a conflict resolution that failed, oldest first, if they couldn't
-    /// be saved then either. Not in `pendingEditorNote`, which the editor takes for
+    /// Edits that couldn't be saved as the app locked, or after a conflict resolution
+    /// that failed, oldest first. Not in `pendingEditorNote`, which the editor takes for
     /// whatever is typed next. Saved with it at the next lock or unlock.
     @ObservationIgnored var waitingEdits: [WaitingEdit] = []
     /// Swept at launch, lock and wipe, so nothing decrypted outlives the session.
@@ -976,6 +976,7 @@ final class AppState {
         // On failure the pending note is retained in memory and retried on
         // the next successful unlock (see flushPendingEditorNote).
         flushPendingEditorNote()
+        if let unsaved = pendingEditorNote { holdForUnlock(unsaved) }
 
         teardownSync()
 
@@ -994,10 +995,9 @@ final class AppState {
     /// `syncError` is one: it can name attachments.
     ///
     /// Kept through a lock on purpose: `searchQuery` (still there on unlock), the
-    /// settings and the repositories. So are `pendingEditorNote` and `waitingEdits`,
-    /// the only note text left in memory, and only if saving it before the lock
-    /// failed: losing what the user typed would be worse, so it's tried again at the
-    /// next unlock. A wipe clears all of these itself.
+    /// settings and the repositories. So is `waitingEdits`, the only note text left in
+    /// memory, and only if saving it before the lock failed: losing what the user typed
+    /// would be worse, so it's tried again at the next unlock. A wipe clears all of these itself.
     private func resetSessionState() {
         // A refresh decrypting right now holds an older ticket, so it can't put
         // what it decrypted back in memory behind the lock screen.
@@ -1430,15 +1430,34 @@ final class AppState {
             return true
         } catch {
             Log.debug("[Editor] save failed: \(error)")
-            if let latest = displayedNote(id: fields.noteId) ?? pendingEditorNote.flatMap({ $0.id == fields.noteId ? $0 : nil }) {
-                pendingEditorNote = fields.applied(to: latest)
+            let staged = pendingEditorNote.flatMap { $0.id == fields.noteId ? $0 : nil }
+            // Once it has locked, nothing is on show
+            let held = isLocked ? waitingEdits.last { $0.note.id == fields.noteId }?.note : nil
+            if let latest = displayedNote(id: fields.noteId) ?? staged ?? held {
+                let edited = fields.applied(to: latest)
+                if isLocked { holdForUnlock(edited) } else { pendingEditorNote = edited }
             }
             reportError(L.errorCouldntSaveNote)
             return false
         }
     }
 
-    /// An edit from a conflict resolution that failed.
+    /// Have an edit that a lock couldn't save wait for the unlock, apart from what is
+    /// typed after that. The editor hands over the same text more than once.
+    private func holdForUnlock(_ edit: DecryptedNote) {
+        if pendingEditorNote?.id == edit.id { pendingEditorNote = nil }
+        // From after the lock, it was typed after the last one, to the same note
+        let earlier = isLocked ? waitingEdits.last { $0.note.id == edit.id } : nil
+        if let earlier, earlier.note.content.hasSameBytes(as: edit.content),
+           NoteEditorFields(note: earlier.note) == NoteEditorFields(note: edit) { return }
+        waitingEdits.append(WaitingEdit(
+            note: edit,
+            baseHash: earlier?.baseHash ?? (try? noteRepo?.getRaw(id: edit.id))?.contentHash,
+            heldAt: Date().iso8601
+        ))
+    }
+
+    /// An edit that has had to wait: see `waitingEdits`.
     struct WaitingEdit {
         let id = UUID()
         let note: DecryptedNote
@@ -1465,7 +1484,7 @@ final class AppState {
                 try save(waiting)
                 waitingEdits.removeAll { $0.id == waiting.id }
             } catch {
-                Log.debug("[Editor] an edit from a failed resolution is still waiting: \(error)")
+                Log.debug("[Editor] an edit is still waiting: \(error)")
                 failure = failure ?? error
                 failedNoteIds.insert(waiting.note.id)
             }

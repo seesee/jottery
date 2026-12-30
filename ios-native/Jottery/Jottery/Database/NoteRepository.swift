@@ -267,7 +267,11 @@ struct NoteRepository: Sendable {
                 return true
             }
             try recordChange(id: edit.noteId, key: key, keepingAs: { _ in "pre-overwrite" }, in: db) { note, _ in
+                let wasDrawing = note.syntaxLanguage == NoteType.drawing
+                let pages = note.content
                 try apply(edit, to: &note, key: key)
+                // Saved by themselves, so the edit's can be behind: `NoteEditorFields.applied`
+                if wasDrawing && edit.syntaxLanguage == NoteType.drawing { note.content = pages }
                 // As `update` does.
                 note.version = max(note.version, 1)
             }
