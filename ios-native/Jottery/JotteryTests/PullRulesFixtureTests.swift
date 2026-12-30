@@ -18,23 +18,31 @@ enum PullRulesFixture {
         var testDescription: String { name }
     }
 
-    /// Empty if the fixture can't be read, or holds a state or action unknown
-    /// here; the coverage test then fails.
-    static let cases: [Case] = {
+    /// Throws if the fixture can't be read, or holds a state or action unknown
+    /// here.
+    static func load() throws -> [Case] {
         // Up from this file to the repository root, which the simulator can read.
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let url = root.appendingPathComponent("docs/sync-rules-fixture.json")
-        return (try? Data(contentsOf: url))
-            .flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.cases ?? []
-    }()
+        return try JSONDecoder().decode(File.self, from: Data(contentsOf: url)).cases
+    }
+
+    /// Test arguments can't throw, so a fixture that doesn't load gives none
+    /// here; `theFixtureLoads` says why.
+    static let cases: [Case] = (try? load()) ?? []
 }
 
 @Suite struct PullRulesFixtureTests {
     @Test(arguments: PullRulesFixture.cases)
     func decidesAsTheFixtureDoes(_ item: PullRulesFixture.Case) {
         #expect(PullRules.decide(local: item.local, remote: item.remote) == item.action)
+    }
+
+    /// Fails with the read or decoding error itself.
+    @Test func theFixtureLoads() throws {
+        _ = try PullRulesFixture.load()
     }
 
     /// So that an empty or unreadable fixture can't pass.

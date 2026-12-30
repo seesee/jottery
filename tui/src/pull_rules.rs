@@ -234,7 +234,8 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
-    /// So that an empty or cut-down fixture can't pass.
+    /// So that an empty fixture, or one that has lost every case for an action,
+    /// can't pass. It doesn't count rows: one case per action would satisfy it.
     #[test]
     fn the_fixture_has_a_case_for_every_action() {
         use PullAction::*;
