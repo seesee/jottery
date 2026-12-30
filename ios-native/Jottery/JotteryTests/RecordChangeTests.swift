@@ -94,6 +94,29 @@ struct UnjoinedChangeTests {
         }
     }
 
+    /// An empty hash is none, on either side: it says nothing about what the note holds.
+    @Test(arguments: [false, true]) func aWaitingEditIsNotComparedByAnEmptyHash(joined: Bool) throws {
+        for (before, now) in [("", ""), (nil, ""), ("", nil)] as [(String?, String?)] {
+            for changed in [false, true] {
+                let vault = try ChangeVault(.unhashed, joined: joined)
+                try vault.set("content_hash = ?", [before])
+                let base = try #require(try vault.notes.getRaw(id: noteId))
+                var edit = NoteEditorFields(note: try vault.note())
+                edit.content = "waited"
+                try vault.set("content_hash = ?", [now])
+                if changed { try vault.set("content = ?", [try ChangeVault.sealed("newer")]) }
+
+                #expect(try vault.notes.saveWaitingEdit(
+                    edit, baseHash: before, base: base, heldAt: "2026-01-04T00:00:00.000Z", historyOnly: false, key: key))
+
+                let what = Comment(rawValue: "\(before ?? "none"), \(now ?? "none"), changed: \(changed)")
+                #expect(try vault.note().content == (changed ? "newer" : "waited"), what)
+                #expect(try vault.storedVersions().map { $0.components(separatedBy: ": ").last }
+                    == [changed ? "waited" : "before"], what)
+            }
+        }
+    }
+
     // MARK: - New notes
 
     private func newNote(_ fields: [String: String]) -> [String: String] {

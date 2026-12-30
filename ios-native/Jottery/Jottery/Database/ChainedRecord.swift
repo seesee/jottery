@@ -37,7 +37,7 @@ extension ChainedRecord {
     /// The token of this state: its hash or, from before there were any, the token that
     /// every device makes for it from its date.
     func ownToken(key: SymmetricKey?, in db: Database) throws -> String {
-        if let contentHash, !contentHash.isEmpty { return contentHash }
+        if let hash = contentHash?.nonEmpty { return hash }
         guard let key, let syncKey = try SyncRepository.syncKey(key: key, in: db) else {
             throw RecordChangeError.keyNeeded
         }
@@ -45,7 +45,7 @@ extension ChainedRecord {
     }
 
     func ownToken(keys: SyncKeys) throws -> String {
-        if let contentHash, !contentHash.isEmpty { return contentHash }
+        if let hash = contentHash?.nonEmpty { return hash }
         return try keys.legacyToken(kind: Self.kind, id: id, stored: modifiedAt)
     }
 
@@ -102,6 +102,9 @@ extension ChainedRecord where Self: FetchableRecord & TableRecord {
 }
 
 extension String {
+    /// For a content hash: an empty one is none.
+    var nonEmpty: String? { isEmpty ? nil : self }
+
     /// Whether both are the same bytes of UTF-8. `==` takes an é that's one character for
     /// one made of an e and an accent, but text in a body is never normalised.
     func hasSameBytes(as other: String) -> Bool {

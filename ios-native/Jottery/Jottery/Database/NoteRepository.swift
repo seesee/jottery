@@ -260,10 +260,10 @@ struct NoteRepository: Sendable {
     ) throws -> Bool {
         try db.dbPool.write { db in
             guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId) else { return false }
-            let isUnchanged = if let baseHash {
+            let isUnchanged = if let baseHash = baseHash?.nonEmpty {
                 stored.contentHash == baseHash
             } else {
-                stored.contentHash == nil && base.map {
+                stored.contentHash?.nonEmpty == nil && base.map {
                     BodyComparison(key: key).difference(from: $0, to: stored) == .none
                 } == true
             }
