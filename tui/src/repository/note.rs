@@ -368,7 +368,7 @@ impl<'a> NoteRepository<'a> {
 
     /// Write a note exactly as given, hash fields and sync state included. This is for
     /// what arrives from elsewhere. A change made here goes through `change`.
-    pub fn store(&self, note: &Note, key: &[u8; 32]) -> Result<()> {
+    pub fn store_as_given(&self, note: &Note, key: &[u8; 32]) -> Result<()> {
         // Encrypt content and tags
         let encrypted_content = self.crypto.encrypt_text(&note.content, key)?;
         let encrypted_tags = self.crypto.encrypt_json(&note.tags, key)?;
@@ -1087,7 +1087,7 @@ mod tests {
         note.deleted = true;
         note.deleted_at = Some(deleted_at);
         repo.create(&note, key).unwrap();
-        repo.store(&note, key).unwrap();
+        repo.store_as_given(&note, key).unwrap();
         note
     }
 
@@ -1162,7 +1162,7 @@ mod tests {
 
         let mut doomed = binned_note(&repo, &key, Utc::now() - chrono::Duration::days(31));
         doomed.attachments = vec![reference("only-here"), reference("shared")];
-        repo.store(&doomed, &key).unwrap();
+        repo.store_as_given(&doomed, &key).unwrap();
         NoteVersionRepository::new(db.connection()).create_version(&doomed, Utc::now(), VersionReason::Sync, &key).unwrap();
 
         let mut kept = Note::new("Keeps its file".to_string());
@@ -1660,7 +1660,7 @@ mod tests {
         note.only_binned = false;
         note.deleted_elsewhere = false;
         note.extra = unknown(serde_json::json!({ "later": "another secret" }));
-        repo.store(&note, &key).unwrap();
+        repo.store_as_given(&note, &key).unwrap();
         let read = repo.get(&note.id, &key).unwrap().unwrap();
         assert_eq!((read.only_binned, read.deleted_elsewhere, &read.extra), (false, false, &note.extra));
 
@@ -1748,7 +1748,7 @@ mod tests {
         repo.create(&restored, &key).unwrap();
         assert!(repo.is_unsent(&restored.id).unwrap());
         restored.synced_at = Some(Utc::now());
-        repo.store(&restored, &key).unwrap();
+        repo.store_as_given(&restored, &key).unwrap();
         assert!(!repo.is_unsent(&restored.id).unwrap());
     }
 

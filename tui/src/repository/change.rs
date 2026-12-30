@@ -1,6 +1,6 @@
 //! Every change to a synced note that's made on this device is stored here. A new note goes
 //! through [`NoteRepository::create`], and saved searches have their own two functions, both
-//! of which use what's here. The test at the end of `change_tests` lists the few other places
+//! of which use what's here. `change_tests/guard.rs` lists the few other places
 //! that write these tables, and fails if there's a new one.
 //!
 //! Until this device joins a sealed account, a change stores what it always did. Once it
@@ -158,7 +158,7 @@ impl NoteRepository<'_> {
                     return Ok(before);
                 }
                 let shown = Note { show_preview: after.show_preview, ..before };
-                self.store(&shown, key)?;
+                self.store_as_given(&shown, key)?;
                 return Ok(shown);
             }
 
@@ -179,7 +179,7 @@ impl NoteRepository<'_> {
             } else {
                 self.stamp_unjoined(&mut after, key)?;
             }
-            self.store(&after, key)?;
+            self.store_as_given(&after, key)?;
             Ok(after)
         })
     }
@@ -392,7 +392,7 @@ impl NoteRepository<'_> {
         kept.version = kept.version.max(conflict.server_version) + 1;
         kept.deleted_elsewhere |= conflict.server_deleted_at.is_some();
 
-        self.store(&kept, key)?;
+        self.store_as_given(&kept, key)?;
         self.set_created_at(&kept)?;
         self.send_history_again_if_dropped(&kept.id)
     }
@@ -418,7 +418,7 @@ impl NoteRepository<'_> {
             gone.deleted_at = Some(Utc::now());
             take_tokens(&mut gone, conflict);
             gone.deleted_elsewhere = true;
-            self.store(&gone, key)?;
+            self.store_as_given(&gone, key)?;
             self.mark_arrived_in_bin(&gone.id)?;
             return self.forget_held_deletion(&gone.id);
         }
@@ -454,7 +454,7 @@ impl NoteRepository<'_> {
         taken.version = conflict.server_version;
         take_tokens(&mut taken, conflict);
         taken.deleted_elsewhere = false;
-        self.store(&taken, key)?;
+        self.store_as_given(&taken, key)?;
         self.set_created_at(&taken)?;
         self.mark_arrived_in_bin(&taken.id)?;
         self.forget_held_deletion(&taken.id)
@@ -483,7 +483,7 @@ impl NoteRepository<'_> {
         Ok(is_from_here && has_tokens && is_one_thing)
     }
 
-    /// `store` leaves this out, because nothing else changes it.
+    /// `store_as_given` leaves this out, because nothing else changes it.
     fn set_created_at(&self, note: &Note) -> Result<()> {
         self.conn.execute(
             "UPDATE notes SET created_at = ?1 WHERE id = ?2",

@@ -1339,7 +1339,7 @@ mod tests {
         let key_bytes = app.key.unwrap();
         let mut synced = NoteRepository::new(db.connection()).get(&before.id, &key_bytes).unwrap().unwrap();
         synced.needs_sync = false;
-        NoteRepository::new(db.connection()).store(&synced, &key_bytes).unwrap();
+        NoteRepository::new(db.connection()).store_as_given(&synced, &key_bytes).unwrap();
 
         app.note_input = before.content.clone();
         app.current_tags = before.tags.clone();

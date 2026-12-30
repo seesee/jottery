@@ -224,7 +224,7 @@ impl<'a> SavedSearchRepository<'a> {
 
     /// Store a row from elsewhere, whose fields are already in stored form, if it's newer
     /// than what's here. Conflicts are last-write-wins on modifiedAt, on every client.
-    pub fn apply(&self, row: &SyncSavedSearch, needs_sync: bool, synced_at: Option<DateTime<Utc>>) -> Result<bool> {
+    pub fn apply_stored(&self, row: &SyncSavedSearch, needs_sync: bool, synced_at: Option<DateTime<Utc>>) -> Result<bool> {
         let local: Option<DateTime<Utc>> = self.conn
             .query_row("SELECT modified_at FROM saved_searches WHERE id = ?1", params![&row.id], |r| stored_time(r, 0))
             .optional()?;
@@ -374,11 +374,11 @@ mod tests {
 
         let earlier = row.modified_at - chrono::Duration::minutes(1);
         row.modified_at = earlier;
-        assert!(!repo.apply(&row, false, None).unwrap());
+        assert!(!repo.apply_stored(&row, false, None).unwrap());
         assert_eq!(repo.pending().unwrap().len(), 1);
 
         row.modified_at = earlier + chrono::Duration::minutes(2);
-        assert!(repo.apply(&row, false, None).unwrap());
+        assert!(repo.apply_stored(&row, false, None).unwrap());
         assert!(repo.pending().unwrap().is_empty());
     }
 
@@ -444,7 +444,7 @@ mod tests {
         let mut row = repo.list_stored().unwrap().remove(0);
         row.modified_at += chrono::Duration::minutes(1);
 
-        assert!(repo.apply(&row, false, None).unwrap());
+        assert!(repo.apply_stored(&row, false, None).unwrap());
 
         let read = repo.sync_state(&search.id, &key).unwrap().unwrap();
         assert_eq!(read, SearchSyncState { extra: state.extra, ..Default::default() });

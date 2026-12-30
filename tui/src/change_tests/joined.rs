@@ -430,7 +430,7 @@ fn unknown() -> UnknownFields {
 fn with_unknown_fields() -> Vault {
     let (vault, _) = Vault::joined();
     let note = Note { extra: unknown(), ..vault.note(PLAIN) };
-    vault.notes().store(&note, &vault.key).unwrap();
+    vault.notes().store_as_given(&note, &vault.key).unwrap();
     vault
 }
 
@@ -779,7 +779,7 @@ fn a_change_made_elsewhere_meanwhile_stays() {
     let mut elsewhere = vault.note(PLAIN);
     elsewhere.content = "Written elsewhere".to_string();
     elsewhere.content_hash = Some(token("elsewhere"));
-    vault.notes().store(&elsewhere, &vault.key).unwrap();
+    vault.notes().store_as_given(&elsewhere, &vault.key).unwrap();
 
     crate::ui::operations::notes::toggle_word_wrap(&mut vault.app).unwrap();
 
@@ -794,7 +794,7 @@ fn a_text_saved_over_one_from_elsewhere_leaves_that_in_the_history() {
     let (mut vault, _) = Vault::joined();
     vault.select(PLAIN);
     let elsewhere = Note { content: "Written elsewhere".to_string(), tags: vec!["Elsewhere".to_string()], ..vault.note(PLAIN) };
-    vault.notes().store(&elsewhere, &vault.key).unwrap();
+    vault.notes().store_as_given(&elsewhere, &vault.key).unwrap();
 
     vault.app.editing_note_id = Some(PLAIN.to_string());
     vault.app.note_input = "Typed".to_string();

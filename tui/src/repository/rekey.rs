@@ -264,7 +264,7 @@ mod tests {
         let mut extra = crate::models::UnknownFields::default();
         extra.fields.insert("later".to_string(), serde_json::json!(1));
 
-        notes.store(&Note { extra: extra.clone(), ..vault.note.clone() }, &vault.old_key).unwrap();
+        notes.store_as_given(&Note { extra: extra.clone(), ..vault.note.clone() }, &vault.old_key).unwrap();
         let mut version = versions.get_versions_for_note(&vault.note.id, &vault.old_key).unwrap().remove(0);
         version.version_key = "another".to_string();
         version.extra = extra.clone();

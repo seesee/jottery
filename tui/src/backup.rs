@@ -1286,7 +1286,7 @@ pub fn restore_backup(
                 references.extend(note.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
                 let stored = note_repo.create(&note, &keys.vault_key)
-                    .or_else(|_| note_repo.store(&note, &keys.vault_key));
+                    .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key));
                 // A backup can be old, and a note in its bin shouldn't vanish at the next
                 // unlock, with a tombstone behind it, because of a date from back then
                 let stored = stored.and_then(|()| match note.deleted {
@@ -1379,7 +1379,7 @@ pub fn restore_backup(
         match read_saved_search(&crypto, item, keys) {
             // Pending, so that it reaches an account, and on a later time than a copy
             // already here it wins, as any restored change does
-            Ok(search) => match saved_search_repo.apply(&search, true, None).and_then(|stored| {
+            Ok(search) => match saved_search_repo.apply_stored(&search, true, None).and_then(|stored| {
                 if stored {
                     saved_search_repo.set_sync_state(&search.id, &state, &keys.vault_key)?;
                 }
@@ -1681,7 +1681,7 @@ mod tests {
         old.deleted_at = Some(Utc::now() - chrono::Duration::days(365));
         let repo = NoteRepository::new(db.connection());
         repo.create(&old, &key).unwrap();
-        repo.store(&old, &key).unwrap();
+        repo.store_as_given(&old, &key).unwrap();
         let backup = create_backup(&db, &key, None).unwrap();
 
         let restored = empty_database();
@@ -2325,7 +2325,7 @@ mod tests {
             (true, own(&first), own(&first)),
         ] {
             let note = Note { needs_sync, synced_at, accepted_token: token.clone(), sync_hash: sync_hash.clone(), ..first.clone() };
-            NoteRepository::new(conn).store(&note, &key).unwrap();
+            NoteRepository::new(conn).store_as_given(&note, &key).unwrap();
 
             let restored = empty_database();
             restore_with(&restored, &create_backup(&db, &key, None).unwrap(), &password);
@@ -2355,7 +2355,7 @@ mod tests {
         let conn = db.connection();
         let notes = NoteRepository::new(conn);
         let stored = notes.get(&note.id, &key).unwrap().unwrap();
-        notes.store(&Note { deleted: true, only_binned: true, deleted_elsewhere: true, extra: extra.clone(), ..stored }, &key).unwrap();
+        notes.store_as_given(&Note { deleted: true, only_binned: true, deleted_elsewhere: true, extra: extra.clone(), ..stored }, &key).unwrap();
 
         let versions = NoteVersionRepository::new(conn);
         let mut version = versions.get_versions_for_note(&note.id, &key).unwrap().remove(0);

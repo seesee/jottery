@@ -1245,7 +1245,7 @@ fn take_remote_note(
     local_note.deleted_elsewhere = false;
     local_note.accepted_token = remote_note.content_hash.clone();
 
-    run.note_repo().store(&local_note, run.key)?;
+    run.note_repo().store_as_given(&local_note, run.key)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1340,7 +1340,7 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
             if same_list && !local_note.attachments_complete && !local_note.needs_sync && unreadable == 0 {
                 let mut proven = local_note;
                 proven.attachments_complete = true;
-                run.note_repo().store(&proven, run.key)?;
+                run.note_repo().store_as_given(&proven, run.key)?;
             }
         }
         PullAction::KeepLocal => {}
@@ -1512,7 +1512,7 @@ fn apply_remote_saved_searches(
             continue;
         }
 
-        repo.apply(&search, false, Some(synced_at))?;
+        repo.apply_stored(&search, false, Some(synced_at))?;
     }
 
     Ok(())
@@ -2362,7 +2362,7 @@ pub fn resolve_keep_local(app: &mut App) -> Result<()> {
         conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
         if let Some(mut note) = note_repo.get(&note_id, key)? {
             build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
-            note_repo.store(&note, key)?;
+            note_repo.store_as_given(&note, key)?;
         }
         sync_repo.clear_conflict(&note_id)
     })?;
@@ -2446,7 +2446,7 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
             updated_note.accepted_token = conflict_data.server_content_hash.clone();
             updated_note.deleted_elsewhere = conflict_data.server_deleted_at.is_some() && local_note.deleted;
 
-            note_repo.store(&updated_note, key)?;
+            note_repo.store_as_given(&updated_note, key)?;
         }
 
         // Clear conflict status
@@ -2503,7 +2503,7 @@ pub fn resolve_keep_both(app: &mut App) -> Result<Option<String>> {
 
         if let Some(mut local_note) = note_repo.get(&note_id, key)? {
             build_on_server_version(&app.crypto, key, &mut local_note, &conflict_data);
-            note_repo.store(&local_note, key)?;
+            note_repo.store_as_given(&local_note, key)?;
         }
 
         // Clear conflict status on the original note
@@ -3559,7 +3559,7 @@ mod tests {
 
         let mut edited = stale.clone();
         edited.content = "Saved after the push read it".to_string();
-        repo.store(&edited, key()).unwrap();
+        repo.store_as_given(&edited, key()).unwrap();
 
         let link = SyncLink::default();
         let log = |_: &str| {};
@@ -3586,7 +3586,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         repo.create(&note, key()).unwrap();
-        repo.store(&note, key()).unwrap();
+        repo.store_as_given(&note, key()).unwrap();
 
         let mut remote = remote_notes(1).remove(0);
         remote["content"] = json!(encrypted("Changed elsewhere"));
@@ -3840,7 +3840,7 @@ mod tests {
         let mut app = app_connected_to(&server.endpoint);
         let db = app.db.as_ref().unwrap();
         let repo = SavedSearchRepository::new(db.connection());
-        repo.apply(
+        repo.apply_stored(
             &serde_json::from_value(wire_saved_search(1, "Going", "x")).unwrap(),
             false,
             None,
@@ -3909,7 +3909,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         repo.create(&note, key()).unwrap();
-        repo.store(&note, key()).unwrap();
+        repo.store_as_given(&note, key()).unwrap();
 
         let earlier = remote_notes(1).remove(0);
         let mut conflict = conflict_from_pull(&note, &serde_json::from_value(earlier).unwrap());
@@ -4612,7 +4612,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         repo.create(&other, key()).unwrap();
-        repo.store(&other, key()).unwrap();
+        repo.store_as_given(&other, key()).unwrap();
         SyncRepository::new(db.connection()).update_last_sync(Utc::now()).unwrap();
         server.add_to_push_replies(json!({ "skippedDeleted": [other.id] }));
 
@@ -4694,7 +4694,7 @@ mod tests {
         let repo = SavedSearchRepository::new(db.connection());
         let mut row: SyncSavedSearch = serde_json::from_value(wire_saved_search(1, "Ahead", "x")).unwrap();
         row.modified_at = server_time(0) + chrono::Duration::hours(25);
-        repo.apply(&row, true, None).unwrap();
+        repo.apply_stored(&row, true, None).unwrap();
 
         let outcome = perform_sync(&mut app, false).unwrap();
 
@@ -6368,7 +6368,7 @@ mod tests {
             unsent.content = "Unsent".to_string();
             unsent.content_hash = Some("Unsent".to_string());
             unsent.needs_sync = true;
-            NoteRepository::new(app.db.as_ref().unwrap().connection()).store(&unsent, key()).unwrap();
+            NoteRepository::new(app.db.as_ref().unwrap().connection()).store_as_given(&unsent, key()).unwrap();
             if fails {
                 fail_snapshots(&app);
             }
