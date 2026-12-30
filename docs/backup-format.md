@@ -157,8 +157,12 @@ the user kept it, and no server has accepted that yet.
 
 `syncHash`, which only the TUI writes, is the hash a note had when it was last put in the bin
 with nothing else unsent. It can be older than what the server has. TUIs up to 1.6.2 write it
-and none of the fields above. Without `serverHash`, the TUI takes it for the accepted hash
-only if it equals `contentHash`.
+and none of the fields above.
+
+The TUI takes `serverHash` for the last accepted hash as it is only with `needsSync: true`.
+Otherwise it does so only if it equals `contentHash`, and treats a `syncHash` without any of
+the fields above in the same way. If they differ, it isn't known what the server had last:
+web leaves `serverHash` as it was when the server accepts an edit.
 
 When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note stays unsent,
 so that a deletion made on another device doesn't take the change with it. Any other note

@@ -1097,16 +1097,24 @@ fn send_from_the_bin(crypto: &CryptoService, note: &mut Note, key: &[u8; 32]) {
     note.only_binned = true;
 }
 
-/// The last hash or token a server had accepted, as far as a backup says. The web app leaves it
-/// out when nothing was unsent, as it's then the note's own.
+/// The last hash or token a server had accepted, if a backup says so for certain.
 ///
-/// Released TUIs give only `syncHash`, which stays behind when a note moves on after it was in
-/// the bin. So that counts only if it's still the note's own.
+/// `serverHash` is that while the note is unsent. Otherwise it can be older: the web app
+/// leaves it as it was when the server accepts an edit. The note's own hash alone won't do
+/// either, as the web app also stops calling a note unsent when the server refused it. The
+/// two together will.
+///
+/// Released TUIs write only `syncHash`, which stays behind when a note moves on after it was
+/// in the bin, so the same goes for that. Those since say whether the note is unsent.
 fn accepted_token(note: &BackupNote) -> Option<String> {
-    note.server_hash.clone().or_else(|| match note.needs_sync {
-        Some(false) if note.synced_at.is_some() => note.content_hash.clone(),
-        _ => note.sync_hash.clone().filter(|_| note.sync_hash == note.content_hash),
-    })
+    if note.needs_sync == Some(true) {
+        return note.server_hash.clone();
+    }
+    let hash = match note.needs_sync {
+        None => note.server_hash.as_ref().or(note.sync_hash.as_ref()),
+        Some(_) => note.server_hash.as_ref(),
+    };
+    hash.filter(|hash| note.content_hash.as_ref() == Some(hash)).cloned()
 }
 
 fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Note, usize)> {
@@ -2246,33 +2254,83 @@ mod tests {
         assert_eq!(restored_token(&backup, &key, &password), token);
     }
 
-    /// `syncHash` is only written by released TUIs, and only by putting a note in the bin. If
-    /// the note has moved on since, it can be older than what the server has.
-    #[test]
-    fn the_accepted_token_is_read_by_either_name_but_never_an_older_one() {
+    /// The token restored from a backup of a note whose own hash is "h2", where another client
+    /// or release wrote `state`.
+    fn token_from(state: Value) -> Option<String> {
         let (db, key, password) = envelope_vault();
         let repo = NoteRepository::new(db.connection());
         let sent = repo.list(false, &key).unwrap().remove(0);
         repo.mark_pushed(&sent, Utc::now()).unwrap();
-        let own = sent.content_hash.clone().unwrap();
-        let token = |set: Value| {
-            let backup = with_notes(create_backup(&db, &key, None).unwrap(), &key, |note| {
-                let note = note.as_object_mut().unwrap();
-                for field in ["needsSync", "serverHash", "syncHash"] {
-                    note.remove(field);
-                }
-                note.extend(set.as_object().unwrap().clone());
-            });
-            restored_token(&backup, &key, &password)
-        };
+        let backup = with_notes(create_backup(&db, &key, None).unwrap(), &key, |note| {
+            let note = note.as_object_mut().unwrap();
+            for field in ["needsSync", "serverHash", "syncHash"] {
+                note.remove(field);
+            }
+            note.insert("contentHash".to_string(), json!("h2"));
+            note.extend(state.as_object().unwrap().clone());
+        });
+        restored_token(&backup, &key, &password)
+    }
 
-        assert_eq!(token(json!({ "needsSync": true, "serverHash": "taken", "syncHash": "older" })), Some("taken".to_string()));
-        assert_eq!(token(json!({ "syncHash": own })), Some(own.clone()));
-        assert_eq!(token(json!({ "syncHash": "older" })), None);
-        assert_eq!(token(json!({})), None);
-        // The web app names it only while something is unsent
-        assert_eq!(token(json!({ "needsSync": false })), Some(own));
-        assert_eq!(token(json!({ "needsSync": true })), None);
+    #[test]
+    fn a_web_backups_server_hash_is_the_accepted_token_while_the_note_is_unsent() {
+        let h1 = Some("h1".to_string());
+        assert_eq!(token_from(json!({ "needsSync": true, "serverHash": "h1" })), h1);
+        assert_eq!(token_from(json!({ "needsSync": true })), None);
+    }
+
+    /// The web app sets it when a note with nothing unsent is edited, and leaves it there when
+    /// the server accepts the edit. h1 was accepted, then the edit to h2.
+    #[test]
+    fn a_web_backups_server_hash_from_before_the_last_push_is_not_the_accepted_token() {
+        assert_eq!(token_from(json!({ "needsSync": false, "serverHash": "h1" })), None);
+        assert_eq!(token_from(json!({ "serverHash": "h1" })), None);
+    }
+
+    /// Nor is the note's own hash: the web app also stops calling a note unsent when the
+    /// server has refused it.
+    #[test]
+    fn a_settled_note_in_a_web_backup_vouches_for_its_hash_only_with_the_server_hash() {
+        assert_eq!(token_from(json!({ "needsSync": false })), None);
+        assert_eq!(token_from(json!({ "needsSync": false, "serverHash": "h2" })), Some("h2".to_string()));
+    }
+
+    /// All that released TUIs write. It's set by putting a note in the bin, and can be older
+    /// than what the server has.
+    #[test]
+    fn a_released_tuis_sync_hash_is_the_accepted_token_only_if_it_is_the_notes_own() {
+        assert_eq!(token_from(json!({ "syncHash": "h2" })), Some("h2".to_string()));
+        assert_eq!(token_from(json!({ "syncHash": "h1" })), None);
+        assert_eq!(token_from(json!({})), None);
+    }
+
+    /// Whatever is known of the accepted token here is known after a restore, and no more.
+    #[test]
+    fn a_notes_sync_state_comes_back_exactly_from_this_clients_backup() {
+        let (db, key, password) = envelope_vault();
+        let conn = db.connection();
+        let own = |note: &Note| note.content_hash.clone();
+        let first = NoteRepository::new(conn).list(false, &key).unwrap().remove(0);
+        let synced_at = Some("2026-01-01T00:00:00Z".parse().unwrap());
+        for (needs_sync, token, sync_hash) in [
+            (false, own(&first), None),
+            (false, own(&first), Some("older".to_string())),
+            (false, None, own(&first)),
+            (false, None, None),
+            (true, Some("taken".to_string()), Some("older".to_string())),
+            (true, Some("taken".to_string()), own(&first)),
+            (true, None, own(&first)),
+            (true, own(&first), own(&first)),
+        ] {
+            let note = Note { needs_sync, synced_at, accepted_token: token.clone(), sync_hash: sync_hash.clone(), ..first.clone() };
+            NoteRepository::new(conn).store(&note, &key).unwrap();
+
+            let restored = empty_database();
+            restore_with(&restored, &create_backup(&db, &key, None).unwrap(), &password);
+
+            let read = notes_in(&restored, &key).remove(0);
+            assert_eq!((read.needs_sync, read.accepted_token, read.sync_hash), (needs_sync, token, sync_hash));
+        }
     }
 
     const OTHER_ID: &str = "0b9e4d6c-7a21-4f3e-8c55-1d2e3f4a5b6c";
