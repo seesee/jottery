@@ -100,10 +100,12 @@ The contracts in `docs/` define behaviour clients must share. Each client's suit
 | [drawing-version-fixture.json](drawing-version-fixture.json) | The changed pages of a version of a Drawing note: which are marked, and how many were changed and removed | web `versionPages.test.ts`, iOS `VersionPagesFixtureTests.swift` |
 | [sealed-item-fixture.json](sealed-item-fixture.json) | The sealed sync format: keys, items, files, revision ids, wrapped sync keys and what must be refused. Written by `node scripts/sealed-item-fixture.mjs`, never edited by hand | web `sealedFormat.test.ts`, TUI `src/crypto/sealed.rs`, iOS `SealedItemFixtureTests.swift` |
 | [sync-rules-fixture.json](sync-rules-fixture.json) | What a client does with one pulled item, given what the device holds. Edited by hand | web `pullRules.test.ts`, TUI `src/pull_rules.rs`, iOS `PullRulesFixtureTests.swift` |
+| [sealed-body-fixture.json](sealed-body-fixture.json) | The JSON inside a sealed item: every field with its default, what each body is read as, and what is refused. Edited by hand | web `sealedClientFixtures.test.ts`, TUI `src/sealed_fixtures.rs`, iOS `SealedClientFixtureTests.swift` |
+| [sealed-chain-fixture.json](sealed-chain-fixture.json) | What a change, a settled conflict or a repair does to a revision chain, and what becomes of a pulled version. Edited by hand | the same three |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
-No released client uses the sealed sync format or its pull rules yet. They are set out in [the design](superpowers/specs/2026-12-30-sealed-sync-design.md).
+No released client uses the sealed sync format or its rules yet. They are set out in [the design](superpowers/specs/2026-12-30-sealed-sync-design.md).
 
 Change behaviour in one client and you change the contract: update the fixture, and make every client pass it.
 

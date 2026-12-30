@@ -518,6 +518,8 @@ This section is what the server does: routes, fields, limits and refusals. For t
 - [the design](superpowers/specs/2026-12-30-sealed-sync-design.md): keys, what is sealed, revisions, and what a client does when it joins or moves. Where it and this section differ about the server, this section is right.
 - [sealed-item-fixture.json](sealed-item-fixture.json): the format, byte by byte.
 - [sync-rules-fixture.json](sync-rules-fixture.json): what a client does with each pulled item.
+- [sealed-body-fixture.json](sealed-body-fixture.json): the fields inside a sealed item, and which bodies a client refuses.
+- [sealed-chain-fixture.json](sealed-chain-fixture.json): what a change does to a chain of revisions, and what a client does with a pulled version.
 
 ### Conventions of version 2
 
