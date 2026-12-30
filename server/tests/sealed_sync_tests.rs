@@ -91,7 +91,7 @@ impl Fixture {
         .unwrap()
     }
 
-    async fn limit_storage(&self, sql: &'static str) {
+    async fn update_account(&self, sql: &'static str) {
         sqlx::query(sql).bind(&self.user).execute(&self.db.pool).await.unwrap();
     }
 }
@@ -278,7 +278,7 @@ async fn a_reply_carries_heads_only_up_to_a_pages_worth() {
         ("the first always goes", vec![(17 * MB, small, true), (small, 0, false)]),
     ] {
         let f = setup_with(Config { max_note_content_size: 17 * MB, ..test_config() }).await;
-        f.limit_storage("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
+        f.update_account("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
         let mut stale = Vec::new();
         for (head, version, _) in &notes {
             let id = new_id();
@@ -505,9 +505,54 @@ async fn files_named_but_not_held_are_reported() {
     let response = f.push([note, version, deletion]).await;
     assert_eq!(response["missingBlobs"], json!(["a", "b", "c", "next"]));
 
+    // The limit is in the query, so that what is over it is never read
+    let mut conn = f.db.pool.acquire().await.unwrap();
+    let first = ItemRepository::missing_blobs(&mut conn, &f.user, 1, "note", &id, 2);
+    assert_eq!(first.await.unwrap(), ["a", "b"]);
+    drop(conn);
+
     // A rejected item's files aren't asked for
     let rejected = with(sealed("note", &id, "x", &[]), "blobs", json!(["e"]));
     assert_eq!(f.push([rejected]).await["missingBlobs"], json!([]));
+}
+
+/// Ids of files, numbered so that they sort in this order.
+fn files(numbers: std::ops::Range<usize>) -> Vec<String> {
+    numbers.map(|n| format!("file-{n:05}")).collect()
+}
+
+#[tokio::test]
+async fn missing_files_are_reported_a_thousand_at_a_time() {
+    let f = setup().await;
+    let (first, second) = (new_id(), new_id());
+    // 1,500 between them, the second naming some of the first's before its own: a
+    // reply with room left has to mean that there are no more
+    let named = |id: &str, names: Vec<String>| {
+        with(sealed("note", id, "r1", &[]), "blobs", json!(names))
+    };
+    let shared_and_own = [files(0..100), files(600..1500)].concat();
+    let mut response =
+        f.push([named(&first, files(0..600)), named(&second, shared_and_own)]).await;
+
+    // Held by now, and named by their revisions alone
+    let again = [sealed("note", &first, "r1", &[]), sealed("note", &second, "r1", &[])];
+    for expected in [files(0..1000), files(1000..1500), vec![]] {
+        assert_eq!(response["missingBlobs"], json!(expected));
+        assert_eq!(f.push(again.clone()).await["missingBlobs"], json!(expected));
+
+        for id in expected {
+            sqlx::query(
+                "INSERT INTO blobs (user_id, generation, id, data, received_at)
+                 VALUES (?, 1, ?, x'02', '2026-01-01T00:00:00Z')",
+            )
+            .bind(&f.user)
+            .bind(id)
+            .execute(&f.db.pool)
+            .await
+            .unwrap();
+        }
+        response = f.push(again.clone()).await;
+    }
 }
 
 #[tokio::test]
@@ -632,6 +677,18 @@ async fn one_bad_item_fails_the_whole_push() {
 }
 
 #[tokio::test]
+async fn a_push_holds_at_most_a_thousand_items() {
+    let f = setup().await;
+    let mut items: Vec<Value> =
+        (0..1000).map(|_| sealed("note", &new_id(), "r1", &[])).collect();
+    assert_eq!(f.try_push(items.clone()).await.0, StatusCode::OK);
+
+    // Refused for their number, before any of them is looked at
+    items.push(with(sealed("note", "", "r1", &[]), "data", json!("not base64!")));
+    assert_eq!(f.try_push(items).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
 async fn the_same_item_twice_in_one_push_is_refused() {
     // The reply names an item by kind and id, so it couldn't say which it means
     let f = setup().await;
@@ -648,7 +705,7 @@ async fn the_same_item_twice_in_one_push_is_refused() {
 #[tokio::test]
 async fn a_push_over_the_accounts_upload_limit_is_refused() {
     let f = setup().await;
-    f.limit_storage("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
+    f.update_account("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
     let half = |size| of_size(&new_id(), "r1", size);
 
     let (status, _) = f.try_push([half(MB / 2), half(MB / 2)]).await;
@@ -713,7 +770,7 @@ async fn an_account_at_its_quota_can_only_delete() {
     let f = setup_with(Config { enforce_storage_quota: true, ..test_config() }).await;
     let id = new_id();
     f.push([sealed("note", &id, "r1", &[])]).await;
-    f.limit_storage("UPDATE users SET storage_quota_mb = 0 WHERE id = ?").await;
+    f.update_account("UPDATE users SET storage_quota_mb = 0 WHERE id = ?").await;
 
     let deletion = gone(&id, "d1", &["r1"]);
     for refused in [
@@ -733,7 +790,7 @@ async fn an_account_at_its_quota_can_only_delete() {
 #[tokio::test]
 async fn pushes_count_towards_the_quota() {
     let f = setup_with(Config { enforce_storage_quota: true, ..test_config() }).await;
-    f.limit_storage("UPDATE users SET storage_quota_mb = 1 WHERE id = ?").await;
+    f.update_account("UPDATE users SET storage_quota_mb = 1 WHERE id = ?").await;
     let big = || sealed_with_data("note", &new_id(), "r1", &[], &vec![2; 600 * 1024]);
 
     assert_eq!(f.try_push([big()]).await.0, StatusCode::OK);
@@ -743,7 +800,7 @@ async fn pushes_count_towards_the_quota() {
 #[tokio::test]
 async fn only_what_is_newly_stored_is_charged() {
     let f = setup_with(Config { enforce_storage_quota: true, ..test_config() }).await;
-    f.limit_storage("UPDATE users SET storage_quota_mb = 1 WHERE id = ?").await;
+    f.update_account("UPDATE users SET storage_quota_mb = 1 WHERE id = ?").await;
     let used = || async {
         sqlx::query_scalar::<_, i64>("SELECT storage_used_bytes FROM users WHERE id = ?")
             .bind(&f.user)
@@ -864,7 +921,7 @@ async fn a_page_holds_a_hundred_items_unless_asked_and_at_most_five_hundred() {
 #[tokio::test]
 async fn a_page_ends_at_16_mib() {
     let f = setup_with(Config { max_note_content_size: 17 * MB, ..test_config() }).await;
-    f.limit_storage("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
+    f.update_account("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
     let sizes = [8 * MB, 8 * MB, 31, 17 * MB, 31];
     for size in sizes {
         f.push([of_size(&new_id(), "r1", size)]).await;
@@ -889,7 +946,7 @@ async fn long_lists_end_a_page_early() {
         ("files", many_files, 9, 7),
     ] {
         let f = setup().await;
-        f.limit_storage("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
+        f.update_account("UPDATE users SET max_upload_size_mb = 50 WHERE id = ?").await;
         let items: Vec<Value> =
             (0..pushes).map(|_| grow(sealed("note", &new_id(), "r1", &[]))).collect();
         f.push(items).await;
@@ -1059,6 +1116,24 @@ async fn the_common_version_is_never_one_being_prepared() {
     let response = f.push([sealed("note", &id, "mine", &["r2", "r1"])]).await;
 
     assert_eq!(response["rejected"][0]["ancestor"], version_of(&id, "v1", "r1"));
+}
+
+#[tokio::test]
+async fn the_common_version_is_not_judged_by_the_copy_left_behind() {
+    let f = setup().await;
+    let id = new_id();
+    f.push([sealed("note", &id, "old", &[])]).await;
+    // Switched, with the last copy not cleared away yet
+    f.update_account("UPDATE vaults SET generation = 2 WHERE user_id = ?").await;
+    let vault = (2, f.vault.1.clone());
+    let version = version_of(&id, "v", "r1");
+    push_sealed(&f.app, &f.key, &vault, [sealed("note", &id, "theirs", &["r1"]), version.clone()])
+        .await;
+
+    let response =
+        push_sealed(&f.app, &f.key, &vault, [sealed("note", &id, "mine", &["r1"])]).await;
+
+    assert_eq!(response["rejected"][0]["ancestor"], version);
 }
 
 #[tokio::test]

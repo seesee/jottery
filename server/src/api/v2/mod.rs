@@ -29,6 +29,14 @@ pub const MIN_SEALED_BYTES: usize = 29;
 /// would keep the note from ever syncing again.
 pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 
+/// The most items in one request. Each takes several statements, all under the one
+/// write lock, however small it is.
+pub const MAX_PUSH_ITEMS: usize = 1000;
+
+/// The most ids in one reply's `missingBlobs`. A client that has uploaded those
+/// pushes the same items again, and is told of the next.
+pub const MAX_MISSING_BLOBS: usize = 1000;
+
 /// How much one page of a pull may carry, by `counted_size`; the first item always
 /// goes. Also how much the server's copies in one push's reply may take.
 pub const PAGE_BYTES: i64 = 16 * 1024 * 1024;

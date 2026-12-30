@@ -323,13 +323,15 @@ impl ItemRepository {
         Ok(())
     }
 
-    /// The files an item names that the server doesn't hold.
+    /// The files an item names that the server doesn't hold: the first `limit` of
+    /// them, by id.
     pub async fn missing_blobs(
         conn: &mut SqliteConnection,
         user_id: &str,
         generation: i64,
         kind: &str,
         id: &str,
+        limit: usize,
     ) -> Result<Vec<String>, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT l.blob_id FROM item_blobs l
@@ -338,12 +340,14 @@ impl ItemRepository {
                    SELECT 1 FROM blobs b
                    WHERE b.user_id = l.user_id AND b.generation = l.generation
                      AND b.id = l.blob_id
-               )",
+               )
+             ORDER BY l.blob_id LIMIT ?",
         )
         .bind(user_id)
         .bind(generation)
         .bind(kind)
         .bind(id)
+        .bind(limit as i64)
         .fetch_all(conn)
         .await
     }

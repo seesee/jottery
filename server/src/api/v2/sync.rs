@@ -10,8 +10,8 @@ use std::{
 };
 
 use super::{
-    max_item_bytes, read_body, MAX_ID_LENGTH, MAX_KIND_LENGTH, MAX_LIST_BYTES, MIN_SEALED_BYTES,
-    PAGE_BYTES, REV_LENGTH,
+    max_item_bytes, read_body, MAX_ID_LENGTH, MAX_KIND_LENGTH, MAX_LIST_BYTES, MAX_MISSING_BLOBS,
+    MAX_PUSH_ITEMS, MIN_SEALED_BYTES, PAGE_BYTES, REV_LENGTH,
 };
 use crate::{
     api::{
@@ -267,6 +267,37 @@ async fn reject(
     Ok(rejected)
 }
 
+/// The files that the accepted items name and the server lacks, as far as one reply
+/// goes. They are found from what is stored, so a small push can ask about a lot.
+async fn missing_blobs(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    generation: i64,
+    accepted: &[&SealedItem],
+) -> AppResult<Vec<String>> {
+    let mut missing = BTreeSet::new();
+    for item in accepted {
+        // The whole limit for each, not what is left of it: some may be in already,
+        // and a reply with room left has to mean that there are no more
+        let ids = ItemRepository::missing_blobs(
+            &mut *conn,
+            user_id,
+            generation,
+            &item.kind,
+            &item.id,
+            MAX_MISSING_BLOBS,
+        )
+        .await?;
+        for id in ids {
+            missing.insert(id);
+            if missing.len() == MAX_MISSING_BLOBS {
+                return Ok(missing.into_iter().collect());
+            }
+        }
+    }
+    Ok(missing.into_iter().collect())
+}
+
 /// Store the items that are built on the server's copies, and answer the rest with
 /// those copies.
 pub async fn push(
@@ -275,6 +306,11 @@ pub async fn push(
     body: Result<Json<SealedPushRequest>, JsonRejection>,
 ) -> AppResult<Json<SealedPushResponse>> {
     let SealedPushRequest { generation, key_id, items } = read_body(body)?;
+    if items.len() > MAX_PUSH_ITEMS {
+        return Err(AppError::PayloadTooLarge(format!(
+            "A push holds at most {MAX_PUSH_ITEMS} items"
+        )));
+    }
     // All that can fail on the input alone, before taking the write lock
     let user_id = client.user_id.as_str();
     let sized = validate_push(&items, user_id, &state.config)?;
@@ -323,13 +359,7 @@ pub async fn push(
     // Now that every version is in, as the common one may have come with this push
     let rejected = reject(&mut tx, user_id, generation, refused).await?;
 
-    let mut missing_blobs = BTreeSet::new();
-    for item in &accepted {
-        missing_blobs.extend(
-            ItemRepository::missing_blobs(&mut tx, user_id, generation, &item.kind, &item.id)
-                .await?,
-        );
-    }
+    let missing_blobs = missing_blobs(&mut tx, user_id, generation, &accepted).await?;
 
     tx.commit().await?;
 
@@ -365,7 +395,7 @@ pub async fn push(
             .into_iter()
             .map(|item| SkippedItem { kind: item.kind.clone(), id: item.id.clone() })
             .collect(),
-        missing_blobs: missing_blobs.into_iter().collect(),
+        missing_blobs,
     }))
 }
 
