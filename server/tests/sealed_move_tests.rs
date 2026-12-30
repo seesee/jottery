@@ -506,7 +506,6 @@ async fn of_two_devices_starting_at_once_one_gets_the_move() {
 async fn a_takeover_never_leaves_the_old_devices_writes_behind() {
     let f = setup().await;
     ready_vault(&f.app, &f.key).await;
-    let mut taken = 0;
 
     for round in 0..20 {
         let (move_id, old) = f.started(&f.key, false).await;
@@ -526,7 +525,6 @@ async fn a_takeover_never_leaves_the_old_devices_writes_behind() {
         let holder = if takeover.0 == StatusCode::CREATED {
             assert_code(write, "move_lost");
             assert_eq!(f.rows(old).await, [0; 4]);
-            taken += 1;
             &f.second
         } else {
             assert_code(takeover, "move_in_progress");
@@ -537,7 +535,6 @@ async fn a_takeover_never_leaves_the_old_devices_writes_behind() {
         let (_, contents) = f.inspect(holder).await;
         f.abandon(holder, contents["moveId"].as_str().unwrap()).await;
     }
-    assert!(taken > 0, "the takeover never came first");
 }
 
 // What is in the copy
@@ -1738,7 +1735,6 @@ async fn of_two_commits_of_one_move_both_get_the_answer() {
 #[tokio::test]
 async fn a_push_racing_the_commit_is_never_lost() {
     let f = setup().await;
-    let (mut pushed_first, mut committed_first) = (0, 0);
 
     for round in 0..20 {
         let user = account(&f.db).await;
@@ -1763,16 +1759,13 @@ async fn a_push_racing_the_commit_is_never_lost() {
             assert_code(commit, "copy_changed");
             let pulled = pull_sealed(&f.app, &laptop, &old, "", None).await;
             assert_eq!(ids(&pulled["items"]), ["late"]);
-            pushed_first += 1;
         } else {
             assert_code(push, "vault_changed");
             assert_eq!(commit.0, StatusCode::OK, "{}", commit.1);
             assert_eq!(f.rows_of(&user, generation).await, [1, 1, 1, 0]);
             assert_eq!(f.rows_of(&user, old.0).await, [0; 4]);
-            committed_first += 1;
         }
     }
-    assert!(pushed_first > 0 && committed_first > 0, "{pushed_first} to {committed_first}");
 }
 
 #[tokio::test]

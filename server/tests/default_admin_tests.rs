@@ -118,6 +118,23 @@ async fn an_unused_generated_password_is_replaced_on_restart() {
 }
 
 #[tokio::test]
+async fn an_admin_whose_notes_are_in_a_sealed_vault_is_no_fresh_install() {
+    // Its old notes and its only device are gone, and nobody has used the dashboard
+    let db = migrated_db().await;
+    sqlx::query("INSERT INTO vaults (user_id, state, generation) VALUES (?, 'empty', 2)")
+        .bind(SEED_ADMIN_ID)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+
+    let outcome = ensure_default_admin(&db.pool, &test_config()).await.unwrap();
+
+    assert_eq!(outcome, AdminBootstrap::ForcedChange);
+    let (status, _) = admin_login(&app(&db.pool), SEED_EMAIL, &seed_password()).await;
+    assert_eq!(status, StatusCode::OK, "its password was replaced");
+}
+
+#[tokio::test]
 async fn an_existing_install_on_the_default_is_not_locked_out() {
     let db = migrated_db().await;
     make_existing_install(&db.pool).await;

@@ -328,9 +328,15 @@ pub async fn delete_all_notes(
     // The write lock from the start, so that no commit of a move comes in between
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     // The copy a move has prepared would bring back what is deleted here
-    MoveRepository::end(&mut tx, &user_id).await?;
+    let ended = MoveRepository::end(&mut tx, &user_id).await?;
     if old_format::is_closed(&mut tx, &user_id, &state.config).await? {
         let generation = VaultRepository::empty(&mut tx, &user_id, seen).await?;
+        // No first key could be stored above the highest, and staying there would give
+        // the next vault a generation that has been used. Only a client that made up its
+        // numbers gets here
+        if generation > MAX_GENERATION {
+            return Err(AppError::BadRequest("No generation is left".to_string()));
+        }
         tx.commit().await?;
         tracing::info!("Emptied the vault of user {}: generation {}", user_id, generation);
 
@@ -344,14 +350,21 @@ pub async fn delete_all_notes(
         let notes_deleted = UserRepository::delete_all_notes_data(&mut tx, &user_id).await?;
         tx.commit().await?;
         tracing::info!("Deleted {} notes for user {}", notes_deleted, user_id);
+        if ended.is_none() {
+            return Ok(StatusCode::NO_CONTENT);
+        }
     }
 
-    // No route reads any of it now. Both are tried whatever becomes of the first, and
-    // housekeeping finishes what is cut short
-    let sealed = VaultRepository::delete_unused_generations(&state.pool, &user_id).await;
-    let old = VaultRepository::delete_old_copy(&state.pool, &user_id).await;
-    sealed?;
-    old?;
+    // The deletion has happened: no route reads any of this now. So a failure here isn't
+    // the caller's, and housekeeping finishes what is cut short
+    for cleaned in [
+        VaultRepository::delete_unused_generations(&state.pool, &user_id).await,
+        VaultRepository::delete_old_copy(&state.pool, &user_id).await,
+    ] {
+        if let Err(e) = cleaned {
+            tracing::warn!("Couldn't yet delete all that user {} had: {}", user_id, e);
+        }
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }

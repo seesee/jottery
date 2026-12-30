@@ -321,16 +321,19 @@ impl UserRepository {
         .await
     }
 
-    /// When the server last stored a change to a user's notes, if it has any
+    /// When the server last stored a change to a user's notes, if it has any. In a vault
+    /// that is the time of the last item in order, as looking for the latest time would
+    /// read every item, sealed text and all.
     pub async fn last_change(
         pool: &SqlitePool,
         user_id: &str,
     ) -> Result<Option<String>, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT CASE WHEN EXISTS (SELECT 1 FROM vaults WHERE user_id = ?1) THEN (
-                 SELECT MAX(i.received_at) FROM vaults v
+                 SELECT i.received_at FROM vaults v
                  JOIN items i ON i.user_id = v.user_id AND i.generation = v.generation
                  WHERE v.user_id = ?1 AND v.state = 'ready'
+                 ORDER BY i.seq DESC LIMIT 1
              ) ELSE (
                  SELECT MAX(server_modified_at) FROM notes WHERE user_id = ?1
              ) END",

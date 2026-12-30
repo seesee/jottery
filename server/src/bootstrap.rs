@@ -133,20 +133,26 @@ fn usable_configured_password(config: &Config) -> Option<&str> {
 }
 
 /// An install is fresh when nothing has ever used it. Registration is open, so
-/// a pending account doesn't count: nobody can approve it yet.
+/// a pending account doesn't count: nobody can approve it yet. The notes of an
+/// account that has moved are in its vault, with none left in the old table.
 async fn is_fresh_install(pool: &SqlitePool) -> Result<bool, sqlx::Error> {
     let row = sqlx::query!(
         r#"SELECT
             (SELECT COUNT(*) FROM users WHERE approved = 1 AND id != ?1) AS "other_users!: i64",
             (SELECT COUNT(*) FROM clients) AS "devices!: i64",
             (SELECT COUNT(*) FROM notes) AS "notes!: i64",
+            (SELECT COUNT(*) FROM vaults) AS "vaults!: i64",
             (SELECT last_login_at FROM users WHERE id = ?1) AS "last_login: String""#,
         SEED_ADMIN_ID
     )
     .fetch_one(pool)
     .await?;
 
-    Ok(row.other_users == 0 && row.devices == 0 && row.notes == 0 && row.last_login.is_none())
+    Ok(row.other_users == 0
+        && row.devices == 0
+        && row.notes == 0
+        && row.vaults == 0
+        && row.last_login.is_none())
 }
 
 /// Rename the account to `DEFAULT_ADMIN_EMAIL`, unless another account has that

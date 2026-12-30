@@ -603,9 +603,42 @@ async fn an_old_deletion_that_the_router_let_in_deletes_nothing_after_the_switch
     assert_eq!(f.old_state(&account.id).await, before);
 }
 
+#[tokio::test]
+async fn an_old_write_that_lands_before_the_switch_stops_it() {
+    let f = setup(false).await;
+    let writes = closed().into_iter().filter(|(method, path, _)| {
+        *method != "GET" && !path.ends_with("/pull")
+    });
+    let change = ("POST", "/api/v1/user/change-password", None);
+
+    let mut tried = 0;
+    for (method, path, body) in writes.chain([change]) {
+        let account = f.legacy().await;
+        let password = set_password(&f, &account).await;
+        let is_change = path.ends_with("/change-password");
+        let body = if is_change { Some(new_password(&password, Some("new"))) } else { body };
+        let commit = prepare_move(&f.app, &account.key).await;
+        let before = f.old_state(&account.id).await;
+
+        let (status, reply) = f.ask(&account, (method, path, body), &[]).await;
+        assert!(status.is_success(), "{method} {path}: {reply}");
+        let written = f.old_state(&account.id).await;
+        assert_ne!(written, before, "{method} {path}");
+        let (status, reply) = commit_move(&f.app, &account.key, &commit).await;
+
+        let is_key = is_change || path.ends_with("/wrapped-key");
+        let code = if is_key { "key_changed" } else { "copy_changed" };
+        assert_eq!((status, &reply["code"]), (StatusCode::CONFLICT, &json!(code)), "{path}");
+        assert_eq!(f.old_state(&account.id).await, written, "{method} {path}");
+        tried += 1;
+    }
+    assert_eq!(tried, 5);
+}
+
 /// Commit a move, for a race with a handler that the router has already let in. The
 /// commit is let in too, or goes through the router first, which costs it some steps:
-/// by turns, so that each of the two can be first. The code of a refusal.
+/// by turns, so that each of the two can be first. Which one is depends on the machine,
+/// so the two tests above force an order each. The code of a refusal.
 async fn switch(
     f: &Fixture,
     account: &Account,
@@ -631,7 +664,6 @@ async fn switch(
 #[tokio::test]
 async fn an_old_push_racing_the_switch_is_refused_or_seen() {
     let f = setup(false).await;
-    let (mut pushed_first, mut committed_first) = (0, 0);
 
     for round in 0..40 {
         let account = f.legacy().await;
@@ -651,21 +683,17 @@ async fn an_old_push_racing_the_switch_is_refused_or_seen() {
         if push.is_ok() {
             assert_eq!(commit, Err("copy_changed".to_string()));
             assert_eq!(notes, ["late", "n"]);
-            pushed_first += 1;
         } else {
             assert_handler_refused(push, "push");
             assert_eq!(commit, Ok(()));
             assert_eq!(notes, ["n"]);
-            committed_first += 1;
         }
     }
-    assert!(pushed_first > 0 && committed_first > 0, "{pushed_first} to {committed_first}");
 }
 
 #[tokio::test]
 async fn an_old_password_change_racing_the_switch_is_refused_or_seen() {
     let f = setup(false).await;
-    let mut committed_first = 0;
 
     for round in 0..20 {
         let account = f.legacy().await;
@@ -694,17 +722,13 @@ async fn an_old_password_change_racing_the_switch_is_refused_or_seen() {
             assert_eq!(commit, Ok(()));
             assert_eq!(key.as_deref(), Some("old wrapped"));
             assert_eq!(after, before);
-            committed_first += 1;
         }
     }
-    // Hashing comes first, so the switch nearly always wins
-    assert!(committed_first > 0);
 }
 
 #[tokio::test]
 async fn an_old_wrapped_key_racing_the_switch_is_refused_or_seen() {
     let f = setup(false).await;
-    let (mut put_first, mut committed_first) = (0, 0);
 
     for round in 0..20 {
         let account = f.legacy().await;
@@ -726,13 +750,10 @@ async fn an_old_wrapped_key_racing_the_switch_is_refused_or_seen() {
         if put.is_ok() {
             assert_eq!(commit, Err("key_changed".to_string()));
             assert_eq!(key.as_deref(), Some("wrapped anew"));
-            put_first += 1;
         } else {
             assert_handler_refused(put, "wrapped key");
             assert_eq!(commit, Ok(()));
             assert_eq!(key.as_deref(), Some("old wrapped"));
-            committed_first += 1;
         }
     }
-    assert!(put_first > 0 && committed_first > 0, "{put_first} to {committed_first}");
 }

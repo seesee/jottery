@@ -264,3 +264,25 @@ async fn a_session_records_its_use_at_most_once_a_minute() {
     validate().await.unwrap().unwrap();
     assert_ne!(last_used(&db.pool, &session.id).await, "2026-01-01T00:00:00+00:00");
 }
+
+#[tokio::test]
+async fn binned_notes_are_found_without_reading_the_others() {
+    // The purge looks for them every hour, with every other write waiting
+    let db = migrated_db().await;
+
+    let plan: Vec<String> = sqlx::query_as::<_, (i64, i64, i64, String)>(
+        "EXPLAIN QUERY PLAN SELECT id, deleted_at FROM notes
+         WHERE user_id = 'x' AND deleted = 1 AND server_modified_at < 'y' LIMIT 500",
+    )
+    .fetch_all(&db.pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.3)
+    .collect();
+
+    assert_eq!(
+        plan,
+        ["SEARCH notes USING INDEX idx_notes_binned (user_id=? AND server_modified_at<?)"]
+    );
+}

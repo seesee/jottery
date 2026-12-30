@@ -289,6 +289,56 @@ async fn deleting_an_unmoved_accounts_notes_ends_its_move() {
 }
 
 #[tokio::test]
+async fn deleting_an_unmoved_accounts_notes_succeeds_though_its_copy_cannot_go_yet() {
+    let f = setup().await;
+    fill_old_format(&f.app, &f.key).await;
+    prepare_move(&f.app, &f.key).await;
+    f.ddl("CREATE TRIGGER stop BEFORE DELETE ON blobs BEGIN SELECT RAISE(ABORT, 'stop'); END")
+        .await;
+
+    f.notes_deleted(None).await;
+
+    assert_eq!(f.old_rows().await[0], 0);
+    assert!(!f.has_move().await);
+    f.ddl("DROP TRIGGER stop").await;
+    f.housekeeping().await;
+    assert_eq!(f.rows(1).await, NOTHING);
+}
+
+#[tokio::test]
+async fn an_unmoved_account_without_a_move_has_nothing_more_to_delete() {
+    let f = setup().await;
+    fill_old_format(&f.app, &f.key).await;
+    // From a move long ended, and so housekeeping's
+    f.put(5, [sealed("note", "left", "r", &[])], &[]).await;
+
+    f.notes_deleted(None).await;
+
+    assert_eq!(f.old_rows().await, [0, 0, 0, 0, 0, 1, 1, 1]);
+    assert_eq!(f.rows(5).await, [1, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn an_account_at_the_last_generation_cannot_be_emptied_past_it() {
+    const LAST: i64 = 9_007_199_254_740_991;
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    f.sql("UPDATE vaults SET generation = 9007199254740991 WHERE user_id = ?").await;
+    f.put(LAST, [sealed("note", "n", "r", &[])], &[]).await;
+    let before = f.stored().await;
+
+    for body in [None, Some(json!({ "atLeastGeneration": 3 }))] {
+        let (status, reply) = f.delete_notes(body).await;
+
+        // Going round again would give a new vault a generation that is in use, and one
+        // above could never have a key
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(f.stored().await, before);
+        assert_eq!(f.rows(LAST).await, [1, 0, 0, 0]);
+    }
+}
+
+#[tokio::test]
 async fn deleting_notes_with_the_switch_on_empties_any_account() {
     for (has_notes, at_least, expected) in
         [(true, None, 1), (true, Some(3), 4), (false, None, 1), (false, Some(3), 4)]
@@ -329,7 +379,8 @@ async fn a_deletion_cut_short_shows_nothing_and_is_finished_later() {
 
             let (status, _) = f.delete_notes(None).await;
 
-            assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+            // It has happened: no route can read what is left
+            assert_eq!(status, StatusCode::NO_CONTENT);
             assert_eq!((f.old_rows().await, f.rows(1).await), left, "{table}");
             let stored = f.stored().await.unwrap();
             assert_eq!((stored.0.as_str(), stored.1, stored.2, stored.3), ("empty", 2, None, None));

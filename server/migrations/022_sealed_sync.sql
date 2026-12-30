@@ -86,4 +86,6 @@ CREATE TABLE unused_blobs (
     PRIMARY KEY (user_id, generation, blob_id)
 ) WITHOUT ROWID;
 
-CREATE INDEX idx_unused_blobs_since ON unused_blobs(since);
+-- Housekeeping looks for each account's old binned notes under the write lock, and
+-- would otherwise read every note the account has
+CREATE INDEX idx_notes_binned ON notes(user_id, server_modified_at) WHERE deleted = 1;

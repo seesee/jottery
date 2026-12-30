@@ -957,3 +957,22 @@ async fn an_emptied_account_counts_as_nothing() {
     let total = c.get("/api/v1/admin/stats", &c.admin).await;
     assert_eq!((&total["notes"]["total"], &total["storage"]["totalBytes"]), (&json!(1), &json!(4)));
 }
+
+#[tokio::test]
+async fn the_last_change_is_the_item_with_the_highest_place() {
+    let c = counted().await;
+    // The server's clock was put back before the last one arrived
+    let last: String = sqlx::query_scalar(
+        "UPDATE items SET received_at = '2026-01-01T00:00:00+00:00'
+         WHERE user_id = ?1 AND generation = 1
+           AND seq = (SELECT max(seq) FROM items WHERE user_id = ?1 AND generation = 1)
+         RETURNING received_at",
+    )
+    .bind(&c.moved)
+    .fetch_one(&c.db.pool)
+    .await
+    .unwrap();
+
+    let status = c.get("/api/v1/sync/status", &c.moved_key).await;
+    assert_eq!(status["serverLastModified"], last);
+}
