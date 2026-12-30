@@ -37,6 +37,14 @@ pub enum AppError {
     },
     InternalError(String),
     InternalServerError,
+    /// A refusal a client acts on, which it knows by `code` rather than by the
+    /// message. The fields of `extra`, an object, go into the body beside them.
+    Coded {
+        status: StatusCode,
+        code: &'static str,
+        message: String,
+        extra: Option<serde_json::Value>,
+    },
 }
 
 impl std::fmt::Display for AppError {
@@ -61,6 +69,7 @@ impl std::fmt::Display for AppError {
             }
             AppError::InternalError(msg) => write!(f, "Internal error: {}", msg),
             AppError::InternalServerError => write!(f, "Internal server error"),
+            AppError::Coded { code, message, .. } => write!(f, "{}: {}", code, message),
         }
     }
 }
@@ -144,6 +153,21 @@ impl IntoResponse for AppError {
             return (StatusCode::TOO_MANY_REQUESTS, headers, body).into_response();
         }
 
+        if let AppError::Coded { status, code, message, extra } = self {
+            // Anything else has no field names to go under, and would be lost
+            debug_assert!(
+                extra.as_ref().is_none_or(serde_json::Value::is_object),
+                "extra must be an object"
+            );
+            let mut body = json!({ "error": message, "code": code });
+            if let (Some(fields), Some(serde_json::Value::Object(extra))) =
+                (body.as_object_mut(), extra)
+            {
+                fields.extend(extra);
+            }
+            return (status, Json(body)).into_response();
+        }
+
         let (status, error_message) = match self {
             AppError::DatabaseError(e) => {
                 tracing::error!("Database error: {}", e);
@@ -165,7 +189,8 @@ impl IntoResponse for AppError {
             | AppError::NotAdmin
             | AppError::PasswordRequired
             | AppError::StorageQuotaExceeded
-            | AppError::RateLimited { .. } => {
+            | AppError::RateLimited { .. }
+            | AppError::Coded { .. } => {
                 unreachable!("handled above")
             }
             AppError::InternalError(msg) => {

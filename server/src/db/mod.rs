@@ -6,12 +6,23 @@ use sqlx::{
 use std::{str::FromStr, time::Duration};
 
 pub mod attachments;
+pub mod blobs;
+mod deletion;
+pub mod items;
+pub mod moves;
+mod sequence;
 pub mod sessions;
 pub mod users;
+pub mod vaults;
 
 pub use attachments::{AttachmentRepository, BlobStored};
+pub use blobs::BlobRepository;
+pub use items::{counted_size, ItemRepository};
+pub use moves::{HeldMove, MoveRepository};
+pub(crate) use sequence::{last_seq, next_seq};
 pub use sessions::SessionRepository;
 pub use users::UserRepository;
+pub use vaults::{PreparedCopy, VaultRepository};
 
 /// Every migration, embedded in the binary.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -22,7 +33,12 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str(database_url)?.busy_timeout(BUSY_TIMEOUT);
+    // A leaked password opens a wrapped key for as long as its text can be read from the
+    // file, so what is deleted or replaced is overwritten with zeros. It costs time when
+    // a lot is deleted, which is why deletions go in batches
+    let options = SqliteConnectOptions::from_str(database_url)?
+        .busy_timeout(BUSY_TIMEOUT)
+        .pragma("secure_delete", "ON");
 
     // Foreign keys are on by default, on every connection in the pool. The journal
     // stays in its default mode on purpose: in WAL mode, recent commits sit in a

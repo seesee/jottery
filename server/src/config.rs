@@ -77,6 +77,16 @@ pub struct Config {
 
     /// Where the built admin dashboard and user portal are (`admin/dist`).
     pub admin_dist_dir: std::path::PathBuf,
+
+    /// Refuse the old sync format to every account, not only to those that have moved
+    /// to a sealed vault. No setting turns it on: it is off until the release whose
+    /// clients can move an account, and always on from then.
+    pub refuse_old_format: bool,
+
+    /// Let an account get a sealed vault: a first key, or a move from the old format or to
+    /// a new key. Off until a release whose clients can all read one, as there is no way
+    /// back for an account that has it. One that has it already goes on working.
+    pub sealed_sync: bool,
 }
 
 /// Where `admin/dist` is in the source tree this binary was built from. Right in
@@ -213,6 +223,9 @@ impl Config {
                 .filter(|dir| !dir.trim().is_empty())
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(default_admin_dist_dir),
+
+            refuse_old_format: false,
+            sealed_sync: setting!("SEALED_SYNC", false),
         };
 
         (config, warnings.into_inner())

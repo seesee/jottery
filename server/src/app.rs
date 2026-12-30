@@ -5,13 +5,16 @@
 
 use axum::{
     extract::DefaultBodyLimit,
-    http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, IF_MATCH},
+    http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, IF_MATCH, RETRY_AFTER},
     http::HeaderValue,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use std::sync::Arc;
-use tower_http::compression::CompressionLayer;
+use tower_http::compression::{
+    predicate::{NotForContentType, Predicate},
+    CompressionLayer, DefaultPredicate,
+};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -53,7 +56,10 @@ fn build_cors_layer(config: &Config) -> CorsLayer {
             IF_MATCH,
             HeaderName::from_static("x-api-key"),
             HeaderName::from_static(api::cookies::CSRF_HEADER),
-        ]);
+            HeaderName::from_static(api::old_format::FORMAT_HEADER),
+        ])
+        // Otherwise a script on another origin can't see how long it is asked to wait
+        .expose_headers([RETRY_AFTER]);
 
     if let Some(ref origins) = config.cors_allowed_origins {
         if origins.iter().any(|o| o == "*") {
@@ -83,9 +89,12 @@ fn build_cors_layer(config: &Config) -> CorsLayer {
 pub fn build_app(state: Arc<AppState>) -> Router {
     let config = &state.config;
 
-    // Build protected sync routes with API key auth middleware
-    let sync_routes = Router::new()
-        .route("/api/v1/sync/status", get(api::sync::get_status))
+    // Whatever reads or writes notes, files or keys in the old format goes in one of
+    // these two, which are closed to an account that has moved to a sealed vault
+    let refuse_old_clients = || {
+        axum::middleware::from_fn_with_state(state.clone(), api::old_format::refuse_old_clients)
+    };
+    let old_device_routes = Router::new()
         .route(
             "/api/v1/sync/push",
             post(api::sync::push).layer(DefaultBodyLimit::max(config.max_payload_size)),
@@ -96,10 +105,60 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/sync/attachments/{id}", get(api::sync::get_attachment))
         .route("/api/v1/sync/notes/{id}", delete(api::sync::delete_note))
-        .route("/api/v1/sync/device", delete(api::sync::revoke_self))
         .route(
             "/api/v1/auth/wrapped-key",
             get(api::auth::get_wrapped_key).put(api::auth::put_wrapped_key),
+        )
+        .layer(refuse_old_clients());
+    let old_session_routes = Router::new()
+        .route(
+            "/api/v1/user/wrapped-key",
+            get(api::auth::get_wrapped_key_session).put(api::auth::put_wrapped_key_session),
+        )
+        .layer(refuse_old_clients());
+
+    // Build protected sync routes with API key auth middleware
+    let sync_routes = Router::new()
+        .route("/api/v1/sync/status", get(api::sync::get_status))
+        .route("/api/v1/sync/device", delete(api::sync::revoke_self))
+        .merge(old_device_routes)
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            api::middleware::auth_middleware,
+        ));
+
+    // Sealed sync, with the same device API key
+    let v2_routes = Router::new()
+        .route("/api/v2/vault", get(api::v2::vault::get_vault))
+        .route("/api/v2/vault/key", put(api::v2::vault::put_key))
+        .route(
+            "/api/v2/vault/next",
+            post(api::v2::moves::start)
+                .get(api::v2::moves::inspect)
+                .delete(api::v2::moves::abandon),
+        )
+        .route(
+            "/api/v2/vault/next/items",
+            put(api::v2::moves::put_items)
+                .layer(DefaultBodyLimit::max(api::v2::items_body_limit(config))),
+        )
+        // This sets its own body limit, as the other upload below
+        .route("/api/v2/vault/next/blobs/{id}", put(api::v2::moves::put_blob))
+        .route(
+            "/api/v2/vault/next/commit",
+            post(api::v2::moves::commit).layer(DefaultBodyLimit::max(api::v2::COMMIT_BODY_LIMIT)),
+        )
+        .route(
+            "/api/v2/sync/push",
+            post(api::v2::sync::push)
+                .layer(DefaultBodyLimit::max(api::v2::items_body_limit(config))),
+        )
+        .route("/api/v2/sync/pull", post(api::v2::sync::pull))
+        .route("/api/v2/items/{kind}/{id}", get(api::v2::sync::get_item))
+        // The upload sets its own body limit, which is the account's
+        .route(
+            "/api/v2/blobs/{id}",
+            get(api::v2::blobs::get_blob).put(api::v2::blobs::put_blob),
         )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -118,7 +177,6 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/account", get(api::user::get_account_info).delete(api::user::delete_account))
         .route("/api/v1/user/notes", delete(api::user::delete_all_notes))
         .route("/api/v1/user/change-password", post(api::user::change_password))
-        .route("/api/v1/user/wrapped-key", get(api::auth::get_wrapped_key_session).put(api::auth::put_wrapped_key_session))
         .route("/api/v1/user/logout", post(api::user::logout))
         .route("/api/v1/user/devices", get(api::user::list_devices))
         .route("/api/v1/user/devices/{id}", delete(api::user::revoke_device))
@@ -126,6 +184,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             post(api::user::generate_inbox_token).delete(api::user::revoke_inbox_token))
         .route("/api/v1/user/inbox-token/status",
             get(api::user::get_inbox_token_status))
+        .merge(old_session_routes)
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::middleware::user_auth_middleware,
@@ -226,6 +285,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         .merge(status_routes)
         // Merge protected routes
         .merge(sync_routes)
+        .merge(v2_routes)
         .merge(sse_routes)
         .merge(inbox_submit_routes)
         .merge(inbox_manage_routes)
@@ -247,7 +307,10 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         ))
         // One shape for every API error, whoever produced it
         .layer(axum::middleware::from_fn(crate::error::json_error_bodies))
-        .layer(CompressionLayer::new())
+        // Sealed files don't compress, so trying would only cost time
+        .layer(CompressionLayer::new().compress_when(
+            DefaultPredicate::new().and(NotForContentType::const_new("application/octet-stream")),
+        ))
         .layer(build_cors_layer(config))
         // Security headers (OWASP recommended)
         .layer(SetResponseHeaderLayer::if_not_present(

@@ -15,21 +15,33 @@ use tokio::sync::Semaphore;
 /// An event stream only counts until its response starts.
 const MAX_IN_FLIGHT: usize = 256;
 
-/// Pushes and pulls handled at once. Each can hold tens of MB, so these wait their
-/// turn rather than fail a device's sync. A body isn't read until its turn comes.
+/// Pushes, pulls, files and moves handled at once. Each can hold tens of MB, so these
+/// wait their turn rather than fail a device's sync. A body isn't read until its
+/// turn comes.
 const MAX_BULK_IN_FLIGHT: usize = 8;
 
 /// How long a request gets, including reading its body. This is what ends a body
 /// sent a byte at a time.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How long a push or pull gets, including the wait for its turn. A real sync can
-/// be large and on a slow connection.
+/// How long a push, pull, file or move gets, including the wait for its turn. A real
+/// sync can be large and on a slow connection.
 const BULK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
-/// The routes that carry a vault's worth of data.
+/// The routes that carry a vault's worth of data, or that can delete one.
 fn is_bulk(path: &str) -> bool {
-    matches!(path, "/api/v1/sync/push" | "/api/v1/sync/pull")
+    matches!(
+        path,
+        "/api/v1/sync/push"
+            | "/api/v1/sync/pull"
+            | "/api/v2/sync/push"
+            | "/api/v2/sync/pull"
+            | "/api/v2/vault/next"
+            | "/api/v2/vault/next/items"
+            | "/api/v2/vault/next/commit"
+    ) || path.starts_with("/api/v2/items/")
+        || path.starts_with("/api/v2/blobs/")
+        || path.starts_with("/api/v2/vault/next/blobs/")
 }
 
 #[derive(Clone)]

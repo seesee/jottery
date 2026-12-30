@@ -300,3 +300,32 @@ async fn bulk_requests_wait_for_their_turn() {
     assert_eq!(second.await.unwrap(), StatusCode::OK);
     assert_eq!(entered.load(Ordering::SeqCst), 2);
 }
+
+#[tokio::test]
+async fn sealed_pushes_pulls_and_files_are_bulk_requests() {
+    // With no turn to be had, only a request that waits for one runs out of time
+    let limits = RequestLimits::new(10, 0, LONG, Duration::from_millis(20));
+    let app = Router::new()
+        .route("/api/v2/sync/push", get(|| async { "done" }))
+        .route("/api/v2/sync/pull", get(|| async { "done" }))
+        .route("/api/v2/blobs/{id}", get(|| async { "done" }))
+        .route("/api/v2/items/{kind}/{id}", get(|| async { "done" }))
+        .route("/api/v2/vault/next", get(|| async { "done" }))
+        .route("/api/v2/vault/next/items", get(|| async { "done" }))
+        .route("/api/v2/vault/next/blobs/{id}", get(|| async { "done" }))
+        .route("/api/v2/vault/next/commit", get(|| async { "done" }))
+        .route("/api/v2/vault", get(|| async { "done" }))
+        .layer(axum::middleware::from_fn_with_state(limits, enforce));
+
+    assert_eq!(send(&app, "/api/v2/sync/push").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/sync/pull").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/blobs/f").await, StatusCode::REQUEST_TIMEOUT);
+    // One item can be as large as a page
+    assert_eq!(send(&app, "/api/v2/items/note/n").await, StatusCode::REQUEST_TIMEOUT);
+    // Starting or abandoning a move deletes a copy, which can be large
+    assert_eq!(send(&app, "/api/v2/vault/next").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/vault/next/items").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/vault/next/blobs/f").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/vault/next/commit").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/vault").await, StatusCode::OK);
+}

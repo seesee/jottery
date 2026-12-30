@@ -212,6 +212,8 @@ mod tests {
             enforce_storage_quota: false,
             sse_recheck_secs: 60,
             admin_dist_dir: crate::config::default_admin_dist_dir(),
+            refuse_old_format: false,
+            sealed_sync: false,
         }
     }
 

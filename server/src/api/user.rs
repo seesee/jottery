@@ -10,8 +10,11 @@ use crate::{
     api::{
         cookies::{clear_session_cookie, grant_session, CookieScope},
         extractors::MaybeJson,
+        old_format,
+        sse::SyncNotification,
+        v2::vault::MAX_GENERATION,
     },
-    db::{SessionRepository, UserRepository},
+    db::{MoveRepository, SessionRepository, UserRepository, VaultRepository},
     error::{AppError, AppResult},
     models::{CreateSessionParams, Session},
     services::AdminService,
@@ -200,33 +203,10 @@ pub async fn get_account_info(
     .ok_or_else(|| AppError::NotFound("User not found".to_string()))?;
 
     // Count notes
-    let note_count = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM notes WHERE user_id = ? AND deleted = 0",
-        user_id
-    )
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| {
-        tracing::error!("Failed to count notes: {}", e);
-        AppError::InternalServerError
-    })?;
+    let note_count = UserRepository::get_note_count(&state.pool, &user_id).await?;
 
     // Count attachments
-    let attachment_count = sqlx::query_scalar!(
-        "SELECT COUNT(*) FROM attachments_meta m
-         WHERE m.user_id = ?1 AND EXISTS (
-             SELECT 1 FROM note_attachments na
-             JOIN notes n ON n.id = na.note_id AND n.user_id = na.user_id
-             WHERE na.user_id = ?1 AND na.attachment_id = m.attachment_id AND n.deleted = 0
-         )",
-        user_id
-    )
-    .fetch_one(&state.pool)
-    .await
-    .map_err(|e| {
-        tracing::error!("Failed to count attachments: {}", e);
-        AppError::InternalServerError
-    })?;
+    let (attachment_count, _) = UserRepository::attachment_stats(&state.pool, &user_id).await?;
 
     // Calculate storage used
     let storage_used = UserRepository::measure_storage(&state.pool, &user_id)
@@ -259,8 +239,8 @@ pub async fn get_account_info(
 
     Ok(Json(UserAccountInfo {
         email: user.email,
-        note_count: note_count as i64,
-        attachment_count: attachment_count as i64,
+        note_count,
+        attachment_count,
         storage_used_bytes: storage_used,
         storage_quota_mb: user.storage_quota_mb.unwrap_or(state.config.default_storage_quota_mb) as i64,
         created_at: user.created_at,
@@ -293,14 +273,26 @@ fn signed_in_recently(session: &Session) -> bool {
     })
 }
 
+/// What to delete, sent with the password.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DeleteNotesRequest {
+    current_password: Option<String>,
+    /// The highest generation the asking device has seen. The account ends up above it,
+    /// or a server restored from a backup would go on being refused by that device.
+    /// Any JSON value: one that isn't a generation is refused, rather than read as if
+    /// the whole body were missing.
+    at_least_generation: Option<serde_json::Value>,
+}
+
 /// Check that the person behind a session really is the account holder, before
 /// something that can't be undone. A session alone may be stolen, or left open.
 async fn confirm_account_holder(
     state: &AppState,
     session: &Session,
-    confirmation: Option<PasswordConfirmation>,
+    password: Option<String>,
 ) -> AppResult<()> {
-    let Some(password) = confirmation.and_then(|c| c.current_password) else {
+    let Some(password) = password else {
         return if signed_in_recently(session) {
             Ok(())
         } else {
@@ -313,45 +305,75 @@ async fn confirm_account_holder(
 }
 
 /// Delete all user's notes from server
+///
+/// An account that has moved to a sealed vault becomes empty, and so does any once the
+/// old format is refused. Otherwise only the notes go, as they always have.
 pub async fn delete_all_notes(
     State(state): State<Arc<AppState>>,
     axum::Extension(session): axum::Extension<Session>,
-    MaybeJson(confirmation): MaybeJson<PasswordConfirmation>,
+    MaybeJson(request): MaybeJson<DeleteNotesRequest>,
 ) -> AppResult<StatusCode> {
-    confirm_account_holder(&state, &session, confirmation).await?;
+    let DeleteNotesRequest { current_password, at_least_generation } = request.unwrap_or_default();
+    let names_generation = at_least_generation.is_some();
+    // Below the highest there can be, to leave one for the empty account
+    let seen = at_least_generation
+        .map_or(Some(0), |seen| seen.as_i64())
+        .filter(|seen| (0..MAX_GENERATION).contains(seen))
+        .ok_or_else(|| AppError::BadRequest("Invalid generation".to_string()))?;
+    confirm_account_holder(&state, &session, current_password).await?;
 
     let user_id = session.user_id;
 
     tracing::warn!("User {} requested to delete all their notes", user_id);
 
-    // Delete in transaction
-    let mut tx = state
-        .pool
-        .begin()
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to start transaction: {}", e);
-            AppError::InternalServerError
-        })?;
+    // The write lock from the start, so that no commit of a move comes in between
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    // The copy a move has prepared would bring back what is deleted here
+    let ended = MoveRepository::end(&mut tx, &user_id).await?;
+    if old_format::is_closed(&mut tx, &user_id, &state.config).await? {
+        let generation = VaultRepository::empty(&mut tx, &user_id, seen).await?;
+        // No first key could be stored above the highest, and staying there would give
+        // the next vault a generation that has been used. Only a client that made up its
+        // numbers gets here
+        if generation > MAX_GENERATION {
+            return Err(AppError::BadRequest("No generation is left".to_string()));
+        }
+        tx.commit().await?;
+        tracing::info!("Emptied the vault of user {}: generation {}", user_id, generation);
 
-    // Use the helper to delete all notes data
-    let notes_deleted = UserRepository::delete_all_notes_data(&mut tx, &user_id)
-        .await
-        .map_err(|e| {
-            tracing::error!("Failed to delete notes data: {}", e);
-            AppError::InternalServerError
-        })?;
+        // No device did this, so every one of them is told. It fails only when nobody
+        // is listening
+        let _ = state.sync_broadcast.send(SyncNotification {
+            user_id: user_id.clone(),
+            source_client_id: String::new(),
+        });
+    } else {
+        // The caller would believe that the account is now empty at a generation above
+        // that one, and it has none. Nothing has been deleted, nor its move ended, as
+        // this drops the transaction
+        if names_generation {
+            return Err(AppError::BadRequest(
+                "This account has no sealed vault, so it has no generation".to_string(),
+            ));
+        }
+        let notes_deleted = UserRepository::delete_all_notes_data(&mut tx, &user_id).await?;
+        tx.commit().await?;
+        tracing::info!("Deleted {} notes for user {}", notes_deleted, user_id);
+        if ended.is_none() {
+            return Ok(StatusCode::NO_CONTENT);
+        }
+    }
 
-    tx.commit().await.map_err(|e| {
-        tracing::error!("Failed to commit transaction: {}", e);
-        AppError::InternalServerError
-    })?;
-
-    tracing::info!(
-        "Deleted {} notes for user {}",
-        notes_deleted,
-        user_id
-    );
+    // The deletion has happened: no route reads any of this now. So a failure here isn't
+    // the caller's, and housekeeping finishes what is cut short
+    for cleaned in [
+        VaultRepository::delete_unused_generations(&state.pool, &user_id).await,
+        VaultRepository::delete_old_copy(&state.pool, &user_id).await,
+    ] {
+        if let Err(e) = cleaned {
+            tracing::warn!("Couldn't yet delete all that user {} had: {}", user_id, e);
+        }
+    }
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -415,8 +437,12 @@ pub async fn change_password(
         })?;
 
     // All or nothing: a new password with the old blob would strand other devices,
-    // and sessions from before the change are what it's meant to end.
-    let mut tx = state.pool.begin().await?;
+    // and sessions from before the change are what it's meant to end. The write lock
+    // from the start, so that what is checked first still holds at the end.
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    if req.wrapped_blob.is_some() {
+        old_format::require_open(&mut tx, user_id, &state.config).await?;
+    }
 
     UserRepository::set_password(&mut tx, user_id, &new_password_hash).await?;
     SessionRepository::delete_others_for_user(&mut tx, user_id, &session.id).await?;
@@ -465,7 +491,8 @@ pub async fn delete_account(
     Query(query): Query<DeleteAccountQuery>,
     MaybeJson(confirmation): MaybeJson<PasswordConfirmation>,
 ) -> AppResult<StatusCode> {
-    confirm_account_holder(&state, &session, confirmation).await?;
+    confirm_account_holder(&state, &session, confirmation.and_then(|c| c.current_password))
+        .await?;
 
     let user_id = &session.user_id;
 

@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::{
     audit::{self, AuditFilter},
+    db::UserRepository,
     error::{AppError, AppResult},
     AppState,
 };
@@ -48,26 +49,8 @@ pub async fn get_stats(
     .fetch_one(&state.pool)
     .await?;
 
-    // Get note statistics
-    let note_stats = sqlx::query!(
-        r#"
-        SELECT COUNT(*) as total
-        FROM notes
-        WHERE deleted = 0
-        "#
-    )
-    .fetch_one(&state.pool)
-    .await?;
-
-    // Get storage statistics (sum of attachment sizes)
-    let storage_stats = sqlx::query!(
-        r#"
-        SELECT COALESCE(SUM(size), 0) as total_bytes
-        FROM attachments_meta
-        "#
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let total_notes: i64 = UserRepository::note_counts(&state.pool).await?.values().sum();
+    let total_bytes = UserRepository::total_storage(&state.pool).await?;
 
     // Get total quota (sum of all user quotas)
     let quota_stats = sqlx::query!(
@@ -93,10 +76,10 @@ pub async fn get_stats(
                 "active": device_stats.active.unwrap_or(0)
             },
             "notes": {
-                "total": note_stats.total
+                "total": total_notes
             },
             "storage": {
-                "totalBytes": storage_stats.total_bytes,
+                "totalBytes": total_bytes,
                 "quotaBytes": quota_stats.total_quota_mb * 1024 * 1024
             }
         })),
