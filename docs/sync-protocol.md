@@ -535,6 +535,8 @@ This section is what the server does: routes, fields, limits and refusals. For t
 
 **Time limits.** A request gets 60 seconds, counting its body, and then 408. The routes marked **bulk** get 15 minutes. The server handles 8 bulk requests at once, version 1's push and pull included, and the wait for a turn counts towards the 15 minutes. Past 256 requests of any kind at once it answers 503. Both 408 and 503 have `Retry-After`, which a web client on another origin can read too.
 
+**A refusal before the end of the body.** A client that sends its whole body before it reads still gets the answer: the server goes on reading, and drops what comes, while something arrives every 10 seconds, for as much as the [largest request with items](#counted-size) may take and until the request's own time is up. For a caller whose key is refused, with 401 or 403, that is 8 MiB and 30 seconds, and a few callers at once. Past that, and with a 408 or 503, the connection may be lost without an answer: before sending a large body again, ask for `GET /api/v2/vault`, which has none, to learn whether the key still works.
+
 **After no answer.** A 408 doesn't say whether the request took effect, and nor does a lost connection, a 500 or a proxy's 502 or 504. Every request below can be sent again safely, and its section says what comes back, with two exceptions:
 
 - `DELETE /user/notes` empties the account again, with whatever another device has uploaded since. [Read the vault first](#deleting-the-servers-notes).

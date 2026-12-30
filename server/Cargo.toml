@@ -66,3 +66,5 @@ email_address = "0.2"
 
 [dev-dependencies]
 http-body-util = "0.1"
+# For a clock that tests can stop
+tokio = { version = "1", features = ["test-util"] }

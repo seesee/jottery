@@ -12,6 +12,7 @@ pub mod rate_limit;
 pub mod request_limits;
 pub mod services;
 pub mod shutdown;
+pub mod unread_body;
 pub mod utils;
 
 // Re-export types for tests and external use

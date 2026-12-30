@@ -438,11 +438,14 @@ server {
         proxy_send_timeout 60s;
         proxy_read_timeout 60s;
 
-        # Buffer settings
-        client_max_body_size 10M;
+        # As MAX_PAYLOAD_SIZE. Nginx refuses anything larger itself, with a page
+        # that isn't the server's JSON
+        client_max_body_size 100M;
     }
 }
 ```
+
+Whatever proxy you use, let it send `X-Forwarded-For`, as here. A proxy can drop its client as soon as it has an answer, even if the client is still sending. When the server refuses an upload that comes with this header, it therefore waits for the rest of it, within limits, before it answers.
 
 Enable and reload:
 

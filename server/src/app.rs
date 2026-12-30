@@ -24,6 +24,7 @@ use crate::{
     config::Config,
     rate_limit,
     request_limits::{self, RequestLimits},
+    unread_body::{self, UnreadBodies},
     AppState,
 };
 
@@ -160,9 +161,15 @@ pub fn build_app(state: Arc<AppState>) -> Router {
             "/api/v2/blobs/{id}",
             get(api::v2::blobs::get_blob).put(api::v2::blobs::put_blob),
         )
+        .layer(axum::middleware::map_response(unread_body::mark_device))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::middleware::auth_middleware,
+        ))
+        // Any of these can refuse a body before it has read it all
+        .layer(axum::middleware::from_fn_with_state(
+            UnreadBodies::from_config(config),
+            unread_body::discard,
         ));
 
     // SSE routes for real-time sync notifications
