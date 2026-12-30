@@ -1,6 +1,7 @@
 use sqlx::{SqliteConnection, SqlitePool};
+use std::time::Instant;
 
-use super::deletion::BATCH_BYTES;
+use super::deletion::{give_way, BATCH_BYTES};
 
 /// How many files housekeeping deletes in one transaction, if `BATCH_BYTES` doesn't end
 /// it first.
@@ -150,6 +151,7 @@ impl BlobRepository {
         let mut deleted = 0;
         loop {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let began = Instant::now();
             let mut due: Vec<(i64, String, i64)> = sqlx::query_as(
                 "SELECT u.generation, u.blob_id, coalesce((
                      SELECT length(b.data) FROM blobs b
@@ -202,6 +204,7 @@ impl BlobRepository {
             if due.is_empty() {
                 return Ok(deleted);
             }
+            give_way(began).await;
         }
     }
 }

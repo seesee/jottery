@@ -435,10 +435,10 @@ impl ItemRepository {
         now: &str,
     ) -> Result<i64, sqlx::Error> {
         let notes: Vec<(String, i64)> = sqlx::query_as(DELETED_NOTES_VERSIONS)
-        .bind(user_id)
-        .bind(generation)
-        .fetch_all(&mut *conn)
-        .await?;
+            .bind(user_id)
+            .bind(generation)
+            .fetch_all(&mut *conn)
+            .await?;
 
         let mut bytes = 0;
         for (note_id, size) in notes {

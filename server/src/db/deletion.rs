@@ -2,6 +2,7 @@
 //! write meanwhile.
 
 use sqlx::{SqliteConnection, SqlitePool};
+use std::time::{Duration, Instant};
 
 /// The expiry of an old copy that is to go at once: a time long past rather than the
 /// current one, which a clock put back a moment later would make seem still to come.
@@ -129,6 +130,14 @@ impl Doomed<'_> {
     }
 }
 
+/// Let other writes in after a batch that began at this time. SQLite's lock has no queue:
+/// whoever waits for it looks again every so often, up to 100 ms apart, and as a rule
+/// never finds it free in the instant between two batches. So the lock stays free for as
+/// long as the batch held it, up to a time in which everyone looks.
+pub(super) async fn give_way(began: Instant) {
+    tokio::time::sleep(began.elapsed().min(Duration::from_millis(200))).await;
+}
+
 /// Delete a copy a batch at a time, so that other writes get their turn. Each batch
 /// checks again that the copy may go, and the rest stays if it may not. True if it
 /// went whole.
@@ -144,6 +153,7 @@ pub(super) async fn delete_in_batches(
     for &(sql, rows) in batches {
         loop {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            let began = Instant::now();
             if !copy.may_go(&mut tx, user_id).await? {
                 return Ok(false);
             }
@@ -157,6 +167,7 @@ pub(super) async fn delete_in_batches(
             if deleted == 0 {
                 break;
             }
+            give_way(began).await;
         }
     }
     Ok(true)
