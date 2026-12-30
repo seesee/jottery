@@ -1,0 +1,270 @@
+/**
+ * What a sync does with a note that a server has, whether it was pulled, came back with a
+ * refused push, or was asked for. `decidePull` decides, and this carries it out: the note, its
+ * history, its conflict and its deletion change in one transaction.
+ */
+
+import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
+import { STORES, getDB } from './db';
+import { newToken } from './sealedFormat';
+import { requireMasterKey } from './keyManager';
+import { decidePull } from './pullRules';
+import { revise } from './recordChange';
+import type { DeletionBody, NoteBody, VersionBody } from './sealedBody';
+import { deletionFrom, noteFrom, versionFrom } from './sealedItems';
+import type { SealedRun } from './sealedRun';
+import {
+  asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
+  type Change, type HeldNote,
+} from './sealedState';
+import { deleteUnreferencedAttachments } from './storageCleanupService';
+import { acceptedTokenOf, isInConflict, updateNoteStateIn } from './syncRepository';
+import { storageToSync } from './tagConversionService';
+import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
+
+export interface NoteArrival {
+  /** A deletion puts the note in the bin instead: too many go at once */
+  isHeld?: boolean;
+  /** The version that both sides were built on, as the server has it */
+  ancestor?: VersionBody;
+  /** It came as the answer to a push, so what is to go up again goes in another round */
+  isAnswer?: boolean;
+}
+
+const synced = (): Partial<NoteSyncMetadata> => ({ ...SETTLED, lastSyncStatus: 'synced', syncedAt: new Date().toISOString() });
+
+/** The conflict that a note waits in, if it has the other side's data */
+const conflictOf = ({ state }: HeldNote): ConflictData | undefined => isInConflict(state) ? state?.conflictData : undefined;
+
+/**
+ * The other side of a conflict that is about to be replaced, or to end without anybody being
+ * asked, for the note's history. Nothing if the server's copy was built on it: another device
+ * then knew it.
+ */
+async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promise<Note[]> {
+  const conflict = conflictOf({ state });
+  if (!note || !conflict || (conflict.serverContentHash && remoteChain.includes(conflict.serverContentHash))) return [];
+  return serverCopyForHistory(note, conflict, requireMasterKey(), true);
+}
+
+export async function applyNote(run: SealedRun, id: string, body: NoteBody | DeletionBody, arrival: NoteArrival = {}): Promise<void> {
+  const remote = asRemote(body);
+  const { changedNoteIds, conflictNoteIds } = run.outcome;
+
+  await change(run, noteIn(id), async (held): Promise<Change | undefined> => {
+    const local = await noteAsLocal(run.keys, held);
+    const { note, state, deletion } = held;
+    const action = decidePull(local, remote);
+    const conflict = conflictOf(held);
+    const isWaiting = isInConflict(state);
+    const shown = () => { changedNoteIds.push(id); };
+
+    /** Store the note, with what it replaces in its history, and its sync state */
+    const store = async (updated: Note, replaced: Note[], syncState: Partial<NoteSyncMetadata>, tx: Parameters<Change['write']>[0]) => {
+      const stored = { ...updated };
+      await keepReplacedIn(tx, stored, replaced, { syncedAt: new Date().toISOString(), reason: 'sync', joined: true });
+      await putNote(tx, stored);
+      await updateNoteStateIn(tx, id, syncState);
+    };
+    const keeps = (replaced: Note[]) => { run.hasMoreToPush ||= replaced.length > 0; };
+
+    if (local.state === 'live' && note && local.token === remote.token) {
+      // The server took this side, so the other one is over. Without a conflict there is nothing to do
+      if (!isWaiting || remote.state === 'gone') return undefined;
+      const replaced = await lostSide(held, remote.chain);
+      return {
+        write: tx => store({ ...note, ...noteAsServers(remote.token, local.chain) }, replaced, synced(), tx),
+        after: () => { keeps(replaced); shown(); },
+      };
+    }
+
+    switch (action) {
+      case 'report':
+        return undefined; // Only for what didn't open
+
+      case 'ignore': {
+        // Nothing is known of the note, so what is left of its history belongs to nobody
+        if (local.state === 'none') {
+          const hasHistory = await getDB().countFromIndex(STORES.NOTE_VERSIONS, 'noteId', id) > 0;
+          return hasHistory && remote.state === 'gone' ? { write: tx => deleteVersionsIn(tx, id) } : undefined;
+        }
+        // The server has a deletion already, and it does as well as this one
+        if (local.state === 'deleted' && arrival.isAnswer && body.type === 'deletion') {
+          return {
+            write: async tx => {
+              await tx.objectStore(STORES.DELETIONS).put(deletionFrom({ kind: 'note', id }, body));
+              await deleteVersionsIn(tx, id);
+            },
+          };
+        }
+        return undefined;
+      }
+
+      case 'take': {
+        if (body.type === 'deletion') return undefined;
+        const taken = { ...await noteFrom(body, note), ...noteAsServers(remote.token, remote.chain) };
+        const replaced = await lostSide(held, remote.chain);
+        return {
+          write: async tx => {
+            await store(taken, replaced, synced(), tx);
+            if (deletion) await tx.objectStore(STORES.DELETIONS).delete(id);
+          },
+          after: () => { keeps(replaced); shown(); run.outcome.pulled++; },
+        };
+      }
+
+      case 'push': {
+        // What is chosen in a conflict goes up on top of the side it was with
+        if (!note || local.state !== 'live' || isWaiting) return undefined;
+        const accepted = acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state);
+        const isKnown = accepted === remote.token;
+        if (isKnown && local.unsent) {
+          if (arrival.isAnswer) run.hasMoreToPush = true;
+          return undefined;
+        }
+        const updated: Note = { ...note, contentHash: local.token ?? undefined, needsSync: true, serverHash: remote.token, onlyBinned: false };
+        return {
+          write: async tx => {
+            await putNote(tx, updated);
+            await markVersionsUnsent(tx, id);
+          },
+          after: () => { run.hasMoreToPush = true; },
+        };
+      }
+
+      case 'conflict': {
+        if (!note || local.state !== 'live' || body.type === 'deletion') return undefined;
+        const isTheSame = conflict?.serverContentHash === remote.token && conflict.serverCreatedAt !== undefined
+          && conflict.serverAcceptedHash === undefined && conflict.serverDeletedAt === undefined;
+        if (isTheSame) return undefined;
+        const key = requireMasterKey();
+        const theirs = { ...await noteFrom(body, note), hashChain: remote.chain };
+        const accepted = acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) ?? undefined;
+        const waiting = conflictState(id, {
+          ...await asServerSide(theirs, key, true),
+          ...await commonAncestor(id, local.chain, remote.chain, conflict, arrival.ancestor),
+        });
+        const replaced = await lostSide(held, remote.chain);
+        return {
+          write: tx => store({ ...note, contentHash: local.token ?? undefined, serverHash: accepted, needsSync: true }, replaced, waiting, tx),
+          after: () => { keeps(replaced); shown(); conflictNoteIds.push(id); },
+        };
+      }
+
+      case 'rebase': {
+        if (!note || local.state !== 'live' || body.type !== 'deletion') return undefined;
+        const theirs = {
+          serverContentHash: remote.token, serverParentHash: remote.chain[1] ?? null, serverHashChain: remote.chain, serverDeletedAt: body.deletedAt,
+        };
+        if (isWaiting) {
+          // The person is still to choose, now between this side and the deletion
+          const isTheSame = conflict?.serverContentHash === remote.token && conflict.serverDeletedAt !== undefined;
+          if (isTheSame) return undefined;
+          const { serverAcceptedHash: _mark, ...last } = conflict ?? await asServerSide(note, requireMasterKey(), true);
+          const waiting = conflictState(id, { ...last, serverCreatedAt: last.serverCreatedAt ?? note.createdAt, ...theirs });
+          const replaced = await lostSide(held, remote.chain);
+          return {
+            write: async tx => {
+              await store({ ...note, contentHash: local.token ?? undefined, needsSync: true }, replaced, waiting, tx);
+              await markVersionsUnsent(tx, id);
+            },
+            after: () => { shown(); conflictNoteIds.push(id); },
+          };
+        }
+        const prepared = { joined: true, isChange: true, isBinning: false, token: newToken(), ownToken: local.token ?? undefined };
+        const rebased: Note = { ...note, ...revise(note, prepared, state, theirs as ConflictData), onlyBinned: false, deletionHeld: undefined };
+        return {
+          write: async tx => {
+            await putNote(tx, rebased);
+            await markVersionsUnsent(tx, id);
+          },
+          after: () => { run.hasMoreToPush = true; shown(); },
+        };
+      }
+
+      case 'delete': {
+        if (!note || body.type !== 'deletion') return undefined;
+        const wasHeld = !!note.deletionHeld && note.deleted;
+        if (arrival.isHeld || wasHeld) {
+          // The person decides, for 30 days from when it came into the bin
+          const now = new Date().toISOString();
+          const since = wasHeld ? { deletedAt: note.deletedAt } : { deletedAt: now, binnedAt: undefined };
+          const kept: Note = {
+            ...note, ...noteAsServers(remote.token, remote.chain), parentHash: remote.chain[1] ?? null, ...since, deleted: true, deletionHeld: true,
+          };
+          return {
+            write: async tx => {
+              await putNote(tx, kept);
+              await updateNoteStateIn(tx, id, synced());
+              await markVersionsUnsent(tx, id);
+            },
+            after: () => { shown(); if (!wasHeld) run.outcome.heldDeletions++; },
+          };
+        }
+        let files: string[] = [];
+        return {
+          write: async tx => {
+            const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
+            files = [note, ...versions].flatMap(({ attachments }) => (attachments ?? []).map(({ id: fileId }: { id: string }) => fileId));
+            await deleteVersionsIn(tx, id);
+            await removeNote(tx, id);
+            await tx.objectStore(STORES.DELETIONS).put(deletionFrom({ kind: 'note', id }, body));
+          },
+          // If the app closes before this, they are files that nothing names, as an interrupted save leaves them
+          after: async () => { shown(); run.outcome.pulled++; await deleteUnreferencedAttachments(files); },
+        };
+      }
+
+      case 'resendDeletion': {
+        if (!deletion || local.state !== 'deleted') return undefined;
+        const isKnown = !deletion.synced && deletion.acceptedToken === remote.token;
+        if (isKnown && !arrival.isAnswer) return undefined;
+        return {
+          write: async tx => {
+            await tx.objectStore(STORES.DELETIONS).put({
+              ...deletion, kind: 'note', token: local.token, chain: local.chain, synced: false, acceptedToken: remote.token,
+            });
+          },
+          after: () => { run.hasMoreToPush = true; },
+        };
+      }
+    }
+  });
+}
+
+/** Whether applying this now would delete a note that can be seen */
+export async function wouldDelete(run: SealedRun, held: HeldNote, body: DeletionBody): Promise<boolean> {
+  return !!held.note && !held.note.deleted && decidePull(await noteAsLocal(run.keys, held), asRemote(body)) === 'delete';
+}
+
+/**
+ * The newest state that both sides were built on, of those whose text is known: from the server,
+ * from the history here, or from the conflict before this one. It only helps the person to
+ * compare, so none is no fault.
+ */
+async function commonAncestor(
+  noteId: string,
+  localChain: string[],
+  remoteChain: string[],
+  conflict: ConflictData | undefined,
+  given: VersionBody | undefined
+): Promise<Pick<ConflictData, 'ancestorHash' | 'ancestorContent' | 'ancestorTags'>> {
+  const key = requireMasterKey();
+  const versions: Pick<NoteVersion, 'contentHash' | 'content' | 'tags'>[] = [
+    ...(given && given.noteId === noteId ? [await versionFrom(given)] : []),
+    ...await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', noteId),
+  ];
+  const place = (hash: string | undefined) => hash && remoteChain.includes(hash) ? localChain.indexOf(hash) : -1;
+  const [nearest] = versions.filter(({ contentHash }) => place(contentHash) !== -1)
+    .sort((a, b) => place(a.contentHash) - place(b.contentHash));
+  const before = place(conflict?.ancestorHash);
+  if (conflict?.ancestorContent && before !== -1 && (!nearest || before <= place(nearest.contentHash))) {
+    const { ancestorHash, ancestorContent, ancestorTags } = conflict;
+    return { ancestorHash, ancestorContent, ancestorTags };
+  }
+  if (!nearest) return {};
+  // An old version whose tags can't be read is still worth showing
+  const ancestorTags = await storageToSync(nearest.tags, key).catch(() => undefined);
+  return { ancestorHash: nearest.contentHash, ancestorContent: nearest.content, ancestorTags };
+}
