@@ -302,10 +302,10 @@ struct NoteRepository: Sendable {
         if record.showPreview { record.fromInbox = false }
     }
 
-    /// On a device that hasn't joined, mark `record` as edited now: a new content hash, the old one as its
-    /// parent and in its chain, and a push pending. Call it after changing the
-    /// fields, while the hash, chain and `needsSync` are still the stored ones. Only
-    /// `recordChange` and its like do: they know whether the device has joined.
+    /// On a device that hasn't joined, mark `record` as edited now: a new content hash,
+    /// the old one as its parent and in its chain, and a push pending. Call it after
+    /// changing the fields, while the hash, chain and `needsSync` are still the stored
+    /// ones. Only `recordChange` and its like do: they know whether the device has joined.
     /// The hash covers the tags as sync sends them, hence the key.
     func stampEdit(_ record: inout NoteRecord, key: SymmetricKey) throws {
         let previousHash = record.contentHash
