@@ -51,6 +51,45 @@ impl BlobRepository {
             .await
     }
 
+    pub async fn holds(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+        id: &str,
+    ) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM blobs WHERE user_id = ? AND generation = ? AND id = ?)",
+        )
+        .bind(user_id)
+        .bind(generation)
+        .bind(id)
+        .fetch_one(conn)
+        .await
+    }
+
+    /// Start a held file's unused time again, if nothing names it: the one case
+    /// where a mark doesn't keep its time. A device that uploads it again is about
+    /// to push what names it, and housekeeping mustn't remove it first.
+    pub async fn renew_unused(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+        id: &str,
+        now: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE unused_blobs SET since = ?
+             WHERE user_id = ? AND generation = ? AND blob_id = ?",
+        )
+        .bind(now)
+        .bind(user_id)
+        .bind(generation)
+        .bind(id)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
     /// Mark as unused from `now` those of these files that are held and that no
     /// item names. One marked already keeps its time.
     pub(super) async fn mark_unnamed(

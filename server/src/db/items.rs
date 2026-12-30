@@ -175,29 +175,30 @@ impl ItemRepository {
         Ok(())
     }
 
-    /// Give every live note that names a file a new sequence, so that the next
-    /// pull of each device brings it, and one that found the file missing fetches
-    /// it. True if there was any. Run it in a write transaction, as `put`.
-    pub async fn touch_notes_naming(
+    /// Give every live item that names a file a new sequence, so that the next
+    /// pull of each device brings it, one that found the file missing fetches it,
+    /// and a move in progress sees that its copy is behind. True if there was
+    /// any. Run it in a write transaction, as `put`.
+    pub async fn touch_items_naming(
         conn: &mut SqliteConnection,
         user_id: &str,
         generation: i64,
         blob_id: &str,
     ) -> Result<bool, sqlx::Error> {
-        // The first of a run of numbers, one for each note in the order they are
+        // The first of a run of numbers, one for each item in the order they are
         // in: a page of a pull ends at a number, so no two may share one
         let first = next_seq(&mut *conn, user_id).await?;
-        let notes = sqlx::query(
+        let items = sqlx::query(
             "UPDATE items SET seq = ?1 + named.position
              FROM (
-                 SELECT i.id, row_number() OVER (ORDER BY i.seq) - 1 AS position
+                 SELECT i.kind, i.id, row_number() OVER (ORDER BY i.seq) - 1 AS position
                  FROM item_blobs l
                  JOIN items i ON i.user_id = l.user_id AND i.generation = l.generation
                              AND i.kind = l.kind AND i.id = l.item_id
                  WHERE l.user_id = ?2 AND l.generation = ?3 AND l.blob_id = ?4
-                   AND l.kind = 'note' AND NOT i.gone
+                   AND NOT i.gone
              ) AS named
-             WHERE items.user_id = ?2 AND items.generation = ?3 AND items.kind = 'note'
+             WHERE items.user_id = ?2 AND items.generation = ?3 AND items.kind = named.kind
                AND items.id = named.id",
         )
         .bind(first)
@@ -209,14 +210,14 @@ impl ItemRepository {
         .rows_affected();
 
         // `next_seq` counted one of them
-        if notes > 1 {
+        if items > 1 {
             sqlx::query("UPDATE sync_state SET last_seq = last_seq + ? WHERE user_id = ?")
-                .bind(notes as i64 - 1)
+                .bind(items as i64 - 1)
                 .bind(user_id)
                 .execute(conn)
                 .await?;
         }
-        Ok(notes > 0)
+        Ok(items > 0)
     }
 
     pub async fn get(

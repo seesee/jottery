@@ -349,6 +349,175 @@ async fn an_id_is_any_short_text() {
     }
 }
 
+// Answered without reading the body
+
+/// A body that fails as soon as it is read, so that only an answer given without
+/// it can be the right one. What is left unread is discarded afterwards.
+fn unreadable_body() -> Body {
+    let failure = std::io::Error::other("read too soon");
+    Body::from_stream(futures::stream::iter([Err::<Bytes, _>(failure)]))
+}
+
+/// As `Fixture::put`, saying beforehand how long the body is.
+async fn put_declaring(f: &Fixture, path: &str, len: usize) -> (StatusCode, Value) {
+    let request = Request::builder()
+        .method("PUT")
+        .uri(uri(path, &f.vault))
+        .header("authorization", format!("Bearer {}", f.key))
+        .header("content-length", len)
+        .body(unreadable_body())
+        .unwrap();
+    let response = f.app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, as_json(&bytes))
+}
+
+#[tokio::test]
+async fn a_length_over_the_limit_is_refused_unread() {
+    let f = setup().await;
+    f.update_account("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
+
+    let (status, reply) = put_declaring(&f, "f", 2 * MB).await;
+
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+    assert!(reply["error"].is_string(), "{reply}");
+}
+
+#[tokio::test]
+async fn a_length_over_what_the_quota_leaves_is_refused_unread() {
+    let mut config = test_config();
+    config.enforce_storage_quota = true;
+    let f = setup_with(config).await;
+    f.update_account("UPDATE users SET storage_quota_mb = 1 WHERE id = ?").await;
+    f.put("f", sealed_file(1, MB - 100)).await;
+
+    let (status, reply) = put_declaring(&f, "g", 101).await;
+
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{reply}");
+    assert_eq!(reply["code"], "storage_quota_exceeded");
+}
+
+#[tokio::test]
+async fn a_held_file_is_answered_unread() {
+    let mut config = test_config();
+    config.enforce_storage_quota = true;
+    let f = setup_with(config).await;
+    f.put("f", sealed_file(1, 40)).await;
+    // Neither limit stands in the way of what is stored already
+    f.update_account(
+        "UPDATE users SET storage_quota_mb = 0, max_upload_size_mb = 1 WHERE id = ?",
+    )
+    .await;
+
+    let (status, reply) = put_declaring(&f, "f", 2 * MB).await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.get("f").await.2.as_ref(), sealed_file(1, 40));
+}
+
+/// Over a real connection, which a server that answers early might close on a
+/// client that is still sending, losing it the answer.
+#[tokio::test]
+async fn an_early_answer_reaches_a_client_that_is_still_sending() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let f = setup().await;
+    f.put("f", sealed_file(1, 40)).await;
+    f.update_account("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let serving = std::future::IntoFuture::into_future(axum::serve(listener, f.app.clone()));
+    let server = tokio::spawn(serving);
+
+    // Far more than the sockets' buffers hold
+    let len = 32 * MB;
+    for (file, expected) in [("f", "200"), ("g", "413")] {
+        let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (mut reader, mut writer) = stream.into_split();
+        let head = format!(
+            "PUT {} HTTP/1.1\r\nhost: localhost\r\nauthorization: Bearer {}\r\n\
+             content-length: {len}\r\n\r\n",
+            uri(file, &f.vault),
+            f.key,
+        );
+        let send = async {
+            writer.write_all(head.as_bytes()).await?;
+            for _ in 0..len / (64 * 1024) {
+                writer.write_all(&[1u8; 64 * 1024]).await?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+        let receive = async {
+            let mut start = [0u8; 12];
+            reader.read_exact(&mut start).await.map(|_| start)
+        };
+
+        let (sent, received) = tokio::join!(send, receive);
+
+        let received = received.expect("the answer was lost");
+        assert_eq!(String::from_utf8_lossy(&received), format!("HTTP/1.1 {expected}"));
+        assert!(sent.is_ok(), "the client was cut off: {sent:?}");
+    }
+    server.abort();
+}
+
+// What the transaction checks again
+
+/// A body of 40 bytes that runs `sql`, with the account's id, between the first
+/// half and the last: after the checks made before reading, and before the
+/// transaction.
+fn body_that_runs(f: &Fixture, sql: &'static str) -> Body {
+    let (pool, user) = (f.db.pool.clone(), f.user.clone());
+    let first = futures::stream::iter([Ok::<_, sqlx::Error>(Bytes::from_static(&[1; 20]))]);
+    let last = futures::stream::once(async move {
+        sqlx::query(sql).bind(user).execute(&pool).await?;
+        Ok(Bytes::from_static(&[1; 20]))
+    });
+    Body::from_stream(first.chain(last))
+}
+
+#[tokio::test]
+async fn a_vault_that_changes_during_the_upload_takes_nothing() {
+    let f = setup().await;
+    let body = body_that_runs(&f, "UPDATE vaults SET generation = 2 WHERE user_id = ?");
+
+    let (status, reply) = f.put("f", body).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["code"], "vault_changed");
+    assert_eq!(f.stored_files().await, 0);
+    assert_eq!(f.unused().await, []);
+    assert_eq!(f.storage_used().await, 0);
+}
+
+#[tokio::test]
+async fn a_file_that_arrives_during_its_own_upload_is_held() {
+    let mut config = test_config();
+    config.enforce_storage_quota = true;
+    let f = setup_with(config).await;
+    let body = body_that_runs(
+        &f,
+        "INSERT INTO blobs (user_id, generation, id, data, received_at)
+         VALUES (?1, 1, 'f', x'02', '2026-01-01T00:00:00+00:00');",
+    );
+    sqlx::query(
+        "INSERT INTO unused_blobs (user_id, generation, blob_id, since)
+         VALUES (?, 1, 'f', '2026-01-01T00:00:00+00:00')",
+    )
+    .bind(&f.user)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+
+    let (status, reply) = f.put("f", body).await;
+
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(f.get("f").await.2.as_ref(), [2]);
+    assert!(f.unused().await[0].2.as_str() > "2026-01-02", "it may be removed at any time");
+    assert_eq!(f.storage_used().await, 0);
+}
+
 // Whose file, and of which vault
 
 #[tokio::test]
@@ -442,8 +611,8 @@ async fn of_two_files_sent_at_once_under_one_id_the_first_stays() {
 async fn a_late_file_tells_the_other_devices() {
     let f = setup().await;
     let [one, two, other, deleted] = [new_id(), new_id(), new_id(), new_id()];
-    let mut search = naming(sealed("search", &new_id(), "r1", &[]), &["f"]);
-    search["noteId"] = json!(one);
+    let search_id = new_id();
+    let search = naming(sealed("search", &search_id, "r1", &[]), &["f"]);
     f.push([
         note_naming(&one, "r1", &[], &["f", "g"]),
         note_naming(&other, "r1", &[], &["g"]),
@@ -459,11 +628,11 @@ async fn a_late_file_tells_the_other_devices() {
 
     assert_eq!(f.put("f", sealed_file(1, 40)).await.0, StatusCode::CREATED);
 
-    // The notes that name it, in the order they were in, and nothing else
+    // Every live item that names it, in the order they were in, and nothing else
     let pulled = f.pull(&cursor).await;
     let ids: Vec<&str> =
         pulled["items"].as_array().unwrap().iter().map(|i| i["id"].as_str().unwrap()).collect();
-    assert_eq!(ids, [one.as_str(), two.as_str()]);
+    assert_eq!(ids, [one.as_str(), two.as_str(), search_id.as_str(), "v"]);
     let event = events.try_recv().expect("the other devices weren't told");
     assert_eq!((event.user_id, event.source_client_id), (f.user.clone(), f.device.clone()));
 
@@ -490,7 +659,23 @@ async fn a_late_file_tells_the_other_devices() {
 }
 
 #[tokio::test]
-async fn a_file_no_note_names_tells_nobody() {
+async fn a_late_file_named_only_by_a_version_is_noticed() {
+    let f = setup().await;
+    let id = new_id();
+    f.push([sealed("note", &id, "r1", &[]), version_naming(&id, "v", &["f"])]).await;
+    let cursor = f.pull("").await["nextCursor"].as_str().unwrap().to_string();
+    let mut events = f.state.sync_broadcast.subscribe();
+
+    assert_eq!(f.put("f", sealed_file(1, 40)).await.0, StatusCode::CREATED);
+
+    let pulled = f.pull(&cursor).await;
+    assert_eq!(pulled["items"].as_array().unwrap().len(), 1);
+    assert_eq!(pulled["items"][0]["id"], "v");
+    assert!(events.try_recv().is_ok());
+}
+
+#[tokio::test]
+async fn a_file_no_item_names_tells_nobody() {
     let f = setup().await;
     f.push([sealed("note", &new_id(), "r1", &[])]).await;
     let cursor = f.pull("").await["nextCursor"].as_str().unwrap().to_string();
@@ -555,6 +740,118 @@ async fn replacing_and_deleting_items_marks_what_they_named() {
 
     f.push([gone(&other, "d1", &["r1"])]).await;
     assert_eq!(f.unused_ids().await, ["dropped", "kept", "never", "of-version", "shared"]);
+    f.assert_marks_match_a_refresh().await;
+}
+
+#[tokio::test]
+async fn uploading_an_unused_file_again_starts_its_time_again() {
+    let f = setup().await;
+    f.put("f", sealed_file(1, 40)).await;
+    f.put("g", sealed_file(1, 40)).await;
+    f.age_unused().await;
+    let used = f.storage_used().await;
+
+    assert_eq!(f.put("f", sealed_file(2, 40)).await.0, StatusCode::OK);
+
+    let marks = f.unused().await;
+    assert!(marks[0].2.as_str() > "2026-01-02", "a retry could lose the file");
+    assert_eq!(marks[1].2, "2026-01-01T00:00:00+00:00");
+    assert_eq!(f.get("f").await.2.as_ref(), sealed_file(1, 40));
+    assert_eq!(f.storage_used().await, used);
+
+    // A named file gains no mark by it
+    f.push([note_naming(&new_id(), "r1", &[], &["f"])]).await;
+    assert_eq!(f.put("f", sealed_file(1, 40)).await.0, StatusCode::OK);
+    assert_eq!(f.unused_ids().await, ["g"]);
+}
+
+/// The marks of every account and generation: (user id, generation, file id).
+async fn all_marks(f: &Fixture) -> Vec<(String, i64, String)> {
+    let mut marks: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT user_id, generation, blob_id FROM unused_blobs")
+            .fetch_all(&f.db.pool)
+            .await
+            .unwrap();
+    marks.sort();
+    marks
+}
+
+/// Held by the account in its own vault, by it again in a copy being prepared, and
+/// by another account: the other account's id and key.
+async fn the_same_file_thrice(f: &Fixture) -> (String, String, (i64, String)) {
+    let (other, _, other_key) = account(&f.db).await;
+    let other_vault = ready_vault(&f.app, &other_key).await;
+    let mut conn = f.db.pool.acquire().await.unwrap();
+    for (user, generation) in [(&f.user, 1), (&f.user, 2), (&other, 1)] {
+        let now = "2026-01-01T00:00:00+00:00";
+        BlobRepository::put(&mut conn, user, generation, "f", &[2; 40], now).await.unwrap();
+    }
+    (other, other_key, other_vault)
+}
+
+#[tokio::test]
+async fn naming_a_file_unmarks_only_that_vaults() {
+    let f = setup().await;
+    let (other, _, _) = the_same_file_thrice(&f).await;
+
+    f.push([note_naming(&new_id(), "r1", &[], &["f"])]).await;
+
+    let mut expected = vec![(f.user.clone(), 2, "f".to_string()), (other, 1, "f".to_string())];
+    expected.sort();
+    assert_eq!(all_marks(&f).await, expected);
+}
+
+#[tokio::test]
+async fn a_refresh_removes_only_that_vaults_wrong_marks() {
+    let f = setup().await;
+    let (other, other_key, other_vault) = the_same_file_thrice(&f).await;
+    // Named in all three, with every mark left behind: all of them wrong
+    let marks = all_marks(&f).await;
+    let naming = note_naming(&new_id(), "r1", &[], &["f"]);
+    push_sealed(&f.app, &other_key, &other_vault, [naming.clone()]).await;
+    f.push([naming]).await;
+    sqlx::query(
+        "INSERT INTO item_blobs (user_id, generation, kind, item_id, blob_id)
+         VALUES (?, 2, 'note', 'n', 'f')",
+    )
+    .bind(&f.user)
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+    for (user, generation, id) in &marks {
+        sqlx::query(
+            "INSERT OR IGNORE INTO unused_blobs (user_id, generation, blob_id, since)
+             VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00')",
+        )
+        .bind(user)
+        .bind(generation)
+        .bind(id)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    }
+
+    let mut conn = f.db.pool.acquire().await.unwrap();
+    BlobRepository::refresh_references(&mut conn, &f.user, 1).await.unwrap();
+    drop(conn);
+
+    let mut expected = vec![(f.user.clone(), 2, "f".to_string()), (other, 1, "f".to_string())];
+    expected.sort();
+    assert_eq!(all_marks(&f).await, expected);
+}
+
+#[tokio::test]
+async fn restoring_a_deleted_note_unmarks_its_files() {
+    let f = setup().await;
+    let id = new_id();
+    f.put("f", sealed_file(1, 40)).await;
+    f.push([note_naming(&id, "r1", &[], &["f"])]).await;
+    f.push([gone(&id, "d1", &["r1"])]).await;
+    assert_eq!(f.unused_ids().await, ["f"]);
+
+    f.push([note_naming(&id, "r2", &["d1", "r1"], &["f"])]).await;
+
+    assert_eq!(f.unused_ids().await, Vec::<String>::new());
     f.assert_marks_match_a_refresh().await;
 }
 
