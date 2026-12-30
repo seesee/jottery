@@ -58,7 +58,8 @@ struct SealedSyncGoesOnTests {
         let outcome = try await device.syncing()
         #expect(outcome.stop == setback.stop && outcome.heldBack.isEmpty)
         #expect(try device.textOnServer(notes[0]) == "one" && device.textOnServer(notes[1]) == "two" && device.text(theirs) == "theirs")
-        #expect(device.server.vault(of: device.account).blobs[files[1].id] != nil)
+        // A busy server is asked for nothing more of the kind
+        #expect((device.server.vault(of: device.account).blobs[files[1].id] == nil) == (setback.testDescription == "busy"))
         // Left for this sync, though the server named it as missing
         #expect(puts(device).filter { $0 == files[0].id }.count == 1)
 
@@ -105,6 +106,20 @@ struct SealedSyncGoesOnTests {
         device.server.change { $0.before = { $0.method == "PUT" ? .status(429) : nil } }
         for _ in 0..<4 { #expect(try await device.reopened().syncing().heldBack.isEmpty) }
         #expect(puts(device).count == 4)
+    }
+
+    /// Nor is it asked for anything else that can wait: no other file, and no pull if the next
+    /// request is answered likewise.
+    @Test(arguments: [false, true])
+    func aServerThatStaysBusyIsLeftAlone(staysBusy: Bool) async throws {
+        let (device, _, notes, theirs) = try await device(files: 3)
+        device.server.change { $0.before = { request in
+            request.method == "PUT" || staysBusy && request.name == "v2/sync/push"
+                ? .status(503, headers: ["Retry-After": "7"]) : nil
+        } }
+        #expect(try await device.syncing().stop == .busy(retryAfter: 7))
+        #expect(puts(device).count == 1)
+        #expect(try device.textOnServer(notes[0]) == (staysBusy ? nil : "one") && device.text(theirs) == (staysBusy ? nil : "theirs"))
     }
 
     @Test func aFileGoesUpOnceInASync() async throws {

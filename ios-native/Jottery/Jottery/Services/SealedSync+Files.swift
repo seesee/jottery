@@ -32,7 +32,8 @@ extension SealedSync {
             // Those that are pushed again say what else is missing
             hasMoreToPush = true
         } else {
-            // It has all that can be had from here
+            // It has all that can be had from here. If it names 1,000 files that this device
+            // doesn't have, it can lack others that this device does have, and never say so
             var effects = SealedEffects()
             try store.write { db in
                 var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: true)
@@ -46,17 +47,19 @@ extension SealedSync {
     private typealias File = (id: String, data: String, isUploaded: Bool)
 
     /// One after another. A file that fails for now is left for the next sync, and what isn't a
-    /// file goes in any case. Two in a row, and it isn't the file: the rest is left too.
+    /// file goes in any case. Two in a row, and it isn't the file: the rest is left too. So it is
+    /// at once, for this whole sync, if the server asks to be left alone.
     @discardableResult
     private func send(_ files: [File]) async throws -> (count: Int, isSetBack: Bool) {
-        var (count, inARow, isSetBack) = (0, 0, false)
-        for file in files where !triedFiles.contains(file.id) {
+        var (count, inARow, isSetBack) = (0, 0, isBusy)
+        for file in files where !isBusy && !triedFiles.contains(file.id) {
             switch try await send(file.id, storedAs: file.data) {
             case .sent: (count, inARow) = (count + 1, 0)
             case .notTaken: inARow = 0
             case .failed(let stop):
                 setBack(by: stop)
                 (inARow, isSetBack) = (inARow + 1, true)
+                if case .busy = stop { isBusy = true }
             }
             if inARow == 2 { break }
         }

@@ -78,6 +78,8 @@ actor SealedSync {
     /// Files that this sync has sent, or tried to. Once is enough.
     var triedFiles: Set<String> = []
     var failedFetches: Set<String> = []
+    /// Whether the server asked to be left alone when a file was sent.
+    var isBusy = false
     /// What was taken by an answer that had no room for every file that is missing.
     var toAskAgain: [SealedPushQueue.Sent] = []
 
@@ -161,7 +163,16 @@ actor SealedSync {
             return true
         } catch {
             guard let stop = SealedSyncStop(error) else { throw error }
-            if stop == .overQuota { outcome.stop = stop } else if stop.isPassing { setBack(by: stop) } else { throw error }
+            if stop == .overQuota {
+                outcome.stop = stop
+            } else if case .busy = stop, isBusy {
+                // Twice is enough
+                throw error
+            } else if stop.isPassing {
+                setBack(by: stop)
+            } else {
+                throw error
+            }
             return false
         }
     }
