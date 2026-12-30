@@ -222,10 +222,19 @@ export function validateRemoteVersion(value: unknown): Validated<SyncNoteVersion
   return {
     ok: true,
     value: {
-      ...(value as unknown as SyncNoteVersion),
+      // Field by field, as for a note: a version is stored with whatever is here
+      versionKey: value.versionKey as string,
+      noteId: value.noteId,
+      version: value.version,
+      createdAt: value.createdAt,
       syncedAt: optionalTimestamp(value.syncedAt) as string,
+      content: value.content,
+      tags: value.tags,
       attachments,
+      reason: value.reason as SyncNoteVersion['reason'],
       syntaxLanguage: safeLanguage(value.syntaxLanguage),
+      wordWrap: typeof value.wordWrap === 'boolean' ? value.wordWrap : undefined,
+      showPreview: typeof value.showPreview === 'boolean' ? value.showPreview : undefined,
       color: safeColour(value.color),
       contentHash: safeHash(value.contentHash),
       parentHash: safeParentHash(value.parentHash),
@@ -273,7 +282,12 @@ export function validateSavedSearch(value: unknown): Validated<SyncSavedSearch> 
   return {
     ok: true,
     value: {
-      ...(value as unknown as SyncSavedSearch),
+      id: value.id,
+      name: value.name,
+      query: value.query,
+      createdAt: value.createdAt,
+      modifiedAt: value.modifiedAt,
+      version: value.version as number,
       order: typeof value.order === 'number' && Number.isFinite(value.order) ? value.order : 0,
       deleted: value.deleted === true,
       deletedAt: optionalTimestamp(value.deletedAt),
