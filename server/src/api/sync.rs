@@ -12,8 +12,8 @@ use std::{
 };
 
 use crate::{
-    api::extractors::AuthClient,
-    db::{AttachmentRepository, BlobStored},
+    api::{extractors::AuthClient, old_format},
+    db::{last_seq, next_seq, AttachmentRepository, BlobStored, UserRepository, VaultRepository},
     error::{AppError, AppResult},
     models::{
         AttachmentRef, SyncAccepted, SyncAttachmentData, SyncNote, SyncPullRequest,
@@ -24,11 +24,11 @@ use crate::{
 };
 
 /// Default page size for a pull.
-const DEFAULT_PULL_LIMIT: i64 = 100;
+pub(crate) const DEFAULT_PULL_LIMIT: i64 = 100;
 
 /// Largest page a pull will return. It also keeps the queries that list a page's
 /// notes well inside SQLite's limit on bound parameters.
-const MAX_PULL_LIMIT: i64 = 500;
+pub(crate) const MAX_PULL_LIMIT: i64 = 500;
 
 /// How many bytes of blobs one pull page may carry. A page holds them raw, as
 /// base64 and as JSON at once, and the real vault's notes average nearly 2 MB, so
@@ -175,23 +175,6 @@ pub(crate) async fn record_tombstone(
     Ok(())
 }
 
-/// Take the next position in a user's change sequence.
-///
-/// Must be called inside the write transaction. SQLite has one writer, so the
-/// transaction holds the lock from here to its commit, which makes sequence
-/// order the same as commit order. That is what lets a pull trust that every
-/// row at or below a sequence it has seen is already visible.
-async fn next_seq(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar!(
-        "INSERT INTO sync_state (user_id, last_seq) VALUES (?, 1)
-         ON CONFLICT(user_id) DO UPDATE SET last_seq = last_seq + 1
-         RETURNING last_seq",
-        user_id
-    )
-    .fetch_one(conn)
-    .await
-}
-
 pub async fn get_status(
     State(state): State<Arc<AppState>>,
     AuthClient(client_info): AuthClient,
@@ -209,33 +192,32 @@ pub async fn get_status(
         .map(|r| r.device_name)
         .unwrap_or_else(|| "Unknown Device".to_string());
 
-    // Get note count for this user (across all their devices)
-    let count_result = sqlx::query!(
-        "SELECT COUNT(*) as count FROM notes WHERE user_id = ?",
-        client_info.user_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    // Get note count for this user (across all their devices). This one has always
+    // counted the bin, unless the account has moved and the server can't see it
+    let mut conn = state.pool.acquire().await?;
+    let has_moved = VaultRepository::has_moved(&mut conn, &client_info.user_id).await?;
+    drop(conn);
+    let note_count = if has_moved {
+        UserRepository::get_note_count(&state.pool, &client_info.user_id).await?
+    } else {
+        sqlx::query!(
+            "SELECT COUNT(*) as count FROM notes WHERE user_id = ?",
+            client_info.user_id
+        )
+        .fetch_one(&state.pool)
+        .await?
+        .count
+    };
 
-    let note_count = count_result.count;
-
-    // Get last modified timestamp for this user
-    let last_modified_result = sqlx::query!(
-        "SELECT server_modified_at FROM notes WHERE user_id = ? ORDER BY server_modified_at DESC LIMIT 1",
-        client_info.user_id
-    )
-    .fetch_optional(&state.pool)
-    .await?;
-
-    let server_last_modified = last_modified_result
-        .map(|r| r.server_modified_at)
+    let server_last_modified = UserRepository::last_change(&state.pool, &client_info.user_id)
+        .await?
         .unwrap_or_else(|| chrono::Utc::now().to_rfc3339());
 
     Ok(Json(SyncStatusResponse {
         client_id: client_info.client_id,
         device_name,
         server_last_modified,
-        note_count: note_count as i64,
+        note_count,
         last_synced_at: None,
     }))
 }
@@ -350,6 +332,7 @@ pub async fn push(
     // with another push, and a pull can never see half of this one. A deferred
     // transaction could also fail on the upgrade from read to write.
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    old_format::require_open(&mut tx, &client_info.user_id, &state.config).await?;
 
     // Stamped inside the lock, so timestamps follow commit order
     let now = chrono::Utc::now().to_rfc3339();
@@ -1146,20 +1129,13 @@ struct PullPage {
 /// ahead of its sequence because the database was restored from a backup, can't
 /// be trusted, so it restarts just as an empty cursor does. That can only send
 /// too much, never too little.
-async fn cursor_start(
+pub(crate) async fn cursor_start(
     conn: &mut SqliteConnection,
     user_id: &str,
     cursor: &str,
     last_sync_at: Option<&str>,
 ) -> Result<i64, sqlx::Error> {
-    let last_seq = sqlx::query_scalar!(
-        "SELECT last_seq FROM sync_state WHERE user_id = ?",
-        user_id
-    )
-    .fetch_optional(&mut *conn)
-    .await?
-    .unwrap_or(0);
-
+    let last_seq = last_seq(&mut *conn, user_id).await?;
     if let Some(seq) = decode_cursor(cursor).filter(|seq| *seq <= last_seq) {
         return Ok(seq);
     }
@@ -1709,6 +1685,7 @@ pub async fn delete_note(
 ) -> AppResult<StatusCode> {
 
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    old_format::require_open(&mut tx, &client_info.user_id, &state.config).await?;
 
     // Delete note for this user (cascades to attachments via foreign keys)
     // Filter by user_id to ensure users can only delete their own notes

@@ -25,6 +25,19 @@ const DEVICE_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/inbox"),
     ("DELETE", "/api/v1/inbox/{id}"),
     ("GET", "/api/v1/inbox/status"),
+    ("GET", "/api/v2/vault"),
+    ("PUT", "/api/v2/vault/key"),
+    ("POST", "/api/v2/vault/next"),
+    ("GET", "/api/v2/vault/next"),
+    ("DELETE", "/api/v2/vault/next"),
+    ("PUT", "/api/v2/vault/next/items"),
+    ("PUT", "/api/v2/vault/next/blobs/{id}"),
+    ("POST", "/api/v2/vault/next/commit"),
+    ("POST", "/api/v2/sync/push"),
+    ("POST", "/api/v2/sync/pull"),
+    ("GET", "/api/v2/items/{kind}/{id}"),
+    ("PUT", "/api/v2/blobs/{id}"),
+    ("GET", "/api/v2/blobs/{id}"),
 ];
 
 const USER_ROUTES: &[(&str, &str)] = &[
@@ -212,45 +225,6 @@ async fn a_deactivated_account_opens_nothing_with_a_valid_session() {
 
     assert_refused(&c.app, USER_ROUTES, session, StatusCode::FORBIDDEN, "a deactivated user").await;
     assert_refused(&c.app, DEVICE_ROUTES, Some(&c.device_key), StatusCode::FORBIDDEN, "a deactivated user's device").await;
-}
-
-/// Every `(method, path)` the router in `app.rs` serves under `/api/`, read from
-/// its source: each `.route("path", get(..).delete(..))` call, however it wraps.
-fn routes_in_router(source: &str) -> BTreeSet<(String, String)> {
-    let mut routes = BTreeSet::new();
-    for (start, _) in source.match_indices(".route(") {
-        // The call's own text, up to its closing parenthesis
-        let call = &source[start + ".route(".len()..];
-        let mut depth = 1;
-        let end = call
-            .char_indices()
-            .find(|&(_, c)| {
-                match c {
-                    '(' => depth += 1,
-                    ')' => depth -= 1,
-                    _ => {}
-                }
-                depth == 0
-            })
-            .map(|(index, _)| index)
-            .expect("unbalanced .route(");
-        let call = &call[..end];
-
-        let Some(path) = call.split('"').nth(1).filter(|path| path.starts_with("/api/")) else {
-            continue;
-        };
-        for method in ["get", "post", "put", "patch", "delete"] {
-            let token = format!("{method}(");
-            let found = call.match_indices(&token).any(|(index, _)| {
-                // A routing function, not the end of a longer name
-                index == 0 || !call[..index].ends_with(|c: char| c.is_alphanumeric() || c == '_')
-            });
-            if found {
-                routes.insert((method.to_uppercase(), path.to_string()));
-            }
-        }
-    }
-    routes
 }
 
 #[test]

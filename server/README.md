@@ -140,7 +140,8 @@ authors. The inbox is in [docs/INBOX-API.md](../docs/INBOX-API.md). Every error 
 the shape `{ "error": "message" }`, sometimes with a `code`.
 
 This section covers what those leave out: signing in to the dashboard, and the
-admin routes.
+admin routes. It also lists the routes of sealed sync, which no released client
+uses yet.
 
 ### Register User Account
 
@@ -250,6 +251,34 @@ Content-Type: application/json
 
 To add another device without the password, `POST /api/v1/auth/clone-device` with `{ "apiKey", "deviceName", "deviceType" }` from a device that already has a key. It returns the same response with a new key for the new device; never share one key between two devices.
 
+### Sealed Sync
+
+The second version of the sync protocol, under `/api/v2`. Everything synced is a sealed item that the server stores and can't read, and an account moves over in one switch. [docs/sync-protocol.md](../docs/sync-protocol.md#version-2-not-yet-in-use) describes the fields, limits and refusals.
+
+**Don't turn it on yet.** `SEALED_SYNC` is `false` by default, and then no account can move: a first key and the start of a move get 403 with `code: "sealed_sync_off"`. No released client can use version 2, every other client of an account that has moved is refused, and there is [no way back](#going-back-to-a-version-before-sealed-sync) for it. The setting is there for developing the clients, on a server without real notes. Turning it off again leaves accounts that have moved working, but they can't replace their key, or take a new one after their notes were deleted from the server.
+
+All of these take a device's API key:
+
+| Route | What it does | Answers |
+|---|---|---|
+| `GET /api/v2/vault` | The account's state (`legacy`, `empty` or `ready`), generation, wrapped key, and any move in progress | 200 |
+| `PUT /api/v2/vault/key` | Stores the first key, or a new wrapping of the present one | 200; 400; 403; 409; 413 |
+| `POST /api/v2/sync/push` | Up to 1,000 items | 200; 400; 409; 413; 507 |
+| `POST /api/v2/sync/pull` | What has changed since a cursor, in pages of up to 16 MiB | 200; 400; 409 |
+| `GET /api/v2/items/{kind}/{id}` | One item | 200; 400; 404; 409 |
+| `PUT /api/v2/blobs/{id}` | Stores one file, as raw bytes | 201 new, 200 held already; 400; 409; 413; 507 |
+| `GET /api/v2/blobs/{id}` | One file | 200; 400; 404; 409 |
+| `POST /api/v2/vault/next` | Starts a move to a new copy under a new key, or carries on with it | 201; 400; 403; 409 |
+| `GET /api/v2/vault/next` | What has arrived of the new copy, 2,000 entries to a page | 200; 400; 404 |
+| `PUT /api/v2/vault/next/items` | Adds up to 1,000 items to the new copy | 204; 400; 409; 413; 507 |
+| `PUT /api/v2/vault/next/blobs/{id}` | Adds one file to it | 201 new, 200 held already; 400; 409; 413; 507 |
+| `POST /api/v2/vault/next/commit` | Makes the new copy the account's | 200; 400; 409; 413 |
+| `DELETE /api/v2/vault/next` | Gives the move up and deletes the new copy | 204; 400; 409 |
+
+`DELETE /api/v1/user/notes` also takes `atLeastGeneration`, and empties the vault of an account that has moved.
+
+Once an account has a sealed vault, the version 1 routes that carry notes, files or the wrapped key answer it with 426 and `code: "update_required"`. For other accounts they work as before.
+
 ### Admin API Endpoints
 
 All admin endpoints take an admin session (see Admin Login above):
@@ -263,7 +292,7 @@ Authorization: Bearer <session-token>
 | `GET /api/v1/admin/me` | The signed-in admin: `{ id, email, isAdmin }` | 200 |
 | `POST /api/v1/admin/logout` | Ends the session and clears its cookie | 204 |
 | `POST /api/v1/admin/change-password` | `{ currentPassword, newPassword }`. Wrong guesses count towards the sign-in throttle | 204; 401 wrong password; 400 weak password; 429 |
-| `GET /api/v1/admin/users` | `{ users: [{ id, email, approved, isAdmin, isActive, createdAt, deviceCount, noteCount }], total }`. `deviceCount` is active devices, `noteCount` notes not in the bin | 200 |
+| `GET /api/v1/admin/users` | `{ users: [{ id, email, approved, isAdmin, isActive, createdAt, deviceCount, noteCount }], total }`. `deviceCount` is active devices, `noteCount` notes not in the bin, or for an account that has moved to [sealed sync](#sealed-sync) those not deleted for good, bin included | 200 |
 | `GET /api/v1/admin/users/:id` | The account, its limits (`storageQuotaMb`, `maxUploadSizeMb`, `inboxMaxItems`, `inboxMaxSizeMb`), `stats` (devices, notes, attachments, inbox, `lastSyncAt`) and `devices` | 200; 404 |
 | `POST /api/v1/admin/users/:id/approve` | Approves a pending account | 204, also when it already was; 404 |
 | `POST /api/v1/admin/users/:id/deactivate` | Suspends the account: its sessions, devices and inbox token get 403 | 204, also when it already was; 400 for the last admin; 404 |
@@ -300,6 +329,15 @@ The server uses SQLite with the following tables:
 - Sessions expire after 1 day by default and are automatically cleaned up
 
 Also: `wrapped_keys` (each account's wrapped master key), `note_attachments`, `note_deletions` (tombstones), `sync_state`, `saved_searches`, `inbox_items` and `admin_audit_log`.
+
+[Sealed sync](#sealed-sync) has tables of its own, all by account, and all but `vaults` and `vault_moves` by generation too:
+
+- **`vaults`**: an account's state, generation, key id and wrapped key, and when its old copy may go. An account without a row hasn't moved
+- **`vault_moves`**: the move in progress, at most one for each account
+- **`items`**: sealed notes, versions, saved searches and deletions
+- **`item_blobs`**: which files each item names
+- **`blobs`**: sealed files
+- **`unused_blobs`**: files that no item names, and since when
 
 The schema is created automatically via SQLx migrations on first run. Migration 003 adds the multi-user system and creates the default admin user.
 
@@ -455,6 +493,34 @@ Add to crontab for daily backups:
 0 3 * * * find /opt/jottery/backups -name "jottery-*.db" -mtime +30 -delete
 ```
 
+### Housekeeping
+
+The server tidies up when it starts and then every hour. For each account it:
+
+- purges notes that have been in the bin for 30 days, unless the account has moved to [sealed sync](#sealed-sync), where the server can't see the bin
+- ends a move with no activity for 7 days, and deletes the copy it was preparing
+- deletes sealed copies that are no longer in use, such as what an interrupted deletion left
+- deletes the data from before the account moved, once it has been kept for 30 days
+- deletes files that nothing has referred to for 7 days
+- measures the storage used
+
+It also removes expired sessions. An account it can't tidy is named in the log, and the others still get their turn.
+
+### Old Copies After a Move
+
+When an account moves to sealed sync, its data in the old format, wrapped key included, stays in the old tables for **30 days**, so that you can recover from it. No route reads it, and it doesn't count towards the account's storage. It goes earlier if the user replaces the encryption key or deletes the server's notes.
+
+- **Your backups made before that still hold it**, with the old wrapped key, and so do those made during the 30 days. A user who replaces a key because their old password leaked is protected only once those backups are gone too, so delete them when you no longer need them.
+- **Leave room for a second copy.** During a move, and for 30 days after an upgrade, an account's data is there twice.
+- **The database file doesn't shrink by itself.** SQLite keeps the freed space for new data, until you run `VACUUM`. The server overwrites what it deletes (`PRAGMA secure_delete`), so it can't be read from the database file afterwards. Three things are outside that: what an older version of the server deleted, which stays readable until the space is used again or you run `VACUUM`; the blocks of SQLite's rollback journal, a temporary file that holds the old content during a write and is then removed but not overwritten; and your backups. `VACUUM` needs free disk space for a second copy of the database while it runs. Stop the server first.
+
+### Storage Figures
+
+What the dashboards and `jottery-admin` show for an account that has moved is that of its sealed vault in use, not of an old copy or one being prepared:
+
+- **Notes** include those in the bin, because the server can't tell them apart. A note counts until it is deleted for good.
+- **Storage** is the size as stored: the sealed items and files, and the lists of revisions and file names kept with them. Between two hourly measurements a push only adds to the figure that the quota goes by, so an edit counts in full until the next one.
+
 ### Monitoring
 
 Check server logs:
@@ -552,6 +618,39 @@ Some migrations rebuild tables, and SQLite's `DROP TABLE` deletes through `ON DE
 A failed migration rolls back and the server exits, leaving the database as it was.
 
 Servers older than migration 004 that were already upgraded with an earlier release lost their child rows at that point, and that can't be repaired here. A full sync from a device that still holds the notes restores them.
+
+### Going Back to a Version Before Sealed Sync
+
+Migration 022 adds tables beside the old ones and changes none of them. An older server still refuses to start on the database, because it doesn't know the migration. To go back:
+
+1. Stop the server and take a backup.
+2. Check that no account has moved. This must print `0`:
+
+   ```bash
+   sqlite3 /opt/jottery/jottery.db "SELECT count(*) FROM vaults;"
+   ```
+
+   **If it prints anything else, you can't go back.** An account counted there has its notes only in the new tables, which an older server can't read, or has deleted them. With [`SEALED_SYNC`](#sealed-sync) off, as it is by default, no account gets there. Restoring a backup from before the first of them moved is then the only way, and loses everything synced since.
+3. Remove what the migration added. If an account has moved after all, the first statements stop with an error and nothing is changed:
+
+   ```bash
+   sqlite3 -bail /opt/jottery/jottery.db <<'SQL'
+   BEGIN IMMEDIATE;
+   CREATE TEMP TABLE moved (accounts INTEGER CHECK (accounts = 0));
+   INSERT INTO moved SELECT count(*) FROM vaults;
+   DROP TABLE unused_blobs;
+   DROP TABLE blobs;
+   DROP TABLE item_blobs;
+   DROP TABLE items;
+   DROP TABLE vault_moves;
+   DROP TABLE vaults;
+   DROP INDEX idx_notes_binned;
+   DELETE FROM _sqlx_migrations WHERE version = 22;
+   COMMIT;
+   SQL
+   ```
+
+4. Start the older server. Everything synced through the newer one is still there. The migration runs again if you upgrade later.
 
 ### Migration Failures
 

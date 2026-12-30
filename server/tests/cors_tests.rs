@@ -106,6 +106,29 @@ async fn the_headers_clients_send_are_allowed() {
 }
 
 #[tokio::test]
+async fn a_new_client_can_say_which_format_it_reads() {
+    let headers = preflight(Some(&["https://notes.example.com"]), "https://notes.example.com").await;
+
+    let allowed = headers[header::ACCESS_CONTROL_ALLOW_HEADERS].to_str().unwrap().to_lowercase();
+    assert!(allowed.split(',').any(|name| name.trim() == "jottery-format"), "{allowed}");
+}
+
+#[tokio::test]
+async fn a_client_can_read_how_long_to_wait() {
+    // A script sees no other header than a few, unless the server lists it
+    let db = migrated_db().await;
+    let origin = "https://notes.example.com";
+    let config = Config { cors_allowed_origins: Some(vec![origin.to_string()]), ..test_config() };
+    let app = app_with(&db.pool, config);
+
+    let (_, headers, _) =
+        call_full(&app, "GET", ROUTE, None, None, &[("Origin", origin)]).await;
+
+    let exposed = headers[header::ACCESS_CONTROL_EXPOSE_HEADERS].to_str().unwrap().to_lowercase();
+    assert!(exposed.split(',').any(|name| name.trim() == "retry-after"), "{exposed}");
+}
+
+#[tokio::test]
 async fn credentials_are_never_allowed() {
     for allowed in [&["https://notes.example.com"][..], &["*"][..]] {
         let headers = preflight(Some(allowed), "https://notes.example.com").await;

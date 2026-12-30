@@ -79,19 +79,19 @@ pub async fn list_users(
             u.is_active,
             u.created_at,
             (SELECT COUNT(*) FROM clients c WHERE c.user_id = u.id AND c.is_active = 1)
-                as "device_count!: i64",
-            (SELECT COUNT(*) FROM notes n WHERE n.user_id = u.id AND n.deleted = 0)
-                as "note_count!: i64"
+                as "device_count!: i64"
         FROM users u
         ORDER BY u.created_at DESC
         "#
     )
     .fetch_all(&state.pool)
     .await?;
+    let note_counts = UserRepository::note_counts(&state.pool).await?;
 
     let user_list: Vec<UserListItem> = users
         .into_iter()
         .map(|u| UserListItem {
+            note_count: note_counts.get(&u.id).copied().unwrap_or(0),
             id: u.id,
             email: u.email,
             approved: u.approved == 1,
@@ -99,7 +99,6 @@ pub async fn list_users(
             is_active: u.is_active == 1,
             created_at: u.created_at,
             device_count: u.device_count,
-            note_count: u.note_count,
         })
         .collect();
 
@@ -144,43 +143,14 @@ pub async fn get_user(
     .fetch_one(&state.pool)
     .await?;
 
-    // Get note count
-    let note_count = sqlx::query!(
-        r#"SELECT COUNT(*) as count FROM notes WHERE user_id = ? AND deleted = 0"#,
-        user_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let note_count = UserRepository::get_note_count(&state.pool, &user_id).await?;
 
     // Get attachment count and total size
-    let attachment_stats = sqlx::query!(
-        r#"
-        SELECT
-            COUNT(*) as count,
-            COALESCE(SUM(am.size), 0) as total_bytes
-        FROM attachments_meta am
-        WHERE am.user_id = ?1 AND EXISTS (
-            SELECT 1 FROM note_attachments na
-            JOIN notes n ON n.id = na.note_id AND n.user_id = na.user_id
-            WHERE na.user_id = ?1 AND na.attachment_id = am.attachment_id AND n.deleted = 0
-        )
-        "#,
-        user_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let (attachment_count, attachment_bytes) =
+        UserRepository::attachment_stats(&state.pool, &user_id).await?;
 
     // Get last sync time (when server last received an update)
-    let last_sync = sqlx::query!(
-        r#"
-        SELECT MAX(server_modified_at) as "last_sync: Option<String>"
-        FROM notes
-        WHERE user_id = ?
-        "#,
-        user_id
-    )
-    .fetch_one(&state.pool)
-    .await?;
+    let last_sync = UserRepository::last_change(&state.pool, &user_id).await?;
 
     // Get inbox usage
     let inbox_usage = sqlx::query!(
@@ -245,18 +215,18 @@ pub async fn get_user(
                     "lastSeen": device_stats.last_seen
                 },
                 "notes": {
-                    "count": note_count.count
+                    "count": note_count
                 },
                 "attachments": {
-                    "count": attachment_stats.count,
-                    "totalBytes": attachment_stats.total_bytes
+                    "count": attachment_count,
+                    "totalBytes": attachment_bytes
                 },
                 "inbox": {
                     "count": inbox_usage.count,
                     "totalBytes": inbox_usage.total_bytes,
                     "hasToken": user.inbox_token_hash.is_some()
                 },
-                "lastSyncAt": last_sync.last_sync
+                "lastSyncAt": last_sync
             },
             "devices": device_list
         })),

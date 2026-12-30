@@ -28,15 +28,18 @@
 |---|---|
 | `MAX_KIND_LENGTH` | 20, `a`–`z` only |
 | `MAX_ID_LENGTH` | 200 bytes, no control characters |
-| `MAX_REV_LENGTH` | 64 bytes, `A`–`Z a`–`z 0`–`9 - _` |
+| `REV_LENGTH` | exactly 22 of `A`–`Z a`–`z 0`–`9 - _`: 16 bytes as base64url |
+| `MAX_PUSH_ITEMS` | 1,000 items in one request; over it, 413 |
+| `MAX_MISSING_BLOBS` | 1,000 ids in one reply's `missingBlobs`. After uploading those, a client pushes the same items again to learn of any others |
+| `MAX_LIST_BYTES` | 1 MiB for one item's `ancestors`, and for its `blobs`; over it, 413 |
 | `MIN_SEALED_BYTES` | 29 |
 | `MAX_ITEM_BYTES` | `config.max_note_content_size` + 1 MiB, decoded |
-| `PAGE_BYTES` | 16 MiB of decoded `data`; the first item always goes |
+| `PAGE_BYTES` | 16 MiB of counted size; the first item always goes. Also the most that the heads and ancestors in one push's reply may take |
 | `MOVE_IDLE_MINUTES` | 15 |
 | `MOVE_RETENTION_DAYS` | 7 |
 | `OLD_COPY_RETENTION_DAYS` | 30 |
 
-The account's upload limit applies to the decoded `data` of one request, or to one file. Over it: 413.
+An item's **counted size** is what storing it takes: its decoded `data`, its `ancestors` as stored, and for each file it names, the text of the link's row twice (table and index). The upload limit, the quota, a page and the storage used all go by it, so that no list of ids escapes them. The account's upload limit applies to one request, or to one file. Over it: 413.
 
 ### Error codes
 
@@ -93,8 +96,9 @@ vault_moves(user_id PRIMARY KEY, move_id TEXT, client_id TEXT, generation INTEGE
 items(user_id, generation, kind, id, note_id, rev, ancestors TEXT, gone INTEGER, data BLOB, seq INTEGER,
       client_id, received_at, PRIMARY KEY (user_id, generation, kind, id))
 item_blobs(user_id, generation, kind, item_id, blob_id, PRIMARY KEY (all five)) WITHOUT ROWID
-blobs(user_id, generation, id, data BLOB, received_at, unreferenced_at, PRIMARY KEY (user_id, generation, id))
--- indexes: items(user_id, generation, seq), items(user_id, generation, note_id), item_blobs(user_id, generation, blob_id)
+blobs(user_id, generation, id, data BLOB, received_at, PRIMARY KEY (user_id, generation, id))   -- rows are never updated: SQLite would rewrite the whole file
+unused_blobs(user_id, generation, blob_id, since, PRIMARY KEY (user_id, generation, blob_id)) WITHOUT ROWID   -- held files that no live item names
+-- indexes: items(user_id, generation, seq), items(user_id, generation, note_id), item_blobs(user_id, generation, blob_id), items(client_id), unused_blobs(since)
 ```
 
 An account with no `vaults` row is `legacy` at generation 0 if it has any row in `notes`, `note_versions`, `saved_searches`, `note_deletions` or `wrapped_keys`, and otherwise `empty` at 0.
@@ -149,12 +153,12 @@ impl ItemRepository {
 pub fn validate_item(item: &SealedItem, config: &Config) -> AppResult<Vec<u8>>;   // decoded data
 ```
 
-- `POST /api/v2/sync/push` `{ generation, keyId, items }` → `{ accepted: [{kind, id, rev}], rejected: [{kind, id, head, ancestor?}], skipped: [{kind, id}], missingBlobs: [id] }`
+- `POST /api/v2/sync/push` `{ generation, keyId, items }` → `{ accepted: [{kind, id, rev}], rejected: [{kind, id, head?, ancestor?}], skipped: [{kind, id}], missingBlobs: [id] }`
 - `POST /api/v2/sync/pull` `{ generation, keyId, cursor, limit? }` → `{ items, nextCursor, hasMore, remaining, inboxCount }`. `limit` defaults to 100, clamped to 1–500.
 - `GET /api/v2/items/{kind}/{id}?generation=&keyId=` → a `SealedItem`, or 404
 - Test helpers: `sealed(kind, id, rev, ancestors: &[&str]) -> Value`, `push_sealed`, `pull_sealed`
 
-Acceptance is the spec's four rules. A `version` whose id exists is accepted and changes nothing. A new one is accepted if its note exists and isn't `gone`, counting notes accepted earlier in the same push whatever order the items came in; otherwise it is `skipped`. `ancestor` is the stored version of that note with the first `rev` in the pushed `ancestors` that is also in the head's. Accepting a `gone` note deletes its versions. One bad item fails the whole push with 400 or 413, before anything is written.
+Acceptance is the spec's four rules. A `version` whose id exists is accepted and changes nothing. A new one is accepted if its note exists and isn't `gone`, counting notes accepted earlier in the same push whatever order the items came in; otherwise it is `skipped`. `ancestor` is the stored version of that note with the first `rev` in the pushed `ancestors` that is also in the head's. Accepting a `gone` note deletes its versions. Once the heads and ancestors in a reply pass `PAGE_BYTES`, the remaining rejections carry neither, and the client fetches each head with `GET /items`; the first always carries its own. Only what is newly stored counts towards the quota, so a repeated push isn't charged twice. One bad item fails the whole push with 400 or 413, before anything is written.
 
 - [ ] **Step 1: Write the failing tests** for acceptance: each of the four rules; `an_equal_revision_changes_nothing` (its `data` and `seq` stay as they were); `a_rejection_carries_the_head_and_the_common_version`; versions as above; `a_deletion_built_on_an_old_revision_is_rejected`; `an_edit_built_on_the_deletion_brings_the_note_back`; a wrong generation, a wrong key id and a `legacy` account each get `vault_changed`; an unknown kind `settings` round-trips; an account at an enforced quota can push a `gone` item and nothing else (507).
 - [ ] **Step 2: Write the failing tests** for reading: paging in commit order with `hasMore`; a page ends at 16 MiB; an unusable cursor restarts; `gone` items are sent; other accounts' items never are; `an_old_version_id_can_be_fetched`, with `<uuid>:5` percent-encoded and not, and an id holding `/` encoded as `%2F`; another device gets the live event and the sender doesn't.
@@ -172,11 +176,11 @@ Acceptance is the spec's four rules. A `version` whose id exists is accepted and
 
 **Interfaces:**
 - Consumes: `VaultRepository::require`, `ItemRepository::put`.
-- Produces: `PUT /api/v2/blobs/{id}?generation=&keyId=`, body `application/octet-stream` → 201, or 200 if already held; `GET` of the same → the bytes, `application/octet-stream`, `Cache-Control: no-store`, or 404. `BlobRepository::put(conn, user_id, generation, id, &[u8], now) -> Result<bool, sqlx::Error>`, true when new. `BlobRepository::refresh_references(conn, user_id, generation)`, which sets or clears `unreferenced_at`.
+- Produces: `PUT /api/v2/blobs/{id}?generation=&keyId=`, body `application/octet-stream` → 201, or 200 if already held; `GET` of the same → the bytes, `application/octet-stream`, `Cache-Control: no-store`, or 404. `BlobRepository::put(conn, user_id, generation, id, &[u8], now) -> Result<bool, sqlx::Error>`, true when new. `BlobRepository::refresh_references(conn, user_id, generation)`, which adds and removes rows of `unused_blobs` and never updates `blobs`.
 
-A file nothing names yet starts with `unreferenced_at` set to its arrival. A link from any item that isn't `gone`, versions included, clears it.
+A file nothing names yet starts with a row in `unused_blobs`, `since` its arrival. A link from any item that isn't `gone`, versions included, removes the row. A row that stays keeps its `since`, except that uploading a held, unused file again renews it, so that a retry can't lose the file to housekeeping.
 
-- [ ] **Step 1: Write the failing tests**: exact bytes back, for the 256 byte values; a second `PUT` with other bytes gets 200 and leaves the first; under 29 bytes gets 400; over the account's limit gets 413; over quota gets 507; wrong generation gets `vault_changed`; another account's file gets 404; `a_late_file_tells_the_other_devices`: when a live note already names it, that note gets a new `seq`, so a device that found the file missing hears of it.
+- [ ] **Step 1: Write the failing tests**: exact bytes back, for the 256 byte values; a second `PUT` with other bytes gets 200 and leaves the first; under 29 bytes gets 400; over the account's limit gets 413; over quota gets 507; wrong generation gets `vault_changed`; another account's file gets 404; `a_late_file_tells_the_other_devices`: every live item that already names it, versions included, gets a new `seq`, so that a device that found the file missing hears of it, and a move in progress notices.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.** Checks that need no body come first. **Run.** Expected: PASS.
 - [ ] **Step 4: Commit** `feat(server): store sealed files as they are`
@@ -195,16 +199,16 @@ A file nothing names yet starts with `unreferenced_at` set to its arrival. A lin
 | Route | Body → reply |
 |---|---|
 | `POST /api/v2/vault/next` | `{ takeOver?: bool }` → 201 `{ moveId, generation }` |
-| `GET /api/v2/vault/next` | → `{ moveId, generation, items: [{kind, id, rev}], blobs: [id] }` for the device that holds it, otherwise 404 |
+| `GET /api/v2/vault/next?after=` | → `{ moveId, generation, items: [{kind, id, rev}], blobs: [id], after }` for the device that holds it, otherwise 404. At most 2,000 entries a page, items by kind and id, then files by id. `after` is null on the last page; otherwise the client sends it back as it is |
 | `DELETE /api/v2/vault/next?moveId=` | → 204; the copy goes |
 | `PUT /api/v2/vault/next/items` | `{ moveId, items }` → 204, replacing any already there |
 | `PUT /api/v2/vault/next/blobs/{id}?moveId=` | bytes → 201 or 200 |
 
 - `MoveRepository::hold(conn, user_id, client_id, move_id) -> AppResult<i64>`: the generation being prepared, with `active_at` refreshed; `move_lost` otherwise.
 
-`generation` is the current one plus 1, or 1 from `legacy`. An `empty` account gets `vault_changed`: it has nothing to move.
+`generation` is one more than the highest the account uses: its current one (0 for `legacy`), or that of any item, link, file or mark still stored. So what an abandoned move left, sealed under another key, can never mix with a new one, however slowly it is deleted. Copies are deleted in batches of 500 rows (of 20 files), each its own transaction, which first checks that the generation is neither the current one nor held by a move. While a move exists, a first key is refused with `move_in_progress`; storing one first deletes, in the same transaction, any rows left at its generation, so that nothing sealed under a lost key comes alive. A move whose device was removed can be taken over at once. An `empty` account gets `vault_changed`: it has nothing to move.
 
-- [ ] **Step 1: Write the failing tests**: starting from `legacy` and from `ready`; a second device gets `move_in_progress` with the first's name; `takeOver` within 15 minutes still does; after 15 minutes (age `active_at` by SQL) it gets a new `moveId`, the old copy is gone, and the first device gets `move_lost`; the same device starting again gets its existing move back; `what_is_prepared_is_invisible`, to pull, `GET /items`, blobs and storage used; ordinary pushes still work during a move; staging isn't counted against the quota, but by itself may not pass it (507), so an account at its quota can upgrade; another account's `moveId` gets `move_lost`.
+- [ ] **Step 1: Write the failing tests**: starting from `legacy` and from `ready`; a second device gets `move_in_progress` with the first's name; `takeOver` within 15 minutes still does; after 15 minutes (age `active_at` by SQL) it gets a new `moveId`, the old copy is gone, and the first device gets `move_lost`; the same device starting again gets its existing move back; `what_is_prepared_is_invisible`, to pull, `GET /items`, blobs and storage used; ordinary pushes still work during a move; staging isn't counted against the quota, but by itself may not pass the larger of the quota and twice what the live copy uses (507), so an account at or over its quota can still upgrade; another account's `moveId` gets `move_lost`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement**, with the upload limit per request as in Tasks 3 and 4. **Run.** Expected: PASS.
 - [ ] **Step 4: Commit** `feat(server): prepare a second copy of a vault`
@@ -216,7 +220,7 @@ A file nothing names yet starts with `unreferenced_at` set to its arrival. A lin
 - Test: `server/tests/sealed_move_tests.rs`
 
 **Interfaces:**
-- Produces: `POST /api/v2/vault/next/commit` `{ moveId, keyId, wrappedKey, items, blobs, readUpTo }` → `{ generation, keyUpdatedAt }`, `items` and `blobs` being counts. `VaultRepository::delete_generations_below(pool, user_id, generation)`, in batches of 500 rows, each its own transaction. `VaultRepository::delete_old_copy(conn, user_id)`: the account's rows in the old tables, and its `wrapped_keys` row.
+- Produces: `POST /api/v2/vault/next/commit` `{ moveId, keyId, wrappedKey, keyUpdatedAt, items, blobs, readUpTo }` → `{ generation, keyUpdatedAt }`, `items` and `blobs` being counts. `VaultRepository::delete_generations_below(pool, user_id, generation)`, in batches of 500 rows, each its own transaction. `VaultRepository::delete_old_copy(conn, user_id)`: the account's rows in the old tables, and its `wrapped_keys` row.
 
 `readUpTo` is a cursor of the copy that was read: the old pull's for `legacy`, the v2 pull's otherwise. Anything in that copy with a higher sequence is `copy_changed`.
 
@@ -224,13 +228,16 @@ A file nothing names yet starts with `unreferenced_at` set to its arrival. A lin
   - `the_switch_is_all_or_nothing`: before it, pull gives the old copy; after it, the new one; the old generation and key id get `vault_changed`.
   - Each refusal (`copy_changed` for a `ready` and a `legacy` account, `copy_incomplete`, `move_lost`) leaves the account as it was and the prepared copy in place.
   - `after_copy_changed_the_rest_can_be_sent_and_committed`.
+  - `a_password_changed_during_a_move_is_noticed`: the commit also carries `keyUpdatedAt`, the time of the wrapped key the device read when it started (from `wrapped_keys` for `legacy`), and gets `key_changed` if it is no longer that. The client wraps again with the new password.
   - `the_same_commit_twice_gives_the_same_answer`: with no move left, a commit whose `keyId` is the account's current one gets the current generation.
   - `a_push_racing_the_commit_is_never_lost`: run both with `tokio::join!` 20 times; afterwards the push was refused, or its item is in the new copy, or the commit said `copy_changed`.
   - `an_upgrade_keeps_the_old_copy_for_thirty_days`: `old_copy_expires_at` is set and the old rows are still there.
   - `replacing_the_key_deletes_every_earlier_copy`: items, files, the old tables and `wrapped_keys`, even inside those 30 days.
   - Every other device gets the live event.
+  - `an_emptied_account_is_not_brought_back`: an account that became `empty` during the move gets `vault_changed`, and stays empty.
+  - `versions_of_a_deleted_note_are_left_out`: the counts are of everything sent; once they match, versions of notes that are `gone` are dropped in the same transaction.
 - [ ] **Step 2: Run.** Expected: FAIL.
-- [ ] **Step 3: Implement.** One transaction checks everything, updates `vaults`, removes the move, and, when replacing a key, deletes `wrapped_keys` and sets `old_copy_expires_at` to now. The handler then calls `delete_generations_below`, and `delete_old_copy` when replacing a key; housekeeping finishes whatever a crash leaves, which no route can read. **Run.** Expected: PASS.
+- [ ] **Step 3: Implement.** One transaction checks everything, updates `vaults`, removes the move, and, when replacing a key, deletes `wrapped_keys` and sets `old_copy_expires_at` to a fixed time long past, so that a clock put back can't keep the copy. The handler then calls `delete_generations_below`, and `delete_old_copy` when replacing a key; housekeeping finishes whatever a crash leaves, which no route can read. **Run.** Expected: PASS.
 - [ ] **Step 4: Commit** `feat(server): switch a vault to its new copy in one step`
 
 ### Task 7: Old routes, deleted notes, housekeeping and counts
@@ -249,12 +256,14 @@ A file nothing names yet starts with `unreferenced_at` set to its arrival. A lin
 | `legacy` | as today | 426, but `POST /sync/pull`, `GET /sync/attachments/{id}` and `GET /auth/wrapped-key` work with `Jottery-Format: 2` |
 | `empty`, no row | as today | 426 |
 
+A middleware alone leaves a gap: the check passes, a commit switches the account, and the write then lands in the old tables, where nothing reads it. So every old write (push, attachment, note deletion, wrapped key, `POST /user/change-password`) also checks for a `vaults` row inside its own write transaction, and answers the same 426.
+
 The message is `Your notes need a newer version of Jottery. Update it to keep syncing.`
 
-- [ ] **Step 1: Write the failing tests** for the table, one for each cell and route; the header is allowed by CORS; `POST /user/change-password` with a wrapped key gets 426 for an account that has moved, and changes nothing.
-- [ ] **Step 2: Write the failing tests** for deleting notes: an account that has moved loses its items, files, move, key and old copy, and becomes `empty` at the higher of its generation + 1 and `atLeastGeneration` + 1; other devices get the live event; a `legacy` account behaves as today while the switch is off, and becomes `empty` at 1 or more when it is on.
-- [ ] **Step 3: Write the failing tests** for housekeeping, ageing rows by SQL: files unused for seven days go, and ones a live version names stay; a move idle for seven days goes with its copy; an old copy goes once `old_copy_expires_at` passes; generations below the current one go, and one being prepared stays; binned old notes are purged only for accounts that haven't moved, so a kept old copy isn't altered.
-- [ ] **Step 4: Write the failing tests** for counts: `noteCount`, the admin list and the statistics count `note` items that aren't `gone` for an account that has moved and today's rows for one that hasn't, never both; storage is the current generation's `items` and `blobs`, with neither the prepared nor the kept copy.
+- [ ] **Step 1: Write the failing tests** for the table, one for each cell and route; the header is allowed by CORS; `POST /user/change-password` with a wrapped key gets 426 for an account that has moved, and changes nothing. An old push, and an old change of password, each racing the commit of a `legacy` account: refused, or seen by the commit, never stored unseen.
+- [ ] **Step 2: Write the failing tests** for deleting notes: an account that has moved loses its items, files, move, key and old copy, and becomes `empty` at the higher of its generation + 1 and `atLeastGeneration` + 1; other devices get the live event. Its old copy goes before it becomes `empty`, and its key id and `old_copy_expires_at` are cleared. A `legacy` account's move ends too, with its copy, or the commit would bring the deleted notes back: test it with an account that has a wrapped key, which therefore stays `legacy`. Otherwise a `legacy` account behaves as today while the switch is off, and becomes `empty` at 1 or more when it is on.
+- [ ] **Step 3: Write the failing tests** for housekeeping, ageing rows by SQL: files unused for seven days go, checked again in the deletion's own transaction, and ones a live version names stay, as do all files of a copy held by a move; a move idle for seven days goes with its copy; an old copy goes once `old_copy_expires_at` passes; every generation goes that is neither the current one nor held by a move, above or below it; binned old notes are purged only for accounts that haven't moved, so a kept old copy isn't altered.
+- [ ] **Step 4: Write the failing tests** for counts: `noteCount`, the admin list and the statistics count `note` items that aren't `gone` for an account that has moved and today's rows for one that hasn't, never both; storage, `users.storage_used_bytes` included, is the current generation's `items` and `blobs` by their counted size, with neither the prepared nor the kept copy.
 - [ ] **Step 5: Run** the four test files. Expected: FAIL.
 - [ ] **Step 6: Implement**, then **run** them again. Expected: PASS.
 - [ ] **Step 7: Commit** `feat(server): keep old clients out of a vault that has moved`

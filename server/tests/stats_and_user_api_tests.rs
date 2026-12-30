@@ -6,6 +6,8 @@
 // - GET /api/v1/user/account
 // - DELETE /api/v1/user/notes
 
+mod common;
+
 use axum::{
     body::Body,
     http::{Request, StatusCode},
@@ -185,6 +187,8 @@ async fn test_admin_stats_requires_authentication() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -243,6 +247,8 @@ async fn test_admin_stats_success() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -321,6 +327,8 @@ async fn test_user_login_success() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -396,6 +404,8 @@ async fn test_user_login_wrong_password() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -464,6 +474,8 @@ async fn test_user_login_nonexistent_user() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -531,6 +543,8 @@ async fn test_get_account_info_success() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -625,6 +639,8 @@ async fn test_get_account_info_requires_authentication() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -685,6 +701,8 @@ async fn test_delete_all_notes_success() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -762,4 +780,207 @@ async fn test_delete_all_notes_success() {
     assert_eq!(count_after, 0);
 
     pool.close().await;
+}
+
+// ========== Counts for accounts that have moved to a sealed vault ==========
+
+/// One account that has moved and one that hasn't, each with a note deleted for good,
+/// and the first with every copy that isn't to be counted.
+struct Counted {
+    db: common::TestDb,
+    app: axum::Router,
+    moved: String,
+    moved_key: String,
+    legacy: String,
+    legacy_key: String,
+    admin: String,
+}
+
+async fn counted() -> Counted {
+    use common::{fill_old_format, naming, put_sealed, sealed};
+
+    let db = common::migrated_db().await;
+    let app = common::app(&db.pool);
+    let (moved, _, moved_key) = common::account(&db.pool).await;
+    let (legacy, _, legacy_key) = common::account(&db.pool).await;
+    for key in [&moved_key, &legacy_key] {
+        fill_old_format(&app, key).await;
+        // One in the bin, which the server can only see in the old format
+        let mut binned = common::note("binned", "x", "2024-01-01T00:00:00Z");
+        binned["deleted"] = json!(true);
+        binned["deletedAt"] = json!("2024-01-01T00:00:00Z");
+        common::push(&app, key, json!({ "notes": [binned] })).await;
+    }
+    common::moved(&app, &moved_key).await;
+
+    // At generation 1: `n` with `f` already, and now two more notes, a version, a
+    // search, a deleted note, and files that a version and nothing name
+    let mut version = naming(sealed("version", "n:1", "v", &[]), &["of a version"]);
+    version["noteId"] = json!("n");
+    let mut gone = sealed("note", "gone", "r", &[]);
+    gone["gone"] = json!(true);
+    let items = [
+        sealed("note", "a", "r", &[]),
+        naming(sealed("note", "b", "r", &[]), &["f", "missing"]),
+        sealed("search", "s", "r", &[]),
+        version,
+        gone,
+    ];
+    let files = ["of a version", "unused"];
+    put_sealed(&db.pool, &moved, 1, items, &files).await;
+    // The next copy, and one that an earlier move left
+    common::prepare_move(&app, &moved_key).await;
+    put_sealed(&db.pool, &moved, 5, [sealed("note", "x", "r", &[])], &["x"]).await;
+
+    let admin = create_admin_user_and_session(&db.pool).await;
+    Counted { db, app, moved, moved_key, legacy, legacy_key, admin }
+}
+
+impl Counted {
+    async fn get(&self, uri: &str, bearer: &str) -> Value {
+        let (status, body) = common::call(&self.app, "GET", uri, Some(bearer), None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+        body
+    }
+
+    /// The counted size of the moved account's vault: its items, and three files.
+    async fn vault_bytes(&self) -> i64 {
+        let mut conn = self.db.pool.acquire().await.unwrap();
+        let mut bytes = 3 * 40;
+        for (kind, id) in [
+            ("note", "n"),
+            ("note", "a"),
+            ("note", "b"),
+            ("note", "gone"),
+            ("search", "s"),
+            ("version", "n:1"),
+        ] {
+            let size = jottery_server::db::ItemRepository::size(&mut conn, &self.moved, 1, kind, id)
+                .await
+                .unwrap();
+            assert!(size > 0, "{kind} {id}");
+            bytes += size;
+        }
+        bytes
+    }
+}
+
+/// The text and tags of the old note, its version and the binned one, and the file.
+const LEGACY_BYTES: i64 = (3 + 2) + (3 + 2) + (1 + 2) + 4;
+
+#[tokio::test]
+async fn an_account_sees_what_its_vault_in_use_holds() {
+    let c = counted().await;
+
+    let (_, token) = common::sign_in(&c.db.pool, &c.moved).await;
+    let info = c.get("/api/v1/user/account", &token).await;
+    // `n`, `a` and `b`, and the one file that they name and the server holds
+    assert_eq!((&info["noteCount"], &info["attachmentCount"]), (&json!(3), &json!(1)));
+    assert_eq!(info["storageUsedBytes"], c.vault_bytes().await);
+
+    let (_, token) = common::sign_in(&c.db.pool, &c.legacy).await;
+    let info = c.get("/api/v1/user/account", &token).await;
+    assert_eq!((&info["noteCount"], &info["attachmentCount"]), (&json!(1), &json!(1)));
+    assert_eq!(info["storageUsedBytes"], LEGACY_BYTES);
+}
+
+#[tokio::test]
+async fn the_admin_dashboard_counts_each_account_where_its_notes_are() {
+    let c = counted().await;
+
+    let list = c.get("/api/v1/admin/users", &c.admin).await;
+    let listed = |id: &str| {
+        let users = list["users"].as_array().unwrap();
+        users.iter().find(|user| user["id"] == id).unwrap()["noteCount"].clone()
+    };
+    assert_eq!((listed(&c.moved), listed(&c.legacy)), (json!(3), json!(1)));
+
+    let stats = c.get(&format!("/api/v1/admin/users/{}", c.moved), &c.admin).await;
+    assert_eq!(stats["stats"]["notes"]["count"], 3);
+    assert_eq!(stats["stats"]["attachments"], json!({ "count": 1, "totalBytes": 40 }));
+    let last_item: String =
+        sqlx::query_scalar("SELECT max(received_at) FROM items WHERE user_id = ? AND generation = 1")
+            .bind(&c.moved)
+            .fetch_one(&c.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stats["stats"]["lastSyncAt"], last_item);
+
+    let stats = c.get(&format!("/api/v1/admin/users/{}", c.legacy), &c.admin).await;
+    assert_eq!(stats["stats"]["notes"]["count"], 1);
+    assert_eq!(stats["stats"]["attachments"], json!({ "count": 1, "totalBytes": 4 }));
+    let last_note: String =
+        sqlx::query_scalar("SELECT max(server_modified_at) FROM notes WHERE user_id = ?")
+            .bind(&c.legacy)
+            .fetch_one(&c.db.pool)
+            .await
+            .unwrap();
+    assert_eq!(stats["stats"]["lastSyncAt"], last_note);
+
+    let total = c.get("/api/v1/admin/stats", &c.admin).await;
+    assert_eq!(total["notes"]["total"], 3 + 1);
+    // An old file goes by the size its client gave, as before
+    assert_eq!(total["storage"]["totalBytes"], c.vault_bytes().await + 4);
+}
+
+#[tokio::test]
+async fn the_command_line_counts_the_same() {
+    use jottery_server::services::AdminService;
+    let c = counted().await;
+
+    let stats = AdminService::get_stats(&c.db.pool).await.unwrap();
+
+    assert_eq!((stats.total_notes, stats.deleted_notes), (3 + 1, 1));
+    assert_eq!((stats.total_versions, stats.total_attachments), (1 + 1, 3 + 1));
+    assert_eq!(stats.total_storage_bytes, c.vault_bytes().await + 4);
+    let info = AdminService::get_user_info(&c.db.pool, &c.moved).await.unwrap();
+    assert_eq!(info.note_count, 3);
+}
+
+#[tokio::test]
+async fn a_devices_status_is_of_the_vault_in_use() {
+    let c = counted().await;
+
+    let moved = c.get("/api/v1/sync/status", &c.moved_key).await;
+    assert_eq!(moved["noteCount"], 3);
+    // With the binned one, as ever
+    assert_eq!(c.get("/api/v1/sync/status", &c.legacy_key).await["noteCount"], 2);
+}
+
+#[tokio::test]
+async fn an_emptied_account_counts_as_nothing() {
+    let c = counted().await;
+    // Even while its rows are being deleted
+    sqlx::query("UPDATE vaults SET state = 'empty', key_id = NULL WHERE user_id = ?")
+        .bind(&c.moved)
+        .execute(&c.db.pool)
+        .await
+        .unwrap();
+
+    let (_, token) = common::sign_in(&c.db.pool, &c.moved).await;
+    let info = c.get("/api/v1/user/account", &token).await;
+    for field in ["noteCount", "attachmentCount", "storageUsedBytes"] {
+        assert_eq!(info[field], 0, "{field}");
+    }
+    let total = c.get("/api/v1/admin/stats", &c.admin).await;
+    assert_eq!((&total["notes"]["total"], &total["storage"]["totalBytes"]), (&json!(1), &json!(4)));
+}
+
+#[tokio::test]
+async fn the_last_change_is_the_item_with_the_highest_place() {
+    let c = counted().await;
+    // The server's clock was put back before the last one arrived
+    let last: String = sqlx::query_scalar(
+        "UPDATE items SET received_at = '2026-01-01T00:00:00+00:00'
+         WHERE user_id = ?1 AND generation = 1
+           AND seq = (SELECT max(seq) FROM items WHERE user_id = ?1 AND generation = 1)
+         RETURNING received_at",
+    )
+    .bind(&c.moved)
+    .fetch_one(&c.db.pool)
+    .await
+    .unwrap();
+
+    let status = c.get("/api/v1/sync/status", &c.moved_key).await;
+    assert_eq!(status["serverLastModified"], last);
 }

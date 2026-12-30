@@ -1,0 +1,12 @@
+{
+  "db_name": "SQLite",
+  "query": "DELETE FROM attachments_meta\n             WHERE unreferenced_at < ?\n               AND NOT EXISTS (\n                   SELECT 1 FROM note_attachments na\n                   WHERE na.user_id = attachments_meta.user_id\n                     AND na.attachment_id = attachments_meta.attachment_id\n               )\n               AND NOT EXISTS (\n                   SELECT 1 FROM note_versions v\n                   WHERE v.user_id = attachments_meta.user_id\n                     AND instr(v.attachments, attachments_meta.attachment_id) > 0\n               )\n               AND NOT EXISTS (SELECT 1 FROM vaults v WHERE v.user_id = attachments_meta.user_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": []
+  },
+  "hash": "493e665b9f09b54f4b2f7cff7900d501a1bb5fe9c695b2dac1757b081a32e436"
+}

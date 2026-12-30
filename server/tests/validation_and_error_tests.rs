@@ -114,6 +114,8 @@ async fn test_malformed_json_sync_push() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -178,6 +180,8 @@ async fn test_malformed_json_user_login() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -240,6 +244,8 @@ async fn test_sync_push_missing_notes_field() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -310,6 +316,8 @@ async fn test_sync_push_note_missing_required_fields() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -388,6 +396,8 @@ async fn test_register_user_missing_email() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -454,6 +464,8 @@ async fn test_login_missing_password() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -522,6 +534,8 @@ async fn test_sync_push_wrong_data_type() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -593,6 +607,8 @@ async fn test_sync_push_version_wrong_type() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -682,6 +698,8 @@ async fn test_register_device_wrong_type() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -753,6 +771,8 @@ async fn test_get_user_invalid_uuid() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -852,6 +872,8 @@ async fn test_empty_string_fields() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -921,6 +943,8 @@ async fn test_extremely_large_note_content() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1012,6 +1036,8 @@ async fn test_many_tags() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1106,6 +1132,8 @@ async fn test_special_characters_in_content() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1200,6 +1228,8 @@ async fn test_sync_push_skips_versions_for_rejected_notes() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);
@@ -1353,6 +1383,8 @@ async fn test_sync_push_handles_orphan_attachment_data_gracefully() {
         enforce_storage_quota: false,
         sse_recheck_secs: 60,
         admin_dist_dir: jottery_server::config::default_admin_dist_dir(),
+        refuse_old_format: false,
+        sealed_sync: false,
     };
 
     let (sync_broadcast, _) = broadcast::channel(100);

@@ -264,3 +264,14 @@ async fn a_session_records_its_use_at_most_once_a_minute() {
     validate().await.unwrap().unwrap();
     assert_ne!(last_used(&db.pool, &session.id).await, "2026-01-01T00:00:00+00:00");
 }
+
+#[tokio::test]
+async fn binned_notes_are_found_without_reading_the_others() {
+    // The purge looks for them every hour, with every other write waiting
+    let db = migrated_db().await;
+
+    assert_eq!(
+        query_plan(&db.pool, maintenance::BINNED_NOTES).await,
+        ["SEARCH notes USING INDEX idx_notes_binned (user_id=? AND server_modified_at<?)"]
+    );
+}

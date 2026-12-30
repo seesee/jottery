@@ -334,29 +334,28 @@ impl AdminService {
                 .fetch_one(pool)
                 .await?;
 
-        let total_notes: i64 =
-            sqlx::query_scalar!("SELECT COUNT(*) FROM notes WHERE deleted = 0")
-                .fetch_one(pool)
-                .await?;
+        let total_notes: i64 = UserRepository::note_counts(pool).await?.values().sum();
+        let total_storage_bytes = UserRepository::total_storage(pool).await?;
 
-        let deleted_notes: i64 =
-            sqlx::query_scalar!("SELECT COUNT(*) FROM notes WHERE deleted = 1")
-                .fetch_one(pool)
-                .await?;
-
-        let total_attachments: i64 =
-            sqlx::query_scalar!("SELECT COUNT(*) FROM attachments_meta")
-                .fetch_one(pool)
-                .await?;
-
-        let total_storage_bytes: i64 =
-            sqlx::query_scalar!("SELECT COALESCE(SUM(size), 0) FROM attachments_meta")
-                .fetch_one(pool)
-                .await?;
-
-        let total_versions: i64 = sqlx::query_scalar!("SELECT COUNT(*) FROM note_versions")
-            .fetch_one(pool)
-            .await?;
+        // An account that has moved is counted in its sealed vault alone. The server
+        // can't see which of its notes are in the bin there
+        let (deleted_notes, total_attachments, total_versions): (i64, i64, i64) = sqlx::query_as(
+            "WITH ready AS (SELECT user_id, generation FROM vaults WHERE state = 'ready')
+             SELECT
+               (SELECT COUNT(*) FROM notes
+                WHERE deleted = 1 AND user_id NOT IN (SELECT user_id FROM vaults)),
+               (SELECT COUNT(*) FROM attachments_meta
+                WHERE user_id NOT IN (SELECT user_id FROM vaults))
+               + (SELECT COUNT(*) FROM ready r
+                  JOIN blobs b ON b.user_id = r.user_id AND b.generation = r.generation),
+               (SELECT COUNT(*) FROM note_versions
+                WHERE user_id NOT IN (SELECT user_id FROM vaults))
+               + (SELECT COUNT(*) FROM ready r
+                  JOIN items i ON i.user_id = r.user_id AND i.generation = r.generation
+                  WHERE i.kind = 'version')",
+        )
+        .fetch_one(pool)
+        .await?;
 
         Ok(ServerStats {
             total_users,
