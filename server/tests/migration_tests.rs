@@ -610,6 +610,20 @@ async fn sealed_rows_outlive_their_device_and_go_with_their_account() {
     for table in TABLES {
         assert_eq!(count(&db.pool, table).await, 1, "{table} after deleting the device");
     }
+    let writer: Option<String> = sqlx::query_scalar("SELECT client_id FROM items")
+        .fetch_one(&db.pool)
+        .await
+        .unwrap();
+    assert_eq!(writer, None);
+    // Without it, removing a device reads every item to find the ones it wrote
+    let indexed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sqlite_master
+         WHERE type = 'index' AND name = 'idx_items_client' AND tbl_name = 'items'",
+    )
+    .fetch_one(&db.pool)
+    .await
+    .unwrap();
+    assert_eq!(indexed, 1, "items.client_id has no index");
 
     exec(&db.pool, "DELETE FROM users WHERE id = ?", &[&user]).await;
     for table in TABLES {

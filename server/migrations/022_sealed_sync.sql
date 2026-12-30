@@ -47,6 +47,9 @@ CREATE TABLE items (
 
 CREATE INDEX idx_items_seq ON items(user_id, generation, seq);
 CREATE INDEX idx_items_note ON items(user_id, generation, note_id);
+-- For removing a device, which clears its id here. vault_moves needs none: it
+-- holds at most one row per account.
+CREATE INDEX idx_items_client ON items(client_id);
 
 -- Which files each item names. The file itself may not have arrived yet.
 CREATE TABLE item_blobs (
