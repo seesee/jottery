@@ -9,7 +9,7 @@ use axum::{
 use std::sync::Arc;
 
 use super::{
-    sync::{is_id, Allowance},
+    checks::{is_id, Allowance},
     MIN_SEALED_BYTES,
 };
 use crate::{

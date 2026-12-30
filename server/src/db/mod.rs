@@ -7,8 +7,10 @@ use std::{str::FromStr, time::Duration};
 
 pub mod attachments;
 pub mod blobs;
+mod deletion;
 pub mod items;
 pub mod moves;
+mod sequence;
 pub mod sessions;
 pub mod users;
 pub mod vaults;
@@ -17,6 +19,7 @@ pub use attachments::{AttachmentRepository, BlobStored};
 pub use blobs::BlobRepository;
 pub use items::{counted_size, ItemRepository};
 pub use moves::{HeldMove, MoveRepository};
+pub(crate) use sequence::{last_seq, next_seq};
 pub use sessions::SessionRepository;
 pub use users::UserRepository;
 pub use vaults::{PreparedCopy, VaultRepository};

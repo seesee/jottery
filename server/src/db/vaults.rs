@@ -1,17 +1,14 @@
 use axum::http::StatusCode;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::moves::{delete_in_batches, Doomed, MoveRepository};
+use super::{
+    deletion::{delete_in_batches, Doomed, ALREADY_EXPIRED},
+    moves::MoveRepository,
+};
 use crate::{
     error::{AppError, AppResult},
     models::{MoveInfo, Vault, VaultState},
 };
-
-/// The expiry of an old copy that is to go at once: a time long past rather than the
-/// current one, which a clock put back a moment later would make seem still to come.
-/// Only a replaced key and the deletion of an account's notes set it, so it stands for
-/// the user's own wish, whatever has become of the account since.
-pub(super) const ALREADY_EXPIRED: &str = "1970-01-01T00:00:00+00:00";
 
 /// A copy that a move has prepared, and the key it is sealed under.
 ///

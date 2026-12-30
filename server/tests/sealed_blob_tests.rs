@@ -13,6 +13,7 @@ use futures::StreamExt;
 use http_body_util::BodyExt;
 use jottery_server::{api, app::build_app, config::Config, db::BlobRepository, AppState};
 use serde_json::{json, Value};
+use sqlx::SqliteConnection;
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -97,6 +98,42 @@ fn sealed_file(fill: u8, len: usize) -> Vec<u8> {
     vec![fill; len]
 }
 
+/// Work out the marks for a whole generation from its links, in place of keeping them up
+/// one item at a time.
+async fn work_out_marks(conn: &mut SqliteConnection, user_id: &str, generation: i64) {
+    sqlx::query(
+        "DELETE FROM unused_blobs
+         WHERE user_id = ? AND generation = ? AND EXISTS (
+             SELECT 1 FROM item_blobs l
+             WHERE l.user_id = unused_blobs.user_id
+               AND l.generation = unused_blobs.generation
+               AND l.blob_id = unused_blobs.blob_id
+         )",
+    )
+    .bind(user_id)
+    .bind(generation)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+
+    sqlx::query(
+        "INSERT OR IGNORE INTO unused_blobs (user_id, generation, blob_id, since)
+         SELECT b.user_id, b.generation, b.id, ?
+         FROM blobs b
+         WHERE b.user_id = ? AND b.generation = ? AND NOT EXISTS (
+             SELECT 1 FROM item_blobs l
+             WHERE l.user_id = b.user_id AND l.generation = b.generation
+               AND l.blob_id = b.id
+         )",
+    )
+    .bind(chrono::Utc::now().to_rfc3339())
+    .bind(user_id)
+    .bind(generation)
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
 impl Fixture {
     async fn put(&self, path: &str, data: impl Into<Body>) -> (StatusCode, Value) {
         let (status, _, body) =
@@ -145,13 +182,13 @@ impl Fixture {
     async fn assert_marks_match_a_refresh(&self) {
         let kept = self.unused().await;
         let mut conn = self.db.pool.acquire().await.unwrap();
-        BlobRepository::refresh_references(&mut conn, &self.user, 1).await.unwrap();
+        work_out_marks(&mut conn, &self.user, 1).await;
         drop(conn);
         assert_eq!(self.unused().await, kept);
 
         sqlx::query("DELETE FROM unused_blobs").execute(&self.db.pool).await.unwrap();
         let mut conn = self.db.pool.acquire().await.unwrap();
-        BlobRepository::refresh_references(&mut conn, &self.user, 1).await.unwrap();
+        work_out_marks(&mut conn, &self.user, 1).await;
         drop(conn);
         let ids: Vec<String> = kept.into_iter().map(|(_, id, _)| id).collect();
         assert_eq!(self.unused_ids().await, ids);
@@ -719,7 +756,7 @@ async fn a_refresh_removes_only_that_vaults_wrong_marks() {
     }
 
     let mut conn = f.db.pool.acquire().await.unwrap();
-    BlobRepository::refresh_references(&mut conn, &f.user, 1).await.unwrap();
+    work_out_marks(&mut conn, &f.user, 1).await;
     drop(conn);
 
     let mut expected = vec![(f.user.clone(), 2, "f".to_string()), (other, 1, "f".to_string())];

@@ -13,7 +13,7 @@ use std::{
 
 use crate::{
     api::{extractors::AuthClient, old_format},
-    db::{AttachmentRepository, BlobStored, UserRepository, VaultRepository},
+    db::{last_seq, next_seq, AttachmentRepository, BlobStored, UserRepository, VaultRepository},
     error::{AppError, AppResult},
     models::{
         AttachmentRef, SyncAccepted, SyncAttachmentData, SyncNote, SyncPullRequest,
@@ -173,23 +173,6 @@ pub(crate) async fn record_tombstone(
     .await?;
 
     Ok(())
-}
-
-/// Take the next position in a user's change sequence.
-///
-/// Must be called inside the write transaction. SQLite has one writer, so the
-/// transaction holds the lock from here to its commit, which makes sequence
-/// order the same as commit order. That is what lets a pull trust that every
-/// row at or below a sequence it has seen is already visible.
-pub(crate) async fn next_seq(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar!(
-        "INSERT INTO sync_state (user_id, last_seq) VALUES (?, 1)
-         ON CONFLICT(user_id) DO UPDATE SET last_seq = last_seq + 1
-         RETURNING last_seq",
-        user_id
-    )
-    .fetch_one(conn)
-    .await
 }
 
 pub async fn get_status(
@@ -1140,17 +1123,6 @@ struct PullPage {
     total_count: i64,
     has_more: bool,
     next_cursor: Option<String>,
-}
-
-/// The highest position in a user's change sequence so far.
-pub(crate) async fn last_seq(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
-    let last_seq = sqlx::query_scalar!(
-        "SELECT last_seq FROM sync_state WHERE user_id = ?",
-        user_id
-    )
-    .fetch_optional(conn)
-    .await?;
-    Ok(last_seq.unwrap_or(0))
 }
 
 /// Where a cursor pull starts from. A cursor this server didn't issue, or one

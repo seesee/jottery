@@ -8,9 +8,14 @@ use crate::{
 };
 
 pub mod blobs;
+mod checks;
 pub mod moves;
 pub mod sync;
 pub mod vault;
+
+// The two kinds that the server treats differently from any other
+const NOTE: &str = "note";
+const VERSION: &str = "version";
 
 /// The longest `kind`, which is made of `a` to `z`.
 pub const MAX_KIND_LENGTH: usize = 20;

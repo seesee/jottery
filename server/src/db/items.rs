@@ -3,8 +3,8 @@ use futures::TryStreamExt;
 use sqlx::SqliteConnection;
 use std::collections::{HashMap, HashSet};
 
+use super::next_seq;
 use crate::{
-    api::sync::next_seq,
     db::BlobRepository,
     error::{AppError, AppResult},
     models::SealedItem,

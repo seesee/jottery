@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use super::{
     blobs::{check_id, read_file},
+    checks::{validate_items, Allowance},
     read_body,
-    sync::{cursor_start, validate_items, Allowance},
+    sync::cursor_start,
     vault::{require_sealed_sync, validate_key, KeyResponse, MAX_GENERATION},
     MAX_ABSENT, MAX_LIST_BYTES, MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES, OLD_COPY_RETENTION_DAYS,
 };

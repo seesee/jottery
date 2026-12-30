@@ -1,6 +1,6 @@
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::moves::BATCH_BYTES;
+use super::deletion::BATCH_BYTES;
 
 /// How many files housekeeping deletes in one transaction, if `BATCH_BYTES` doesn't end
 /// it first.
@@ -130,45 +130,6 @@ impl BlobRepository {
         .bind(generation)
         .bind(kind)
         .bind(item_id)
-        .execute(conn)
-        .await?;
-        Ok(())
-    }
-
-    /// Work out the marks for a whole generation, for when its links have changed
-    /// by other means than one item at a time.
-    pub async fn refresh_references(
-        conn: &mut SqliteConnection,
-        user_id: &str,
-        generation: i64,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "DELETE FROM unused_blobs
-             WHERE user_id = ? AND generation = ? AND EXISTS (
-                 SELECT 1 FROM item_blobs l
-                 WHERE l.user_id = unused_blobs.user_id
-                   AND l.generation = unused_blobs.generation
-                   AND l.blob_id = unused_blobs.blob_id
-             )",
-        )
-        .bind(user_id)
-        .bind(generation)
-        .execute(&mut *conn)
-        .await?;
-
-        sqlx::query(
-            "INSERT OR IGNORE INTO unused_blobs (user_id, generation, blob_id, since)
-             SELECT b.user_id, b.generation, b.id, ?
-             FROM blobs b
-             WHERE b.user_id = ? AND b.generation = ? AND NOT EXISTS (
-                 SELECT 1 FROM item_blobs l
-                 WHERE l.user_id = b.user_id AND l.generation = b.generation
-                   AND l.blob_id = b.id
-             )",
-        )
-        .bind(chrono::Utc::now().to_rfc3339())
-        .bind(user_id)
-        .bind(generation)
         .execute(conn)
         .await?;
         Ok(())
