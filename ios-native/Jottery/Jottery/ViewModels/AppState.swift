@@ -907,7 +907,12 @@ final class AppState {
         do {
             // The pages of a drawing may have changed since the editor handed this over.
             let latest = pending.syntaxLanguage == NoteType.drawing ? try noteRepo.get(id: pending.id, key: key) : nil
-            try noteRepo.update(latest.map(NoteEditorFields(note: pending).applied) ?? pending, key: key)
+            // The list may show a newer note by now than the editor had
+            let shown = displayedNote(id: pending.id).flatMap { $0.modifiedAt == pending.modifiedAt ? $0 : nil }
+            try noteRepo.update(
+                latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: shown.map { .note($0) } ?? .another,
+                key: key
+            )
             pendingEditorNote = nil
             return true
         } catch {
@@ -1397,7 +1402,7 @@ final class AppState {
     func saveNote(_ note: DecryptedNote) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
-        try noteRepo.update(note, key: key)
+        try noteRepo.update(note, over: displayedNote(id: note.id).map { .note($0) }, key: key)
 
         // Update in-memory
         var updated = note
@@ -1632,9 +1637,9 @@ final class AppState {
         let selected = (notes + archivedNotes).filter { ids.contains($0.id) }
         let failures = await Task.detached(priority: .userInitiated) {
             var failures = 0
-            for var note in selected where change(&note) {
+            for note in selected {
                 do {
-                    try noteRepo.update(note, key: key)
+                    try noteRepo.update(note, key: key, change)
                 } catch {
                     failures += 1
                 }

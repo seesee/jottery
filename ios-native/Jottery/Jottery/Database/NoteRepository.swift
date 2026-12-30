@@ -157,7 +157,10 @@ struct NoteRepository: Sendable {
     /// send them to the server. It can also be older than the stored list.
     /// `addAttachment`, `removeAttachment`, `replaceAttachment` and
     /// `restoreVersion` change them.
-    func update(_ note: DecryptedNote, key: SymmetricKey) throws {
+    ///
+    /// `seen` is what the change was made to, if the caller knows. A device that has joined a
+    /// sealed account then writes only what was changed, by `merge`.
+    func update(_ note: DecryptedNote, over seen: Seen? = nil, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
 
@@ -165,6 +168,9 @@ struct NoteRepository: Sendable {
         let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
 
         try db.dbPool.write { db in
+            if let seen, try SyncRepository.isJoined(in: db) {
+                return try merge(NoteEditorFields(note: note), over: seen, key: key, in: db)
+            }
             try recordChange(
                 id: note.id, key: key,
                 // First-edit snapshot: at version 0, the original state goes into history
@@ -193,6 +199,56 @@ struct NoteRepository: Sendable {
                 if record.showPreview { record.fromInbox = false }
             }
         }
+    }
+
+    /// The note as it was when someone began to change it.
+    enum Seen: Sendable {
+        case note(DecryptedNote)
+        /// It has been changed since, and there's nothing to tell by what.
+        case another
+    }
+
+    /// Change a note that was read before `db`'s transaction. A sync may have stored something
+    /// newer since. Written over whole, that would be gone, and as the note is on its chain, no
+    /// server would call it a conflict. So only the fields that were changed are written, and if
+    /// that replaces something that wasn't `seen`, it goes into history first.
+    private func merge(_ edit: NoteEditorFields, over seen: Seen, key: SymmetricKey, in db: Database) throws {
+        guard let record = try NoteRecord.fetchOne(db, key: edit.noteId) else { return }
+        let stored = NoteEditorFields(note: try decrypt(record, key: key))
+        let before: NoteEditorFields? = if case .note(let note) = seen { NoteEditorFields(note: note) } else { nil }
+        var (merged, replacesUnseen) = (stored, false)
+        func take<Value>(_ field: WritableKeyPath<NoteEditorFields, Value>, _ isSame: (Value, Value) -> Bool) {
+            if let before, isSame(edit[keyPath: field], before[keyPath: field]) { return }
+            guard !isSame(edit[keyPath: field], stored[keyPath: field]) else { return }
+            merged[keyPath: field] = edit[keyPath: field]
+            if before.map({ !isSame($0[keyPath: field], stored[keyPath: field]) }) ?? true { replacesUnseen = true }
+        }
+        take(\.content) { $0.hasSameBytes(as: $1) }
+        take(\.tags) { $0.count == $1.count && zip($0, $1).allSatisfy { $0.hasSameBytes(as: $1) } }
+        take(\.syntaxLanguage, ==)
+        take(\.wordWrap, ==)
+        take(\.showPreview, ==)
+        take(\.color, ==)
+
+        try recordChange(
+            id: edit.noteId, key: key,
+            keepingAs: { replacesUnseen ? "pre-overwrite" : $0.version == 0 ? "manual-sync" : nil }, in: db
+        ) { note, _ in
+            try apply(merged, to: &note, key: key)
+            if note.version == 0 { note.version = 1 }
+        }
+    }
+
+    /// Make `change` to a note that was read before, and say whether it did anything. Once
+    /// joined, it's made to the note as it is by now, unless that has gone.
+    func update(_ note: DecryptedNote, key: SymmetricKey, _ change: (inout DecryptedNote) -> Bool) throws {
+        let current = try db.dbPool.read { db in
+            try SyncRepository.isJoined(in: db) ? NoteRecord.fetchOne(db, key: note.id) : nil
+        }
+        var changed = try current.map { try decrypt($0, key: key) } ?? note
+        guard changed.deleted == note.deleted else { throw AppStateError.noteNotFound }
+        let seen = changed
+        if change(&changed) { try update(changed, over: .note(seen), key: key) }
     }
 
     /// Put a version's text, tags, attachments and display settings back on its
