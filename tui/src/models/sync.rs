@@ -316,6 +316,18 @@ pub struct ConflictData {
     /// Set if the note was then permanently deleted elsewhere: that time
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_deleted_at: Option<DateTime<Utc>>,
+    // The rest of the server's side, which only a sealed account's conflict has
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_created_at: Option<DateTime<Utc>>,
+    /// Whether the note is in the bin there
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_in_bin: Option<bool>,
+    /// Since when. `server_deleted_at` is for a note deleted for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_binned_at: Option<DateTime<Utc>>,
+    /// Its unknown fields, encrypted as in a note's row
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_extra: Option<String>,
     // Hash chain fields for git-like conflict detection
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_content_hash: Option<String>,
@@ -617,6 +629,10 @@ mod tests {
             server_locked_at: None,
             detected_at: Utc::now(),
             server_deleted_at: None,
+            server_created_at: None,
+            server_in_bin: None,
+            server_binned_at: None,
+            server_extra: None,
             // Hash chain fields for git-like conflict detection
             server_content_hash: None,
             server_parent_hash: None,

@@ -330,8 +330,8 @@ pub fn load_versions_for_note(app: &mut App, note_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Restore a specific version of a note
-pub fn restore_version(app: &mut App, version_number: i32) -> Result<()> {
+/// Restore a specific version of a note, by its key: two can have the same number
+pub fn restore_version(app: &mut App, version_key: &str) -> Result<()> {
     let db = app.db.as_ref().context("Database not available")?;
     let key = app.key.as_ref().context("Key not available")?;
 
@@ -342,8 +342,8 @@ pub fn restore_version(app: &mut App, version_number: i32) -> Result<()> {
 
     // Get the version to restore
     let version_repo = NoteVersionRepository::new(db.connection());
-    let version = version_repo.get_version(&note_id, version_number, key)?
-        .context(format!("Version {} not found", version_number))?;
+    let version = version_repo.get_version_with_key(version_key, key)?
+        .context(format!("Version {} not found", version_key))?;
 
     // Find the current note in memory
     let note_in_list = app.notes.iter_mut()
@@ -890,5 +890,30 @@ mod tests {
         save_edit(&mut app, "My edit".to_string());
 
         assert!(!app.save_failed);
+    }
+
+    /// Two devices can each make a version 2, and the list shows both.
+    #[test]
+    fn restoring_one_of_two_versions_with_the_same_number_takes_the_chosen_one() {
+        let mut app = unlocked_app();
+        let id = app.notes[0].id.clone();
+        let key = app.key.unwrap();
+        {
+            let repo = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+            let original = Note { version: 2, ..app.notes[0].clone() };
+            repo.create_version(&original, chrono::Utc::now(), VersionReason::Sync, &key).unwrap();
+            let mut other = repo.get_versions_for_note(&id, &key).unwrap().remove(0);
+            other.version_key = uuid::Uuid::new_v4().to_string();
+            other.content = "From another device".to_string();
+            repo.insert_version_from_sync(&other, &key).unwrap();
+        }
+        load_versions_for_note(&mut app, &id).unwrap();
+        assert_eq!(app.loaded_versions.len(), 2);
+        let chosen = app.loaded_versions.iter().find(|version| version.content == "From another device").unwrap();
+        let version_key = chosen.version_key.clone();
+
+        restore_version(&mut app, &version_key).unwrap();
+
+        assert_eq!(stored_note(&app, &id).content, "From another device");
     }
 }

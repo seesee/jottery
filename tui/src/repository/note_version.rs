@@ -1,15 +1,16 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use tracing::{debug, warn};
 
+use super::sealed::{decrypt_extra, encrypt_extra};
 use crate::crypto::{CryptoService, EncryptedData};
-use crate::models::{Attachment, Note, SyntaxLanguage};
+use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
 
 /// Note version snapshot for version history
 #[derive(Debug, Clone)]
 pub struct NoteVersion {
-    pub version_key: String,      // `${note_id}:${version}`
+    pub version_key: String,      // `${note_id}:${version}`, or a UUID from a sealed account
     pub note_id: String,
     pub version: i32,
     pub created_at: DateTime<Utc>,
@@ -25,6 +26,7 @@ pub struct NoteVersion {
     // Hash chain fields for git-like conflict detection
     pub content_hash: Option<String>,
     pub parent_hash: Option<String>,
+    pub extra: UnknownFields,
 }
 
 /// Reason why a version was created
@@ -52,6 +54,77 @@ impl std::str::FromStr for VersionReason {
             "manual-sync" => Ok(Self::ManualSync),
             _ => Err(format!("Unknown version reason: {}", s)),
         }
+    }
+}
+
+/// The columns every version query reads, in the order `StoredVersion::read` expects.
+const VERSION_COLUMNS: &str = "version_key, note_id, version, created_at, synced_at, content, tags,
+    attachments, syntax_language, word_wrap, show_preview, color, reason, content_hash, parent_hash, extra";
+
+/// A note_versions row as stored, before any decryption.
+struct StoredVersion {
+    version_key: String,
+    note_id: String,
+    version: i32,
+    created_at: String,
+    synced_at: String,
+    content: String,
+    tags: String,
+    attachments: String,
+    syntax_language: String,
+    word_wrap: i32,
+    show_preview: Option<i32>,
+    color: Option<String>,
+    reason: String,
+    content_hash: Option<String>,
+    parent_hash: Option<String>,
+    extra: Option<String>,
+}
+
+impl StoredVersion {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            version_key: row.get(0)?,
+            note_id: row.get(1)?,
+            version: row.get(2)?,
+            created_at: row.get(3)?,
+            synced_at: row.get(4)?,
+            content: row.get(5)?,
+            tags: row.get(6)?,
+            attachments: row.get(7)?,
+            syntax_language: row.get(8)?,
+            word_wrap: row.get(9)?,
+            show_preview: row.get(10)?,
+            color: row.get(11)?,
+            reason: row.get(12)?,
+            content_hash: row.get(13)?,
+            parent_hash: row.get(14)?,
+            extra: row.get(15)?,
+        })
+    }
+
+    fn decrypt(self, crypto: &CryptoService, key: &[u8; 32]) -> Result<NoteVersion> {
+        let encrypted_content: EncryptedData = serde_json::from_str(&self.content)?;
+        let encrypted_tags: EncryptedData = serde_json::from_str(&self.tags)?;
+
+        Ok(NoteVersion {
+            content: crypto.decrypt_text(&encrypted_content, key)?,
+            tags: crypto.decrypt_json(&encrypted_tags, key)?,
+            attachments: serde_json::from_str(&self.attachments)?,
+            created_at: self.created_at.parse()?,
+            synced_at: self.synced_at.parse()?,
+            version_key: self.version_key,
+            note_id: self.note_id,
+            version: self.version,
+            syntax_language: self.syntax_language.parse().ok(),
+            word_wrap: Some(self.word_wrap != 0),
+            show_preview: self.show_preview.map(|v| v != 0),
+            color: self.color,
+            reason: self.reason.parse().unwrap_or(VersionReason::Sync),
+            content_hash: self.content_hash,
+            parent_hash: self.parent_hash,
+            extra: decrypt_extra(crypto, self.extra.as_deref(), key),
+        })
     }
 }
 
@@ -123,53 +196,20 @@ impl<'a> NoteVersionRepository<'a> {
         Ok(Some(version_key))
     }
 
-    /// Get all versions for a note, sorted by version number (newest first)
+    /// Get all versions for a note, sorted by version number (newest first). Two devices can
+    /// give one number, so then it's by date, and by key, to be the same order every time.
     pub fn get_versions_for_note(&self, note_id: &str, key: &[u8; 32]) -> Result<Vec<NoteVersion>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT version_key, note_id, version, created_at, synced_at, content, tags,
-                    attachments, syntax_language, word_wrap, show_preview, color, reason
-             FROM note_versions
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {VERSION_COLUMNS} FROM note_versions
              WHERE note_id = ?1
-             ORDER BY version DESC"
-        )?;
-
-        let versions = stmt.query_map(params![note_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,   // version_key
-                row.get::<_, String>(1)?,   // note_id
-                row.get::<_, i32>(2)?,      // version
-                row.get::<_, String>(3)?,   // created_at
-                row.get::<_, String>(4)?,   // synced_at
-                row.get::<_, String>(5)?,   // content (encrypted)
-                row.get::<_, String>(6)?,   // tags (encrypted)
-                row.get::<_, String>(7)?,   // attachments
-                row.get::<_, String>(8)?,   // syntax_language
-                row.get::<_, i32>(9)?,      // word_wrap
-                row.get::<_, Option<i32>>(10)?, // show_preview
-                row.get::<_, Option<String>>(11)?, // color
-                row.get::<_, String>(12)?,  // reason
-            ))
-        })?;
+             ORDER BY version DESC, created_at DESC, version_key DESC"
+        ))?;
 
         let mut result = Vec::new();
         let mut fail_count = 0usize;
-        for version_data in versions {
-            let (
-                version_key,
-                note_id,
-                version,
-                created_at,
-                synced_at,
-                content_json,
-                tags_json,
-                attachments_json,
-                syntax_language,
-                word_wrap,
-                show_preview,
-                color,
-                reason,
-            ) = match version_data {
-                Ok(data) => data,
+        for row in stmt.query_map(params![note_id], StoredVersion::read)? {
+            let stored = match row {
+                Ok(stored) => stored,
                 Err(e) => {
                     warn!("[NoteVersionRepository] Skipping version row with read error: {e}");
                     fail_count += 1;
@@ -177,36 +217,11 @@ impl<'a> NoteVersionRepository<'a> {
                 }
             };
 
-            let vk = version_key.clone();
-            match (|| -> Result<NoteVersion> {
-                let encrypted_content: EncryptedData = serde_json::from_str(&content_json)?;
-                let encrypted_tags: EncryptedData = serde_json::from_str(&tags_json)?;
-
-                let content = self.crypto.decrypt_text(&encrypted_content, key)?;
-                let tags: Vec<String> = self.crypto.decrypt_json(&encrypted_tags, key)?;
-                let attachments: Vec<Attachment> = serde_json::from_str(&attachments_json)?;
-
-                Ok(NoteVersion {
-                    version_key,
-                    note_id,
-                    version,
-                    created_at: created_at.parse()?,
-                    synced_at: synced_at.parse()?,
-                    content,
-                    tags,
-                    attachments,
-                    syntax_language: syntax_language.parse().ok(),
-                    word_wrap: Some(word_wrap != 0),
-                    show_preview: show_preview.map(|v| v != 0),
-                    color,
-                    reason: reason.parse().unwrap_or(VersionReason::Sync),
-                    content_hash: None,
-                    parent_hash: None,
-                })
-            })() {
-                Ok(v) => result.push(v),
+            let version_key = stored.version_key.clone();
+            match stored.decrypt(&self.crypto, key) {
+                Ok(version) => result.push(version),
                 Err(e) => {
-                    warn!("[NoteVersionRepository] Skipping undecryptable version {vk}: {e}");
+                    warn!("[NoteVersionRepository] Skipping undecryptable version {version_key}: {e}");
                     fail_count += 1;
                 }
             }
@@ -254,88 +269,23 @@ impl<'a> NoteVersionRepository<'a> {
         Ok(())
     }
 
-    /// Get a specific version of a note
+    /// Get the version of a note that this client made with this number
+    #[allow(dead_code)] // Only tests call this
     pub fn get_version(&self, note_id: &str, version: i32, key: &[u8; 32]) -> Result<Option<NoteVersion>> {
-        let version_key = format!("{}:{}", note_id, version);
+        self.get_version_with_key(&format!("{}:{}", note_id, version), key)
+    }
 
-        let mut stmt = self.conn.prepare(
-            "SELECT version_key, note_id, version, created_at, synced_at, content, tags,
-                    attachments, syntax_language, word_wrap, show_preview, color, reason
-             FROM note_versions
-             WHERE version_key = ?1"
-        )?;
-
-        let result = stmt.query_row(params![&version_key], |row| {
-            Ok((
-                row.get::<_, String>(0)?,   // version_key
-                row.get::<_, String>(1)?,   // note_id
-                row.get::<_, i32>(2)?,      // version
-                row.get::<_, String>(3)?,   // created_at
-                row.get::<_, String>(4)?,   // synced_at
-                row.get::<_, String>(5)?,   // content (encrypted)
-                row.get::<_, String>(6)?,   // tags (encrypted)
-                row.get::<_, String>(7)?,   // attachments
-                row.get::<_, String>(8)?,   // syntax_language
-                row.get::<_, i32>(9)?,      // word_wrap
-                row.get::<_, Option<i32>>(10)?, // show_preview
-                row.get::<_, Option<String>>(11)?, // color
-                row.get::<_, String>(12)?,  // reason
-            ))
-        });
-
-        let result = match result {
-            Ok(data) => Some(data),
-            Err(rusqlite::Error::QueryReturnedNoRows) => None,
-            Err(e) => return Err(e.into()),
-        };
-
-        match result {
-            Some((
-                version_key,
-                note_id,
-                version,
-                created_at,
-                synced_at,
-                content_json,
-                tags_json,
-                attachments_json,
-                syntax_language,
-                word_wrap,
-                show_preview,
-                color,
-                reason,
-            )) => {
-                // Decrypt content and tags
-                let encrypted_content: EncryptedData = serde_json::from_str(&content_json)?;
-                let encrypted_tags: EncryptedData = serde_json::from_str(&tags_json)?;
-
-                let content = self.crypto.decrypt_text(&encrypted_content, key)?;
-                let tags: Vec<String> = self.crypto.decrypt_json(&encrypted_tags, key)?;
-
-                // Deserialize attachments
-                let attachments: Vec<Attachment> = serde_json::from_str(&attachments_json)?;
-
-                Ok(Some(NoteVersion {
-                    version_key,
-                    note_id,
-                    version,
-                    created_at: created_at.parse()?,
-                    synced_at: synced_at.parse()?,
-                    content,
-                    tags,
-                    attachments,
-                    syntax_language: syntax_language.parse().ok(),
-                    word_wrap: Some(word_wrap != 0),
-                    show_preview: show_preview.map(|v| v != 0),
-                    color,
-                    reason: reason.parse().unwrap_or(VersionReason::Sync),
-                    // Hash chain fields - computed on create, not stored in old versions
-                    content_hash: None,
-                    parent_hash: None,
-                }))
-            }
-            None => Ok(None),
-        }
+    /// Get a specific version by its key
+    pub fn get_version_with_key(&self, version_key: &str, key: &[u8; 32]) -> Result<Option<NoteVersion>> {
+        self.conn
+            .query_row(
+                &format!("SELECT {VERSION_COLUMNS} FROM note_versions WHERE version_key = ?1"),
+                params![version_key],
+                StoredVersion::read,
+            )
+            .optional()?
+            .map(|stored| stored.decrypt(&self.crypto, key))
+            .transpose()
     }
 
     /// Get the latest version for a note
@@ -411,8 +361,9 @@ impl<'a> NoteVersionRepository<'a> {
         self.conn.execute(
             "INSERT INTO note_versions (
                 version_key, note_id, version, created_at, synced_at, content, tags,
-                attachments, syntax_language, word_wrap, show_preview, color, reason, pushed
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1)
+                attachments, syntax_language, word_wrap, show_preview, color, reason, pushed,
+                content_hash, parent_hash, extra
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15, ?16)
             ON CONFLICT(version_key) DO NOTHING",
             params![
                 &version.version_key,
@@ -428,6 +379,9 @@ impl<'a> NoteVersionRepository<'a> {
                 show_preview_int,
                 version.color.as_ref(),
                 version.reason.to_string(),
+                &version.content_hash,
+                &version.parent_hash,
+                encrypt_extra(&self.crypto, &version.extra, &version.attachments, key)?,
             ],
         )?;
 
@@ -665,5 +619,117 @@ mod tests {
         // Should not find nonexistent version
         let not_found = version_repo.get_version_by_key("nonexistent:1").unwrap();
         assert!(not_found.is_none());
+    }
+
+    fn pulled_version(note: &Note, key: &str, number: i32, created_at: &str, text: &str) -> NoteVersion {
+        NoteVersion {
+            version_key: key.to_string(),
+            note_id: note.id.clone(),
+            version: number,
+            created_at: created_at.parse().unwrap(),
+            synced_at: created_at.parse().unwrap(),
+            content: text.to_string(),
+            tags: Vec::new(),
+            attachments: Vec::new(),
+            syntax_language: None,
+            word_wrap: None,
+            show_preview: None,
+            color: None,
+            reason: VersionReason::Sync,
+            content_hash: None,
+            parent_hash: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn versions_with_one_number_are_all_kept_in_an_order_that_never_changes() {
+        let (db, key) = setup_test_db();
+        let repo = NoteVersionRepository::new(db.connection());
+        let note = Note::new("Text".to_string());
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
+        let numbered = format!("{}:2", note.id);
+        let versions = [
+            pulled_version(&note, "bbbb", 2, "2026-01-02T00:00:00Z", "same time, b"),
+            pulled_version(&note, &numbered, 2, "2026-01-01T00:00:00Z", "earliest"),
+            pulled_version(&note, "cccc", 3, "2026-01-01T00:00:00Z", "newest number"),
+            pulled_version(&note, "aaaa", 2, "2026-01-02T00:00:00Z", "same time, a"),
+        ];
+
+        let mut orders = Vec::new();
+        for reversed in [false, true] {
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            let mut stored: Vec<_> = versions.iter().collect();
+            if reversed {
+                stored.reverse();
+            }
+            for version in stored {
+                repo.insert_version_from_sync(version, &key).unwrap();
+            }
+            let texts: Vec<String> = repo.get_versions_for_note(&note.id, &key).unwrap()
+                .into_iter().map(|version| version.content).collect();
+            orders.push(texts);
+        }
+
+        assert_eq!(orders[0], ["newest number", "same time, b", "same time, a", "earliest"]);
+        assert_eq!(orders[1], orders[0]);
+
+        // Each can be had by its own key, since the number no longer names one
+        assert_eq!(repo.get_version_with_key("aaaa", &key).unwrap().unwrap().content, "same time, a");
+        assert_eq!(repo.get_version(&note.id, 2, &key).unwrap().unwrap().content, "earliest");
+    }
+
+    #[test]
+    fn a_version_keeps_its_hashes_and_unknown_fields_and_one_without_has_none() {
+        let (db, key) = setup_test_db();
+        let repo = NoteVersionRepository::new(db.connection());
+        let note = Note::new("Text".to_string());
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
+        let mut with = pulled_version(&note, "with", 1, "2026-01-01T00:00:00Z", "a");
+        with.content_hash = Some("token".to_string());
+        with.parent_hash = Some("before".to_string());
+        with.extra.fields.insert("later".to_string(), serde_json::json!("a secret"));
+
+        repo.insert_version_from_sync(&with, &key).unwrap();
+        repo.insert_version_from_sync(&pulled_version(&note, "without", 2, "2026-01-01T00:00:00Z", "b"), &key).unwrap();
+
+        let read = repo.get_version_with_key("with", &key).unwrap().unwrap();
+        assert_eq!((read.content_hash, read.parent_hash, read.extra), (with.content_hash, with.parent_hash, with.extra));
+        let stored: String = db.connection()
+            .query_row("SELECT extra FROM note_versions WHERE version_key = 'with'", [], |row| row.get(0)).unwrap();
+        assert!(!stored.contains("secret"));
+
+        let read = repo.get_version_with_key("without", &key).unwrap().unwrap();
+        assert_eq!((read.content_hash, read.parent_hash), (None, None));
+        assert!(read.extra.is_empty());
+    }
+
+    /// The token of a version without a hash is made from this text, and the device that
+    /// moves the account makes the same one from what the server holds.
+    #[test]
+    fn a_versions_date_reads_as_it_goes_on_the_wire() {
+        use crate::models::wire_date;
+
+        let (db, key) = setup_test_db();
+        let repo = NoteVersionRepository::new(db.connection());
+        let note = Note::new("Text".to_string());
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
+
+        for (index, date) in [
+            "2026-01-01T00:00:00Z", "2026-01-01T00:00:00.120Z", "2026-01-01T00:00:00.123456Z", "2026-01-01T00:00:00.123456789Z",
+        ].into_iter().enumerate() {
+            let id = index.to_string();
+            repo.insert_version_from_sync(&pulled_version(&note, &id, index as i32, date, date), &key).unwrap();
+
+            let read = repo.get_version_with_key(&id, &key).unwrap().unwrap();
+            assert_eq!(wire_date(read.created_at), date);
+            assert_eq!(serde_json::json!(read.created_at), date);
+        }
+
+        // And of one made here
+        repo.create_version(&Note { version: 9, content: "New".to_string(), ..note.clone() }, Utc::now(), VersionReason::Sync, &key).unwrap();
+        let made = repo.get_version(&note.id, 9, &key).unwrap().unwrap();
+        assert_eq!(serde_json::json!(made.created_at), wire_date(made.created_at));
+        assert!(wire_date(made.created_at).ends_with('Z'));
     }
 }

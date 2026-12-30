@@ -1571,7 +1571,7 @@ fn run() -> Result<()> {
                 ..Default::default()
             };
 
-            sync_repo.update_metadata(&sync_metadata)?;
+            sync_repo.switch_account(&sync_metadata)?;
 
             // The TUI reads these to decide whether to sync
             let settings_repo = repository::SettingsRepository::new(db.connection());

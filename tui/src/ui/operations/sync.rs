@@ -530,9 +530,10 @@ fn version_for_sync(run: &Run<'_>, version: &crate::repository::NoteVersion) -> 
         show_preview: version.show_preview,
         color: version.color.clone(),
         reason: version.reason.to_string(),
-        // Hash chain fields
-        content_hash: version.content_hash.clone(),
-        parent_hash: version.parent_hash.clone(),
+        // This client has never told a server of today what these are, and one it does have
+        // is a sealed account's token
+        content_hash: None,
+        parent_hash: None,
     })
 }
 
@@ -635,6 +636,10 @@ fn conflict_from_rejection(rejected: crate::models::sync::SyncRejected) -> Confl
         server_color: rejected.server_color,
         detected_at: Utc::now(),
         server_deleted_at: None,
+        server_created_at: None,
+        server_in_bin: None,
+        server_binned_at: None,
+        server_extra: None,
         // Hash chain fields for git-like conflict detection
         server_content_hash: rejected.server_content_hash,
         server_parent_hash: rejected.server_parent_hash,
@@ -671,6 +676,10 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
         server_color: remote.color.clone(),
         detected_at: Utc::now(),
         server_deleted_at: None,
+        server_created_at: None,
+        server_in_bin: None,
+        server_binned_at: None,
+        server_extra: None,
         server_content_hash: remote.content_hash.clone(),
         server_parent_hash: remote.parent_hash.clone(),
         server_hash_chain: remote.hash_chain.clone(),
@@ -1216,6 +1225,8 @@ fn take_remote_note(
     local_note.parent_hash = remote_note.parent_hash.clone();
     local_note.hash_chain = remote_note.hash_chain.clone();
     local_note.needs_sync = false;
+    local_note.only_binned = false;
+    local_note.deleted_elsewhere = false;
 
     run.note_repo().store(&local_note, run.key)?;
     if remote_note.deleted {
@@ -1377,9 +1388,9 @@ fn apply_remote_version(run: &Run<'_>, server_version: &SyncNoteVersion) -> Resu
         show_preview: server_version.show_preview,
         color: server_version.color.clone(),
         reason,
-        // Hash chain fields from server
-        content_hash: server_version.content_hash.clone(),
-        parent_hash: server_version.parent_hash.clone(),
+        content_hash: None,
+        parent_hash: None,
+        extra: Default::default(),
     }, run.key)
 }
 
@@ -2387,6 +2398,8 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
         updated_note.parent_hash = conflict_data.server_parent_hash.clone();
         updated_note.hash_chain = conflict_data.server_hash_chain.clone();
         updated_note.needs_sync = gone_from_server;
+        updated_note.only_binned = false;
+        updated_note.deleted_elsewhere = conflict_data.server_deleted_at.is_some() && local_note.deleted;
 
         note_repo.store(&updated_note, key)?;
     }
@@ -6530,5 +6543,60 @@ mod tests {
         perform_sync(&mut app, false).unwrap();
 
         assert_eq!(server.last_push()["notes"][0]["syntaxLanguage"], json!("rust"));
+    }
+
+    /// What only sealed sync keeps is for its own bodies. Today's server would refuse some of
+    /// it, and the rest would tell it what the ciphertext doesn't.
+    #[test]
+    fn todays_push_carries_nothing_of_sealed_sync() {
+        use crate::models::UnknownFields;
+        use crate::repository::saved_search::SearchSyncState;
+
+        let extra = || UnknownFields {
+            fields: json!({ "laterField": 1 }).as_object().unwrap().clone(),
+            attachments: [(ATTACHMENT_ID.to_string(), json!({ "laterField": 2 }).as_object().unwrap().clone())].into(),
+        };
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let mut note = Note::new("Text".to_string());
+        note.attachments.push(Attachment {
+            id: ATTACHMENT_ID.to_string(), filename: "f".to_string(), mime_type: "image/png".to_string(), size: 1,
+            data: ATTACHMENT_ID.to_string(), thumbnail_data: None,
+        });
+        note.only_binned = true;
+        note.deleted_elsewhere = true;
+        note.extra = extra();
+        {
+            let conn = app.db.as_ref().unwrap().connection();
+            NoteRepository::new(conn).create(&note, key()).unwrap();
+            let versions = NoteVersionRepository::new(conn);
+            versions.create_version(&note, Utc::now(), VersionReason::Sync, key()).unwrap();
+            let mut version = versions.get_versions_for_note(&note.id, key()).unwrap().remove(0);
+            conn.execute("DELETE FROM note_versions", []).unwrap();
+            version.content_hash = Some("token".to_string());
+            version.parent_hash = Some("before".to_string());
+            version.extra = extra();
+            versions.insert_version_from_sync(&version, key()).unwrap();
+            versions.mark_all_unpushed().unwrap();
+            let searches = SavedSearchRepository::new(conn);
+            let search = searches.create("Work", "#work", key()).unwrap();
+            searches.set_sync_state(&search.id, &SearchSyncState {
+                content_hash: Some("token".to_string()), needs_sync: true, extra: extra(), ..Default::default()
+            }, key()).unwrap();
+        }
+
+        perform_sync(&mut app, false).unwrap();
+
+        let pushes = server.pushes.lock().unwrap().clone();
+        let versions: Vec<&Value> = pushes.iter().flat_map(|push| push["versions"].as_array().unwrap()).collect();
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].get("contentHash").is_none() && versions[0].get("parentHash").is_none());
+        let searches: Vec<&Value> = pushes.iter().filter_map(|push| push["savedSearches"].as_array()).flatten().collect();
+        assert_eq!(searches.len(), 1);
+        assert!(searches[0].get("contentHash").is_none());
+        let text = serde_json::to_string(&pushes).unwrap();
+        for field in ["laterField", "extra", "onlyBinned", "deletedElsewhere", "deletionHeld"] {
+            assert!(!text.contains(field), "{field}");
+        }
     }
 }

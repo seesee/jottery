@@ -74,7 +74,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
                         metadata.sync_enabled = true;
                         metadata.forget_server_state();
                         metadata.pending_device_name = None; // Clear pending name
-                        sync_repo.update_metadata(&metadata)?;
+                        sync_repo.switch_account(&metadata)?;
 
                         // Update app settings
                         app.settings.sync_enabled = true;
@@ -148,7 +148,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
                         metadata.sync_enabled = true;
                         metadata.forget_server_state();
                         metadata.pending_device_name = None; // Clear pending name
-                        sync_repo.update_metadata(&metadata)?;
+                        sync_repo.switch_account(&metadata)?;
 
                         // Update app settings and save to database
                         app.settings.sync_endpoint = Some(endpoint.to_string());
@@ -172,7 +172,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
                         metadata.api_key = Some(encrypted_api_key);
                         metadata.sync_enabled = true;
                         metadata.forget_server_state();
-                        sync_repo.update_metadata(&metadata)?;
+                        sync_repo.switch_account(&metadata)?;
 
                         // Update app settings and save to database
                         app.settings.sync_endpoint = Some(endpoint.to_string());

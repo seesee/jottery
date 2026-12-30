@@ -1,6 +1,34 @@
-use chrono::{DateTime, Utc};
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::sealed_body::Extra;
+
+/// Fields of an item's sealed body that this version doesn't know, as they came. They go
+/// back with the item, so that a later version can add one without losing it here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnknownFields {
+    /// Of the item itself
+    pub fields: Extra,
+    /// Of its files, by their ids
+    pub attachments: BTreeMap<String, Extra>,
+}
+
+impl UnknownFields {
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.attachments.values().all(Extra::is_empty)
+    }
+}
+
+/// A date as this client writes it in JSON for a server, down to the character: `Z`, where
+/// the database has `+00:00`, and as many digits of a second as it needs.
+#[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+pub fn wire_date(date: DateTime<Utc>) -> String {
+    date.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
 
 /// Represents a note in the system
 /// Content, tags, and attachments are encrypted
@@ -43,6 +71,14 @@ pub struct Note {
     /// This device can vouch that `attachments` is the note's whole list
     #[serde(default)]
     pub attachments_complete: bool,
+    /// Putting it in the bin is its only unsent change
+    #[serde(skip)]
+    pub only_binned: bool,
+    /// It's in the bin because another device deleted it for good
+    #[serde(skip)]
+    pub deleted_elsewhere: bool,
+    #[serde(skip)]
+    pub extra: UnknownFields,
 }
 
 /// Syntax highlighting language options
@@ -208,6 +244,9 @@ impl Note {
             show_preview: None,
             needs_sync: true,
             attachments_complete: true,
+            only_binned: false,
+            deleted_elsewhere: false,
+            extra: UnknownFields::default(),
         }
     }
 

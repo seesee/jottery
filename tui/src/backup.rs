@@ -944,6 +944,9 @@ fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Not
         needs_sync: false,
         // A backup from an older build can have lost a note's list
         attachments_complete: false,
+        only_binned: false,
+        deleted_elsewhere: false,
+        extra: Default::default(),
     }, lost_tags + lost_attachments))
 }
 
@@ -972,6 +975,7 @@ fn read_version(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(
         reason: version.reason.parse().unwrap_or(VersionReason::Sync),
         content_hash: version.content_hash,
         parent_hash: version.parent_hash,
+        extra: Default::default(),
     }, lost_tags + lost_attachments))
 }
 

@@ -3,6 +3,7 @@ use chrono::{DateTime, Utc};
 use tracing::warn;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::sealed::{decrypt_extra, encrypt_extra};
 use crate::crypto::{update_hash_chain, CryptoService, EncryptedData};
 use crate::models::{Attachment, Note, SyntaxLanguage};
 
@@ -10,7 +11,7 @@ use crate::models::{Attachment, Note, SyntaxLanguage};
 const NOTE_COLUMNS: &str = "id, created_at, modified_at, synced_at, content, tags, attachments,
     pinned, archived, archived_at, locked, locked_at, deleted, deleted_at, sync_hash, version,
     word_wrap, syntax_language, color, content_hash, parent_hash, hash_chain,
-    show_preview, needs_sync, attachments_complete";
+    show_preview, needs_sync, attachments_complete, only_binned, deleted_elsewhere, extra";
 
 /// Notes that were read, and how many rows couldn't be.
 ///
@@ -49,6 +50,9 @@ struct StoredNote {
     show_preview: Option<bool>,
     needs_sync: bool,
     attachments_complete: bool,
+    only_binned: bool,
+    deleted_elsewhere: bool,
+    extra: Option<String>,
 }
 
 impl StoredNote {
@@ -79,6 +83,9 @@ impl StoredNote {
             show_preview: row.get::<_, Option<i32>>(22)?.map(|value| value != 0),
             needs_sync: row.get::<_, i32>(23)? != 0,
             attachments_complete: row.get::<_, i32>(24)? != 0,
+            only_binned: row.get::<_, i32>(25)? != 0,
+            deleted_elsewhere: row.get::<_, i32>(26)? != 0,
+            extra: row.get(27)?,
         })
     }
 
@@ -117,6 +124,9 @@ impl StoredNote {
             show_preview: self.show_preview,
             needs_sync: self.needs_sync,
             attachments_complete: self.attachments_complete,
+            only_binned: self.only_binned,
+            deleted_elsewhere: self.deleted_elsewhere,
+            extra: decrypt_extra(crypto, self.extra.as_deref(), key),
         })
     }
 }
@@ -203,8 +213,9 @@ impl<'a> NoteRepository<'a> {
             "INSERT INTO notes (
                 id, created_at, modified_at, synced_at, content, tags, attachments,
                 pinned, archived, archived_at, locked, locked_at, deleted, deleted_at, sync_hash, version, word_wrap, syntax_language, color,
-                content_hash, parent_hash, hash_chain, show_preview, needs_sync, attachments_complete
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+                content_hash, parent_hash, hash_chain, show_preview, needs_sync, attachments_complete,
+                only_binned, deleted_elsewhere, extra
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
             params![
                 &note.id,
                 note.created_at.to_rfc3339(),
@@ -231,6 +242,9 @@ impl<'a> NoteRepository<'a> {
                 note.show_preview.map(|value| value as i32),
                 note.needs_sync as i32,
                 note.attachments_complete as i32,
+                note.only_binned as i32,
+                note.deleted_elsewhere as i32,
+                encrypt_extra(&self.crypto, &note.extra, &note.attachments, key)?,
             ],
         )?;
 
@@ -305,14 +319,26 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Save a change made on this device, which the server still has to hear about.
+    ///
+    /// What sealed sync keeps comes from the row, like the hashes. Restoring the note settles
+    /// that it was deleted elsewhere, and any edit is more than being in the bin.
     pub fn update(&self, note: &Note, key: &[u8; 32]) -> Result<()> {
         let (content_hash, parent_hash, hash_chain) = self.advance_hash_chain(note, key)?;
+        let (deleted_elsewhere, extra): (bool, Option<String>) = self.conn
+            .query_row("SELECT deleted_elsewhere, extra FROM notes WHERE id = ?1", params![&note.id], |row| {
+                Ok((row.get::<_, i32>(0)? != 0, row.get(1)?))
+            })
+            .optional()?
+            .unwrap_or_default();
 
         let mut changed = note.clone();
         changed.content_hash = content_hash;
         changed.parent_hash = parent_hash;
         changed.hash_chain = hash_chain;
         changed.needs_sync = true;
+        changed.only_binned = false;
+        changed.deleted_elsewhere = deleted_elsewhere && note.deleted;
+        changed.extra = decrypt_extra(&self.crypto, extra.as_deref(), key);
 
         self.store(&changed, key)
     }
@@ -340,8 +366,9 @@ impl<'a> NoteRepository<'a> {
                 word_wrap = ?15, syntax_language = ?16, color = ?17,
                 content_hash = ?18, parent_hash = ?19, hash_chain = ?20,
                 show_preview = ?21, needs_sync = ?22, attachments_complete = ?23,
-                remote_deleted_at = CASE WHEN ?11 = 0 THEN NULL ELSE remote_deleted_at END
-             WHERE id = ?24",
+                remote_deleted_at = CASE WHEN ?11 = 0 THEN NULL ELSE remote_deleted_at END,
+                only_binned = ?24, deleted_elsewhere = ?25, extra = ?26
+             WHERE id = ?27",
             params![
                 note.modified_at.to_rfc3339(),
                 note.synced_at.map(|dt| dt.to_rfc3339()),
@@ -366,6 +393,9 @@ impl<'a> NoteRepository<'a> {
                 note.show_preview.map(|value| value as i32),
                 note.needs_sync as i32,
                 note.attachments_complete as i32,
+                note.only_binned as i32,
+                note.deleted_elsewhere as i32,
+                encrypt_extra(&self.crypto, &note.extra, &note.attachments, key)?,
                 &note.id,
             ],
         )?;
@@ -468,7 +498,7 @@ impl<'a> NoteRepository<'a> {
     /// modified_at alone, so the hash has to match too, and nobody's hash covers deleted.
     pub fn mark_pushed(&self, pushed: &Note, synced_at: DateTime<Utc>) -> Result<()> {
         self.conn.execute(
-            "UPDATE notes SET needs_sync = 0, synced_at = ?1
+            "UPDATE notes SET needs_sync = 0, synced_at = ?1, only_binned = 0, deleted_elsewhere = 0
              WHERE id = ?2 AND modified_at = ?3 AND content_hash IS ?4 AND deleted = ?5",
             params![
                 synced_at.to_rfc3339(),
@@ -494,7 +524,7 @@ impl<'a> NoteRepository<'a> {
     /// edit later than the deletion beats the deletion, so that one goes on the next push.
     pub fn hold_skipped_note(&self, pushed: &Note) -> Result<()> {
         let unchanged = self.conn.execute(
-            "UPDATE notes SET needs_sync = 0
+            "UPDATE notes SET needs_sync = 0, only_binned = 0
              WHERE id = ?1 AND modified_at = ?2 AND content_hash IS ?3 AND deleted = ?4",
             params![&pushed.id, pushed.modified_at.to_rfc3339(), &pushed.content_hash, pushed.deleted as i32],
         )?;
@@ -553,6 +583,53 @@ impl<'a> NoteRepository<'a> {
     pub fn has_unsent_change(&self, id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             &format!("SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND {})", has_unsent_change_sql()),
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether this note has something no server has accepted: it's marked as changed, or in a
+    /// conflict nobody has settled, or was never accepted at all. Being in the bin counts,
+    /// unlike for `has_unsent_change`.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn is_unsent(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM notes
+                 WHERE id = ?1 AND (needs_sync = 1 OR synced_at IS NULL OR {IN_CONFLICT}))"
+            ),
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The last revision a server accepted, or that was taken from one. `sync_hash` is that
+    /// only while something is unsent: today's sync doesn't write it when it settles a note,
+    /// whose own hash is then the accepted one.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn accepted_token(&self, id: &str) -> Result<Option<String>> {
+        Ok(self.conn
+            .query_row(
+                &format!(
+                    "SELECT CASE WHEN synced_at IS NULL THEN NULL
+                                 WHEN needs_sync = 0 AND NOT {IN_CONFLICT} THEN content_hash
+                                 ELSE NULLIF(sync_hash, '') END
+                     FROM notes WHERE id = ?1"
+                ),
+                params![id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// Whether another device deleted this note for good, though it's still here. That takes
+    /// in one the user is being asked about, which isn't in the bin yet.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn is_deleted_elsewhere(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM notes
+             WHERE id = ?1 AND (deleted_elsewhere = 1 OR id IN (SELECT id FROM held_deletions)))",
             params![id],
             |row| row.get(0),
         )?)
@@ -633,13 +710,13 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Get pending deletions that need to be synced to server
-    /// Deletions to send. A hard delete removes the note, so one whose note exists
-    /// again is stale: the note came back from a backup or an import, and sending
-    /// it would delete the note again, on every device.
+    /// Deletions of notes to send, to a server that knows of no others. A hard delete
+    /// removes the note, so one whose note exists again is stale: the note came back from a
+    /// backup or an import, and sending it would delete the note again, on every device.
     pub fn get_pending_deletions(&self) -> Result<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, deleted_at FROM note_deletions
-             WHERE synced = 0 AND id NOT IN (SELECT id FROM notes)"
+             WHERE synced = 0 AND kind = 'note' AND id NOT IN (SELECT id FROM notes)"
         )?;
 
         let rows = stmt.query_map([], |row| {
@@ -737,7 +814,7 @@ impl<'a> NoteRepository<'a> {
 
         let moved = self.conn.execute(
             &format!(
-                "UPDATE notes SET deleted = 1, deleted_at = ?1, needs_sync = 0
+                "UPDATE notes SET deleted = 1, deleted_at = ?1, needs_sync = 0, only_binned = 0, deleted_elsewhere = 1
                  WHERE deleted = 0 AND id IN (SELECT id FROM held_deletions) AND NOT {}",
                 has_unsent_change_sql()
             ),
@@ -745,7 +822,8 @@ impl<'a> NoteRepository<'a> {
         )?;
         self.conn.execute(
             &format!(
-                "UPDATE notes SET remote_deleted_at = COALESCE(remote_deleted_at, ?1), needs_sync = 0
+                "UPDATE notes SET remote_deleted_at = COALESCE(remote_deleted_at, ?1), needs_sync = 0,
+                    only_binned = 0, deleted_elsewhere = 1
                  WHERE deleted = 1 AND id IN (SELECT id FROM held_deletions) AND NOT {}",
                 has_unsent_change_sql()
             ),
@@ -764,7 +842,7 @@ impl<'a> NoteRepository<'a> {
             [],
         )?;
         let kept = self.conn.execute(
-            "UPDATE notes SET modified_at = ?1, needs_sync = 1 WHERE id IN (SELECT id FROM held_deletions)",
+            "UPDATE notes SET modified_at = ?1, needs_sync = 1, only_binned = 0 WHERE id IN (SELECT id FROM held_deletions)",
             params![Utc::now().to_rfc3339()],
         )?;
         self.conn.execute("DELETE FROM held_deletions", [])?;
@@ -1602,5 +1680,205 @@ mod tests {
         let unlocked = repo.get(&note.id, &key).unwrap().unwrap();
         assert!(!unlocked.locked);
         assert!(unlocked.locked_at.is_none());
+    }
+
+    fn unknown(value: serde_json::Value) -> crate::models::UnknownFields {
+        crate::models::UnknownFields { fields: value.as_object().unwrap().clone(), ..Default::default() }
+    }
+
+    #[test]
+    fn what_sealed_sync_adds_to_a_note_is_stored_and_the_unknown_fields_are_ciphertext() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let mut note = Note::new("Text".to_string());
+        note.only_binned = true;
+        note.deleted_elsewhere = true;
+        note.extra = unknown(serde_json::json!({ "later": "a secret" }));
+
+        repo.create(&note, &key).unwrap();
+        let read = repo.get(&note.id, &key).unwrap().unwrap();
+        assert_eq!((read.only_binned, read.deleted_elsewhere, &read.extra), (true, true, &note.extra));
+
+        note.only_binned = false;
+        note.deleted_elsewhere = false;
+        note.extra = unknown(serde_json::json!({ "later": "another secret" }));
+        repo.store(&note, &key).unwrap();
+        let read = repo.get(&note.id, &key).unwrap().unwrap();
+        assert_eq!((read.only_binned, read.deleted_elsewhere, &read.extra), (false, false, &note.extra));
+
+        let stored: String = db.connection().query_row("SELECT extra FROM notes", [], |row| row.get(0)).unwrap();
+        assert!(!stored.contains("secret") && !stored.contains("later"));
+    }
+
+    /// The list in memory can be older than the row, and an import knows none of these.
+    #[test]
+    fn an_edit_keeps_what_the_row_says_of_sealed_sync() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let mut note = Note::new("Before".to_string());
+        note.deleted = true;
+        note.only_binned = true;
+        note.deleted_elsewhere = true;
+        note.extra = unknown(serde_json::json!({ "later": 1 }));
+        repo.create(&note, &key).unwrap();
+
+        let mut stale = Note::new("After".to_string());
+        stale.id = note.id.clone();
+        stale.deleted = true;
+        stale.only_binned = true;
+        repo.update(&stale, &key).unwrap();
+
+        let read = repo.get(&note.id, &key).unwrap().unwrap();
+        assert_eq!(read.content, "After");
+        assert_eq!(read.extra, note.extra);
+        assert!(read.deleted_elsewhere);
+        // An edit is more than being in the bin
+        assert!(!read.only_binned);
+    }
+
+    #[test]
+    fn unknown_fields_that_will_not_open_do_not_cost_the_note() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let note = Note::new("Still here".to_string());
+        repo.create(&note, &key).unwrap();
+        db.connection().execute("UPDATE notes SET extra = 'damaged'", []).unwrap();
+
+        let read = repo.get(&note.id, &key).unwrap().unwrap();
+
+        assert_eq!(read.content, "Still here");
+        assert!(read.extra.is_empty());
+    }
+
+    /// A note as today's sync leaves it once the server has it.
+    fn accepted_note(repo: &NoteRepository<'_>, key: &[u8; 32]) -> Note {
+        repo.create(&Note::new("Accepted".to_string()), key).unwrap();
+        let sent = repo.get_pending(key).unwrap().notes.pop().unwrap();
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        repo.get(&sent.id, key).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_note_is_unsent_if_it_changed_or_is_in_conflict_or_was_never_accepted() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let accepted = accepted_note(&repo, &key);
+        assert!(!repo.is_unsent(&accepted.id).unwrap());
+        assert!(!repo.is_unsent("no such note").unwrap());
+
+        // Changed
+        let changed = accepted_note(&repo, &key);
+        repo.delete(&changed.id).unwrap();
+        assert!(repo.is_unsent(&changed.id).unwrap());
+
+        // In a conflict nobody has settled, though nothing marks it as changed
+        let conflict = accepted_note(&repo, &key);
+        let set_status = |status: &str| {
+            db.connection().execute(
+                "INSERT OR REPLACE INTO note_sync_metadata (note_id, synced_at, sync_hash, server_version, last_sync_status) VALUES (?1, '', '', 0, ?2)",
+                params![&conflict.id, status],
+            ).unwrap();
+        };
+        set_status("conflict");
+        assert!(repo.is_unsent(&conflict.id).unwrap());
+        set_status("pending");
+        assert!(!repo.is_unsent(&conflict.id).unwrap());
+
+        // Never accepted, as a restored note can be, though nothing marks it as changed
+        let mut restored = Note::new("Restored".to_string());
+        restored.needs_sync = false;
+        repo.create(&restored, &key).unwrap();
+        assert!(repo.is_unsent(&restored.id).unwrap());
+        restored.synced_at = Some(Utc::now());
+        repo.store(&restored, &key).unwrap();
+        assert!(!repo.is_unsent(&restored.id).unwrap());
+    }
+
+    /// Today's sync leaves sync_hash alone when a note is accepted, so it can be missing, or
+    /// that of an earlier state.
+    #[test]
+    fn the_accepted_token_of_a_settled_note_is_its_own_hash() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let note = accepted_note(&repo, &key);
+        let accepted = || repo.accepted_token(&note.id).unwrap();
+        assert_eq!(note.sync_hash, None);
+        assert!(note.content_hash.is_some());
+        assert_eq!(accepted(), note.content_hash);
+
+        let store = |sync_hash: &str, needs_sync: bool, synced: bool| {
+            repo.store(&Note {
+                sync_hash: Some(sync_hash.to_string()),
+                needs_sync,
+                synced_at: note.synced_at.filter(|_| synced),
+                ..note.clone()
+            }, &key).unwrap();
+        };
+        store("before", false, true);
+        assert_eq!(accepted(), note.content_hash);
+        store("before", true, true);
+        assert_eq!(accepted(), Some("before".to_string()));
+        store("", true, true);
+        assert_eq!(accepted(), None);
+        store("before", false, false);
+        assert_eq!(accepted(), None);
+        assert_eq!(repo.accepted_token("no such note").unwrap(), None);
+
+        // The server refused what is here, though a first sync doesn't mark it as changed
+        store("before", false, true);
+        db.connection().execute(
+            "INSERT INTO note_sync_metadata (note_id, synced_at, sync_hash, server_version, last_sync_status) VALUES (?1, '', '', 0, 'conflict')",
+            params![&note.id],
+        ).unwrap();
+        assert_eq!(accepted(), Some("before".to_string()));
+    }
+
+    /// Today's sync carries on until the account is moved, so what it learns has to be there
+    /// by then.
+    #[test]
+    fn a_note_another_device_deleted_is_marked_until_it_is_restored_or_accepted() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let delete_elsewhere = || {
+            let note = accepted_note(&repo, &key);
+            repo.hold_deletion(&note.id).unwrap();
+            assert!(!repo.get(&note.id, &key).unwrap().unwrap().deleted_elsewhere);
+            repo.apply_held_deletions().unwrap();
+            repo.get(&note.id, &key).unwrap().unwrap()
+        };
+
+        let mut restored = delete_elsewhere();
+        assert!(restored.deleted_elsewhere);
+        restored.restore();
+        repo.update(&restored, &key).unwrap();
+        assert!(!repo.get(&restored.id, &key).unwrap().unwrap().deleted_elsewhere);
+
+        // Tagged in the bin, and the server took that
+        let mut tagged = delete_elsewhere();
+        tagged.tags.push("still here".to_string());
+        repo.update(&tagged, &key).unwrap();
+        let sent = repo.get(&tagged.id, &key).unwrap().unwrap();
+        assert!(sent.deleted_elsewhere);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        assert!(!repo.get(&tagged.id, &key).unwrap().unwrap().deleted_elsewhere);
+    }
+
+    #[test]
+    fn a_deletion_the_user_has_not_answered_counts_as_deleted_elsewhere() {
+        let (db, key) = setup_test_db();
+        let repo = NoteRepository::new(db.connection());
+        let note = accepted_note(&repo, &key);
+        assert!(!repo.is_deleted_elsewhere(&note.id).unwrap());
+
+        repo.hold_deletion(&note.id).unwrap();
+        assert!(repo.is_deleted_elsewhere(&note.id).unwrap());
+        repo.refuse_held_deletions().unwrap();
+        assert!(!repo.is_deleted_elsewhere(&note.id).unwrap());
+
+        repo.hold_deletion(&note.id).unwrap();
+        repo.mark_pushed(&repo.get(&note.id, &key).unwrap().unwrap(), Utc::now()).unwrap();
+        repo.hold_deletion(&note.id).unwrap();
+        repo.apply_held_deletions().unwrap();
+        assert!(repo.is_deleted_elsewhere(&note.id).unwrap());
     }
 }

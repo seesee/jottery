@@ -4,8 +4,10 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::sealed::{decrypt_extra, encrypt_extra};
 use crate::crypto::{CryptoService, EncryptedData};
 use crate::models::sync::SyncSavedSearch;
+use crate::models::UnknownFields;
 
 /// A saved search that's been decrypted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +16,19 @@ pub struct SavedSearch {
     pub name: String,
     pub query: String,
     pub order: i64,
+}
+
+/// What sync keeps about a search beside what goes over today's wire, by the names it has on
+/// a note. The hashes are there only once the device has joined a sealed account.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SearchSyncState {
+    pub content_hash: Option<String>,
+    pub parent_hash: Option<String>,
+    pub hash_chain: Option<Vec<String>>,
+    /// The last revision a server accepted
+    pub sync_hash: Option<String>,
+    pub needs_sync: bool,
+    pub extra: UnknownFields,
 }
 
 fn stored_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
@@ -152,10 +167,11 @@ impl<'a> SavedSearchRepository<'a> {
             return Ok(false);
         }
 
+        // The row has no token, and the one here isn't of what it says
         self.conn.execute(
             "INSERT OR REPLACE INTO saved_searches
-                (id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version, needs_sync)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                (id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version, needs_sync, extra)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT extra FROM saved_searches WHERE id = ?1))",
             params![
                 &row.id,
                 &row.name,
@@ -171,6 +187,55 @@ impl<'a> SavedSearchRepository<'a> {
             ],
         )?;
         Ok(true)
+    }
+
+    /// What sync keeps about a search, or None if there's no such search.
+    pub fn sync_state(&self, id: &str, key: &[u8; 32]) -> Result<Option<SearchSyncState>> {
+        Ok(self.conn
+            .query_row(
+                "SELECT content_hash, parent_hash, hash_chain, sync_hash, needs_sync, extra FROM saved_searches WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok(SearchSyncState {
+                        content_hash: row.get(0)?,
+                        parent_hash: row.get(1)?,
+                        hash_chain: row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok()),
+                        sync_hash: row.get(3)?,
+                        needs_sync: row.get::<_, i32>(4)? != 0,
+                        extra: decrypt_extra(&self.crypto, row.get::<_, Option<String>>(5)?.as_deref(), key),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    pub fn set_sync_state(&self, id: &str, state: &SearchSyncState, key: &[u8; 32]) -> Result<()> {
+        let chain = state.hash_chain.as_ref().map(serde_json::to_string).transpose()?;
+        self.conn.execute(
+            "UPDATE saved_searches SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, sync_hash = ?4,
+                needs_sync = ?5, extra = ?6
+             WHERE id = ?7",
+            params![
+                &state.content_hash,
+                &state.parent_hash,
+                chain,
+                &state.sync_hash,
+                state.needs_sync as i32,
+                encrypt_extra(&self.crypto, &state.extra, &[], key)?,
+                id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Whether this search has something no server has accepted.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn is_unsent(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM saved_searches WHERE id = ?1 AND (needs_sync = 1 OR synced_at IS NULL))",
+            params![id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Every row as stored, deleted ones included, for a backup.
@@ -274,5 +339,67 @@ mod tests {
 
         assert!(repo.is_readable(&row, &key));
         assert!(!repo.is_readable(&row, &CryptoService::new().generate_master_key()));
+    }
+
+    #[test]
+    fn a_searchs_sync_state_is_stored_beside_it_and_todays_push_does_not_carry_it() {
+        let (db, key) = database();
+        let repo = SavedSearchRepository::new(db.connection());
+        let search = repo.create("Work", "#work", &key).unwrap();
+        let before = serde_json::to_string(&repo.pending().unwrap()).unwrap();
+        assert_eq!(repo.sync_state(&search.id, &key).unwrap().unwrap(), SearchSyncState { needs_sync: true, ..Default::default() });
+        assert_eq!(repo.sync_state("no such search", &key).unwrap(), None);
+
+        let mut state = SearchSyncState {
+            content_hash: Some("token".to_string()),
+            parent_hash: Some("before".to_string()),
+            hash_chain: Some(vec!["token".to_string(), "before".to_string()]),
+            sync_hash: Some("before".to_string()),
+            needs_sync: true,
+            ..Default::default()
+        };
+        state.extra.fields.insert("later".to_string(), serde_json::json!("a secret"));
+        repo.set_sync_state(&search.id, &state, &key).unwrap();
+
+        assert_eq!(repo.sync_state(&search.id, &key).unwrap().unwrap(), state);
+        let stored: String = db.connection().query_row("SELECT extra FROM saved_searches", [], |row| row.get(0)).unwrap();
+        assert!(!stored.contains("secret"));
+        assert_eq!(serde_json::to_string(&repo.pending().unwrap()).unwrap(), before);
+    }
+
+    /// The row that arrives has no token, and the one here isn't of what it says.
+    #[test]
+    fn a_search_from_todays_sync_drops_the_token_and_keeps_the_unknown_fields() {
+        let (db, key) = database();
+        let repo = SavedSearchRepository::new(db.connection());
+        let search = repo.create("Here", "x", &key).unwrap();
+        let mut state = SearchSyncState { content_hash: Some("token".to_string()), ..Default::default() };
+        state.extra.fields.insert("later".to_string(), serde_json::json!(1));
+        repo.set_sync_state(&search.id, &state, &key).unwrap();
+        let mut row = repo.list_stored().unwrap().remove(0);
+        row.modified_at += chrono::Duration::minutes(1);
+
+        assert!(repo.apply(&row, false, None).unwrap());
+
+        let read = repo.sync_state(&search.id, &key).unwrap().unwrap();
+        assert_eq!(read, SearchSyncState { extra: state.extra, ..Default::default() });
+    }
+
+    #[test]
+    fn a_search_is_unsent_if_it_changed_or_was_never_accepted() {
+        let (db, key) = database();
+        let repo = SavedSearchRepository::new(db.connection());
+        let search = repo.create("Here", "x", &key).unwrap();
+        assert!(repo.is_unsent(&search.id).unwrap());
+
+        repo.mark_pushed(&repo.pending().unwrap()[0], Utc::now()).unwrap();
+        assert!(!repo.is_unsent(&search.id).unwrap());
+
+        repo.delete(&search.id).unwrap();
+        assert!(repo.is_unsent(&search.id).unwrap());
+
+        db.connection().execute("UPDATE saved_searches SET needs_sync = 0, synced_at = NULL", []).unwrap();
+        assert!(repo.is_unsent(&search.id).unwrap());
+        assert!(!repo.is_unsent("no such search").unwrap());
     }
 }

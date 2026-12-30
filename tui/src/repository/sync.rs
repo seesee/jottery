@@ -2,6 +2,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::{atomically, sealed::SealedSyncRepository};
 use crate::models::sync::{ConflictData, NoteSyncMetadata, SyncMetadata, SyncStatus};
 
 /// A timestamp column. A value that won't parse fails the query rather than
@@ -104,6 +105,15 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
+    /// Connect to another server or account. What belonged to the last one goes with it, a
+    /// sealed account's sync key above all.
+    pub fn switch_account(&self, metadata: &SyncMetadata) -> Result<()> {
+        atomically(self.conn, || {
+            SealedSyncRepository::new(self.conn).leave()?;
+            self.update_metadata(metadata)
+        })
+    }
+
     /// Update specific sync metadata fields
     #[allow(dead_code)] // Only tests call this
     pub fn update_last_sync(&self, timestamp: DateTime<Utc>) -> Result<()> {
@@ -140,11 +150,14 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
-    /// Clear all sync metadata (for re-registration)
+    /// Clear all sync metadata (for re-registration), and leave a sealed account
     pub fn clear_all(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM sync_metadata WHERE id = 1", [])?;
-        self.conn.execute("DELETE FROM note_sync_metadata", [])?;
-        Ok(())
+        atomically(self.conn, || {
+            SealedSyncRepository::new(self.conn).leave()?;
+            self.conn.execute("DELETE FROM sync_metadata WHERE id = 1", [])?;
+            self.conn.execute("DELETE FROM note_sync_metadata", [])?;
+            Ok(())
+        })
     }
 
     /// Get per-note sync metadata with conflict data
@@ -235,5 +248,52 @@ fn parse_sync_status(s: &str) -> SyncStatus {
         "conflict" => SyncStatus::Conflict,
         "error" => SyncStatus::Error,
         _ => SyncStatus::Pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::models::Note;
+    use crate::repository::NoteRepository;
+
+    /// As the release before sealed sync stored one.
+    const TODAYS_CONFLICT: &str = r#"{"noteId":"n","serverContent":"c","serverTags":["t"],"serverModifiedAt":"2026-01-01T00:00:00Z","serverVersion":2,"serverAttachments":[],"serverPinned":false,"serverArchived":false,"serverArchivedAt":null,"serverLocked":false,"serverLockedAt":null,"serverSyntaxLanguage":"markdown","serverWordWrap":true,"serverShowPreview":null,"serverColor":null,"detectedAt":"2026-01-01T00:00:00Z","serverContentHash":"h","serverParentHash":"g","serverHashChain":["h","g"]}"#;
+
+    fn conflicted_note(db: &Database) -> String {
+        let note = Note::new("Local".to_string());
+        NoteRepository::new(db.connection()).create(&note, &crate::crypto::CryptoService::new().generate_master_key()).unwrap();
+        note.id
+    }
+
+    #[test]
+    fn a_conflict_stored_by_the_last_release_is_read_and_written_as_it_was() {
+        let conflict: ConflictData = serde_json::from_str(TODAYS_CONFLICT).unwrap();
+
+        assert_eq!(conflict.server_extra, None);
+        assert_eq!(serde_json::to_string(&conflict).unwrap(), TODAYS_CONFLICT);
+    }
+
+    #[test]
+    fn a_conflict_keeps_the_rest_of_the_servers_side() {
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let repo = SyncRepository::new(db.connection());
+        let id = conflicted_note(&db);
+        let at: DateTime<Utc> = "2026-01-02T00:00:00Z".parse().unwrap();
+        let conflict = ConflictData {
+            server_created_at: Some(at),
+            server_in_bin: Some(true),
+            server_binned_at: Some(at),
+            server_extra: Some("ciphertext".to_string()),
+            ..serde_json::from_str(TODAYS_CONFLICT).unwrap()
+        };
+
+        repo.set_conflict(&id, &conflict).unwrap();
+
+        let read = repo.get_note_sync(&id).unwrap().unwrap().conflict_data.unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&conflict).unwrap());
+        assert_eq!(read.server_hash_chain, Some(vec!["h".to_string(), "g".to_string()]));
+        assert_eq!((read.server_in_bin, read.server_binned_at, read.server_extra), (Some(true), Some(at), Some("ciphertext".to_string())));
     }
 }

@@ -459,7 +459,8 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 if matches!(app.view_mode, ViewMode::VersionHistory) {
                     if !app.loaded_versions.is_empty() && app.selected_version < app.loaded_versions.len() {
                         let version_number = app.loaded_versions[app.selected_version].version;
-                        match operations::notes::restore_version(app, version_number) {
+                        let version_key = app.loaded_versions[app.selected_version].version_key.clone();
+                        match operations::notes::restore_version(app, &version_key) {
                             Ok(()) => {
                                 app.notify(t!("version.restored", number = version_number).to_string());
                                 app.view_mode = ViewMode::NoteList;

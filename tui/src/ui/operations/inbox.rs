@@ -68,6 +68,9 @@ pub fn accept_item(app: &mut App, index: usize) -> Result<()> {
         show_preview: Some(false),
         needs_sync: true,
         attachments_complete: true,
+        only_binned: false,
+        deleted_elsewhere: false,
+        extra: Default::default(),
     };
 
     note_repo.create(&note, key)?;
