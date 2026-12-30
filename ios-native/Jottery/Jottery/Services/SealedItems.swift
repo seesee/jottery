@@ -449,9 +449,10 @@ struct SealedItems: Sendable {
 
 extension SyncKeys {
     /// The token of a state from before there were hashes, from its date as this device has it.
-    /// The clients write one time in different ways, so its canonical spelling goes in, or the
-    /// text itself if it's no date.
+    /// The clients write one time in different ways, so its canonical spelling goes in. Any other
+    /// text, which they don't all read alike, goes in as it is.
     func legacyToken(kind: String, id: String, stored date: String) throws -> String {
-        try legacyToken(kind: kind, id: id, date: FieldRules.canonicalDate(from: date) ?? date)
+        let isKnown = FieldRules.isDate(date)
+        return try legacyToken(kind: kind, id: id, date: isKnown ? FieldRules.canonicalDate(from: date) ?? date : date)
     }
 }

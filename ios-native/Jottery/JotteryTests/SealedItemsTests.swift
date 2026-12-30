@@ -328,6 +328,9 @@ enum SealedSamples {
         (note.needsSync, note.syncHash) = (true, S.token("9"))
         note.hashChain = "[\"\(S.token("b"))\",\"not a token\"]"
         #expect(try noteBody(note).hashChain == [S.token("a"), S.token("9"), S.token("b")])
+        // Not only passed over by whoever reads it
+        #expect(try S.items.body(of: note).hashChain == [S.token("a"), S.token("9"), S.token("b")])
+        #expect(try S.items.outgoing(note).item.ancestors.count == 2)
         note.hashChain = "not a list"
         #expect(try noteBody(note).hashChain == [S.token("a"), S.token("9"), S.token("b")])
 
@@ -366,7 +369,6 @@ enum SealedSamples {
     /// The clients spell one time in different ways, and each makes the token by itself.
     @Test(arguments: [
         "2026-01-01T12:00:00.123Z", "2026-01-01T12:00:00.123999999Z", "2026-01-01T13:30:00.1239+01:30",
-        "2026-01-01 12:00:00.123",
     ])
     func theTokenIsMadeFromTheTimeAndNotItsSpelling(_ date: String) throws {
         var version = try S.version(key: "\(S.noteId):11")
@@ -376,8 +378,9 @@ enum SealedSamples {
         ))
     }
 
-    @Test func whatIsNoDateGoesIntoTheTokenAsItIs() throws {
-        let date = "2026-02-30T00:00:00Z"
+    /// The first is put right in the body, but not every client reads it as the same time.
+    @Test(arguments: ["2026-01-01 12:00:00", "2026-01-01", "2026-02-30T00:00:00Z", "unknown"])
+    func whatIsNoDateGoesIntoTheTokenAsItIs(_ date: String) throws {
         #expect(try S.keys.legacyToken(kind: "note", id: S.noteId, stored: date)
             == S.keys.legacyToken(kind: "note", id: S.noteId, date: date))
     }

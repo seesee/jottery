@@ -92,7 +92,11 @@ private final class ScriptedTransport: URLProtocol, @unchecked Sendable {
     override func stopLoading() { ScriptedServer.answering(request.url?.host)?.ended() }
 
     override func startLoading() {
-        guard let client, let url = request.url, let server = ScriptedServer.answering(url.host) else { return }
+        guard let client, let url = request.url else { return }
+        guard let server = ScriptedServer.answering(url.host) else {
+            client.urlProtocol(self, didFailWithError: URLError(.cannotFindHost))
+            return
+        }
         let reply = server.answer(ScriptedServer.Request(
             method: request.httpMethod ?? "", url: url.absoluteString, headers: request.allHTTPHeaderFields ?? [:],
             body: request.httpBody ?? request.httpBodyStream.map(Self.read) ?? Data()

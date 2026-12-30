@@ -37,7 +37,8 @@ enum SealedSyncError: Error, Equatable, Sendable {
     case timedOut(retryAfter: TimeInterval?)
     /// No connection was made.
     case offline
-    /// The connection ended before the reply had come.
+    /// The connection ended before the reply had come. A file far over the account's limit ends
+    /// this way too, not as `tooLarge`: the server answers and closes while it's still being sent.
     case connectionLost
     /// The server couldn't prove who it is, or the address isn't allowed without TLS.
     case insecureConnection

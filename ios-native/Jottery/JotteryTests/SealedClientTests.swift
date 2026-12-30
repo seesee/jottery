@@ -730,6 +730,20 @@ import Testing
         #expect(try sizes(server) == [2, 2])
     }
 
+    /// To Swift these two are the same text, and to the server and the other clients they aren't.
+    @Test func namesAreComparedByTheirBytes() async throws {
+        let one = try S.items.outgoing(S.version(key: "\(S.noteId):\u{E9}"))
+        let other = try S.items.outgoing(S.version(key: "\(S.noteId):e\u{301}"))
+        let server = ScriptedServer { request, _ in Self.store(request) }
+        let answers = try await push([one, other], to: server.client())
+        #expect(server.requests.count == 1 && answers.results.count == 2)
+
+        let wrong = ScriptedServer(try Self.answer(accepted: [Self.taken(other)]))
+        #expect(await error { try await push([one], to: wrong.client()) } == .unreadableReply)
+        let item = ScriptedServer(.status(200, try Self.json(other.item)))
+        #expect(await error { try await item.client().item(kind: "version", id: one.item.id) } == .unreadableReply)
+    }
+
     @Test func aNotesVersionsGoWithIt() async throws {
         func item(_ kind: String, _ id: String, of noteId: String? = nil, megabytes: Double) -> OutgoingItem {
             OutgoingItem(
