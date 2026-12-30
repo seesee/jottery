@@ -1,0 +1,3697 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`not joined, what is stored is what it always was: > 'accept from the inbox', a note that is 'clean' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: mail",
+  "contentHash": "1nT/+KdpqneKVhuVEw5kozcMBc99FmZLnaf5qBYeVeQ=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "1nT/+KdpqneKVhuVEw5kozcMBc99FmZLnaf5qBYeVeQ="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"mail\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ },
+ "sync_metadata metadata": {
+  "acceptedInboxIds": []
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'accept from the inbox', a note that is 'unsent' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: mail",
+  "contentHash": "1nT/+KdpqneKVhuVEw5kozcMBc99FmZLnaf5qBYeVeQ=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "1nT/+KdpqneKVhuVEw5kozcMBc99FmZLnaf5qBYeVeQ="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"mail\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ },
+ "sync_metadata metadata": {
+  "acceptedInboxIds": []
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'accept from the inbox', a note that is 'without a hash' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: mail",
+  "contentHash": "1nT/+KdpqneKVhuVEw5kozcMBc99FmZLnaf5qBYeVeQ=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "1nT/+KdpqneKVhuVEw5kozcMBc99FmZLnaf5qBYeVeQ="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"mail\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ },
+ "sync_metadata metadata": {
+  "acceptedInboxIds": []
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'add tags to several', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "8MOLmJFpXdXTtvDImEYVVjm9i4NYOq888AlyKQh/u2U=",
+  "hashChain": [
+   "8MOLmJFpXdXTtvDImEYVVjm9i4NYOq888AlyKQh/u2U=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\",\\"dog\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'add tags to several', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "8MOLmJFpXdXTtvDImEYVVjm9i4NYOq888AlyKQh/u2U=",
+  "hashChain": [
+   "8MOLmJFpXdXTtvDImEYVVjm9i4NYOq888AlyKQh/u2U=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\",\\"dog\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'add tags to several', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "8MOLmJFpXdXTtvDImEYVVjm9i4NYOq888AlyKQh/u2U=",
+  "hashChain": [
+   "8MOLmJFpXdXTtvDImEYVVjm9i4NYOq888AlyKQh/u2U="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\",\\"dog\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'archive several', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-12-01T10:00:00.000Z",
+  "contentHash": "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+  "hashChain": [
+   "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'archive several', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-12-01T10:00:00.000Z",
+  "contentHash": "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+  "hashChain": [
+   "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'archive several', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-12-01T10:00:00.000Z",
+  "contentHash": "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+  "hashChain": [
+   "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'archive', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-12-01T10:00:00.000Z",
+  "contentHash": "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+  "hashChain": [
+   "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'archive', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-12-01T10:00:00.000Z",
+  "contentHash": "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+  "hashChain": [
+   "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'archive', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-12-01T10:00:00.000Z",
+  "contentHash": "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY=",
+  "hashChain": [
+   "uL6D1dxndaasAcOObTz+2RhpsRQuh4ATu9OKZDo2nsY="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'attach a file', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   },
+   {
+    "id": "a0000000-0000-4000-8000-000000000042",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000042.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000042"
+   }
+  ],
+  "contentHash": "8Orw1BDioA+xHkgWkvoOoCqAJF3SO5MEFv3cnzDdAC8=",
+  "hashChain": [
+   "8Orw1BDioA+xHkgWkvoOoCqAJF3SO5MEFv3cnzDdAC8=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'attach a file', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   },
+   {
+    "id": "a0000000-0000-4000-8000-000000000042",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000042.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000042"
+   }
+  ],
+  "contentHash": "8Orw1BDioA+xHkgWkvoOoCqAJF3SO5MEFv3cnzDdAC8=",
+  "hashChain": [
+   "8Orw1BDioA+xHkgWkvoOoCqAJF3SO5MEFv3cnzDdAC8=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'attach a file', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   },
+   {
+    "id": "a0000000-0000-4000-8000-000000000042",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000042.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000042"
+   }
+  ],
+  "contentHash": "8Orw1BDioA+xHkgWkvoOoCqAJF3SO5MEFv3cnzDdAC8=",
+  "hashChain": [
+   "8Orw1BDioA+xHkgWkvoOoCqAJF3SO5MEFv3cnzDdAC8="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'close the editor', a note that is 'clean' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:2 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:2",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "version": 2
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'close the editor', a note that is 'unsent' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:2 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:2",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "version": 2
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'close the editor', a note that is 'without a hash' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:2 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:2",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "version": 2
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'colour several', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "red",
+  "contentHash": "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+  "hashChain": [
+   "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'colour several', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "red",
+  "contentHash": "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+  "hashChain": [
+   "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'colour several', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "red",
+  "contentHash": "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+  "hashChain": [
+   "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'colour', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "red",
+  "contentHash": "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+  "hashChain": [
+   "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'colour', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "red",
+  "contentHash": "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+  "hashChain": [
+   "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'colour', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "red",
+  "contentHash": "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc=",
+  "hashChain": [
+   "YWaLL4f9KvjcevpBSm6ShpOl0mBZ0cdxw8fC8et6Zuc="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'combine', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ },
+ "notes a0000000-0000-4000-8000-000000000002": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk="
+ },
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)\\n\\n---\\n\\nother text",
+  "contentHash": "/aOeCjOsFq0Z6A2/0rW2up1z27GEJjrIsVNbCXJEeUU=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "/aOeCjOsFq0Z6A2/0rW2up1z27GEJjrIsVNbCXJEeUU="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\",\\"dog\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'combine', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ },
+ "notes a0000000-0000-4000-8000-000000000002": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk="
+ },
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)\\n\\n---\\n\\nother text",
+  "contentHash": "/aOeCjOsFq0Z6A2/0rW2up1z27GEJjrIsVNbCXJEeUU=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "/aOeCjOsFq0Z6A2/0rW2up1z27GEJjrIsVNbCXJEeUU="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\",\\"dog\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'combine', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ },
+ "notes a0000000-0000-4000-8000-000000000002": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk="
+ },
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)\\n\\n---\\n\\nother text",
+  "contentHash": "/aOeCjOsFq0Z6A2/0rW2up1z27GEJjrIsVNbCXJEeUU=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "/aOeCjOsFq0Z6A2/0rW2up1z27GEJjrIsVNbCXJEeUU="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\",\\"dog\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create a search', 'clean' 1`] = `
+"{
+ "saved_searches b0000000-0000-4000-8000-000000000001 (new)": {
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "name": "encrypted: mine",
+  "needsSync": true,
+  "order": 3,
+  "query": "encrypted: cat",
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create a search', 'unsent' 1`] = `
+"{
+ "saved_searches b0000000-0000-4000-8000-000000000001 (new)": {
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "name": "encrypted: mine",
+  "needsSync": true,
+  "order": 3,
+  "query": "encrypted: cat",
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create with everything', a note that is 'clean' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": true,
+  "archivedAt": "2026-11-01T10:00:00.000Z",
+  "attachments": [],
+  "color": "red",
+  "content": "encrypted: new",
+  "contentHash": "eGCG7MqEV8ltSCtIZ1m+l4bHvgNNF9G5PCbq2+/hRss=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "eGCG7MqEV8ltSCtIZ1m+l4bHvgNNF9G5PCbq2+/hRss="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": true,
+  "modifiedAt": "2026-11-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": true,
+  "syntaxLanguage": "css",
+  "tags": [
+   "encrypted: []"
+  ],
+  "version": 0,
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create with everything', a note that is 'unsent' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": true,
+  "archivedAt": "2026-11-01T10:00:00.000Z",
+  "attachments": [],
+  "color": "red",
+  "content": "encrypted: new",
+  "contentHash": "eGCG7MqEV8ltSCtIZ1m+l4bHvgNNF9G5PCbq2+/hRss=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "eGCG7MqEV8ltSCtIZ1m+l4bHvgNNF9G5PCbq2+/hRss="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": true,
+  "modifiedAt": "2026-11-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": true,
+  "syntaxLanguage": "css",
+  "tags": [
+   "encrypted: []"
+  ],
+  "version": 0,
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create with everything', a note that is 'without a hash' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": true,
+  "archivedAt": "2026-11-01T10:00:00.000Z",
+  "attachments": [],
+  "color": "red",
+  "content": "encrypted: new",
+  "contentHash": "eGCG7MqEV8ltSCtIZ1m+l4bHvgNNF9G5PCbq2+/hRss=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "eGCG7MqEV8ltSCtIZ1m+l4bHvgNNF9G5PCbq2+/hRss="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": true,
+  "modifiedAt": "2026-11-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": true,
+  "syntaxLanguage": "css",
+  "tags": [
+   "encrypted: []"
+  ],
+  "version": 0,
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create', a note that is 'clean' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: new",
+  "contentHash": "BY37S5fqI5FQc1kfpPpJGitkYnhoFBBU+o5f+Qk1haQ=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "BY37S5fqI5FQc1kfpPpJGitkYnhoFBBU+o5f+Qk1haQ="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"a\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create', a note that is 'unsent' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: new",
+  "contentHash": "BY37S5fqI5FQc1kfpPpJGitkYnhoFBBU+o5f+Qk1haQ=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "BY37S5fqI5FQc1kfpPpJGitkYnhoFBBU+o5f+Qk1haQ="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"a\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'create', a note that is 'without a hash' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: new",
+  "contentHash": "BY37S5fqI5FQc1kfpPpJGitkYnhoFBBU+o5f+Qk1haQ=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "BY37S5fqI5FQc1kfpPpJGitkYnhoFBBU+o5f+Qk1haQ="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"a\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a held note for good', a note that is 'clean' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000004 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000004",
+  "synced": false
+ },
+ "notes a0000000-0000-4000-8000-000000000004": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a held note for good', a note that is 'unsent' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000004 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000004",
+  "synced": false
+ },
+ "notes a0000000-0000-4000-8000-000000000004": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a held note for good', a note that is 'without a hash' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000004 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000004",
+  "synced": false
+ },
+ "notes a0000000-0000-4000-8000-000000000004": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a search for good', 'clean' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a search for good', 'unsent' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a search', 'clean' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete a search', 'unsent' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete for good', a note that is 'clean' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000001 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000001",
+  "synced": false
+ },
+ "note_versions a0000000-0000-4000-8000-000000000001:0": "removed",
+ "notes a0000000-0000-4000-8000-000000000001": "removed",
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete for good', a note that is 'never sent' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000001 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000001",
+  "synced": false
+ },
+ "note_versions a0000000-0000-4000-8000-000000000001:0": "removed",
+ "notes a0000000-0000-4000-8000-000000000001": "removed",
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete for good', a note that is 'unsent' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000001 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000001",
+  "synced": false
+ },
+ "note_versions a0000000-0000-4000-8000-000000000001:0": "removed",
+ "notes a0000000-0000-4000-8000-000000000001": "removed",
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'delete for good', a note that is 'without a hash' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000001 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000001",
+  "synced": false
+ },
+ "note_versions a0000000-0000-4000-8000-000000000001:0": "removed",
+ "notes a0000000-0000-4000-8000-000000000001": "removed",
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": "removed"
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'duplicate', a note that is 'clean' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000002 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "XpYLFaHIH2qNPYv4qNmkvgjdSTO6e87jXiQpKzne7f4=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "XpYLFaHIH2qNPYv4qNmkvgjdSTO6e87jXiQpKzne7f4="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000002",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'duplicate', a note that is 'unsent' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000002 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "XpYLFaHIH2qNPYv4qNmkvgjdSTO6e87jXiQpKzne7f4=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "XpYLFaHIH2qNPYv4qNmkvgjdSTO6e87jXiQpKzne7f4="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000002",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'duplicate', a note that is 'without a hash' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000002 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "XpYLFaHIH2qNPYv4qNmkvgjdSTO6e87jXiQpKzne7f4=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "XpYLFaHIH2qNPYv4qNmkvgjdSTO6e87jXiQpKzne7f4="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000002",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": false,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit a search', 'clean' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "name": "encrypted: mine",
+  "needsSync": true,
+  "query": "encrypted: cat",
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit a search', 'unsent' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "name": "encrypted: mine",
+  "query": "encrypted: cat",
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text for the first time', a note that is 'clean' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000005:0 (new)": {
+  "attachments": [],
+  "color": "blue",
+  "content": "encrypted: fresh",
+  "contentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000005",
+  "parentHash": "fresh parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [],
+  "version": 0,
+  "versionKey": "a0000000-0000-4000-8000-000000000005:0",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000005": {
+  "content": "encrypted: typed",
+  "contentHash": "a3Db/SpLWTSni2wmoVxacmQ6QA3TYhiFdspTa1nHkzI=",
+  "hashChain": [
+   "a3Db/SpLWTSni2wmoVxacmQ6QA3TYhiFdspTa1nHkzI=",
+   "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+   "fresh parent",
+   "fresh old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "serverHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text for the first time', a note that is 'unsent' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000005:0 (new)": {
+  "attachments": [],
+  "color": "blue",
+  "content": "encrypted: fresh",
+  "contentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000005",
+  "parentHash": "fresh parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [],
+  "version": 0,
+  "versionKey": "a0000000-0000-4000-8000-000000000005:0",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000005": {
+  "content": "encrypted: typed",
+  "contentHash": "a3Db/SpLWTSni2wmoVxacmQ6QA3TYhiFdspTa1nHkzI=",
+  "hashChain": [
+   "a3Db/SpLWTSni2wmoVxacmQ6QA3TYhiFdspTa1nHkzI=",
+   "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+   "fresh parent",
+   "fresh old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "serverHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text for the first time', a note that is 'without a hash' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000005:0 (new)": {
+  "attachments": [],
+  "color": "blue",
+  "content": "encrypted: fresh",
+  "contentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000005",
+  "parentHash": "fresh parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [],
+  "version": 0,
+  "versionKey": "a0000000-0000-4000-8000-000000000005:0",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000005": {
+  "content": "encrypted: typed",
+  "contentHash": "a3Db/SpLWTSni2wmoVxacmQ6QA3TYhiFdspTa1nHkzI=",
+  "hashChain": [
+   "a3Db/SpLWTSni2wmoVxacmQ6QA3TYhiFdspTa1nHkzI=",
+   "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+   "fresh parent",
+   "fresh old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "serverHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+  "hashChain": [
+   "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text', a note that is 'never sent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+  "hashChain": [
+   "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+  "hashChain": [
+   "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'edit the text', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo=",
+  "hashChain": [
+   "SJR30EqIFz2mIR0C8fQyZUDx9Jck+tnDNpXIrC0VPyo="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'find a pulled copy in the way', a note that is 'clean' 1`] = `
+"{
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": {
+   "serverContent": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+   "serverTags": [
+    "encrypted: \\"Work\\"",
+    "encrypted: \\"home\\""
+   ],
+   "serverModifiedAt": "2026-11-01T10:00:00.000Z",
+   "serverVersion": 1,
+   "serverAttachments": [
+    {
+     "id": "a0000000-0000-4000-8000-000000000040",
+     "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+     "mimeType": "image/png",
+     "size": 3,
+     "data": "a0000000-0000-4000-8000-000000000040"
+    }
+   ],
+   "serverPinned": false,
+   "serverSyntaxLanguage": "markdown",
+   "serverWordWrap": true,
+   "serverContentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "serverParentHash": "main parent",
+   "serverHashChain": [
+    "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+    "main parent",
+    "main old"
+   ],
+   "noteId": "a0000000-0000-4000-8000-000000000001",
+   "detectedAt": "2026-12-01T10:00:00.000Z"
+  },
+  "errorMessage": "Conflict: diverged from common ancestor - manual resolution required",
+  "lastSyncStatus": "conflict"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'find a pulled copy in the way', a note that is 'unsent' 1`] = `
+"{
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": {
+   "serverContent": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+   "serverTags": [
+    "encrypted: \\"Work\\"",
+    "encrypted: \\"home\\""
+   ],
+   "serverModifiedAt": "2026-11-01T10:00:00.000Z",
+   "serverVersion": 1,
+   "serverAttachments": [
+    {
+     "id": "a0000000-0000-4000-8000-000000000040",
+     "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+     "mimeType": "image/png",
+     "size": 3,
+     "data": "a0000000-0000-4000-8000-000000000040"
+    }
+   ],
+   "serverPinned": false,
+   "serverSyntaxLanguage": "markdown",
+   "serverWordWrap": true,
+   "serverContentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "serverParentHash": "main parent",
+   "serverHashChain": [
+    "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+    "main parent",
+    "main old"
+   ],
+   "noteId": "a0000000-0000-4000-8000-000000000001",
+   "detectedAt": "2026-12-01T10:00:00.000Z"
+  },
+  "errorMessage": "Conflict: diverged from common ancestor - manual resolution required",
+  "lastSyncStatus": "conflict"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'find a pulled copy in the way', a note that is 'without a hash' 1`] = `
+"{
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": {
+   "serverContent": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+   "serverTags": [
+    "encrypted: \\"Work\\"",
+    "encrypted: \\"home\\""
+   ],
+   "serverModifiedAt": "2026-11-01T10:00:00.000Z",
+   "serverVersion": 1,
+   "serverAttachments": [
+    {
+     "id": "a0000000-0000-4000-8000-000000000040",
+     "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+     "mimeType": "image/png",
+     "size": 3,
+     "data": "a0000000-0000-4000-8000-000000000040"
+    }
+   ],
+   "serverPinned": false,
+   "serverSyntaxLanguage": "markdown",
+   "serverWordWrap": true,
+   "noteId": "a0000000-0000-4000-8000-000000000001",
+   "detectedAt": "2026-12-01T10:00:00.000Z"
+  },
+  "errorMessage": "Conflict: diverged from common ancestor - manual resolution required",
+  "lastSyncStatus": "conflict"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import a new note', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000050 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-10-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "id": "a0000000-0000-4000-8000-000000000050",
+  "locked": false,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import a new note', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000050 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-10-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "id": "a0000000-0000-4000-8000-000000000050",
+  "locked": false,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import a new note', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000050 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-10-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "id": "a0000000-0000-4000-8000-000000000050",
+  "locked": false,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import and replace', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [],
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import and replace', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [],
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import and replace', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [],
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import and replace, with files', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-11-15T10:00:00.000Z",
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8=",
+  "hashChain": [
+   "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
+  ],
+  "locked": true,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import and replace, with files', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-11-15T10:00:00.000Z",
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8=",
+  "hashChain": [
+   "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
+  ],
+  "locked": true,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import and replace, with files', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "archived": true,
+  "archivedAt": "2026-11-15T10:00:00.000Z",
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8=",
+  "hashChain": [
+   "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
+  ],
+  "locked": true,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import as another', a note that is 'clean' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-10-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import as another', a note that is 'unsent' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-10-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import as another', a note that is 'without a hash' 1`] = `
+"{
+ "notes b0000000-0000-4000-8000-000000000001 (new)": {
+  "archived": false,
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-10-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000001",
+  "locked": false,
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0,
+  "wordWrap": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import over a note in the bin', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "binnedAt": "(none)",
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "deleted": false,
+  "deletedAt": "(none)",
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import over a note in the bin', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "binnedAt": "(none)",
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "deleted": false,
+  "deletedAt": "(none)",
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import over a note in the bin', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "binnedAt": "(none)",
+  "color": "(none)",
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "deleted": false,
+  "deletedAt": "(none)",
+  "hashChain": [
+   "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
+  ],
+  "modifiedAt": "2026-11-15T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true,
+  "serverHash": "(none)",
+  "syncedAt": "(none)",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 0
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'import what is here', a note that is 'clean' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'import what is here', a note that is 'unsent' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'import what is here', a note that is 'without a hash' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'keep both drawings', a note that is 'in conflict' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: ![One](attachment:a0000000-0000-4000-8000-000000000040)\\n![Two](attachment:a0000000-0000-4000-8000-000000000041)",
+  "contentHash": "server",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main old",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "drawing",
+  "tags": [
+   "encrypted: [\\"Theirs\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": false
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   },
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "content": "encrypted: ![One](attachment:a0000000-0000-4000-8000-000000000040)\\n![Two](attachment:a0000000-0000-4000-8000-000000000041)",
+  "contentHash": "ssGEZq/UTfupMCpva2ZymZn8mFD0x5PiaERBaKSLU80=",
+  "hashChain": [
+   "ssGEZq/UTfupMCpva2ZymZn8mFD0x5PiaERBaKSLU80=",
+   "server",
+   "server",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "server",
+  "version": 2
+ },
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": "(none)",
+  "errorMessage": "(none)",
+  "lastSyncStatus": "pending"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'keep both', a note that is 'in conflict' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "hashChain": [
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "server",
+   "server",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "server"
+ },
+ "notes b0000000-0000-4000-8000-000000000002 (new)": {
+  "archived": false,
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: theirs ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "vSW5Vvcf2z995VbXnSDHyMT/BOP911OnGDEaxn3qYVk=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "deleted": false,
+  "hashChain": [
+   "vSW5Vvcf2z995VbXnSDHyMT/BOP911OnGDEaxn3qYVk=",
+   "QdGoJ6hZWusIct5Qk/MEp8laP1oa6uKhLB5Aeb4V4ig="
+  ],
+  "id": "b0000000-0000-4000-8000-000000000002",
+  "locked": false,
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "QdGoJ6hZWusIct5Qk/MEp8laP1oa6uKhLB5Aeb4V4ig=",
+  "pinned": true,
+  "showPreview": false,
+  "syntaxLanguage": "plain",
+  "tags": [
+   "encrypted: [\\"Theirs\\",\\"conflict-copy\\"]"
+  ],
+  "version": 0,
+  "wordWrap": false
+ },
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": "(none)",
+  "errorMessage": "(none)",
+  "lastSyncStatus": "pending"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'keep mine', a note that is 'in conflict' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: theirs ![p](attachment:a0000000-0000-4000-8000-000000000041)",
+  "contentHash": "server",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main old",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "plain",
+  "tags": [
+   "encrypted: [\\"Theirs\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": false
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   },
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "contentHash": "2PkB0vU5Ld/W7Sw5FM3Znu42cRl8T6qekiDBUkAVLRY=",
+  "hashChain": [
+   "2PkB0vU5Ld/W7Sw5FM3Znu42cRl8T6qekiDBUkAVLRY=",
+   "server",
+   "server",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "server",
+  "version": 2
+ },
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": "(none)",
+  "errorMessage": "(none)",
+  "lastSyncStatus": "pending"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'keep the server\\'s', a note that is 'in conflict' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "content": "encrypted: theirs ![p](attachment:a0000000-0000-4000-8000-000000000041)",
+  "contentHash": "server",
+  "hashChain": [
+   "server",
+   "main old"
+  ],
+  "parentHash": "main old",
+  "pinned": true,
+  "syntaxLanguage": "plain",
+  "tags": [
+   "encrypted: [\\"Theirs\\"]"
+  ],
+  "version": 2,
+  "wordWrap": false
+ },
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": "(none)",
+  "errorMessage": "(none)",
+  "lastSyncStatus": "synced",
+  "serverVersion": 4,
+  "syncHash": "server",
+  "syncedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'language', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "0Oi0M+ogBflxSsmun56g/vq/dtOglqrIIYqX8BQIIOY=",
+  "hashChain": [
+   "0Oi0M+ogBflxSsmun56g/vq/dtOglqrIIYqX8BQIIOY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "syntaxLanguage": "python"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'language', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "0Oi0M+ogBflxSsmun56g/vq/dtOglqrIIYqX8BQIIOY=",
+  "hashChain": [
+   "0Oi0M+ogBflxSsmun56g/vq/dtOglqrIIYqX8BQIIOY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "syntaxLanguage": "python"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'language', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "0Oi0M+ogBflxSsmun56g/vq/dtOglqrIIYqX8BQIIOY=",
+  "hashChain": [
+   "0Oi0M+ogBflxSsmun56g/vq/dtOglqrIIYqX8BQIIOY="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "syntaxLanguage": "python"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'lock', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "xDl2LV6Dtg9HbKEY/TcjVJF1kNZ4W5T1V0zJBV60Oz4=",
+  "hashChain": [
+   "xDl2LV6Dtg9HbKEY/TcjVJF1kNZ4W5T1V0zJBV60Oz4=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "locked": true,
+  "lockedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'lock', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "xDl2LV6Dtg9HbKEY/TcjVJF1kNZ4W5T1V0zJBV60Oz4=",
+  "hashChain": [
+   "xDl2LV6Dtg9HbKEY/TcjVJF1kNZ4W5T1V0zJBV60Oz4=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "locked": true,
+  "lockedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'lock', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "xDl2LV6Dtg9HbKEY/TcjVJF1kNZ4W5T1V0zJBV60Oz4=",
+  "hashChain": [
+   "xDl2LV6Dtg9HbKEY/TcjVJF1kNZ4W5T1V0zJBV60Oz4="
+  ],
+  "locked": true,
+  "lockedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'look for unencrypted searches', 'clean' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'look for unencrypted searches', 'unsent' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'merge', a note that is 'in conflict' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: theirs ![p](attachment:a0000000-0000-4000-8000-000000000041)",
+  "contentHash": "server",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main old",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "plain",
+  "tags": [
+   "encrypted: [\\"Theirs\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": false
+ },
+ "note_versions a0000000-0000-4000-8000-000000000001:2 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:2",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   },
+   {
+    "id": "a0000000-0000-4000-8000-000000000041",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000041.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000041"
+   }
+  ],
+  "content": "encrypted: merged",
+  "contentHash": "CM9BASfAkEcy045Ci2MuKBiL451zko7b+SHsJbZF1Ow=",
+  "hashChain": [
+   "CM9BASfAkEcy045Ci2MuKBiL451zko7b+SHsJbZF1Ow=",
+   "server",
+   "server",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "server",
+  "tags": [
+   "encrypted: [\\"both\\"]"
+  ],
+  "version": 3
+ },
+ "sync_metadata note:a0000000-0000-4000-8000-000000000001": {
+  "conflictData": "(none)",
+  "errorMessage": "(none)",
+  "lastSyncStatus": "pending"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'no colour', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "(none)",
+  "contentHash": "C/1o1Uj11JmozTyL8dV9QkQzoY5Bb3i2RWpQh4R4hlY=",
+  "hashChain": [
+   "C/1o1Uj11JmozTyL8dV9QkQzoY5Bb3i2RWpQh4R4hlY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'no colour', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "(none)",
+  "contentHash": "C/1o1Uj11JmozTyL8dV9QkQzoY5Bb3i2RWpQh4R4hlY=",
+  "hashChain": [
+   "C/1o1Uj11JmozTyL8dV9QkQzoY5Bb3i2RWpQh4R4hlY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'no colour', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "color": "(none)",
+  "contentHash": "C/1o1Uj11JmozTyL8dV9QkQzoY5Bb3i2RWpQh4R4hlY=",
+  "hashChain": [
+   "C/1o1Uj11JmozTyL8dV9QkQzoY5Bb3i2RWpQh4R4hlY="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'pin in a save', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+  "hashChain": [
+   "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "pinned": true,
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'pin in a save', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+  "hashChain": [
+   "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "pinned": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'pin in a save', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+  "hashChain": [
+   "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'pin', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+  "hashChain": [
+   "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "pinned": true,
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'pin', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+  "hashChain": [
+   "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "pinned": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'pin', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio=",
+  "hashChain": [
+   "4OBO9BejB55KPYjrfNsWWC+qQyfDe3S/0r4OY3LMNio="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "pinned": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview and text', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "3DH/KuXVGJrIHQEOJBeNlzbEbNO2BUFW11GhB9dEa0o=",
+  "hashChain": [
+   "3DH/KuXVGJrIHQEOJBeNlzbEbNO2BUFW11GhB9dEa0o=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "showPreview": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview and text', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "3DH/KuXVGJrIHQEOJBeNlzbEbNO2BUFW11GhB9dEa0o=",
+  "hashChain": [
+   "3DH/KuXVGJrIHQEOJBeNlzbEbNO2BUFW11GhB9dEa0o=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "showPreview": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview and text', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: typed",
+  "contentHash": "3DH/KuXVGJrIHQEOJBeNlzbEbNO2BUFW11GhB9dEa0o=",
+  "hashChain": [
+   "3DH/KuXVGJrIHQEOJBeNlzbEbNO2BUFW11GhB9dEa0o="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "showPreview": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview of a new note', a note that is 'clean' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000005:0 (new)": {
+  "attachments": [],
+  "color": "blue",
+  "content": "encrypted: fresh",
+  "contentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000005",
+  "parentHash": "fresh parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [],
+  "version": 0,
+  "versionKey": "a0000000-0000-4000-8000-000000000005:0",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000005": {
+  "contentHash": "RUnyX2V5NnUjWI0WDw/HHtgbJbYNFAjleQwphNgFoOk=",
+  "hashChain": [
+   "RUnyX2V5NnUjWI0WDw/HHtgbJbYNFAjleQwphNgFoOk=",
+   "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+   "fresh parent",
+   "fresh old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "serverHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "showPreview": true,
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview of a new note', a note that is 'unsent' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000005:0 (new)": {
+  "attachments": [],
+  "color": "blue",
+  "content": "encrypted: fresh",
+  "contentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000005",
+  "parentHash": "fresh parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [],
+  "version": 0,
+  "versionKey": "a0000000-0000-4000-8000-000000000005:0",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000005": {
+  "contentHash": "RUnyX2V5NnUjWI0WDw/HHtgbJbYNFAjleQwphNgFoOk=",
+  "hashChain": [
+   "RUnyX2V5NnUjWI0WDw/HHtgbJbYNFAjleQwphNgFoOk=",
+   "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+   "fresh parent",
+   "fresh old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "serverHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "showPreview": true,
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview of a new note', a note that is 'without a hash' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000005:0 (new)": {
+  "attachments": [],
+  "color": "blue",
+  "content": "encrypted: fresh",
+  "contentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000005",
+  "parentHash": "fresh parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [],
+  "version": 0,
+  "versionKey": "a0000000-0000-4000-8000-000000000005:0",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000005": {
+  "contentHash": "RUnyX2V5NnUjWI0WDw/HHtgbJbYNFAjleQwphNgFoOk=",
+  "hashChain": [
+   "RUnyX2V5NnUjWI0WDw/HHtgbJbYNFAjleQwphNgFoOk=",
+   "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+   "fresh parent",
+   "fresh old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "serverHash": "ZkGGnKL3rpi8HC7oBYEk2rob/jGLatBYmMbQeiVJW1M=",
+  "showPreview": true,
+  "version": 1
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "9TH/gLCbPSgP6jKsdVbvVCopOOnK4VhHe/8GtLAmPNw=",
+  "hashChain": [
+   "9TH/gLCbPSgP6jKsdVbvVCopOOnK4VhHe/8GtLAmPNw=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "showPreview": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "9TH/gLCbPSgP6jKsdVbvVCopOOnK4VhHe/8GtLAmPNw=",
+  "hashChain": [
+   "9TH/gLCbPSgP6jKsdVbvVCopOOnK4VhHe/8GtLAmPNw=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "showPreview": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'preview', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "9TH/gLCbPSgP6jKsdVbvVCopOOnK4VhHe/8GtLAmPNw=",
+  "hashChain": [
+   "9TH/gLCbPSgP6jKsdVbvVCopOOnK4VhHe/8GtLAmPNw="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "showPreview": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'purge', a note that is 'clean' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000003 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000003",
+  "synced": false
+ },
+ "notes a0000000-0000-4000-8000-000000000003": "removed",
+ "notes a0000000-0000-4000-8000-000000000004": {
+  "binnedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'purge', a note that is 'unsent' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000003 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000003",
+  "synced": false
+ },
+ "notes a0000000-0000-4000-8000-000000000003": "removed",
+ "notes a0000000-0000-4000-8000-000000000004": {
+  "binnedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'purge', a note that is 'without a hash' 1`] = `
+"{
+ "deletions a0000000-0000-4000-8000-000000000003 (new)": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "id": "a0000000-0000-4000-8000-000000000003",
+  "synced": false
+ },
+ "notes a0000000-0000-4000-8000-000000000003": "removed",
+ "notes a0000000-0000-4000-8000-000000000004": {
+  "binnedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin again', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "cQDYWxRxBss+2Fev1cI6NFROIipKmcl4yE8MNp8emtM="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin again', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "cQDYWxRxBss+2Fev1cI6NFROIipKmcl4yE8MNp8emtM="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin again', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "cQDYWxRxBss+2Fev1cI6NFROIipKmcl4yE8MNp8emtM="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin', a note that is 'never sent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put in the bin', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put several in the bin', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put several in the bin', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'put several in the bin', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "deleted": true,
+  "deletedAt": "2026-12-01T10:00:00.000Z",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'remove a file', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [],
+  "contentHash": "4EBWW31QRaEQwsMqy155EjH6ShDdAGg/lW9bQwl4vYA=",
+  "hashChain": [
+   "4EBWW31QRaEQwsMqy155EjH6ShDdAGg/lW9bQwl4vYA=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'remove a file', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [],
+  "contentHash": "4EBWW31QRaEQwsMqy155EjH6ShDdAGg/lW9bQwl4vYA=",
+  "hashChain": [
+   "4EBWW31QRaEQwsMqy155EjH6ShDdAGg/lW9bQwl4vYA=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'remove a file', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [],
+  "contentHash": "4EBWW31QRaEQwsMqy155EjH6ShDdAGg/lW9bQwl4vYA=",
+  "hashChain": [
+   "4EBWW31QRaEQwsMqy155EjH6ShDdAGg/lW9bQwl4vYA="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'remove tags from several', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000002": {
+  "contentHash": "hFAOx0D3TfPjMDC6VQ0TUWNsZYL6qlCwJ9dG3yxZyJk=",
+  "hashChain": [
+   "hFAOx0D3TfPjMDC6VQ0TUWNsZYL6qlCwJ9dG3yxZyJk=",
+   "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+   "other parent",
+   "other old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+  "serverHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+  "tags": [
+   "encrypted: [\\"work\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'remove tags from several', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000002": {
+  "contentHash": "hFAOx0D3TfPjMDC6VQ0TUWNsZYL6qlCwJ9dG3yxZyJk=",
+  "hashChain": [
+   "hFAOx0D3TfPjMDC6VQ0TUWNsZYL6qlCwJ9dG3yxZyJk=",
+   "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+   "other parent",
+   "other old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+  "serverHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+  "tags": [
+   "encrypted: [\\"work\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'remove tags from several', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000002": {
+  "contentHash": "hFAOx0D3TfPjMDC6VQ0TUWNsZYL6qlCwJ9dG3yxZyJk=",
+  "hashChain": [
+   "hFAOx0D3TfPjMDC6VQ0TUWNsZYL6qlCwJ9dG3yxZyJk=",
+   "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+   "other parent",
+   "other old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+  "serverHash": "+V8s7LNBTmfauuol3U295y2M8Iz5FwhWghTV4kApJDk=",
+  "tags": [
+   "encrypted: [\\"work\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'reorder searches', 'clean' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "order": 2,
+  "version": 4
+ },
+ "saved_searches a0000000-0000-4000-8000-000000000021": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "order": 1,
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'reorder searches', 'unsent' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "order": 2,
+  "version": 4
+ },
+ "saved_searches a0000000-0000-4000-8000-000000000021": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "order": 1,
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'reorder them as they are', 'clean' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "version": 4
+ },
+ "saved_searches a0000000-0000-4000-8000-000000000021": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'reorder them as they are', 'unsent' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "version": 4
+ },
+ "saved_searches a0000000-0000-4000-8000-000000000021": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'replace a file', a note that is 'clean' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: new.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: text ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "rjEGTini+IKDP1D9zIMTrdhpCHGbm70KPlcSsSnQQjY=",
+  "hashChain": [
+   "rjEGTini+IKDP1D9zIMTrdhpCHGbm70KPlcSsSnQQjY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "version": 2
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'replace a file', a note that is 'unsent' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: new.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: text ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "rjEGTini+IKDP1D9zIMTrdhpCHGbm70KPlcSsSnQQjY=",
+  "hashChain": [
+   "rjEGTini+IKDP1D9zIMTrdhpCHGbm70KPlcSsSnQQjY=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "version": 2
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'replace a file', a note that is 'without a hash' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-11-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: new.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: text ![p](attachment:b0000000-0000-4000-8000-000000000001)",
+  "contentHash": "rjEGTini+IKDP1D9zIMTrdhpCHGbm70KPlcSsSnQQjY=",
+  "hashChain": [
+   "rjEGTini+IKDP1D9zIMTrdhpCHGbm70KPlcSsSnQQjY="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "version": 2
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'restore a version', a note that is 'clean' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: first text",
+  "contentHash": "QHXU/Whr5WSElF0ZbYsom4Yi0dr7i1afNX5IP1cJPiw=",
+  "hashChain": [
+   "QHXU/Whr5WSElF0ZbYsom4Yi0dr7i1afNX5IP1cJPiw=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "syntaxLanguage": "python",
+  "tags": [
+   "encrypted: [\\"first\\"]"
+  ],
+  "version": 2,
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'restore a version', a note that is 'unsent' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "main parent",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: first text",
+  "contentHash": "QHXU/Whr5WSElF0ZbYsom4Yi0dr7i1afNX5IP1cJPiw=",
+  "hashChain": [
+   "QHXU/Whr5WSElF0ZbYsom4Yi0dr7i1afNX5IP1cJPiw=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "syntaxLanguage": "python",
+  "tags": [
+   "encrypted: [\\"first\\"]"
+  ],
+  "version": 2,
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'restore a version', a note that is 'without a hash' 1`] = `
+"{
+ "note_versions a0000000-0000-4000-8000-000000000001:1 (new)": {
+  "attachments": [
+   {
+    "id": "a0000000-0000-4000-8000-000000000040",
+    "filename": "encrypted: a0000000-0000-4000-8000-000000000040.ink.png",
+    "mimeType": "image/png",
+    "size": 3,
+    "data": "a0000000-0000-4000-8000-000000000040"
+   }
+  ],
+  "color": "blue",
+  "content": "encrypted: text ![p](attachment:a0000000-0000-4000-8000-000000000040)",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"Work\\",\\"home\\"]"
+  ],
+  "version": 1,
+  "versionKey": "a0000000-0000-4000-8000-000000000001:1",
+  "wordWrap": true
+ },
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "content": "encrypted: first text",
+  "contentHash": "QHXU/Whr5WSElF0ZbYsom4Yi0dr7i1afNX5IP1cJPiw=",
+  "hashChain": [
+   "QHXU/Whr5WSElF0ZbYsom4Yi0dr7i1afNX5IP1cJPiw="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "syntaxLanguage": "python",
+  "tags": [
+   "encrypted: [\\"first\\"]"
+  ],
+  "version": 2,
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'save a search as it is', 'clean' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "name": "encrypted: search 1",
+  "needsSync": true,
+  "query": "encrypted: #work",
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'save a search as it is', 'unsent' 1`] = `
+"{
+ "saved_searches a0000000-0000-4000-8000-000000000020": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "name": "encrypted: search 1",
+  "query": "encrypted: #work",
+  "version": 4
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'save what is stored', a note that is 'clean' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'save what is stored', a note that is 'unsent' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'save what is stored', a note that is 'without a hash' 1`] = `"{}"`;
+
+exports[`not joined, what is stored is what it always was: > 'tags', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4+Y/qqaCuTLD9fTbKaTrCGdZWlkRV4xnghlgqU/Es5A=",
+  "hashChain": [
+   "4+Y/qqaCuTLD9fTbKaTrCGdZWlkRV4xnghlgqU/Es5A=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "tags": [
+   "encrypted: [\\"Work\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'tags', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4+Y/qqaCuTLD9fTbKaTrCGdZWlkRV4xnghlgqU/Es5A=",
+  "hashChain": [
+   "4+Y/qqaCuTLD9fTbKaTrCGdZWlkRV4xnghlgqU/Es5A=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "tags": [
+   "encrypted: [\\"Work\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'tags', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "4+Y/qqaCuTLD9fTbKaTrCGdZWlkRV4xnghlgqU/Es5A=",
+  "hashChain": [
+   "4+Y/qqaCuTLD9fTbKaTrCGdZWlkRV4xnghlgqU/Es5A="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "tags": [
+   "encrypted: [\\"Work\\"]"
+  ]
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out a held note', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000004": {
+  "deleted": false,
+  "deletedAt": "(none)",
+  "deletionHeld": "(none)",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "VDGEiF25jq2nEzinYtfJa0SmPC/oGVHFlU4IMaLY8qk="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out a held note', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000004": {
+  "deleted": false,
+  "deletedAt": "(none)",
+  "deletionHeld": "(none)",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "VDGEiF25jq2nEzinYtfJa0SmPC/oGVHFlU4IMaLY8qk="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out a held note', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000004": {
+  "deleted": false,
+  "deletedAt": "(none)",
+  "deletionHeld": "(none)",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "VDGEiF25jq2nEzinYtfJa0SmPC/oGVHFlU4IMaLY8qk="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out of the bin', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "binnedAt": "(none)",
+  "deleted": false,
+  "deletedAt": "(none)",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "cQDYWxRxBss+2Fev1cI6NFROIipKmcl4yE8MNp8emtM="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out of the bin', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "binnedAt": "(none)",
+  "deleted": false,
+  "deletedAt": "(none)",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "cQDYWxRxBss+2Fev1cI6NFROIipKmcl4yE8MNp8emtM="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out of the bin', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000003": {
+  "binnedAt": "(none)",
+  "deleted": false,
+  "deletedAt": "(none)",
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "cQDYWxRxBss+2Fev1cI6NFROIipKmcl4yE8MNp8emtM="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out what is not in it', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out what is not in it', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'take out what is not in it', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'touch', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'touch', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'touch', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'unarchive', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'unarchive', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'unarchive', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "hashChain": [
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'unlock', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'unlock', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "modifiedAt": "2026-12-01T10:00:00.000Z"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'unlock', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "hashChain": [
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)"
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'word wrap', a note that is 'clean' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "7wwKA+MmEGbf9DsJfyAbFysPGtD90y0amZYbR6V7YhQ=",
+  "hashChain": [
+   "7wwKA+MmEGbf9DsJfyAbFysPGtD90y0amZYbR6V7YhQ=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "serverHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'word wrap', a note that is 'unsent' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "7wwKA+MmEGbf9DsJfyAbFysPGtD90y0amZYbR6V7YhQ=",
+  "hashChain": [
+   "7wwKA+MmEGbf9DsJfyAbFysPGtD90y0amZYbR6V7YhQ=",
+   "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+   "main parent",
+   "main old"
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "parentHash": "drSFIMnwrjrDwQwlJ3UY4iuhn6HBsT1ux5k+Ih5xF0Q=",
+  "wordWrap": false
+ }
+}"
+`;
+
+exports[`not joined, what is stored is what it always was: > 'word wrap', a note that is 'without a hash' 1`] = `
+"{
+ "notes a0000000-0000-4000-8000-000000000001": {
+  "contentHash": "7wwKA+MmEGbf9DsJfyAbFysPGtD90y0amZYbR6V7YhQ=",
+  "hashChain": [
+   "7wwKA+MmEGbf9DsJfyAbFysPGtD90y0amZYbR6V7YhQ="
+  ],
+  "modifiedAt": "2026-12-01T10:00:00.000Z",
+  "needsSync": true,
+  "parentHash": "(none)",
+  "wordWrap": false
+ }
+}"
+`;
