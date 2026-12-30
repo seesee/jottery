@@ -168,7 +168,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         ))
         // Any of these can refuse a body before it has read it all
         .layer(axum::middleware::from_fn_with_state(
-            UnreadBodies::from_config(config),
+            UnreadBodies::from_config(config, state.shutdown.clone()),
             unread_body::discard,
         ));
 

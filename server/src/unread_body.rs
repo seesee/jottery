@@ -9,7 +9,7 @@
 use axum::{
     body::{Body, BodyDataStream, HttpBody},
     extract::{Request, State},
-    http::HeaderMap,
+    http::{header::EXPECT, HeaderMap},
     middleware::Next,
     response::Response,
 };
@@ -24,7 +24,7 @@ use tokio::{
     time::{timeout, timeout_at, Instant},
 };
 
-use crate::{api::v2::items_body_limit, config::Config, request_limits::Places};
+use crate::{api::v2::items_body_limit, config::Config, request_limits::Places, shutdown::Shutdown};
 
 /// How long a client may send nothing.
 const IDLE: Duration = Duration::from_secs(10);
@@ -57,21 +57,28 @@ pub struct UnreadBodies {
     device: Bounds,
     stranger: Bounds,
     strangers: Arc<Semaphore>,
+    shutdown: Shutdown,
 }
 
 impl UnreadBodies {
-    pub fn new(device: Bounds, stranger: Bounds, max_strangers: usize) -> Self {
-        Self { device, stranger, strangers: Arc::new(Semaphore::new(max_strangers)) }
+    pub fn new(
+        device: Bounds,
+        stranger: Bounds,
+        max_strangers: usize,
+        shutdown: Shutdown,
+    ) -> Self {
+        Self { device, stranger, strangers: Arc::new(Semaphore::new(max_strangers)), shutdown }
     }
 
     /// A device gets the largest body that any route takes, which is `MAX_PAYLOAD_SIZE`
     /// or more, for what is left after the refusal: it could have had as much read by
     /// sending something acceptable. Likewise it has until the request's own time is up.
-    pub fn from_config(config: &Config) -> Self {
+    pub fn from_config(config: &Config, shutdown: Shutdown) -> Self {
         Self::new(
             Bounds { bytes: items_body_limit(config) as u64, idle: IDLE, total: Duration::MAX },
             Bounds { bytes: STRANGER_BYTES, idle: IDLE, total: STRANGER_TIME },
             MAX_STRANGERS,
+            shutdown,
         )
     }
 }
@@ -99,6 +106,7 @@ pub async fn discard(
     }
     let places = request.extensions().get::<Places>().cloned();
     let behind_proxy = is_behind_proxy(request.headers());
+    let asks_first = asks_first(request.headers());
 
     let (parts, body) = request.into_parts();
     let (lent, body) = lend(body);
@@ -107,9 +115,16 @@ pub async fn discard(
     let is_device = response.extensions_mut().remove::<FromDevice>().is_some();
     let bounds = if is_device { bodies.device } else { bodies.stranger };
     // Nothing is left if it was read to its end, or if something is still reading it
-    let Some(body) = Arc::into_inner(body).and_then(|body| body.into_inner().ok()?) else {
+    let Some(Ok(Loan { asked, unread: Some(body) })) =
+        Arc::into_inner(body).map(Mutex::into_inner)
+    else {
         return response;
     };
+    // The client is waiting to be told whether to send it, and has its answer. Reading
+    // would make hyper tell it to go on
+    if asks_first && !asked {
+        return response;
+    }
     // One that is known to be too long would be cut off in any case
     if body.is_end_stream() || HttpBody::size_hint(&body).lower() > bounds.bytes {
         return response;
@@ -129,7 +144,10 @@ pub async fn discard(
     };
     let until = places.as_ref().map(Places::until);
     let reading = async move {
-        read_out(body, bounds, until).await;
+        tokio::select! {
+            _ = read_out(body, bounds, until) => {}
+            _ = bodies.shutdown.triggered() => {}
+        }
         // It counts as a request until here
         drop((places, stranger));
     };
@@ -151,6 +169,11 @@ fn is_behind_proxy(headers: &HeaderMap) -> bool {
     headers.contains_key("x-forwarded-for")
 }
 
+/// Whether the client sends its body only once it is told to (`Expect: 100-continue`).
+fn asks_first(headers: &HeaderMap) -> bool {
+    headers.get(EXPECT).is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"))
+}
+
 async fn read_out(mut body: BodyDataStream, bounds: Bounds, until: Option<Instant>) {
     let mut left = bounds.bytes;
     let reading = timeout(bounds.total, async {
@@ -168,21 +191,29 @@ async fn read_out(mut body: BodyDataStream, bounds: Bounds, until: Option<Instan
     }
 }
 
-/// A body to hand on, and what gives back the part of it that nobody read: `None` once
-/// it has come to its end.
-fn lend(body: Body) -> (Body, Arc<Mutex<Option<BodyDataStream>>>) {
-    let owned = Arc::new(Mutex::new(Some(body.into_data_stream())));
-    let shared = owned.clone();
+/// What became of a body that was handed on.
+struct Loan {
+    /// Whether anyone has tried to read it.
+    asked: bool,
+    /// The rest of it: `None` once it has come to its end.
+    unread: Option<BodyDataStream>,
+}
+
+/// A body to hand on, and what gives back the part of it that nobody read.
+fn lend(body: Body) -> (Body, Arc<Mutex<Loan>>) {
+    let loan = Arc::new(Mutex::new(Loan { asked: false, unread: Some(body.into_data_stream()) }));
+    let shared = loan.clone();
     let lent = stream::poll_fn(move |cx| {
-        let mut body = shared.lock().expect("body lock");
-        let Some(unread) = body.as_mut() else {
+        let mut loan = shared.lock().expect("body lock");
+        loan.asked = true;
+        let Some(unread) = loan.unread.as_mut() else {
             return Poll::Ready(None);
         };
         let piece = unread.poll_next_unpin(cx);
         if matches!(piece, Poll::Ready(None | Some(Err(_)))) {
-            *body = None;
+            loan.unread = None;
         }
         piece
     });
-    (Body::from_stream(lent), owned)
+    (Body::from_stream(lent), loan)
 }

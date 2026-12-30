@@ -12,6 +12,7 @@ use axum::{
 };
 use jottery_server::{
     request_limits::{enforce, RequestLimits},
+    shutdown::Shutdown,
     unread_body::{discard, mark_device, Bounds, UnreadBodies},
 };
 use std::{
@@ -49,10 +50,15 @@ const ROOMY: Limits = Limits { in_flight: 10, bulk: 10, strangers: 10 };
 /// Two routes that refuse a body without looking at it: one for a caller with a good key,
 /// who may send 20 pieces more, and one for a caller without, who may send 5.
 fn router(limits: Limits) -> Router {
+    router_until(limits, Shutdown::default())
+}
+
+fn router_until(limits: Limits, shutdown: Shutdown) -> Router {
     let bodies = UnreadBodies::new(
         Bounds { bytes: 20 * PIECE as u64, idle: IDLE, total: Duration::MAX },
         Bounds { bytes: 5 * PIECE as u64, idle: IDLE, total: STRANGER_TIME },
         limits.strangers,
+        shutdown,
     );
     let refuse = || put(|| async { StatusCode::PAYLOAD_TOO_LARGE });
     Router::new()
@@ -209,6 +215,26 @@ async fn a_proxy_gets_the_answer_after_the_body() {
 
         drop(sender);
         assert_eq!(answer.await, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_more_is_read_once_the_server_is_to_stop() {
+    for uri in [DEVICE, STRANGER] {
+        let shutdown = Shutdown::default();
+        let app = router_until(ROOMY, shutdown.clone());
+        let sender = refused(&app, uri).await;
+        let (mut proxied, _rest) = request(uri);
+        proxied.headers_mut().insert("x-forwarded-for", "192.0.2.1".parse().unwrap());
+        let mut answer = Box::pin(send(&app, proxied));
+        assert!(timeout(A_WHILE, &mut answer).await.is_err(), "{uri}: answered at once");
+        let since = Instant::now();
+
+        shutdown.trigger();
+
+        sender.closed().await;
+        assert_eq!(answer.await, StatusCode::PAYLOAD_TOO_LARGE, "{uri}");
+        assert_eq!(since.elapsed(), Duration::ZERO, "{uri}");
     }
 }
 
