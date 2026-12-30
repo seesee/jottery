@@ -13,7 +13,7 @@ import { repairChain } from './chain';
 import { STORES, writeTogether } from './db';
 import { acceptedTokenOf, dateToOutlast, isSameValue, isUnsent, noteRepository } from './noteRepository';
 import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
-import { hasPulledAllIn, isInConflict, isJoinedIn, syncRepository } from './syncRepository';
+import { hasPulledAllIn, isInConflict, joiningIn, syncRepository, updateNoteStateIn } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { noteService } from './noteService';
@@ -705,47 +705,67 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     throw new ApplicationLockedError();
   }
 
-  // Joining or leaving before this is stored does no harm: a conflict without the fields of
-  // a sealed account is one from before it, and a device that has left goes by none of them
-  const { note, syncState, joined, hasPulledAll } = await writeTogether([STORES.NOTES, STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => ({
-    note: await tx.objectStore(STORES.NOTES).get(noteId),
-    syncState: await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined,
-    joined: await isJoinedIn(tx),
-    hasPulledAll: await hasPulledAllIn(tx),
-  }));
-  if (!note) {
-    return;
-  }
-  const contentHash = joined ? await ownTokenOf('note', note) : note.contentHash;
-  // A pulled copy, or else one that another tab or window saved. In a sealed account it can
-  // also be from before joining, with changes that the server was never told of
-  const isServers = !isUnsent(note, syncState) && (!joined || hasPulledAll);
+  for (;;) {
+    const { note, syncState, joining, hasPulledAll } = await writeTogether([STORES.NOTES, STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => ({
+      note: await tx.objectStore(STORES.NOTES).get(noteId),
+      syncState: await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined,
+      joining: await joiningIn(tx),
+      hasPulledAll: await hasPulledAllIn(tx),
+    }));
+    if (!note) {
+      return;
+    }
+    const joined = joining !== undefined;
+    const contentHash = joined ? await ownTokenOf('note', note) : note.contentHash;
+    // A pulled copy, or else one that another tab or window saved. In a sealed account it can
+    // also be from before joining, with changes that the server was never told of
+    const isServers = !isUnsent(note, syncState) && (!joined || hasPulledAll);
 
-  await storeConflict(noteId, {
-    serverContent: note.content,
-    serverTags: await storageToSync(note.tags, masterKey.key),
-    serverModifiedAt: note.modifiedAt,
-    serverVersion: note.version,
-    serverAttachments: note.attachments,
-    serverPinned: note.pinned,
-    serverSyntaxLanguage: note.syntaxLanguage,
-    serverWordWrap: note.wordWrap,
-    serverContentHash: contentHash,
-    serverParentHash: note.parentHash,
-    serverHashChain: note.hashChain,
-    ...(!isServers && { serverAcceptedHash: acceptedTokenOf({ ...note, contentHash }, syncState) }),
-    ...(joined && {
-      serverCreatedAt: note.createdAt,
-      serverArchived: !!note.archived,
-      serverArchivedAt: note.archivedAt,
-      serverLocked: !!note.locked,
-      serverLockedAt: note.lockedAt,
-      serverDeleted: note.deleted,
-      serverBinnedAt: note.deletedAt,
-      serverColor: note.color,
-      serverExtra: note.extra,
-    }),
-  });
+    const conflict = conflictState(noteId, {
+      serverContent: note.content,
+      serverTags: await storageToSync(note.tags, masterKey.key),
+      serverModifiedAt: note.modifiedAt,
+      serverVersion: note.version,
+      serverAttachments: note.attachments,
+      serverPinned: note.pinned,
+      serverSyntaxLanguage: note.syntaxLanguage,
+      serverWordWrap: note.wordWrap,
+      serverContentHash: contentHash,
+      serverParentHash: note.parentHash,
+      serverHashChain: note.hashChain,
+      ...(!isServers && { serverAcceptedHash: acceptedTokenOf({ ...note, contentHash }, syncState) }),
+      ...(joined && {
+        serverCreatedAt: note.createdAt,
+        serverArchived: !!note.archived,
+        serverArchivedAt: note.archivedAt,
+        serverLocked: !!note.locked,
+        serverLockedAt: note.lockedAt,
+        serverDeleted: note.deleted,
+        serverBinnedAt: note.deletedAt,
+        serverColor: note.color,
+        serverExtra: note.extra,
+      }),
+    });
+
+    // Joining or leaving marks the conflicts that are stored by then. One that isn't yet would
+    // go without its mark, and pass for a conflict with the next account's server
+    const isStored = await writeTogether([STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => {
+      if (await joiningIn(tx) !== joining) return false;
+      await updateNoteStateIn(tx, noteId, conflict);
+      return true;
+    });
+    if (isStored) return;
+  }
+}
+
+/** The sync state of a note that is in a conflict from now on */
+function conflictState(noteId: string, serverSide: Omit<ConflictData, 'noteId' | 'detectedAt'>): Partial<NoteSyncMetadata> {
+  return {
+    noteId,
+    lastSyncStatus: 'conflict',
+    errorMessage: 'Conflict: diverged from common ancestor - manual resolution required',
+    conflictData: { ...serverSide, noteId, detectedAt: new Date().toISOString() },
+  };
 }
 
 /**
@@ -755,14 +775,7 @@ export async function storeConflict(
   noteId: string,
   serverSide: Omit<ConflictData, 'noteId' | 'detectedAt'>
 ): Promise<void> {
-  const conflictData: ConflictData = { ...serverSide, noteId, detectedAt: new Date().toISOString() };
-
-  await syncRepository.updateNoteSyncMetadata(noteId, {
-    noteId,
-    lastSyncStatus: 'conflict',
-    errorMessage: 'Conflict: diverged from common ancestor - manual resolution required',
-    conflictData,
-  });
+  await syncRepository.updateNoteSyncMetadata(noteId, conflictState(noteId, serverSide));
 }
 
 export const conflictService = {

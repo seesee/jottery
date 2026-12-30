@@ -787,6 +787,81 @@ describe('a conflict from an account that this device has left', () => {
     expect(await standing()).toEqual({ unsent: true, accepted: 'main old' });
   });
 
+  it.each<[string, () => Promise<void>]>([
+    ['another key', () => syncRepository.join(SYNC_KEY.map(byte => byte ^ 1), 2, 'key-id-2')],
+    ['the same key for a later generation', () => syncRepository.join(SYNC_KEY, 2, 'key-id')],
+  ])('makes a new token after joining with %s without leaving first', async (_which, joinAgain) => {
+    await joinedVault('in conflict');
+    const transactions = vi.spyOn(getDB(), 'transaction');
+    await joinAgain();
+    expect(transactions).toHaveBeenCalledTimes(1);
+    expect((await syncState(MAIN))?.conflictData).toMatchObject({ serverContentHash: 'server', serverAcceptedHash: 'main old' });
+
+    await resolveKeepServer(MAIN);
+
+    expect(await stored(MAIN)).toMatchObject({ contentHash: expect.stringMatching(TOKEN), parentHash: 'server', color: 'green' });
+    expect(await standing()).toEqual({ unsent: true, accepted: 'main old' });
+  });
+
+  it('is left as it is by joining for the first time', async () => {
+    await fillVault('in conflict');
+    const before = await syncState(MAIN);
+    await join();
+    expect(await syncState(MAIN)).toStrictEqual(before);
+  });
+
+  describe('that a stored copy raises', () => {
+    const fullPull = () => syncRepository.saveSealedProgress({ cursor: 'end', lastFullPull: NOW });
+
+    /** Something that happens once the copy has been read, and before the conflict is stored */
+    function meanwhile(happens: () => Promise<unknown>) {
+      const encryptText = cryptoService.encryptText.bind(cryptoService);
+      const spy = vi.spyOn(cryptoService, 'encryptText').mockImplementationOnce(async (...args) => {
+        await happens();
+        return encryptText(...args);
+      });
+      return () => expect(spy).toHaveBeenCalled();
+    }
+
+    it('says whose it is, if nothing happens meanwhile', async () => {
+      await joinedVault();
+      await fullPull();
+      await raiseConflictWithStoredNote(MAIN);
+      expect((await syncState(MAIN))?.conflictData).toMatchObject({ serverCreatedAt: expect.any(String) });
+      expect((await syncState(MAIN))?.conflictData).not.toHaveProperty('serverAcceptedHash');
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ['leaves', () => syncRepository.leave()],
+      ['leaves and joins another', async () => { await syncRepository.leave(); await syncRepository.join(SYNC_KEY, 2, 'key-id'); }],
+      ['joins a later generation', () => syncRepository.join(SYNC_KEY, 2, 'key-id')],
+    ])('is not with the next account\'s server, if the device %s meanwhile', async (_what, happens) => {
+      await joinedVault();
+      await fullPull();
+      const happened = meanwhile(happens);
+
+      await raiseConflictWithStoredNote(MAIN);
+
+      happened();
+      if (!await syncRepository.isJoined()) await syncRepository.join(SYNC_KEY, 2, 'key-id');
+      expect((await syncState(MAIN))?.lastSyncStatus).toBe('conflict');
+      await resolveKeepServer(MAIN);
+      expect(await stored(MAIN)).toMatchObject({ contentHash: expect.stringMatching(TOKEN), needsSync: true });
+    });
+
+    it('has all of the copy, if the device joins meanwhile', async () => {
+      await fillVault('clean');
+      const happened = meanwhile(join);
+
+      await raiseConflictWithStoredNote(MAIN);
+
+      happened();
+      expect((await syncState(MAIN))?.conflictData).toMatchObject({
+        serverCreatedAt: expect.any(String), serverAcceptedHash: (await stored(MAIN)).contentHash,
+      });
+    });
+  });
+
   it('is marked on the note, in one transaction with leaving, when all about its sync is forgotten', async () => {
     await joinedVault('in conflict');
     const transactions = vi.spyOn(getDB(), 'transaction');

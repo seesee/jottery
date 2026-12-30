@@ -92,21 +92,64 @@ function keysUnder(prefix: string): IDBKeyRange {
   return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
+type SealedTransaction = Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>;
+
 /** `isJoined`, within a transaction, so that what else it does can't come from before this device joined or left */
-export async function isJoinedIn(tx: Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>): Promise<boolean> {
+export async function isJoinedIn(tx: SealedTransaction): Promise<boolean> {
   return (await tx.objectStore(STORES.SEALED_SYNC).getKey(DEVICE_KEY)) !== undefined;
 }
 
 /** Whether a note with nothing unsent is what the sealed account has: it was pulled whole since this device joined */
-export async function hasPulledAllIn(tx: Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>): Promise<boolean> {
+export async function hasPulledAllIn(tx: SealedTransaction): Promise<boolean> {
   const device = await tx.objectStore(STORES.SEALED_SYNC).get(DEVICE_KEY) as SealedDevice | undefined;
   return !!device?.lastFullPull;
+}
+
+/**
+ * What tells one joining from another, or undefined while this device hasn't joined. Every
+ * joining encrypts the key afresh, so it differs even for the same account and generation.
+ */
+export async function joiningIn(tx: SealedTransaction): Promise<string | undefined> {
+  const device = await tx.objectStore(STORES.SEALED_SYNC).get(DEVICE_KEY) as SealedDevice | undefined;
+  return device?.wrappedSyncKey;
+}
+
+/** `updateNoteSyncMetadata`, within a transaction */
+export async function updateNoteStateIn(
+  tx: Pick<IDBPTransaction<JotteryDB, ['sync_metadata'], 'readwrite'>, 'objectStore'>,
+  noteId: string,
+  metadata: Partial<NoteSyncMetadata>
+): Promise<void> {
+  const store = tx.objectStore(STORES.SYNC_METADATA);
+  const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined ?? {
+    noteId,
+    syncedAt: new Date().toISOString(),
+    syncHash: '',
+    serverVersion: 1,
+    lastSyncStatus: 'pending' as const,
+  };
+  await store.put({ ...current, ...metadata }, `note:${noteId}`);
 }
 
 /** The stores that hold facts about one account, and the notes, which some of those are about */
 const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'deletions' | 'notes'> = [
   STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS, STORES.NOTES,
 ];
+
+/**
+ * Mark the conflicts that wait as being with no server's copy, as the next account or
+ * generation needn't have it: keeping that side is then to send it.
+ */
+async function disownConflictsIn(tx: IDBPTransaction<JotteryDB, typeof ACCOUNT_STORES, 'readwrite'>): Promise<void> {
+  const states = tx.objectStore(STORES.SYNC_METADATA);
+  for (const row of await states.getAll() as NoteSyncMetadata[]) {
+    if (!row.conflictData || row.conflictData.serverAcceptedHash !== undefined || !isInConflict(row)) continue;
+    const note = await tx.objectStore(STORES.NOTES).get(row.noteId);
+    if (!note) continue;
+    const conflictData = { ...row.conflictData, serverAcceptedHash: acceptedTokenOf(note, row) };
+    await states.put({ ...row, conflictData }, `note:${row.noteId}`);
+  }
+}
 
 /**
  * Leave the sealed account, in the transaction that forgets the rest about it. Notes,
@@ -125,15 +168,7 @@ async function leaveIn(tx: IDBPTransaction<JotteryDB, typeof ACCOUNT_STORES, 're
     if (cursor.value.synced) await cursor.delete();
   }
 
-  // The next account needn't have the other side of a conflict, so keeping it is to send it
-  const states = tx.objectStore(STORES.SYNC_METADATA);
-  for (const row of await states.getAll() as NoteSyncMetadata[]) {
-    if (!row.conflictData || row.conflictData.serverAcceptedHash !== undefined || !isInConflict(row)) continue;
-    const note = await tx.objectStore(STORES.NOTES).get(row.noteId);
-    if (!note) continue;
-    const conflictData = { ...row.conflictData, serverAcceptedHash: acceptedTokenOf(note, row) };
-    await states.put({ ...row, conflictData }, `note:${row.noteId}`);
-  }
+  await disownConflictsIn(tx);
 }
 
 /** Facts about one account on one server, so they can't outlive a change of either. */
@@ -216,17 +251,7 @@ class IndexedDBSyncRepository {
    */
   async updateNoteSyncMetadata(noteId: string, metadata: Partial<NoteSyncMetadata>): Promise<void> {
     // In one transaction, or it could put back a conflict settled since it was read
-    await writeTogether([STORES.SYNC_METADATA], async tx => {
-      const store = tx.objectStore(STORES.SYNC_METADATA);
-      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined ?? {
-        noteId,
-        syncedAt: new Date().toISOString(),
-        syncHash: '',
-        serverVersion: 1,
-        lastSyncStatus: 'pending' as const,
-      };
-      await store.put({ ...current, ...metadata }, `note:${noteId}`);
-    });
+    await writeTogether([STORES.SYNC_METADATA], tx => updateNoteStateIn(tx, noteId, metadata));
   }
 
   /** The server has a note again that it had deleted. Nothing to do if its conflict is settled. */
@@ -377,11 +402,13 @@ class IndexedDBSyncRepository {
   /**
    * Hold an account's sync key, encrypted under this vault's own. Whatever was known about
    * another key or generation goes, the cursor included, so the next pull is a full one.
+   * A conflict that waits was with the server's copy of that generation, not of this one.
    */
   async join(syncKey: Uint8Array, generation: number, keyId: string): Promise<void> {
     const wrappedSyncKey = JSON.stringify(await cryptoService.wrapMasterKey(requireMasterKey(), syncKey));
     const device: SealedDevice = { wrappedSyncKey, generation, keyId };
-    await writeTogether([STORES.SEALED_SYNC], async tx => {
+    await writeTogether(ACCOUNT_STORES, async tx => {
+      if (await isJoinedIn(tx)) await disownConflictsIn(tx);
       await tx.objectStore(STORES.SEALED_SYNC).clear();
       await tx.objectStore(STORES.SEALED_SYNC).put(device, DEVICE_KEY);
     });
