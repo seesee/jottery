@@ -55,10 +55,28 @@ pub const OLD_COPY_RETENTION_DAYS: i64 = 30;
 /// The most items and files in one page of what has arrived of a move's copy.
 pub const MOVE_PAGE_ENTRIES: usize = 2000;
 
+/// The most entries in one refusal's `absent`. A client that has sent or named those is
+/// told of the next.
+pub const MAX_ABSENT: usize = 1000;
+
+/// The most a commit's body may take: two lists of `MAX_LIST_BYTES`, with room for what
+/// JSON adds to each id.
+pub const COMMIT_BODY_LIMIT: usize = 16 * 1024 * 1024;
+
 /// The most sealed data one item may hold: a note's content, and room for all that
 /// is sealed with it.
 pub fn max_item_bytes(config: &Config) -> usize {
     config.max_note_content_size + 1024 * 1024
+}
+
+/// The most a request with items may take, as JSON. `MAX_PAYLOAD_SIZE` is only the least
+/// it can be: the largest item, and a page's worth of a move's copy, have to get through
+/// whatever it says, or they could never sync.
+pub fn items_body_limit(config: &Config) -> usize {
+    // What names, lists and quotes can take beside the data
+    const REST: usize = 8 * 1024 * 1024;
+    let data = max_item_bytes(config).max(PAGE_BYTES as usize);
+    config.max_payload_size.max(data.div_ceil(3) * 4 + REST)
 }
 
 /// The body of a request, which may hold sealed data. The framework's own error

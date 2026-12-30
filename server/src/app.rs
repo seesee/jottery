@@ -5,7 +5,7 @@
 
 use axum::{
     extract::DefaultBodyLimit,
-    http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, IF_MATCH},
+    http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, IF_MATCH, RETRY_AFTER},
     http::HeaderValue,
     routing::{delete, get, patch, post, put},
     Router,
@@ -57,7 +57,9 @@ fn build_cors_layer(config: &Config) -> CorsLayer {
             HeaderName::from_static("x-api-key"),
             HeaderName::from_static(api::cookies::CSRF_HEADER),
             HeaderName::from_static(api::old_format::FORMAT_HEADER),
-        ]);
+        ])
+        // Otherwise a script on another origin can't see how long it is asked to wait
+        .expose_headers([RETRY_AFTER]);
 
     if let Some(ref origins) = config.cors_allowed_origins {
         if origins.iter().any(|o| o == "*") {
@@ -137,14 +139,19 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         )
         .route(
             "/api/v2/vault/next/items",
-            put(api::v2::moves::put_items).layer(DefaultBodyLimit::max(config.max_payload_size)),
+            put(api::v2::moves::put_items)
+                .layer(DefaultBodyLimit::max(api::v2::items_body_limit(config))),
         )
         // This sets its own body limit, as the other upload below
         .route("/api/v2/vault/next/blobs/{id}", put(api::v2::moves::put_blob))
-        .route("/api/v2/vault/next/commit", post(api::v2::moves::commit))
+        .route(
+            "/api/v2/vault/next/commit",
+            post(api::v2::moves::commit).layer(DefaultBodyLimit::max(api::v2::COMMIT_BODY_LIMIT)),
+        )
         .route(
             "/api/v2/sync/push",
-            post(api::v2::sync::push).layer(DefaultBodyLimit::max(config.max_payload_size)),
+            post(api::v2::sync::push)
+                .layer(DefaultBodyLimit::max(api::v2::items_body_limit(config))),
         )
         .route("/api/v2/sync/pull", post(api::v2::sync::pull))
         .route("/api/v2/items/{kind}/{id}", get(api::v2::sync::get_item))

@@ -17,7 +17,7 @@ use crate::{
     api::{
         extractors::AuthClient,
         sse::SyncNotification,
-        sync::{cursor_start, encode_cursor, DEFAULT_PULL_LIMIT, MAX_PULL_LIMIT},
+        sync::{last_seq, DEFAULT_PULL_LIMIT, MAX_PULL_LIMIT},
     },
     config::Config,
     db::{counted_size, ItemRepository, VaultRepository},
@@ -28,6 +28,32 @@ use crate::{
     },
     AppState,
 };
+
+/// Where in the change sequence a page ended, and of which generation it was.
+fn encode_cursor(generation: i64, seq: i64) -> String {
+    format!("v2.{generation}.{seq}")
+}
+
+/// Where a pull of a generation starts from: just after this position. Any other cursor
+/// than one the server gave for the same generation can't be trusted, so it counts as
+/// the empty one: the positions of a copy prepared beside this vault are mixed with its
+/// own. Nor can one ahead of the sequence, as after a restore from a backup. This can
+/// only send too much, never too little.
+pub(super) async fn cursor_start(
+    conn: &mut SqliteConnection,
+    user_id: &str,
+    generation: i64,
+    cursor: &str,
+) -> Result<i64, sqlx::Error> {
+    let seq = cursor
+        .strip_prefix("v2.")
+        .and_then(|rest| rest.split_once('.'))
+        .filter(|(of, _)| of.parse() == Ok(generation))
+        .and_then(|(_, seq)| seq.parse().ok())
+        .filter(|seq| *seq >= 0);
+    let last_seq = last_seq(conn, user_id).await?;
+    Ok(seq.filter(|seq| *seq <= last_seq).unwrap_or(0))
+}
 
 const NOTE: &str = "note";
 const VERSION: &str = "version";
@@ -155,12 +181,24 @@ impl Allowance {
         })
     }
 
-    /// The limit on one request, whatever becomes of its items.
-    pub(super) fn check_upload(&self, size: i64) -> AppResult<()> {
-        if size > self.max_upload_mb * 1024 * 1024 {
+    /// The limit on one push, whatever becomes of its items.
+    pub(super) fn check_push(&self, items: usize, size: i64) -> AppResult<()> {
+        self.check_items(items, size, self.max_upload_mb)
+    }
+
+    /// The limit on what one request adds to a copy being prepared. A page of a pull
+    /// always fits: the account's own limit may have been lowered since it stored what
+    /// it is moving, and whatever couldn't be sent would be lost.
+    pub(super) fn check_prepared(&self, items: usize, size: i64) -> AppResult<()> {
+        self.check_items(items, size, self.max_upload_mb.max(PAGE_BYTES / (1024 * 1024)))
+    }
+
+    /// An item by itself may be as large as items can be. One over the account's limit
+    /// could otherwise never be sent, however the device divided what it has.
+    fn check_items(&self, items: usize, size: i64, limit_mb: i64) -> AppResult<()> {
+        if items > 1 && size > limit_mb * 1024 * 1024 {
             return Err(AppError::PayloadTooLarge(format!(
-                "The upload is over your limit of {}MB",
-                self.max_upload_mb
+                "The upload is over your limit of {limit_mb}MB"
             )));
         }
         Ok(())
@@ -219,8 +257,8 @@ impl Allowance {
 enum Verdict {
     /// Accepted, and has to be stored.
     Store,
-    /// Accepted, and held already.
-    Held,
+    /// Accepted, and held already, at this revision.
+    Held(String),
     Reject,
     Skip,
 }
@@ -236,8 +274,8 @@ async fn judge(
     let head = ItemRepository::head(&mut *conn, user_id, generation, &item.kind, &item.id).await?;
 
     if item.kind == VERSION {
-        if head.is_some() {
-            return Ok(Verdict::Held);
+        if let Some(head) = head {
+            return Ok(Verdict::Held(head.rev));
         }
         let note_id = item.note_id.as_deref().unwrap_or_default();
         let note = ItemRepository::head(conn, user_id, generation, NOTE, note_id).await?;
@@ -249,7 +287,7 @@ async fn judge(
 
     Ok(match head {
         None => Verdict::Store,
-        Some(head) if head.rev == item.rev => Verdict::Held,
+        Some(head) if head.rev == item.rev => Verdict::Held(head.rev),
         Some(head) if item.ancestors.contains(&head.rev) => Verdict::Store,
         Some(_) => Verdict::Reject,
     })
@@ -308,10 +346,10 @@ async fn missing_blobs(
     conn: &mut SqliteConnection,
     user_id: &str,
     generation: i64,
-    accepted: &[&SealedItem],
+    accepted: &[(&SealedItem, String)],
 ) -> AppResult<Vec<String>> {
     let mut missing = BTreeSet::new();
-    for item in accepted {
+    for (item, _) in accepted {
         // The whole limit for each, not what is left of it: some may be in already,
         // and a reply with room left has to mean that there are no more
         let ids = ItemRepository::missing_blobs(
@@ -351,9 +389,11 @@ pub async fn push(
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     VaultRepository::require(&mut tx, user_id, generation, &key_id).await?;
     let mut allowance = Allowance::read(&mut tx, user_id, &state.config).await?;
-    allowance.check_upload(size)?;
+    allowance.check_push(items.len(), size)?;
     let now = chrono::Utc::now().to_rfc3339();
 
+    // Each with the revision that is stored now. A version isn't replaced, so that may
+    // not be the one that was sent
     let mut accepted = Vec::new();
     let mut refused = Vec::new();
     let mut skipped = Vec::new();
@@ -375,9 +415,9 @@ pub async fn push(
                         .await?;
                 }
                 stored += 1;
-                accepted.push(item);
+                accepted.push((item, item.rev.clone()));
             }
-            Verdict::Held => accepted.push(item),
+            Verdict::Held(rev) => accepted.push((item, rev)),
             Verdict::Reject => refused.push(item),
             Verdict::Skip => skipped.push(item),
         }
@@ -413,11 +453,7 @@ pub async fn push(
     Ok(Json(SealedPushResponse {
         accepted: accepted
             .into_iter()
-            .map(|item| AcceptedItem {
-                kind: item.kind.clone(),
-                id: item.id.clone(),
-                rev: item.rev.clone(),
-            })
+            .map(|(item, rev)| AcceptedItem { kind: item.kind.clone(), id: item.id.clone(), rev })
             .collect(),
         rejected,
         skipped: skipped
@@ -441,7 +477,7 @@ pub async fn pull(
     // One transaction, so that the page is of the vault that was checked
     let mut tx = state.pool.begin().await?;
     VaultRepository::require(&mut tx, user_id, req.generation, &req.key_id).await?;
-    let from = cursor_start(&mut tx, user_id, &req.cursor, None).await?;
+    let from = cursor_start(&mut tx, user_id, req.generation, &req.cursor).await?;
     let page =
         ItemRepository::page(&mut tx, user_id, req.generation, from, limit, PAGE_BYTES).await?;
     let inbox_count = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_items WHERE user_id = ?")
@@ -461,7 +497,7 @@ pub async fn pull(
 
     Ok(Json(SealedPullResponse {
         items: page.items,
-        next_cursor: encode_cursor(page.end),
+        next_cursor: encode_cursor(req.generation, page.end),
         has_more: page.remaining > 0,
         remaining: page.remaining,
         inbox_count,

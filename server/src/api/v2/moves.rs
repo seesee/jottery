@@ -14,17 +14,19 @@ use std::sync::Arc;
 use super::{
     blobs::{check_id, read_file},
     read_body,
-    sync::{validate_items, Allowance},
-    vault::{validate_key, KeyResponse},
-    MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES, OLD_COPY_RETENTION_DAYS,
+    sync::{cursor_start, validate_items, Allowance},
+    vault::{validate_key, KeyResponse, MAX_GENERATION},
+    MAX_ABSENT, MAX_LIST_BYTES, MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES, OLD_COPY_RETENTION_DAYS,
 };
 use crate::{
-    api::{extractors::AuthClient, sse::SyncNotification, sync::cursor_start},
+    api::{
+        extractors::AuthClient, sse::SyncNotification, sync::cursor_start as old_cursor_start,
+    },
     db::{
         BlobRepository, HeldMove, ItemRepository, MoveRepository, PreparedCopy, VaultRepository,
     },
     error::{AppError, AppResult},
-    models::{MoveInfo, PreparedItem, SealedItem, VaultState},
+    models::{LeftBehind, MoveInfo, PreparedItem, SealedItem, VaultState},
     AppState,
 };
 
@@ -117,8 +119,12 @@ pub struct CommitRequest {
     /// How many of each the device has sent.
     items: i64,
     blobs: i64,
-    /// The cursor the live copy was read up to.
+    /// The cursor the live copy was read up to: one of the old format's pull for an
+    /// account that hasn't moved, and of the sealed one otherwise.
     read_up_to: String,
+    /// What the copy lacks on purpose, as the device couldn't open or convert it.
+    #[serde(default)]
+    left_behind: Option<LeftBehind>,
 }
 
 /// Whether another device may take this move over: the one doing it has been
@@ -165,6 +171,10 @@ pub async fn start(
     } else {
         let generation =
             MoveRepository::next_generation(&mut tx, user_id, vault.generation).await?;
+        // A client couldn't hold it exactly. Only one that made up its numbers gets here
+        if generation > MAX_GENERATION {
+            return Err(AppError::BadRequest("No generation is left".to_string()));
+        }
         Some(MoveRepository::start(&mut tx, user_id, client_id, generation).await?)
     };
     tx.commit().await?;
@@ -266,7 +276,7 @@ pub async fn put_items(
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let generation = MoveRepository::hold(&mut tx, user_id, client_id, &move_id).await?;
     let allowance = Allowance::read(&mut tx, user_id, &state.config).await?;
-    allowance.check_upload(size)?;
+    allowance.check_prepared(items.len(), size)?;
 
     let now = chrono::Utc::now().to_rfc3339();
     let mut growth = 0;
@@ -303,14 +313,11 @@ pub async fn put_blob(
 
     // Before any of the body is read, as for an ordinary file. It also counts as
     // activity, so that a slow upload doesn't cost the device its move
-    let limit = {
-        let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-        MoveRepository::hold(&mut tx, user_id, client_id, &move_id).await?;
-        let allowance = Allowance::read(&mut tx, user_id, &state.config).await?;
-        tx.commit().await?;
-        allowance.file_limit(&state.config)
-    };
-    let data = read_file(request, limit).await?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    MoveRepository::hold(&mut tx, user_id, client_id, &move_id).await?;
+    tx.commit().await?;
+    // Not the account's own limit, which may have been lowered since it stored this file
+    let data = read_file(request, state.config.max_payload_size).await?;
 
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let generation = MoveRepository::hold(&mut tx, user_id, client_id, &move_id).await?;
@@ -348,8 +355,12 @@ pub async fn commit(
     AuthClient(client): AuthClient,
     body: Result<Json<CommitRequest>, JsonRejection>,
 ) -> AppResult<Json<KeyResponse>> {
-    let req = read_body(body)?;
+    let mut req = read_body(body)?;
     validate_key(&req.key_id, &req.wrapped_key)?;
+    let left_behind = req.left_behind.take().unwrap_or_default();
+    if left_behind.longest_list() > MAX_LIST_BYTES {
+        return Err(AppError::PayloadTooLarge("Too much is left behind".to_string()));
+    }
     let (user_id, client_id) = (client.user_id.as_str(), client.client_id.as_str());
 
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -379,19 +390,36 @@ pub async fn commit(
     if VaultRepository::key_time(&mut tx, user_id, &vault).await? != req.key_updated_at {
         return Err(VaultRepository::key_changed());
     }
-    let conflict = |code, message: &str| AppError::Coded {
+    let conflict = |code, message: &str, extra| AppError::Coded {
         status: StatusCode::CONFLICT,
         code,
         message: message.to_string(),
-        extra: None,
+        extra,
     };
-    // A cursor the server didn't give reads as the very start, as it does for a pull
-    let read_up_to = cursor_start(&mut tx, user_id, &req.read_up_to, None).await?;
+    // A cursor the server didn't give for this vault reads as the very start, as it does
+    // for a pull
+    let read_up_to = if vault.state == VaultState::Legacy {
+        old_cursor_start(&mut tx, user_id, &req.read_up_to, None).await?
+    } else {
+        cursor_start(&mut tx, user_id, vault.generation, &req.read_up_to).await?
+    };
     if VaultRepository::has_changed_since(&mut tx, user_id, &vault, read_up_to).await? {
-        return Err(conflict("copy_changed", "The vault has changed since it was read"));
+        return Err(conflict("copy_changed", "The vault has changed since it was read", None));
     }
     if MoveRepository::counts(&mut tx, user_id, generation).await? != (req.items, req.blobs) {
-        return Err(conflict("copy_incomplete", "The new copy doesn't hold what was sent"));
+        return Err(conflict("copy_incomplete", "The new copy doesn't hold what was sent", None));
+    }
+    // The device counts what it has sent, and can be wrong about what it had to send.
+    // After this there is no other copy of what is missing
+    let absent =
+        MoveRepository::absent(&mut tx, user_id, &vault, generation, &left_behind, MAX_ABSENT)
+            .await?;
+    if !absent.is_empty() {
+        return Err(conflict(
+            "copy_incomplete",
+            "The new copy lacks something that the vault holds",
+            Some(serde_json::json!({ "absent": absent })),
+        ));
     }
 
     let now = chrono::Utc::now();

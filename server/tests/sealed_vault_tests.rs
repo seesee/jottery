@@ -608,6 +608,25 @@ async fn a_key_id_of_any_other_form_is_refused() {
 }
 
 #[tokio::test]
+async fn a_body_that_cannot_be_read_is_refused_without_quoting_it() {
+    let f = setup().await;
+    let body = first_key(1, &new_key_id(), "wrapped");
+    for (field, value) in [
+        ("generation", json!("secret")),
+        ("keyId", json!(["secret"])),
+        ("wrappedKey", json!({ "secret": 1 })),
+        ("wrappedKey", Value::Null),
+        ("replace", json!("secret")),
+    ] {
+        let mut body = body.clone();
+        body[field] = value;
+        let (status, reply) = put_key(&f.app, &f.api_key, body, None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {reply}");
+        assert!(!reply.to_string().contains("secret"), "{field}: {reply}");
+    }
+}
+
+#[tokio::test]
 async fn a_generation_no_client_can_hold_is_refused() {
     let f = setup().await;
     let key_id = new_key_id();

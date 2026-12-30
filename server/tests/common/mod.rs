@@ -647,8 +647,34 @@ pub fn naming(mut item: Value, files: &[&str]) -> Value {
     item
 }
 
+/// Everything that one pull returned, in either format, as a commit names what it
+/// leaves behind.
+pub fn all_in(page: &Value) -> Value {
+    let list = |field: &str| page[field].as_array().cloned().unwrap_or_default();
+    let named = |kind: &str, field: &str, id: &str| -> Vec<Value> {
+        list(field).iter().map(|row| serde_json::json!({ "kind": kind, "id": row[id] })).collect()
+    };
+    let mut items: Vec<Value> = list("items")
+        .iter()
+        .map(|item| serde_json::json!({ "kind": item["kind"], "id": item["id"] }))
+        .collect();
+    items.extend(named("note", "notes", "id"));
+    items.extend(named("note", "deletions", "id"));
+    items.extend(named("version", "versions", "versionKey"));
+    items.extend(named("search", "savedSearches", "id"));
+
+    let mut blobs: Vec<Value> = Vec::new();
+    for item in list("items") {
+        blobs.extend(item["blobs"].as_array().unwrap().iter().cloned());
+    }
+    for note in list("notes") {
+        blobs.extend(note["attachments"].as_array().unwrap().iter().map(|file| file["id"].clone()));
+    }
+    serde_json::json!({ "items": items, "blobs": blobs })
+}
+
 /// Move an account to a new key as far as it goes without the switch: a copy of one
-/// note with one file. Returns the body of the commit.
+/// note with one file, which leaves the rest behind. Returns the body of the commit.
 pub async fn prepare_move(app: &Router, api_key: &str) -> Value {
     let next = "/api/v2/vault/next";
     let (status, started) =
@@ -670,15 +696,15 @@ pub async fn prepare_move(app: &Router, api_key: &str) -> Value {
     assert_eq!(app.clone().oneshot(file).await.unwrap().status(), StatusCode::CREATED);
 
     let (_, vault) = call(app, "GET", "/api/v2/vault", Some(api_key), None).await;
-    let (key_updated_at, cursor) = if vault["state"] == "ready" {
+    let (key_updated_at, page) = if vault["state"] == "ready" {
         let named =
             (vault["generation"].as_i64().unwrap(), vault["keyId"].as_str().unwrap().to_string());
         let page = pull_sealed(app, api_key, &named, "", Some(500)).await;
-        (vault["keyUpdatedAt"].clone(), page["nextCursor"].clone())
+        (vault["keyUpdatedAt"].clone(), page)
     } else {
         let page = pull(app, api_key, serde_json::json!({ "cursor": "", "limit": 500 })).await;
         let (_, key) = call(app, "GET", "/api/v1/auth/wrapped-key", Some(api_key), None).await;
-        (key["updatedAt"].clone(), page["nextCursor"].clone())
+        (key["updatedAt"].clone(), page)
     };
     serde_json::json!({
         "moveId": move_id,
@@ -687,7 +713,8 @@ pub async fn prepare_move(app: &Router, api_key: &str) -> Value {
         "keyUpdatedAt": key_updated_at,
         "items": 1,
         "blobs": 1,
-        "readUpTo": cursor,
+        "readUpTo": page["nextCursor"],
+        "leftBehind": all_in(&page),
     })
 }
 

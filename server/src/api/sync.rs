@@ -121,11 +121,11 @@ fn edit_wins_over_deletion(edit: &str, deletion: &str) -> bool {
     }
 }
 
-pub(crate) fn encode_cursor(seq: i64) -> String {
+fn encode_cursor(seq: i64) -> String {
     format!("{CURSOR_PREFIX}{seq}")
 }
 
-pub(crate) fn decode_cursor(cursor: &str) -> Option<i64> {
+fn decode_cursor(cursor: &str) -> Option<i64> {
     cursor
         .strip_prefix(CURSOR_PREFIX)?
         .parse()
@@ -1142,6 +1142,17 @@ struct PullPage {
     next_cursor: Option<String>,
 }
 
+/// The highest position in a user's change sequence so far.
+pub(crate) async fn last_seq(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
+    let last_seq = sqlx::query_scalar!(
+        "SELECT last_seq FROM sync_state WHERE user_id = ?",
+        user_id
+    )
+    .fetch_optional(conn)
+    .await?;
+    Ok(last_seq.unwrap_or(0))
+}
+
 /// Where a cursor pull starts from. A cursor this server didn't issue, or one
 /// ahead of its sequence because the database was restored from a backup, can't
 /// be trusted, so it restarts just as an empty cursor does. That can only send
@@ -1152,14 +1163,7 @@ pub(crate) async fn cursor_start(
     cursor: &str,
     last_sync_at: Option<&str>,
 ) -> Result<i64, sqlx::Error> {
-    let last_seq = sqlx::query_scalar!(
-        "SELECT last_seq FROM sync_state WHERE user_id = ?",
-        user_id
-    )
-    .fetch_optional(&mut *conn)
-    .await?
-    .unwrap_or(0);
-
+    let last_seq = last_seq(&mut *conn, user_id).await?;
     if let Some(seq) = decode_cursor(cursor).filter(|seq| *seq <= last_seq) {
         return Ok(seq);
     }

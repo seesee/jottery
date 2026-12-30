@@ -788,24 +788,52 @@ async fn a_request_holds_at_most_a_thousand_items() {
 }
 
 #[tokio::test]
-async fn the_upload_limit_is_for_each_request() {
-    let f = setup().await;
+async fn an_account_whose_upload_limit_was_lowered_can_still_move_everything() {
+    // What it holds was stored under a higher one, and would otherwise be left behind
+    let config = Config { max_payload_size: 2 * MB, ..test_config() };
+    let f = setup_with(config).await;
     ready_vault(&f.app, &f.key).await;
     f.sql("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
     let (move_id, generation) = f.started(&f.key, false).await;
-    let half = |id: &str| sealed_with_data("note", id, "r1", &[], &vec![2; MB / 2]);
+    let of = |id: &str, size| sealed_with_data("note", id, "r1", &[], &vec![2; size]);
 
-    // Two halves, and what is stored beside them
-    let (status, _) = f.stage(&f.key, &move_id, [half("a"), half("b")]).await;
+    // Together no more than a page of a pull
+    f.staged(&move_id, [of("a", 8 * MB - 1000), of("b", 8 * MB - 1000)]).await;
+    let (status, _) = f.stage(&f.key, &move_id, [of("c", 8 * MB), of("d", 8 * MB)]).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    f.staged(&move_id, [half("a")]).await;
-    f.staged(&move_id, [half("b")]).await;
 
-    let (status, _) = f.stage_file(&f.key, &move_id, "f", vec![1; MB + 1]).await;
-    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
-    let (status, _) = f.stage_file(&f.key, &move_id, "f", vec![1; MB]).await;
+    // Files, up to the server's own limit
+    let (status, _) = f.stage_file(&f.key, &move_id, "f", vec![1; 2 * MB]).await;
     assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = f.stage_file(&f.key, &move_id, "g", vec![1; 2 * MB + 1]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(f.rows(generation).await, [2, 0, 1, 1]);
+}
+
+#[tokio::test]
+async fn an_accounts_higher_limit_holds_for_what_is_staged() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    f.sql("UPDATE users SET max_upload_size_mb = 18 WHERE id = ?").await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    let of = |id: &str, size| sealed_with_data("note", id, "r1", &[], &vec![2; size]);
+
+    f.staged(&move_id, [of("a", 8 * MB), of("b", 9 * MB)]).await;
+    let (status, _) = f.stage(&f.key, &move_id, [of("a", 9 * MB), of("b", 9 * MB)]).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+#[tokio::test]
+async fn an_item_by_itself_is_staged_whatever_its_size() {
+    let config = Config { max_note_content_size: 17 * MB, ..test_config() };
+    let f = setup_with(config).await;
+    ready_vault(&f.app, &f.key).await;
+    f.sql("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
+    let (move_id, generation) = f.started(&f.key, false).await;
+
+    f.staged(&move_id, [sealed_with_data("note", "a", "r1", &[], &vec![2; 18 * MB])]).await;
+
+    assert_eq!(f.rows(generation).await, [1, 0, 0, 0]);
 }
 
 #[tokio::test]
@@ -1127,6 +1155,28 @@ async fn what_is_left_at_an_empty_accounts_generation_can_go() {
     assert_eq!(f.rows(2).await, [0; 4]);
 }
 
+#[tokio::test]
+async fn no_move_goes_above_the_highest_generation() {
+    const HIGHEST: i64 = (1 << 53) - 1;
+    let f = setup().await;
+    let first_key = json!({
+        "generation": HIGHEST - 1, "keyId": new_key_id(), "wrappedKey": "w", "replace": false,
+    });
+    let uri = "/api/v2/vault/key";
+    let (status, reply) = call(&f.app, "PUT", uri, Some(&f.key), Some(first_key)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (move_id, generation) = f.prepared(&f.key).await;
+    assert_eq!(generation, HIGHEST);
+    f.committed(&f.key, &f.commit_of(&f.key, &move_id, 1, 1).await).await;
+
+    let before = f.standing().await;
+    let (status, reply) = f.start(&f.key, false).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(f.standing().await, before);
+    assert_eq!(f.inspect(&f.key).await.0, StatusCode::NOT_FOUND);
+}
+
 // An account emptied meanwhile
 
 /// What an unfinished deletion of a copy can leave: a note, its link and file, and
@@ -1322,7 +1372,7 @@ impl Fixture {
     }
 
     /// Read the live copy to its end, as a device that converts it does: the time of
-    /// its wrapped key, and the cursor.
+    /// its wrapped key, and the last page.
     async fn read(&self, key: &str) -> (Value, Value) {
         let vault = self.vault(key).await;
         if vault["state"] == "ready" {
@@ -1330,17 +1380,18 @@ impl Fixture {
                 (vault["generation"].as_i64().unwrap(), vault["keyId"].as_str().unwrap().into());
             let page = pull_sealed(&self.app, key, &named, "", Some(500)).await;
             assert_eq!(page["hasMore"], false);
-            return (vault["keyUpdatedAt"].clone(), page["nextCursor"].clone());
+            return (vault["keyUpdatedAt"].clone(), page);
         }
         let page = pull(&self.app, key, json!({ "cursor": "", "limit": 500 })).await;
         assert_eq!(page["hasMore"], false);
         let (_, wrapped) = call(&self.app, "GET", "/api/v1/auth/wrapped-key", Some(key), None).await;
-        (wrapped["updatedAt"].clone(), page["nextCursor"].clone())
+        (wrapped["updatedAt"].clone(), page)
     }
 
-    /// A commit of the live copy as it is now, with these counts.
+    /// A commit of the live copy as it is now, with these counts. It leaves behind
+    /// whatever wasn't prepared.
     async fn commit_of(&self, key: &str, move_id: &str, items: i64, blobs: i64) -> Value {
-        let (key_updated_at, cursor) = self.read(key).await;
+        let (key_updated_at, page) = self.read(key).await;
         json!({
             "moveId": move_id,
             "keyId": new_key_id(),
@@ -1348,7 +1399,8 @@ impl Fixture {
             "keyUpdatedAt": key_updated_at,
             "items": items,
             "blobs": blobs,
-            "readUpTo": cursor,
+            "readUpTo": page["nextCursor"],
+            "leftBehind": all_in(&page),
         })
     }
 
@@ -1479,7 +1531,7 @@ async fn a_commit_is_told_of_the_first_thing_to_put_right() {
         // Everything is wrong, and then one thing less each time
         let mut body = with(&right, "moveId", new_id());
         body["keyUpdatedAt"] = json!("2026-01-01T00:00:00Z");
-        body["readUpTo"] = json!("v1.0");
+        body["readUpTo"] = json!("");
         body["items"] = json!(2);
         body["blobs"] = json!(0);
         for (code, field) in [
@@ -1577,8 +1629,9 @@ async fn whatever_a_pull_of_the_old_format_returns_is_noticed() {
 
         let (_, reply) = f.commit(&f.key, &body).await;
         assert_eq!(reply["code"], "copy_changed", "{what}: {reply}");
-        let body = with(&body, "readUpTo", f.read(&f.key).await.1);
-        f.committed(&f.key, &body).await;
+        let page = f.read(&f.key).await.1;
+        let body = with(&body, "readUpTo", page["nextCursor"].clone());
+        f.committed(&f.key, &with(&body, "leftBehind", all_in(&page))).await;
     }
 
     // A version is only ever sent with its note, and comes after it: here, on the
@@ -1605,9 +1658,249 @@ async fn a_cursor_the_server_did_not_give_counts_as_none() {
     let body = f.commit_of(&f.key, &move_id, 1, 1).await;
 
     // The last is ahead of all there is, as after a restore from a backup
-    for cursor in ["", "1", "v1.-1", "v1.99"] {
+    for cursor in ["", "1", "v2.1", "v2.1.-1", "v2.1.99"] {
         f.refused(&with(&body, "readUpTo", cursor), "copy_changed").await;
     }
+}
+
+#[tokio::test]
+async fn a_cursor_of_the_other_format_or_another_generation_counts_as_none() {
+    let f = setup().await;
+    fill_old_copy(&f, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let upgrade = f.commit_of(&f.key, &move_id, 1, 1).await;
+    // An account in the old format is read with cursors of version 1
+    let given = upgrade["readUpTo"].as_str().unwrap();
+    let position = given.strip_prefix("v1.").expect("no cursor of version 1");
+    for generation in [0, 1] {
+        let cursor = format!("v2.{generation}.{position}");
+        f.refused(&with(&upgrade, "readUpTo", cursor), "copy_changed").await;
+    }
+    f.committed(&f.key, &upgrade).await;
+
+    // And one that has moved with those of version 2, which say what they are of
+    let (move_id, _) = f.prepared(&f.key).await;
+    let replacement = f.commit_of(&f.key, &move_id, 1, 1).await;
+    let given = replacement["readUpTo"].as_str().unwrap();
+    let position = given.strip_prefix("v2.1.").expect("no cursor of generation 1");
+    for cursor in [format!("v1.{position}"), format!("v2.0.{position}"), format!("v2.2.{position}")]
+    {
+        f.refused(&with(&replacement, "readUpTo", cursor), "copy_changed").await;
+    }
+    f.committed(&f.key, &replacement).await;
+}
+
+// What the copy lacks
+
+/// The refusal of a commit for what its copy lacks, which must have changed nothing.
+async fn absent(f: &Fixture, body: &Value) -> Value {
+    let before = f.standing().await;
+    let (status, reply) = f.commit(&f.key, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["code"], "copy_incomplete", "{reply}");
+    assert_eq!(f.standing().await, before);
+    reply["absent"].clone()
+}
+
+fn named(kind: &str, id: &str) -> Value {
+    json!({ "kind": kind, "id": id })
+}
+
+#[tokio::test]
+async fn a_copy_that_lacks_something_is_refused_unless_it_was_left_behind() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    let live = [
+        sealed("note", "a", "r", &[]),
+        naming(sealed("note", "b", "r", &[]), &["f"]),
+        gone("deleted", "r"),
+        sealed("search", "s", "r", &[]),
+        version_of("b", "b:1"),
+        // The server knows nothing of this kind, but it is part of the vault
+        sealed("template", "t", "r", &[]),
+        // The same id under another kind is another item
+        sealed("search", "both", "r", &[]),
+    ];
+    push_sealed(&f.app, &f.key, &vault, live).await;
+    for file in ["f", "unnamed"] {
+        let uri = format!("/api/v2/blobs/{file}?generation=1&keyId={}", vault.1);
+        assert_eq!(f.put_file(&uri, &f.key, vec![1; 40]).await.0, StatusCode::CREATED);
+    }
+    let (move_id, _) = f.started(&f.key, false).await;
+    f.staged(&move_id, [sealed("note", "a", "n", &[]), sealed("note", "both", "n", &[])]).await;
+    let mut body = f.commit_of(&f.key, &move_id, 2, 0).await;
+
+    for nothing in [Value::Null, json!({}), json!({ "items": [], "blobs": [] })] {
+        let expected = json!({
+            "items": [
+                named("note", "b"),
+                named("note", "deleted"),
+                named("search", "both"),
+                named("search", "s"),
+                named("template", "t"),
+                named("version", "b:1"),
+            ],
+            "blobs": ["f", "unnamed"],
+        });
+        assert_eq!(absent(&f, &with(&body, "leftBehind", nothing)).await, expected);
+    }
+    body.as_object_mut().unwrap().remove("leftBehind");
+    assert_eq!(absent(&f, &body).await["items"].as_array().unwrap().len(), 6);
+
+    // Only what is named, under its own kind, may be left. What isn't absent, or isn't
+    // there at all, doesn't matter
+    let some = json!({
+        "items": [
+            named("note", "b"), named("note", "a"), named("note", "never was"),
+            named("note", "s"), named("version", "b:1"), named("template", "t"),
+        ],
+        "blobs": ["f", "both"],
+    });
+    let expected = json!({
+        "items": [named("note", "deleted"), named("search", "both"), named("search", "s")],
+        "blobs": ["unnamed"],
+    });
+    assert_eq!(absent(&f, &with(&body, "leftBehind", some.clone())).await, expected);
+
+    // The rest can still be sent, or named
+    f.staged(&move_id, [gone("deleted", "n"), sealed("search", "s", "n", &[])]).await;
+    let mut all = some;
+    all["items"].as_array_mut().unwrap().push(named("search", "both"));
+    all["blobs"].as_array_mut().unwrap().push(json!("unnamed"));
+    let mut body = with(&body, "leftBehind", all);
+    body["items"] = json!(4);
+    f.committed(&f.key, &body).await;
+}
+
+#[tokio::test]
+async fn an_upgrade_that_lacks_something_is_refused_too() {
+    let f = setup().await;
+    fill_old_copy(&f, &f.key).await;
+    // A note in the bin is still a note, and a file that never arrived isn't held
+    let mut binned = note_with_attachments("binned", "x", "2024-01-01T00:00:00Z", &["never sent"]);
+    binned["deleted"] = json!(true);
+    binned["deletedAt"] = json!("2024-01-02T00:00:00Z");
+    push(&f.app, &f.key, json!({ "notes": [binned] })).await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    f.staged(&move_id, [sealed("note", "other", "n", &[])]).await;
+    let body = with(&f.commit_of(&f.key, &move_id, 1, 0).await, "leftBehind", Value::Null);
+
+    let expected = json!({
+        "items": [
+            named("note", "binned"),
+            named("note", "n"),
+            named("note", "deleted"),
+            named("search", "s"),
+            named("version", "n:1"),
+        ],
+        "blobs": ["f"],
+    });
+    assert_eq!(absent(&f, &body).await, expected);
+
+    // The ids stay what they were, so that all of it can be found
+    f.staged(
+        &move_id,
+        [
+            sealed("note", "binned", "n", &[]),
+            naming(sealed("note", "n", "n", &[]), &["f"]),
+            gone("deleted", "n"),
+            sealed("search", "s", "n", &[]),
+            version_of("n", "n:1"),
+        ],
+    )
+    .await;
+    assert_eq!(f.stage_file(&f.key, &move_id, "f", vec![1; 40]).await.0, StatusCode::CREATED);
+    let mut body = with(&body, "items", 6);
+    body["blobs"] = json!(1);
+    f.committed(&f.key, &body).await;
+}
+
+#[tokio::test]
+async fn the_versions_of_a_note_that_is_deleted_in_the_copy_are_not_absent() {
+    for legacy in [false, true] {
+        let f = setup().await;
+        if legacy {
+            fill_old_copy(&f, &f.key).await;
+        } else {
+            let vault = ready_vault(&f.app, &f.key).await;
+            let live = [sealed("note", "n", "r", &[]), version_of("n", "n:1")];
+            push_sealed(&f.app, &f.key, &vault, live).await;
+        }
+        let (move_id, _) = f.started(&f.key, false).await;
+        f.staged(&move_id, [sealed("note", "n", "n", &[])]).await;
+        let body = f.commit_of(&f.key, &move_id, 1, 0).await;
+        let rest = json!({ "items": [named("note", "deleted"), named("search", "s")], "blobs": ["f"] });
+        let body = with(&body, "leftBehind", rest);
+        assert_eq!(absent(&f, &body).await["items"], json!([named("version", "n:1")]), "{legacy}");
+
+        f.staged(&move_id, [gone("n", "n")]).await;
+        f.committed(&f.key, &body).await;
+    }
+}
+
+#[tokio::test]
+async fn at_most_a_thousand_absent_ones_are_named() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    let id = |i: usize| format!("{i:04}");
+    let live: Vec<_> = (0..490).map(|i| sealed("note", &id(i), "r", &[])).collect();
+    push_sealed(&f.app, &f.key, &vault, live).await;
+    let files: Vec<String> = (0..600).map(|i| format!("f{i:03}")).collect();
+    put_sealed(&f.db.pool, &f.user, 1, [], &files.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    let body = with(&f.commit_of(&f.key, &move_id, 0, 0).await, "leftBehind", Value::Null);
+
+    let reply = absent(&f, &body).await;
+    assert_eq!(reply["items"].as_array().unwrap().len(), 490);
+    assert_eq!(reply["blobs"], json!(files[..510]));
+
+    // Those that are left behind take none of the places
+    let some: Vec<Value> = (0..485).map(|i| named("note", &id(i))).collect();
+    let reply = absent(&f, &with(&body, "leftBehind", json!({ "items": some }))).await;
+    assert_eq!(reply["items"].as_array().unwrap().len(), 5);
+    assert_eq!(reply["blobs"], json!(files));
+}
+
+#[tokio::test]
+async fn what_is_left_behind_may_be_long_but_not_endless() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    // As long as an item's own lists may be. An id of the old format can be anything
+    let id = |i: usize, length: usize| format!("{i:06}{}", "\u{1}".repeat(length - 6));
+    let lists = |items: usize, blobs: usize| {
+        json!({
+            "items": (0..items).map(|i| named("note", &id(i, 96))).collect::<Vec<_>>(),
+            "blobs": (0..blobs).map(|i| id(i, 100)).collect::<Vec<_>>(),
+        })
+    };
+    let most = MB / 100;
+
+    for (items, blobs) in [(most + 1, 0), (0, most + 1)] {
+        let (status, reply) =
+            f.commit(&f.key, &with(&body, "leftBehind", lists(items, blobs))).await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+        assert_eq!(reply["error"], "Too much is left behind");
+    }
+    for bad in [json!("n"), json!({ "items": ["n"] }), json!({ "blobs": [1] })] {
+        let (status, reply) = f.commit(&f.key, &with(&body, "leftBehind", bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    }
+    f.committed(&f.key, &with(&body, "leftBehind", lists(most, most))).await;
+}
+
+#[tokio::test]
+async fn counts_that_differ_name_nothing() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    push_sealed(&f.app, &f.key, &vault, [sealed("note", "live", "r", &[])]).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let mut body = f.commit_of(&f.key, &move_id, 2, 1).await;
+    body["leftBehind"] = Value::Null;
+
+    assert_eq!(absent(&f, &body).await, Value::Null);
 }
 
 #[tokio::test]

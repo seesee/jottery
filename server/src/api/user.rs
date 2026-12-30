@@ -315,6 +315,7 @@ pub async fn delete_all_notes(
 ) -> AppResult<StatusCode> {
     let DeleteNotesRequest { current_password, at_least_generation } = request.unwrap_or_default();
     // Below the highest there can be, to leave one for the empty account
+    let names_generation = at_least_generation.is_some();
     let seen = at_least_generation
         .map_or(Some(0), |seen| seen.as_i64())
         .filter(|seen| (0..MAX_GENERATION).contains(seen))
@@ -347,6 +348,14 @@ pub async fn delete_all_notes(
             source_client_id: String::new(),
         });
     } else {
+        // The caller would believe that the account is now empty at a generation above
+        // that one, and it has none. Nothing has been deleted, nor its move ended, as
+        // this drops the transaction
+        if names_generation {
+            return Err(AppError::BadRequest(
+                "This account has no sealed vault, so it has no generation".to_string(),
+            ));
+        }
         let notes_deleted = UserRepository::delete_all_notes_data(&mut tx, &user_id).await?;
         tx.commit().await?;
         tracing::info!("Deleted {} notes for user {}", notes_deleted, user_id);

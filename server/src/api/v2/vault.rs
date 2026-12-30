@@ -1,5 +1,5 @@
 use axum::{
-    extract::State,
+    extract::{rejection::JsonRejection, State},
     http::{header::IF_MATCH, HeaderMap},
     Json,
 };
@@ -7,6 +7,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+use super::read_body;
 use crate::{
     api::{
         auth::{validate_wrapped_blob, write_condition, WriteCondition},
@@ -25,8 +26,7 @@ pub const MAX_GENERATION: i64 = (1 << 53) - 1;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PutKeyRequest {
-    // Read as any JSON value, so that every bad one gets 400 rather than some 422
-    generation: serde_json::Value,
+    generation: i64,
     key_id: String,
     wrapped_key: String,
     /// As on the old route: `true` overwrites the wrapped copy, and `false` writes
@@ -72,13 +72,13 @@ pub async fn put_key(
     State(state): State<Arc<AppState>>,
     AuthClient(client): AuthClient,
     headers: HeaderMap,
-    Json(req): Json<PutKeyRequest>,
+    body: Result<Json<PutKeyRequest>, JsonRejection>,
 ) -> AppResult<Json<KeyResponse>> {
-    let generation = req
-        .generation
-        .as_i64()
-        .filter(|generation| (1..=MAX_GENERATION).contains(generation))
-        .ok_or_else(|| AppError::BadRequest("Invalid generation".to_string()))?;
+    let req = read_body(body)?;
+    let generation = req.generation;
+    if !(1..=MAX_GENERATION).contains(&generation) {
+        return Err(AppError::BadRequest("Invalid generation".to_string()));
+    }
     validate_key(&req.key_id, &req.wrapped_key)?;
     // The old route takes a write with no condition, for clients already released.
     // There are none here.

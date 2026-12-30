@@ -264,6 +264,21 @@ async fn deleting_notes_still_takes_the_password() {
 }
 
 #[tokio::test]
+async fn an_unmoved_account_has_no_generation_to_go_above() {
+    // The client asks for an empty vault above that one, and would believe it got it
+    let f = setup().await;
+    fill_old_format(&f.app, &f.key).await;
+    prepare_move(&f.app, &f.key).await;
+    let before = f.old_rows().await;
+    for seen in [0, 5] {
+        let (status, reply) = f.delete_notes(Some(json!({ "atLeastGeneration": seen }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(f.old_rows().await, before);
+        assert!(f.has_move().await);
+    }
+}
+
+#[tokio::test]
 async fn deleting_an_unmoved_accounts_notes_ends_its_move() {
     // It keeps its wrapped key, and so isn't empty: the commit would otherwise find
     // nothing changed, and bring the deleted notes back
@@ -273,7 +288,7 @@ async fn deleting_an_unmoved_accounts_notes_ends_its_move() {
     let before = f.storage_used().await;
     let mut events = f.state.sync_broadcast.subscribe();
 
-    f.notes_deleted(Some(json!({ "atLeastGeneration": 5 }))).await;
+    f.notes_deleted(None).await;
 
     let (status, reply) = commit_move(&f.app, &f.key, &commit).await;
     assert_eq!((status, &reply["code"]), (StatusCode::CONFLICT, &json!("move_lost")));

@@ -1,6 +1,7 @@
 //! Types for sealed sync, where the server stores what it can't read.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Where an account stands on sealed sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
@@ -78,6 +79,46 @@ pub struct PreparedItem {
     pub kind: String,
     pub id: String,
     pub rev: String,
+}
+
+/// What an item is known by. No two of an account's have the same kind and id.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize, sqlx::FromRow)]
+pub struct ItemName {
+    pub kind: String,
+    pub id: String,
+}
+
+/// What a move leaves out of its copy on purpose. Neither list is checked against what
+/// there is, nor against the rules for ids: those of the old format can break them, and
+/// could then never be named.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct LeftBehind {
+    pub items: HashSet<ItemName>,
+    /// Ids of files.
+    pub blobs: HashSet<String>,
+}
+
+impl LeftBehind {
+    /// The bytes that the longer of the two lists takes.
+    pub fn longest_list(&self) -> usize {
+        let items: usize = self.items.iter().map(|item| item.kind.len() + item.id.len()).sum();
+        let blobs: usize = self.blobs.iter().map(String::len).sum();
+        items.max(blobs)
+    }
+}
+
+/// What a copy lacks, and wasn't said to be left behind.
+#[derive(Serialize)]
+pub struct Absent {
+    pub items: Vec<ItemName>,
+    pub blobs: Vec<String>,
+}
+
+impl Absent {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.blobs.is_empty()
+    }
 }
 
 /// Which vault a request means. It is refused unless both are the account's.

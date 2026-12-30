@@ -1,10 +1,11 @@
 use axum::http::StatusCode;
+use futures::TryStreamExt;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use super::vaults::ALREADY_EXPIRED;
 use crate::{
     error::{AppError, AppResult},
-    models::{MoveInfo, PreparedItem},
+    models::{Absent, ItemName, LeftBehind, MoveInfo, PreparedItem, Vault, VaultState},
 };
 
 /// About how much data one batch of a deletion takes with it, by the size of the rows.
@@ -159,6 +160,66 @@ pub(super) async fn delete_in_batches(
     }
     Ok(true)
 }
+
+/// The items of the vault in use (`?3`) that the copy (`?2`) lacks.
+pub const ABSENT_ITEMS: &str = "SELECT l.kind, l.id FROM items l
+     WHERE l.user_id = ?1 AND l.generation = ?3
+       AND NOT EXISTS (SELECT 1 FROM items p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.kind = l.kind
+                         AND p.id = l.id)
+       AND NOT (l.kind = 'version' AND EXISTS (
+           SELECT 1 FROM items n
+           WHERE n.user_id = ?1 AND n.generation = ?2 AND n.kind = 'note' AND n.id = l.note_id
+             AND n.gone))
+     ORDER BY l.kind, l.id";
+
+/// Its files that the copy lacks, whether or not an item names them.
+pub const ABSENT_BLOBS: &str = "SELECT l.id FROM blobs l
+     WHERE l.user_id = ?1 AND l.generation = ?3
+       AND NOT EXISTS (SELECT 1 FROM blobs p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.id = l.id)
+     ORDER BY l.id";
+
+/// The same for a vault in the old tables, where a deletion is what is a deleted note
+/// here. Without the `+`, SQLite would read every account's rows in the order asked for.
+pub const ABSENT_OLD_ITEMS: [&str; 4] = [
+    "SELECT 'note' AS kind, l.id FROM notes l
+     WHERE l.user_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM items p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.kind = 'note'
+                         AND p.id = l.id)
+     ORDER BY +l.id",
+    "SELECT 'note' AS kind, l.id FROM note_deletions l
+     WHERE l.user_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM items p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.kind = 'note'
+                         AND p.id = l.id)
+       AND NOT EXISTS (SELECT 1 FROM notes n WHERE n.user_id = ?1 AND n.id = l.id)
+     ORDER BY +l.id",
+    "SELECT 'search' AS kind, l.id FROM saved_searches l
+     WHERE l.user_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM items p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.kind = 'search'
+                         AND p.id = l.id)
+     ORDER BY +l.id",
+    "SELECT 'version' AS kind, l.version_key AS id FROM note_versions l
+     WHERE l.user_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM items p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.kind = 'version'
+                         AND p.id = l.version_key)
+       AND NOT EXISTS (SELECT 1 FROM items n
+                       WHERE n.user_id = ?1 AND n.generation = ?2 AND n.kind = 'note'
+                         AND n.id = l.note_id AND n.gone)
+     ORDER BY l.version_key",
+];
+
+/// The files in the old tables, but for those that were announced and never arrived.
+pub const ABSENT_OLD_BLOBS: &str = "SELECT l.attachment_id FROM attachments_meta l
+     WHERE l.user_id = ?1
+       AND NOT EXISTS (SELECT 1 FROM blobs p
+                       WHERE p.user_id = ?1 AND p.generation = ?2 AND p.id = l.attachment_id)
+       AND EXISTS (SELECT 1 FROM attachments_data d WHERE d.id = l.id)
+     ORDER BY l.attachment_id";
 
 /// A move, as the device doing it knows it.
 #[derive(sqlx::FromRow)]
@@ -394,6 +455,55 @@ impl MoveRepository {
         .bind(generation)
         .fetch_one(conn)
         .await
+    }
+
+    /// What the account's vault holds and the copy being prepared at `generation` lacks, but
+    /// for what is left behind on purpose: at most `limit` items and files together, the
+    /// items first. The ids are the same in both, whichever way the vault is moved. The
+    /// versions of a note that is deleted in the copy aren't missing, as they go with it.
+    pub async fn absent(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        vault: &Vault,
+        generation: i64,
+        left_behind: &LeftBehind,
+        limit: usize,
+    ) -> Result<Absent, sqlx::Error> {
+        // The old tables have no generation
+        let (items_sql, blobs_sql, live) = if vault.state == VaultState::Legacy {
+            (&ABSENT_OLD_ITEMS[..], ABSENT_OLD_BLOBS, None)
+        } else {
+            (&[ABSENT_ITEMS][..], ABSENT_BLOBS, Some(vault.generation))
+        };
+
+        // One row at a time, as what is left behind can be most of a vault
+        let mut items: Vec<ItemName> = Vec::new();
+        for &sql in items_sql {
+            let mut query = sqlx::query_as(sql).bind(user_id).bind(generation);
+            if let Some(live) = live {
+                query = query.bind(live);
+            }
+            let mut rows = query.fetch(&mut *conn);
+            while items.len() < limit {
+                let Some(item) = rows.try_next().await? else { break };
+                if !left_behind.items.contains(&item) {
+                    items.push(item);
+                }
+            }
+        }
+        let mut blobs: Vec<String> = Vec::new();
+        let mut query = sqlx::query_scalar(blobs_sql).bind(user_id).bind(generation);
+        if let Some(live) = live {
+            query = query.bind(live);
+        }
+        let mut rows = query.fetch(conn);
+        while items.len() + blobs.len() < limit {
+            let Some(id) = rows.try_next().await? else { break };
+            if !left_behind.blobs.contains(&id) {
+                blobs.push(id);
+            }
+        }
+        Ok(Absent { items, blobs })
     }
 
     /// Delete all rows of a generation at once, for a transaction that is about to

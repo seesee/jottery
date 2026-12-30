@@ -352,9 +352,10 @@ async fn a_version_that_exists_is_accepted_and_never_overwritten() {
         .await;
     let seq = f.seq("v").await;
 
-    // Another state, and even another note: a version is only ever written once
+    // Another state, and even another note: a version is only ever written once. The
+    // reply says which one is held, so that a device can tell that its own isn't
     for again in [version_of(&id, "v", "r2"), version_of(&other, "v", "r1")] {
-        assert_eq!(f.push([again.clone()]).await, reply(accepted(&[&again])));
+        assert_eq!(f.push([again]).await, reply(accepted(&[&first])));
     }
 
     assert_eq!(f.get("version/v").await.1, first);
@@ -746,6 +747,40 @@ async fn the_size_counted_before_storing_is_the_one_counted_after() {
 }
 
 #[tokio::test]
+async fn an_item_by_itself_is_taken_whatever_the_accounts_limit() {
+    // It could otherwise never sync, and nothing the device does would change that
+    let f = setup().await;
+    f.update_account("UPDATE users SET max_upload_size_mb = 1 WHERE id = ?").await;
+
+    f.push([of_size(&new_id(), "r1", 3 * MB)]).await;
+
+    assert_eq!(f.stored().await.len(), 1);
+}
+
+#[tokio::test]
+async fn the_largest_item_fits_in_a_request_whatever_its_limit() {
+    let config = Config { max_payload_size: MB, max_note_content_size: 2 * MB, ..test_config() };
+    let f = setup_with(config).await;
+    let mut largest = sealed_with_data("note", &new_id(), "r1", &[], &vec![2; 3 * MB]);
+    largest["ancestors"] = json!(vec![rev("old"); MB / 22]);
+    // Short names, whose quotes and escapes add more than what they say
+    largest["blobs"] = (0..MB / 4).map(|i| json!(format!("\"\\{:02}", i % 100))).collect();
+
+    f.push([largest.clone()]).await;
+
+    let (move_id, _) = {
+        let (status, reply) =
+            call(&f.app, "POST", "/api/v2/vault/next", Some(&f.key), Some(json!({}))).await;
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        (reply["moveId"].clone(), ())
+    };
+    let body = json!({ "moveId": move_id, "items": [largest] });
+    let (status, reply) =
+        call(&f.app, "PUT", "/api/v2/vault/next/items", Some(&f.key), Some(body)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{reply}");
+}
+
+#[tokio::test]
 async fn long_lists_count_towards_the_upload_limit() {
     for (name, grow, limit) in [
         ("ancestors", long_history as fn(Value) -> Value, 1),
@@ -959,13 +994,38 @@ async fn long_lists_end_a_page_early() {
 }
 
 #[tokio::test]
+async fn a_cursor_of_another_generation_starts_again() {
+    let f = setup().await;
+    f.push([sealed("note", "n", "old", &[])]).await;
+    let prepared = prepare_move(&f.app, &f.key).await;
+    // So the cursor is past all that the copy holds
+    f.push([sealed("note", "late", "r1", &[])]).await;
+    let page = f.pull("", None).await;
+    let cursor = page["nextCursor"].as_str().unwrap();
+    assert!(cursor.starts_with("v2.1."), "{cursor}");
+    let mut body = prepared;
+    body["readUpTo"] = json!(cursor);
+    body["leftBehind"] = all_in(&page);
+    let (status, reply) = commit_move(&f.app, &f.key, &body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+
+    let new = (2, body["keyId"].as_str().unwrap().to_string());
+    let page = pull_sealed(&f.app, &f.key, &new, cursor, None).await;
+
+    assert_eq!(page["items"][0]["rev"], json!(rev("new")));
+    let cursor = page["nextCursor"].as_str().unwrap();
+    assert!(cursor.starts_with("v2.2."), "{cursor}");
+    assert_eq!(pull_sealed(&f.app, &f.key, &new, cursor, None).await["items"], json!([]));
+}
+
+#[tokio::test]
 async fn an_unusable_cursor_starts_again() {
     let f = setup().await;
     let note = sealed("note", &new_id(), "r1", &[]);
     f.push([note.clone()]).await;
 
     // Not ours, or ahead of this server because it was restored from a backup
-    for cursor in ["", "nonsense", "v1.-1", "v1.999999", "v9.1"] {
+    for cursor in ["", "nonsense", "v1.1", "v2.1", "v2.1.-1", "v2.1.999999", "v9.1.1"] {
         assert_eq!(f.pull(cursor, None).await["items"], json!([note]), "{cursor:?}");
     }
 }

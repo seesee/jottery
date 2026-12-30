@@ -5,7 +5,7 @@ mod common;
 
 use axum::{http::StatusCode, Router};
 use common::*;
-use jottery_server::db::{items, BlobRepository, MoveRepository, VaultRepository};
+use jottery_server::db::{items, moves, BlobRepository, MoveRepository, VaultRepository};
 use serde_json::{json, Value};
 
 struct Fixture {
@@ -118,6 +118,31 @@ async fn the_versions_of_deleted_notes_are_found_from_those_notes() {
             "SEARCH i USING INDEX idx_items_note (user_id=? AND generation=? AND note_id=?)",
         ]
     );
+}
+
+#[tokio::test]
+async fn what_a_copy_lacks_is_found_from_the_accounts_own_rows() {
+    // As part of a move's commit, once for each row of the vault. Only a row of the
+    // account may be read, and each is looked for in the copy by its name
+    let db = migrated_db().await;
+    let looked_for = "SEARCH p USING COVERING INDEX sqlite_autoindex_items_1 \
+                      (user_id=? AND generation=? AND kind=? AND id=?)";
+    let file_looked_for =
+        "SEARCH p USING COVERING INDEX sqlite_autoindex_blobs_1 (user_id=? AND generation=? AND id=?)";
+    for (sql, own, found) in [
+        (moves::ABSENT_ITEMS, "(user_id=? AND generation=?)", looked_for),
+        (moves::ABSENT_BLOBS, "(user_id=? AND generation=?)", file_looked_for),
+        (moves::ABSENT_OLD_ITEMS[0], "(user_id=?)", looked_for),
+        (moves::ABSENT_OLD_ITEMS[1], "(user_id=?)", looked_for),
+        (moves::ABSENT_OLD_ITEMS[2], "(user_id=?)", looked_for),
+        (moves::ABSENT_OLD_ITEMS[3], "(user_id=?)", looked_for),
+        (moves::ABSENT_OLD_BLOBS, "(user_id=?)", file_looked_for),
+    ] {
+        let plan = query_plan(&db.pool, sql).await;
+        assert!(plan[0].starts_with("SEARCH l ") && plan[0].ends_with(own), "{plan:#?}");
+        assert!(plan.iter().any(|step| step == found), "{plan:#?}");
+        assert!(!plan.iter().any(|step| step.starts_with("SCAN")), "{plan:#?}");
+    }
 }
 
 // Batches
