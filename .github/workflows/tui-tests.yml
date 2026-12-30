@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths:
       - 'tui/**'
-      - 'docs/*-fixture.json'  # Shared with the other clients: search-query-fixture.json, note-title-fixture.json
+      - 'docs/*-fixture.json'  # Shared with the other clients: search-query, note-title, sealed-item and sync-rules
       - 'scripts/smoke-test-tui.sh'
       - '.github/workflows/tui-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
