@@ -335,11 +335,23 @@ const wrappedRefused = [
   spelt('base64 with a spare bit set', (text) => text.replace(/o=$/, 'p=')),
 ];
 
+// ---------------------------------------------------------------- Spellings
+
+// The same count written as other JSON numbers. Only the text of the blob
+// changes, so these open, and no new nonce is needed.
+const respelt = (number) => ({
+  ...ascii,
+  name: `iterations spelt ${number}`,
+  blob: ascii.blob.replace('"iterations":100000', `"iterations":${number}`),
+});
+
+const wrappedSpellings = [respelt('100000.0'), respelt('1e5')];
+
 // ---------------------------------------------------------------- Output
 
 const fixture = {
   description:
-    'The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note\'s id, the version\'s token), not of its own kind and id. The note\'s id is `noteId` in the body; do not split it out of the item\'s id.',
+    'The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note\'s id, the version\'s token), not of its own kind and id. The note\'s id is `noteId` in the body; do not split it out of the item\'s id. `wrappedSpellings` have the shape of `wrapped` and must open: a whole iteration count written as another JSON number.',
   syncKey: b64(syncKey),
   sealKey: b64(sealKey),
   revKey: b64(revKey),
@@ -351,6 +363,7 @@ const fixture = {
   wrapped,
   refused,
   wrappedRefused,
+  wrappedSpellings,
 };
 
 const text = `${JSON.stringify(fixture, null, 2)}\n`;

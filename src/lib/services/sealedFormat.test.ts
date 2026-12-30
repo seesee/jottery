@@ -57,6 +57,7 @@ const fixture = JSON.parse(
   wrapped: Wrapped[];
   refused: Array<{ name: string; kind: string; id: string; rev: string; sealed: string }>;
   wrappedRefused: Wrapped[];
+  wrappedSpellings: Wrapped[];
 };
 
 const syncKey = base64ToUint8Array(fixture.syncKey);
@@ -273,6 +274,11 @@ describe('the wrapped sync key', () => {
   }
 
   it.each(fixture.wrapped)('unwraps with $name', async ({ blob, password, userId, generation }) => {
+    expect(await unwrapSyncKey(blob, password, userId, generation)).toEqual(syncKey);
+  });
+
+  it.each(fixture.wrappedSpellings)('unwraps with $name', async ({ blob, password, userId, generation }) => {
+    expect(blob).not.toBe(usual.blob);
     expect(await unwrapSyncKey(blob, password, userId, generation)).toEqual(syncKey);
   });
 

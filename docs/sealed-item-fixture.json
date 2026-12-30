@@ -1,5 +1,5 @@
 {
-  "description": "The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note's id, the version's token), not of its own kind and id. The note's id is `noteId` in the body; do not split it out of the item's id.",
+  "description": "The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note's id, the version's token), not of its own kind and id. The note's id is `noteId` in the body; do not split it out of the item's id. `wrappedSpellings` have the shape of `wrapped` and must open: a whole iteration count written as another JSON number.",
   "syncKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
   "sealKey": "njVKvyXYD8dj3UdpKS6YzmRBIIlETEZvVhXklT0Cjck=",
   "revKey": "LiprBXyASaK065ypHvLYk2pDynWdYwshu5CfmHBrzSc=",
@@ -353,6 +353,22 @@
       "userId": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
       "generation": 1,
       "blob": "{\"v\":2,\"kdf\":\"pbkdf2-sha256\",\"iterations\":100000,\"salt\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlp=\",\"iv\":\"p6enp6enp6enp6en\",\"ciphertext\":\"gKsiIBoNOI1kXfUefo0ls9WjpL5Fhyzk6+OtoiatcbgMAzPunXOqxAGuovxF7Yf+\"}"
+    }
+  ],
+  "wrappedSpellings": [
+    {
+      "name": "iterations spelt 100000.0",
+      "password": "correct horse battery staple",
+      "userId": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+      "generation": 1,
+      "blob": "{\"v\":2,\"kdf\":\"pbkdf2-sha256\",\"iterations\":100000.0,\"salt\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=\",\"iv\":\"p6enp6enp6enp6en\",\"ciphertext\":\"gKsiIBoNOI1kXfUefo0ls9WjpL5Fhyzk6+OtoiatcbgMAzPunXOqxAGuovxF7Yf+\"}"
+    },
+    {
+      "name": "iterations spelt 1e5",
+      "password": "correct horse battery staple",
+      "userId": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+      "generation": 1,
+      "blob": "{\"v\":2,\"kdf\":\"pbkdf2-sha256\",\"iterations\":1e5,\"salt\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=\",\"iv\":\"p6enp6enp6enp6en\",\"ciphertext\":\"gKsiIBoNOI1kXfUefo0ls9WjpL5Fhyzk6+OtoiatcbgMAzPunXOqxAGuovxF7Yf+\"}"
     }
   ]
 }

@@ -28,11 +28,13 @@ const SALT_BYTES: usize = 32;
 const WRAP_ITERATIONS: u32 = 1_000_000;
 const MIN_ITERATIONS: u32 = 100_000;
 const MAX_ITERATIONS: u32 = 10_000_000;
+// The web client holds no larger whole number exactly
+const MAX_GENERATION: u64 = (1 << 53) - 1;
 
 /// No variant carries anything, so no message can hold a key, a password or what was sealed.
 #[derive(Debug, thiserror::Error)]
 pub enum SealedDataError {
-    #[error("a name holds a line feed")]
+    #[error("a name holds a line feed, or a key generation is too large")]
     InvalidName,
     #[error("the sealed data could not be read")]
     Unreadable,
@@ -216,6 +218,9 @@ pub fn new_token() -> String {
 }
 
 fn wrap_data(user_id: &str, generation: u64) -> Result<Vec<u8>, SealedDataError> {
+    if generation > MAX_GENERATION {
+        return Err(SealedDataError::InvalidName);
+    }
     joined(&[&format!("{FORMAT}/key"), user_id, &generation.to_string()])
 }
 
@@ -449,6 +454,31 @@ mod tests {
     }
 
     #[test]
+    fn gives_each_item_the_rev_of_its_token() {
+        let keys = keys();
+        for case in cases("items") {
+            // A version's rev is that of the note state it holds, not of its own name
+            let (kind, id) = match text(&case, "kind") {
+                "version" => {
+                    let body: Value =
+                        serde_json::from_str(text(&case, "body")).expect("a JSON body");
+                    (RevisionKind::Note, text(&body, "noteId").to_owned())
+                }
+                "note" => (RevisionKind::Note, text(&case, "id").to_owned()),
+                "search" => (RevisionKind::Search, text(&case, "id").to_owned()),
+                other => panic!("unknown kind {other}"),
+            };
+            let rev = keys.revision_id(kind, &id, text(&case, "token"));
+            assert_eq!(
+                rev.expect("a revision id"),
+                text(&case, "rev"),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
     fn makes_legacy_tokens() {
         let keys = keys();
         for case in cases("legacyTokens") {
@@ -469,6 +499,81 @@ mod tests {
             let unwrapped = unwrap_case(&case).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
             assert_eq!(*unwrapped, sync_key(), "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn unwraps_an_iteration_count_however_it_is_spelt() {
+        let plain = cases("wrapped").remove(0);
+        for case in cases("wrappedSpellings") {
+            assert_ne!(
+                text(&case, "blob"),
+                text(&plain, "blob"),
+                "{}",
+                case["name"]
+            );
+            let unwrapped = unwrap_case(&case).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
+            assert_eq!(*unwrapped, sync_key(), "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn refuses_a_wrapped_key_that_is_not_32_bytes() {
+        let key = [7; 32];
+        // Sealed properly, so that only the length can refuse it
+        let wrapped = |length: usize| {
+            let aad = wrap_data("user", 1).expect("wrap data");
+            let payload = Payload {
+                msg: &vec![1; length],
+                aad: &aad,
+            };
+            let ciphertext = Aes256Gcm::new(&key.into())
+                .encrypt(&[0; 12].into(), payload)
+                .expect("seals");
+            json!({
+                "v": 2,
+                "kdf": "pbkdf2-sha256",
+                "iterations": 100_000,
+                "salt": "",
+                "iv": general_purpose::STANDARD.encode([0; 12]),
+                "ciphertext": general_purpose::STANDARD.encode(ciphertext),
+            })
+            .to_string()
+        };
+        let unwrap = |length| unwrap_with(&wrapped(length), "user", 1, |_, _| Zeroizing::new(key));
+
+        assert!(unwrap(32).is_ok());
+        for length in [31, 33] {
+            let result = unwrap(length).map(drop);
+            assert!(
+                matches!(result, Err(SealedDataError::UnsupportedKey)),
+                "{length}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn takes_no_generation_above_what_the_web_client_can_hold() {
+        const LIMIT: u64 = (1 << 53) - 1;
+        let key = sync_key();
+        let blob = wrap_sync_key(&key, "password", "user", LIMIT).expect("wraps at the limit");
+        assert_eq!(
+            *unwrap_sync_key(&blob, "password", "user", LIMIT).expect("opens at the limit"),
+            key
+        );
+
+        let wrapped = wrap_sync_key(&key, "password", "user", LIMIT + 1).map(drop);
+        assert!(
+            matches!(wrapped, Err(SealedDataError::InvalidName)),
+            "{wrapped:?}"
+        );
+        let unwrapped = unwrap_with(&blob, "user", LIMIT + 1, |_, _| {
+            panic!("derived above the limit")
+        })
+        .map(drop);
+        assert!(
+            matches!(unwrapped, Err(SealedDataError::InvalidName)),
+            "{unwrapped:?}"
+        );
     }
 
     #[test]
