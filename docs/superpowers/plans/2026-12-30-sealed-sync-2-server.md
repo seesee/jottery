@@ -206,7 +206,7 @@ A file nothing names yet starts with a row in `unused_blobs`, `since` its arriva
 
 - `MoveRepository::hold(conn, user_id, client_id, move_id) -> AppResult<i64>`: the generation being prepared, with `active_at` refreshed; `move_lost` otherwise.
 
-`generation` is the current one plus 1, or 1 from `legacy`. An `empty` account gets `vault_changed`: it has nothing to move.
+`generation` is one more than the highest the account uses: its current one (0 for `legacy`), or that of any item, link, file or mark still stored. So what an abandoned move left, sealed under another key, can never mix with a new one, however slowly it is deleted. Copies are deleted in batches of 500 rows (of 20 files), each its own transaction, which first checks that the generation is neither the current one nor held by a move. While a move exists, a first key is refused with `move_in_progress`. A move whose device was removed can be taken over at once. An `empty` account gets `vault_changed`: it has nothing to move.
 
 - [ ] **Step 1: Write the failing tests**: starting from `legacy` and from `ready`; a second device gets `move_in_progress` with the first's name; `takeOver` within 15 minutes still does; after 15 minutes (age `active_at` by SQL) it gets a new `moveId`, the old copy is gone, and the first device gets `move_lost`; the same device starting again gets its existing move back; `what_is_prepared_is_invisible`, to pull, `GET /items`, blobs and storage used; ordinary pushes still work during a move; staging isn't counted against the quota, but by itself may not pass it (507), so an account at its quota can upgrade; another account's `moveId` gets `move_lost`.
 - [ ] **Step 2: Run.** Expected: FAIL.
@@ -220,7 +220,7 @@ A file nothing names yet starts with a row in `unused_blobs`, `since` its arriva
 - Test: `server/tests/sealed_move_tests.rs`
 
 **Interfaces:**
-- Produces: `POST /api/v2/vault/next/commit` `{ moveId, keyId, wrappedKey, items, blobs, readUpTo }` → `{ generation, keyUpdatedAt }`, `items` and `blobs` being counts. `VaultRepository::delete_generations_below(pool, user_id, generation)`, in batches of 500 rows, each its own transaction. `VaultRepository::delete_old_copy(conn, user_id)`: the account's rows in the old tables, and its `wrapped_keys` row.
+- Produces: `POST /api/v2/vault/next/commit` `{ moveId, keyId, wrappedKey, keyUpdatedAt, items, blobs, readUpTo }` → `{ generation, keyUpdatedAt }`, `items` and `blobs` being counts. `VaultRepository::delete_generations_below(pool, user_id, generation)`, in batches of 500 rows, each its own transaction. `VaultRepository::delete_old_copy(conn, user_id)`: the account's rows in the old tables, and its `wrapped_keys` row.
 
 `readUpTo` is a cursor of the copy that was read: the old pull's for `legacy`, the v2 pull's otherwise. Anything in that copy with a higher sequence is `copy_changed`.
 
@@ -228,6 +228,7 @@ A file nothing names yet starts with a row in `unused_blobs`, `since` its arriva
   - `the_switch_is_all_or_nothing`: before it, pull gives the old copy; after it, the new one; the old generation and key id get `vault_changed`.
   - Each refusal (`copy_changed` for a `ready` and a `legacy` account, `copy_incomplete`, `move_lost`) leaves the account as it was and the prepared copy in place.
   - `after_copy_changed_the_rest_can_be_sent_and_committed`.
+  - `a_password_changed_during_a_move_is_noticed`: the commit also carries `keyUpdatedAt`, the time of the wrapped key the device read when it started (from `wrapped_keys` for `legacy`), and gets `key_changed` if it is no longer that. The client wraps again with the new password.
   - `the_same_commit_twice_gives_the_same_answer`: with no move left, a commit whose `keyId` is the account's current one gets the current generation.
   - `a_push_racing_the_commit_is_never_lost`: run both with `tokio::join!` 20 times; afterwards the push was refused, or its item is in the new copy, or the commit said `copy_changed`.
   - `an_upgrade_keeps_the_old_copy_for_thirty_days`: `old_copy_expires_at` is set and the old rows are still there.
@@ -257,7 +258,7 @@ The message is `Your notes need a newer version of Jottery. Update it to keep sy
 
 - [ ] **Step 1: Write the failing tests** for the table, one for each cell and route; the header is allowed by CORS; `POST /user/change-password` with a wrapped key gets 426 for an account that has moved, and changes nothing.
 - [ ] **Step 2: Write the failing tests** for deleting notes: an account that has moved loses its items, files, move, key and old copy, and becomes `empty` at the higher of its generation + 1 and `atLeastGeneration` + 1; other devices get the live event; a `legacy` account behaves as today while the switch is off, and becomes `empty` at 1 or more when it is on.
-- [ ] **Step 3: Write the failing tests** for housekeeping, ageing rows by SQL: files unused for seven days go, and ones a live version names stay; a move idle for seven days goes with its copy; an old copy goes once `old_copy_expires_at` passes; generations below the current one go, and one being prepared stays; binned old notes are purged only for accounts that haven't moved, so a kept old copy isn't altered.
+- [ ] **Step 3: Write the failing tests** for housekeeping, ageing rows by SQL: files unused for seven days go, and ones a live version names stay; a move idle for seven days goes with its copy; an old copy goes once `old_copy_expires_at` passes; every generation goes that is neither the current one nor held by a move, above or below it; binned old notes are purged only for accounts that haven't moved, so a kept old copy isn't altered.
 - [ ] **Step 4: Write the failing tests** for counts: `noteCount`, the admin list and the statistics count `note` items that aren't `gone` for an account that has moved and today's rows for one that hasn't, never both; storage is the current generation's `items` and `blobs`, with neither the prepared nor the kept copy.
 - [ ] **Step 5: Run** the four test files. Expected: FAIL.
 - [ ] **Step 6: Implement**, then **run** them again. Expected: PASS.
