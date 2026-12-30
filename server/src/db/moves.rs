@@ -7,86 +7,85 @@ use crate::{
     models::{MoveInfo, PreparedItem},
 };
 
-/// How a copy is deleted: each statement removes as many of its rows as it is told,
-/// and this is how many `delete_in_batches` asks for. Few files go at a time, as each
-/// can be large.
-const COPY_BATCHES: [(&str, u64); 4] = [
-    (
-        "DELETE FROM items WHERE rowid IN (
-             SELECT rowid FROM items WHERE user_id = ? AND generation = ? LIMIT ?
-         )",
+/// About how much data one batch of a deletion takes with it, by the size of the rows.
+/// Everything deleted is overwritten, and copied to the journal first, so a batch
+/// without this limit could hold up every other write for as long as a gigabyte takes.
+pub(super) const BATCH_BYTES: i64 = 50 * 1024 * 1024;
+
+/// A statement that deletes one batch of an account's rows from a table, and how many
+/// rows that is at most. It takes the user (`?1`), the rows (`?2`), the bytes (`?3`)
+/// and, for a sealed copy, the generation (`?4`). One row goes whatever its size.
+macro_rules! batch {
+    ($rows:literal, $table:literal, $key:literal, $size:literal) => {
+        batch!($rows, $table, $key, $size, "")
+    };
+    ($rows:literal, $table:literal, $key:literal, $size:literal, $of_copy:literal) => {
+        (
+            concat!(
+                "DELETE FROM ", $table, " WHERE (", $key, ") IN (
+                     SELECT ", $key, " FROM (
+                         SELECT ", $key, ", row_number() OVER batch AS place,
+                                sum(bytes) OVER batch AS total
+                         FROM (SELECT ", $key, ", ", $size, " AS bytes FROM ", $table, "
+                               WHERE user_id = ?1", $of_copy, " LIMIT ?2)
+                         WINDOW batch AS (ROWS UNBOUNDED PRECEDING)
+                     ) WHERE total <= ?3 OR place = 1
+                 )"
+            ),
+            $rows,
+        )
+    };
+}
+
+/// How a copy is deleted. The size is that of what can be large in a row, and is known
+/// without reading it.
+const COPY_BATCHES: [(&str, i64); 4] = [
+    batch!(
         500,
+        "items",
+        "rowid",
+        "length(data) + octet_length(ancestors)",
+        " AND generation = ?4"
     ),
-    (
-        "DELETE FROM item_blobs WHERE (user_id, generation, kind, item_id, blob_id) IN (
-             SELECT user_id, generation, kind, item_id, blob_id FROM item_blobs
-             WHERE user_id = ? AND generation = ? LIMIT ?
-         )",
+    batch!(
         500,
+        "item_blobs",
+        "user_id, generation, kind, item_id, blob_id",
+        "0",
+        " AND generation = ?4"
     ),
-    (
-        "DELETE FROM unused_blobs WHERE (user_id, generation, blob_id) IN (
-             SELECT user_id, generation, blob_id FROM unused_blobs
-             WHERE user_id = ? AND generation = ? LIMIT ?
-         )",
-        500,
-    ),
-    (
-        "DELETE FROM blobs WHERE rowid IN (
-             SELECT rowid FROM blobs WHERE user_id = ? AND generation = ? LIMIT ?
-         )",
-        20,
-    ),
+    batch!(500, "unused_blobs", "user_id, generation, blob_id", "0", " AND generation = ?4"),
+    batch!(20, "blobs", "rowid", "length(data)", " AND generation = ?4"),
 ];
 
 /// The same for what an account has in the old tables. Rows that others refer to go
 /// after those others, so that no batch grows by what it takes with it. Only a file
 /// goes with its metadata, which belongs to one account and has that one file. The
 /// change sequence isn't here, as the new vault goes on using it.
-const OLD_COPY_BATCHES: [(&str, u64); 7] = [
-    (
-        "DELETE FROM note_versions WHERE rowid IN (
-             SELECT rowid FROM note_versions WHERE user_id = ? LIMIT ?
-         )",
+const OLD_COPY_BATCHES: [(&str, i64); 7] = [
+    batch!(
         500,
+        "note_versions",
+        "rowid",
+        "octet_length(content) + octet_length(tags) + octet_length(attachments)"
     ),
-    (
-        "DELETE FROM note_attachments WHERE (user_id, note_id, attachment_id) IN (
-             SELECT user_id, note_id, attachment_id FROM note_attachments
-             WHERE user_id = ? LIMIT ?
-         )",
-        500,
-    ),
-    (
-        "DELETE FROM attachments_meta WHERE rowid IN (
-             SELECT rowid FROM attachments_meta WHERE user_id = ? LIMIT ?
-         )",
+    batch!(500, "note_attachments", "user_id, note_id, attachment_id", "0"),
+    batch!(
         20,
+        "attachments_meta",
+        "rowid",
+        "coalesce((SELECT length(d.data) FROM attachments_data d
+                   WHERE d.id = attachments_meta.id), 0)"
     ),
-    (
-        "DELETE FROM notes WHERE rowid IN (
-             SELECT rowid FROM notes WHERE user_id = ? LIMIT ?
-         )",
+    batch!(
         500,
+        "notes",
+        "rowid",
+        "octet_length(content) + octet_length(tags) + coalesce(octet_length(hash_chain), 0)"
     ),
-    (
-        "DELETE FROM saved_searches WHERE rowid IN (
-             SELECT rowid FROM saved_searches WHERE user_id = ? LIMIT ?
-         )",
-        500,
-    ),
-    (
-        "DELETE FROM note_deletions WHERE rowid IN (
-             SELECT rowid FROM note_deletions WHERE user_id = ? LIMIT ?
-         )",
-        500,
-    ),
-    (
-        "DELETE FROM wrapped_keys WHERE rowid IN (
-             SELECT rowid FROM wrapped_keys WHERE user_id = ? LIMIT ?
-         )",
-        500,
-    ),
+    batch!(500, "saved_searches", "rowid", "octet_length(name) + octet_length(query)"),
+    batch!(500, "note_deletions", "rowid", "0"),
+    batch!(500, "wrapped_keys", "rowid", "0"),
 ];
 
 /// A copy of an account's vault that is to be deleted.
@@ -136,23 +135,24 @@ pub(super) async fn delete_in_batches(
     user_id: &str,
     copy: Doomed<'_>,
 ) -> Result<bool, sqlx::Error> {
-    let batches: &[(&'static str, u64)] = match copy {
+    let batches: &[(&'static str, i64)] = match copy {
         Doomed::Sealed(_) => &COPY_BATCHES,
         Doomed::Old { .. } => &OLD_COPY_BATCHES,
     };
-    for &(sql, limit) in batches {
+    for &(sql, rows) in batches {
         loop {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
             if !copy.may_go(&mut tx, user_id).await? {
                 return Ok(false);
             }
-            let mut batch = sqlx::query(sql).bind(user_id);
+            let mut batch = sqlx::query(sql).bind(user_id).bind(rows).bind(BATCH_BYTES);
             if let Doomed::Sealed(generation) = copy {
                 batch = batch.bind(generation);
             }
-            let deleted = batch.bind(limit as i64).execute(&mut *tx).await?.rows_affected();
+            let deleted = batch.execute(&mut *tx).await?.rows_affected();
             tx.commit().await?;
-            if deleted < limit {
+            // Not when it was less than asked for: its size may have ended it
+            if deleted == 0 {
                 break;
             }
         }
@@ -397,7 +397,8 @@ impl MoveRepository {
     }
 
     /// Delete all rows of a generation at once, for a transaction that is about to
-    /// use its number for something else.
+    /// use its number for something else. The caller has run `delete_copy` first, so
+    /// that little is left to do while it has the write lock.
     pub async fn delete_leftovers(
         conn: &mut SqliteConnection,
         user_id: &str,
@@ -405,7 +406,13 @@ impl MoveRepository {
     ) -> Result<(), sqlx::Error> {
         for (sql, _) in COPY_BATCHES {
             // To SQLite, a negative limit is none
-            sqlx::query(sql).bind(user_id).bind(generation).bind(-1).execute(&mut *conn).await?;
+            sqlx::query(sql)
+                .bind(user_id)
+                .bind(-1)
+                .bind(i64::MAX)
+                .bind(generation)
+                .execute(&mut *conn)
+                .await?;
         }
         Ok(())
     }

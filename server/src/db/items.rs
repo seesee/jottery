@@ -46,6 +46,49 @@ macro_rules! counted_size {
     };
 }
 
+/// Moves the live items that name a file (`?4`) to the end of an account's sequence:
+/// `?1` and the numbers after it, in the order they are in.
+///
+/// CROSS JOIN: the links of the file first, never every item of the account.
+pub const TOUCH_ITEMS_NAMING: &str = "UPDATE items SET seq = ?1 + named.position
+     FROM (
+         SELECT i.kind, i.id, row_number() OVER (ORDER BY i.seq) - 1 AS position
+         FROM item_blobs l
+         CROSS JOIN items i ON i.user_id = l.user_id AND i.generation = l.generation
+                     AND i.kind = l.kind AND i.id = l.item_id
+         WHERE l.user_id = ?2 AND l.generation = ?3 AND l.blob_id = ?4 AND NOT i.gone
+     ) AS named
+     WHERE items.user_id = ?2 AND items.generation = ?3 AND items.kind = named.kind
+       AND items.id = named.id";
+
+/// The versions of a note, oldest first. Without the `+` SQLite would read every item
+/// of the account in the order it has already, rather than sort these few.
+pub const VERSIONS_OF_NOTE: &str = "SELECT rev, id FROM items
+     WHERE user_id = ? AND generation = ? AND note_id = ? AND kind = 'version'
+     ORDER BY +seq";
+
+/// The files that the items of one page name.
+///
+/// CROSS JOIN: the items of the page first, never every link of the account.
+pub const LINKS_OF_PAGE: &str = "SELECT l.kind, l.item_id, l.blob_id FROM items i
+     CROSS JOIN item_blobs l ON l.user_id = i.user_id AND l.generation = i.generation
+                      AND l.kind = i.kind AND l.item_id = i.id
+     WHERE i.user_id = ? AND i.generation = ? AND i.seq > ? AND i.seq <= ?
+     ORDER BY l.blob_id";
+
+/// The deleted notes that still have versions, and the counted size of those.
+///
+/// CROSS JOIN: the notes first, never every version of the account.
+pub const DELETED_NOTES_VERSIONS: &str = concat!(
+    "SELECT n.id, sum(",
+    counted_size!(),
+    ") FROM items n
+     CROSS JOIN items i ON i.user_id = n.user_id AND i.generation = n.generation
+                 AND i.note_id = n.id AND i.kind = 'version'
+     WHERE n.user_id = ? AND n.generation = ? AND n.kind = 'note' AND n.gone
+     GROUP BY n.id"
+);
+
 /// The stored copy that a push is judged against, without its data.
 #[derive(sqlx::FromRow)]
 pub struct ItemHead {
@@ -99,7 +142,6 @@ impl ItemRepository {
     pub async fn put(
         conn: &mut SqliteConnection,
         user_id: &str,
-        client_id: &str,
         generation: i64,
         item: &SealedItem,
         now: &str,
@@ -111,8 +153,8 @@ impl ItemRepository {
 
         sqlx::query(
             "INSERT INTO items (user_id, generation, kind, id, note_id, rev, ancestors, gone,
-                                data, seq, client_id, received_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                data, seq, received_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(user_id, generation, kind, id) DO UPDATE SET
                note_id = excluded.note_id,
                rev = excluded.rev,
@@ -120,7 +162,6 @@ impl ItemRepository {
                gone = excluded.gone,
                data = excluded.data,
                seq = excluded.seq,
-               client_id = excluded.client_id,
                received_at = excluded.received_at",
         )
         .bind(user_id)
@@ -133,7 +174,6 @@ impl ItemRepository {
         .bind(item.gone)
         .bind(data)
         .bind(seq)
-        .bind(client_id)
         .bind(now)
         .execute(&mut *conn)
         .await?;
@@ -188,19 +228,7 @@ impl ItemRepository {
         // The first of a run of numbers, one for each item in the order they are
         // in: a page of a pull ends at a number, so no two may share one
         let first = next_seq(&mut *conn, user_id).await?;
-        let items = sqlx::query(
-            "UPDATE items SET seq = ?1 + named.position
-             FROM (
-                 SELECT i.kind, i.id, row_number() OVER (ORDER BY i.seq) - 1 AS position
-                 FROM item_blobs l
-                 JOIN items i ON i.user_id = l.user_id AND i.generation = l.generation
-                             AND i.kind = l.kind AND i.id = l.item_id
-                 WHERE l.user_id = ?2 AND l.generation = ?3 AND l.blob_id = ?4
-                   AND NOT i.gone
-             ) AS named
-             WHERE items.user_id = ?2 AND items.generation = ?3 AND items.kind = named.kind
-               AND items.id = named.id",
-        )
+        let items = sqlx::query(TOUCH_ITEMS_NAMING)
         .bind(first)
         .bind(user_id)
         .bind(generation)
@@ -345,11 +373,7 @@ impl ItemRepository {
         let mut in_head: HashSet<String> = read_ancestors(&head_ancestors)?.into_iter().collect();
         in_head.insert(head_rev);
 
-        let mut versions: HashMap<String, String> = sqlx::query_as(
-            "SELECT rev, id FROM items
-             WHERE user_id = ? AND generation = ? AND note_id = ? AND kind = 'version'
-             ORDER BY seq",
-        )
+        let mut versions: HashMap<String, String> = sqlx::query_as(VERSIONS_OF_NOTE)
         .bind(user_id)
         .bind(generation)
         .bind(&pushed.id)
@@ -410,15 +434,7 @@ impl ItemRepository {
         generation: i64,
         now: &str,
     ) -> Result<i64, sqlx::Error> {
-        let notes: Vec<(String, i64)> = sqlx::query_as(concat!(
-            "SELECT n.id, sum(",
-            counted_size!(),
-            ") FROM items n
-             JOIN items i ON i.user_id = n.user_id AND i.generation = n.generation
-                         AND i.note_id = n.id AND i.kind = 'version'
-             WHERE n.user_id = ? AND n.generation = ? AND n.kind = 'note' AND n.gone
-             GROUP BY n.id"
-        ))
+        let notes: Vec<(String, i64)> = sqlx::query_as(DELETED_NOTES_VERSIONS)
         .bind(user_id)
         .bind(generation)
         .fetch_all(&mut *conn)
@@ -507,13 +523,7 @@ impl ItemRepository {
         .fetch_all(&mut *conn)
         .await?;
 
-        let links: Vec<(String, String, String)> = sqlx::query_as(
-            "SELECT l.kind, l.item_id, l.blob_id FROM items i
-             JOIN item_blobs l ON l.user_id = i.user_id AND l.generation = i.generation
-                              AND l.kind = i.kind AND l.item_id = i.id
-             WHERE i.user_id = ? AND i.generation = ? AND i.seq > ? AND i.seq <= ?
-             ORDER BY l.blob_id",
-        )
+        let links: Vec<(String, String, String)> = sqlx::query_as(LINKS_OF_PAGE)
         .bind(user_id)
         .bind(generation)
         .bind(from)

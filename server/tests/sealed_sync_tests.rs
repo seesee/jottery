@@ -1065,15 +1065,8 @@ async fn a_copy_being_prepared_is_not_read_or_judged_against() {
 /// Store an item in the copy being prepared, as a move will.
 async fn prepare(f: &Fixture, item: Value) {
     let item: SealedItem = serde_json::from_value(item).unwrap();
-    let (device,): (String,) = sqlx::query_as("SELECT id FROM clients WHERE user_id = ?")
-        .bind(&f.user)
-        .fetch_one(&f.db.pool)
-        .await
-        .unwrap();
     let mut tx = f.db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    ItemRepository::put(&mut tx, &f.user, &device, 2, &item, "2026-01-01T00:00:00Z")
-        .await
-        .unwrap();
+    ItemRepository::put(&mut tx, &f.user, 2, &item, "2026-01-01T00:00:00Z").await.unwrap();
     tx.commit().await.unwrap();
 }
 

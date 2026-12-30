@@ -793,7 +793,7 @@ async fn counted() -> Counted {
 
     let db = common::migrated_db().await;
     let app = common::app(&db.pool);
-    let (moved, device, moved_key) = common::account(&db.pool).await;
+    let (moved, _, moved_key) = common::account(&db.pool).await;
     let (legacy, _, legacy_key) = common::account(&db.pool).await;
     for key in [&moved_key, &legacy_key] {
         fill_old_format(&app, key).await;
@@ -819,10 +819,10 @@ async fn counted() -> Counted {
         gone,
     ];
     let files = ["of a version", "unused"];
-    put_sealed(&db.pool, (&moved, &device), 1, items, &files).await;
+    put_sealed(&db.pool, &moved, 1, items, &files).await;
     // The next copy, and one that an earlier move left
     common::prepare_move(&app, &moved_key).await;
-    put_sealed(&db.pool, (&moved, &device), 5, [sealed("note", "x", "r", &[])], &["x"]).await;
+    put_sealed(&db.pool, &moved, 5, [sealed("note", "x", "r", &[])], &["x"]).await;
 
     let admin = create_admin_user_and_session(&db.pool).await;
     Counted { db, app, moved, moved_key, legacy, legacy_key, admin }

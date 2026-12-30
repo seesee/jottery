@@ -30,7 +30,12 @@ pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub async fn init_pool(database_url: &str) -> Result<SqlitePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str(database_url)?.busy_timeout(BUSY_TIMEOUT);
+    // A leaked password opens a wrapped key for as long as its text can be read from the
+    // file, so what is deleted or replaced is overwritten with zeros. It costs time when
+    // a lot is deleted, which is why deletions go in batches
+    let options = SqliteConnectOptions::from_str(database_url)?
+        .busy_timeout(BUSY_TIMEOUT)
+        .pragma("secure_delete", "ON");
 
     // Foreign keys are on by default, on every connection in the pool. The journal
     // stays in its default mode on purpose: in WAL mode, recent commits sit in a

@@ -5,8 +5,9 @@
 -- keyed by generation, so a copy being prepared is simply the next one and the
 -- switch is one small update.
 --
--- Only an account's removal takes its rows with it. Removing a device clears the
--- record of which one wrote them, as in migration 016, and never removes data.
+-- Only an account's removal takes its rows with it, never a device's. No item says
+-- which device wrote it: after a move one device has written them all, and removing it
+-- would have to rewrite the whole vault.
 
 -- An account with no row here has not moved; the server works out what it is.
 CREATE TABLE vaults (
@@ -43,16 +44,12 @@ CREATE TABLE items (
     gone INTEGER NOT NULL DEFAULT 0,        -- 0 or 1
     data BLOB NOT NULL,                     -- Sealed; the server never reads it
     seq INTEGER NOT NULL,                   -- From sync_state, in commit order
-    client_id TEXT REFERENCES clients(id) ON DELETE SET NULL,
     received_at TEXT NOT NULL,
     PRIMARY KEY (user_id, generation, kind, id)
 );
 
 CREATE INDEX idx_items_seq ON items(user_id, generation, seq);
 CREATE INDEX idx_items_note ON items(user_id, generation, note_id);
--- For removing a device, which clears its id here. vault_moves needs none: it
--- holds at most one row per account.
-CREATE INDEX idx_items_client ON items(client_id);
 
 -- Which files each item names. The file itself may not have arrived yet.
 CREATE TABLE item_blobs (

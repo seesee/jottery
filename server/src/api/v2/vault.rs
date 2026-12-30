@@ -89,6 +89,13 @@ pub async fn put_key(
     }
     let condition = write_condition(&headers, req.replace)?;
 
+    if matches!(condition, WriteCondition::IfAbsent) {
+        // What an ended move left there, if its deletion was cut short. It can be a whole
+        // vault, so it goes in batches, before this takes the write lock for itself.
+        // Nothing that is in use goes, whatever the account turns out to have
+        MoveRepository::delete_copy(&state.pool, &client.user_id, generation).await?;
+    }
+
     // The write lock from the start, so that what is checked here still holds when
     // the key is written: of two devices, only one can find the account empty
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -107,8 +114,7 @@ pub async fn put_key(
         if let Some(found) = in_progress {
             return Err(MoveRepository::in_progress(found));
         }
-        // What an ended move left there, if its deletion was cut short, is sealed
-        // under a lost key, and would be in the new vault
+        // Anything still there is sealed under a lost key, and would be in the new vault
         MoveRepository::delete_leftovers(&mut tx, &client.user_id, generation).await?;
         VaultRepository::put_first_key(
             &mut tx,

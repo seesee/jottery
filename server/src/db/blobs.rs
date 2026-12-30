@@ -1,6 +1,9 @@
 use sqlx::{SqliteConnection, SqlitePool};
 
-/// How many files housekeeping deletes in one transaction, as each can be large.
+use super::moves::BATCH_BYTES;
+
+/// How many files housekeeping deletes in one transaction, if `BATCH_BYTES` doesn't end
+/// it first.
 const FILE_BATCH: i64 = 20;
 
 /// Sealed files, by account and generation, and which of them no item names.
@@ -186,8 +189,13 @@ impl BlobRepository {
         let mut deleted = 0;
         loop {
             let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-            let due: Vec<(i64, String)> = sqlx::query_as(
-                "SELECT u.generation, u.blob_id FROM vaults v
+            let mut due: Vec<(i64, String, i64)> = sqlx::query_as(
+                "SELECT u.generation, u.blob_id, coalesce((
+                     SELECT length(b.data) FROM blobs b
+                     WHERE b.user_id = u.user_id AND b.generation = u.generation
+                       AND b.id = u.blob_id
+                 ), 0)
+                 FROM vaults v
                  JOIN unused_blobs u ON u.user_id = v.user_id AND u.generation = v.generation
                  WHERE v.user_id = ? AND v.state = 'ready' AND u.since < ?
                    AND NOT EXISTS (
@@ -205,7 +213,16 @@ impl BlobRepository {
             .fetch_all(&mut *tx)
             .await?;
 
-            for (generation, id) in &due {
+            // One goes whatever its size
+            let mut bytes = 0;
+            let fitting = due.iter().take_while(|(_, _, size)| {
+                let fits = bytes == 0 || bytes + size <= BATCH_BYTES;
+                bytes += size;
+                fits
+            });
+            due.truncate(fitting.count());
+
+            for (generation, id, _) in &due {
                 for sql in [
                     "DELETE FROM blobs WHERE user_id = ? AND generation = ? AND id = ?",
                     "DELETE FROM unused_blobs WHERE user_id = ? AND generation = ? AND blob_id = ?",
@@ -221,7 +238,7 @@ impl BlobRepository {
             tx.commit().await?;
 
             deleted += due.len() as u64;
-            if (due.len() as i64) < FILE_BATCH {
+            if due.is_empty() {
                 return Ok(deleted);
             }
         }

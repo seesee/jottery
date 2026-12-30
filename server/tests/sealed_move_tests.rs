@@ -1135,13 +1135,8 @@ async fn leave_rows(f: &Fixture, user: &str, generation: i64) {
     let item: SealedItem = serde_json::from_value(naming(sealed("note", "n", "r1", &[]), &["f"]))
         .unwrap();
     let now = "2026-01-01T00:00:00Z";
-    let device: String = sqlx::query_scalar("SELECT id FROM clients WHERE user_id = ?")
-        .bind(user)
-        .fetch_one(&f.db.pool)
-        .await
-        .unwrap();
     let mut tx = f.db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    ItemRepository::put(&mut tx, user, &device, generation, &item, now).await.unwrap();
+    ItemRepository::put(&mut tx, user, generation, &item, now).await.unwrap();
     for file in ["f", "unnamed"] {
         BlobRepository::put(&mut tx, user, generation, file, &[1; 40], now).await.unwrap();
     }
@@ -1158,7 +1153,6 @@ async fn a_first_key_brings_nothing_left_behind_alive() {
             f.sql("INSERT INTO vaults (user_id, state, generation) VALUES (?, 'empty', 1)").await;
         }
         let stranger = account(&f.db).await;
-        create_device(&f.db.pool, &stranger).await;
         leave_rows(&f, &f.user, 1).await;
         leave_rows(&f, &f.user, 5).await;
         leave_rows(&f, &stranger, 1).await;

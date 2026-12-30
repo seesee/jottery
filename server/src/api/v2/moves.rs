@@ -273,7 +273,7 @@ pub async fn put_items(
     for (item, size) in sized {
         growth += size
             - ItemRepository::size(&mut tx, user_id, generation, &item.kind, &item.id).await?;
-        ItemRepository::put(&mut tx, user_id, client_id, generation, item, &now).await?;
+        ItemRepository::put(&mut tx, user_id, generation, item, &now).await?;
     }
     // A refusal here drops the transaction, and all it has stored
     allowance.check_copy(MoveRepository::grow(&mut tx, user_id, growth).await?)?;

@@ -70,7 +70,7 @@ impl Fixture {
     }
 
     async fn put(&self, generation: i64, items: impl IntoIterator<Item = Value>, files: &[&str]) {
-        put_sealed(&self.db.pool, (&self.user, &self.device), generation, items, files).await;
+        put_sealed(&self.db.pool, &self.user, generation, items, files).await;
     }
 
     async fn rows(&self, generation: i64) -> [i64; 4] {
@@ -749,10 +749,10 @@ async fn one_accounts_failure_does_not_stop_the_others() {
     let f = setup().await;
     let mut users = Vec::new();
     for _ in 0..6 {
-        let (user, device, key) = account(&f.db.pool).await;
+        let (user, _, key) = account(&f.db.pool).await;
         ready_vault(&f.app, &key).await;
-        put_sealed(&f.db.pool, (&user, &device), 1, [], &["unused"]).await;
-        put_sealed(&f.db.pool, (&user, &device), 5, [sealed("note", "left", "r", &[])], &[]).await;
+        put_sealed(&f.db.pool, &user, 1, [], &["unused"]).await;
+        put_sealed(&f.db.pool, &user, 5, [sealed("note", "left", "r", &[])], &[]).await;
         users.push(user);
     }
     f.ddl("UPDATE unused_blobs SET since = '2026-01-01T00:00:00+00:00'").await;

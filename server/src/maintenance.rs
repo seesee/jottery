@@ -15,6 +15,11 @@ const INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// How long a soft-deleted note stays on the server before it is purged.
 const DELETED_NOTE_RETENTION_DAYS: i64 = 30;
 
+/// A batch of an account's notes that have been in the bin since before a time.
+pub const BINNED_NOTES: &str = "SELECT id, deleted_at FROM notes
+     WHERE user_id = ? AND deleted = 1 AND server_modified_at < ?
+     LIMIT ?";
+
 /// Notes purged per transaction, so that other writers aren't held up for long.
 const PURGE_BATCH_SIZE: i64 = 500;
 
@@ -147,27 +152,19 @@ async fn purge_deleted_notes(pool: &SqlitePool, user_id: &str) -> Result<(), sql
             break;
         }
 
-        let due = sqlx::query!(
-            "SELECT id, deleted_at FROM notes
-             WHERE user_id = ? AND deleted = 1 AND server_modified_at < ?
-             LIMIT ?",
-            user_id,
-            cutoff,
-            PURGE_BATCH_SIZE
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-
-        for note in &due {
-            let deleted_at = note.deleted_at.as_deref().unwrap_or(&now);
-            sqlx::query!(
-                "DELETE FROM notes WHERE id = ? AND user_id = ?",
-                note.id,
-                user_id
-            )
-            .execute(&mut *tx)
+        let due: Vec<(String, Option<String>)> = sqlx::query_as(BINNED_NOTES)
+            .bind(user_id)
+            .bind(&cutoff)
+            .bind(PURGE_BATCH_SIZE)
+            .fetch_all(&mut *tx)
             .await?;
-            record_tombstone(&mut tx, user_id, &note.id, deleted_at, None, &now).await?;
+
+        for (id, deleted_at) in &due {
+            let deleted_at = deleted_at.as_deref().unwrap_or(&now);
+            sqlx::query!("DELETE FROM notes WHERE id = ? AND user_id = ?", id, user_id)
+                .execute(&mut *tx)
+                .await?;
+            record_tombstone(&mut tx, user_id, id, deleted_at, None, &now).await?;
         }
 
         tx.commit().await?;

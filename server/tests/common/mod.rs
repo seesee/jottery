@@ -30,6 +30,13 @@ pub struct TestDb {
     path: PathBuf,
 }
 
+impl TestDb {
+    /// What the database file holds, byte for byte.
+    pub fn file(&self) -> Vec<u8> {
+        std::fs::read(&self.path).unwrap()
+    }
+}
+
 impl Drop for TestDb {
     fn drop(&mut self) {
         for suffix in ["", "-journal", "-wal", "-shm"] {
@@ -54,6 +61,19 @@ pub async fn migrated_db() -> TestDb {
         .await
         .expect("run migrations");
     db
+}
+
+/// How SQLite would carry out a statement, a line for each step.
+pub async fn query_plan(pool: &SqlitePool, sql: &str) -> Vec<String> {
+    sqlx::query_as::<_, (i64, i64, i64, String)>(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN QUERY PLAN {sql}"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|row| row.3)
+    .collect()
 }
 
 pub fn test_config() -> Config {
@@ -604,7 +624,7 @@ pub async fn sealed_rows(pool: &SqlitePool, user_id: &str, generation: i64) -> [
 /// move or an unfinished deletion has them there.
 pub async fn put_sealed(
     pool: &SqlitePool,
-    (user_id, device): (&str, &str),
+    user_id: &str,
     generation: i64,
     items: impl IntoIterator<Item = Value>,
     files: &[&str],
@@ -613,7 +633,7 @@ pub async fn put_sealed(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
     for item in items {
         let item: SealedItem = serde_json::from_value(item).unwrap();
-        ItemRepository::put(&mut tx, user_id, device, generation, &item, &now).await.unwrap();
+        ItemRepository::put(&mut tx, user_id, generation, &item, &now).await.unwrap();
     }
     for file in files {
         BlobRepository::put(&mut tx, user_id, generation, file, &[1; 40], &now).await.unwrap();

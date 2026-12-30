@@ -585,15 +585,15 @@ async fn adding_the_sealed_tables_keeps_every_existing_row() {
     assert_eq!(note_snapshot(&db.pool).await, notes_before);
 }
 
-/// One row in each sealed table, for `user`, written by `client`.
+/// One row in each sealed table, for `user`, whose device `client` has a move.
 async fn seed_sealed(pool: &SqlitePool, user: &str, client: &str) {
     for sql in [
         "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key)
          VALUES (?1, 'ready', 1, 'key', 'wrapped')",
         "INSERT INTO vault_moves (user_id, move_id, client_id, generation, started_at, active_at)
          VALUES (?1, 'move', ?2, 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
-        "INSERT INTO items (user_id, generation, kind, id, note_id, rev, ancestors, gone, data, seq, client_id, received_at)
-         VALUES (?1, 1, 'note', 'id', 'id', 'rev', '[]', 0, x'00', 1, ?2, '2026-01-01T00:00:00Z')",
+        "INSERT INTO items (user_id, generation, kind, id, note_id, rev, ancestors, gone, data, seq, received_at)
+         VALUES (?1, 1, 'note', 'id', 'id', 'rev', '[]', 0, x'00', 1, '2026-01-01T00:00:00Z')",
         "INSERT INTO item_blobs (user_id, generation, kind, item_id, blob_id) VALUES (?1, 1, 'note', 'id', 'blob')",
         "INSERT INTO blobs (user_id, generation, id, data, received_at) VALUES (?1, 1, 'blob', x'00', '2026-01-01T00:00:00Z')",
         "INSERT INTO unused_blobs (user_id, generation, blob_id, since) VALUES (?1, 1, 'blob', '2026-01-01T00:00:00Z')",
@@ -617,20 +617,16 @@ async fn sealed_rows_outlive_their_device_and_go_with_their_account() {
     for table in TABLES {
         assert_eq!(count(&db.pool, table).await, 1, "{table} after deleting the device");
     }
-    let writer: Option<String> = sqlx::query_scalar("SELECT client_id FROM items")
-        .fetch_one(&db.pool)
-        .await
-        .unwrap();
-    assert_eq!(writer, None);
-    // Without it, removing a device reads every item to find the ones it wrote
-    let indexed: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM sqlite_master
-         WHERE type = 'index' AND name = 'idx_items_client' AND tbl_name = 'items'",
+    // Removing a device must not rewrite the vault that it wrote
+    let device_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c
+         WHERE m.type = 'table' AND c.name = 'client_id'
+           AND m.name IN ('vaults', 'vault_moves', 'items', 'item_blobs', 'blobs', 'unused_blobs')",
     )
-    .fetch_one(&db.pool)
+    .fetch_all(&db.pool)
     .await
     .unwrap();
-    assert_eq!(indexed, 1, "items.client_id has no index");
+    assert_eq!(device_columns, ["vault_moves"]);
 
     exec(&db.pool, "DELETE FROM users WHERE id = ?", &[&user]).await;
     for table in TABLES {

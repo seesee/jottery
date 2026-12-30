@@ -369,8 +369,7 @@ pub async fn push(
                 allowance.charge(item, size).inspect_err(|_| {
                     tracing::warn!("Refusing a sealed push from user {}: over its quota", user_id)
                 })?;
-                ItemRepository::put(&mut tx, user_id, &client.client_id, generation, item, &now)
-                    .await?;
+                ItemRepository::put(&mut tx, user_id, generation, item, &now).await?;
                 if item.gone && item.kind == NOTE {
                     ItemRepository::delete_versions(&mut tx, user_id, generation, &item.id, &now)
                         .await?;
