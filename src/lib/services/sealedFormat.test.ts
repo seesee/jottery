@@ -18,6 +18,7 @@ import {
   sealItem,
   unwrapSyncKey,
   wrapSyncKey,
+  type SealedDataReason,
   type ItemName,
   type RevisionKind,
   type SyncKeys,
@@ -78,6 +79,12 @@ function view(bytes: Uint8Array): Uint8Array {
   return larger.subarray(7, 7 + bytes.length);
 }
 
+/** Refused, for the reason the TUI and iOS give too */
+async function expectRefusal(result: Promise<unknown>, reason: SealedDataReason): Promise<void> {
+  await expect(result).rejects.toThrow(SealedDataError);
+  await expect(result).rejects.toMatchObject({ reason });
+}
+
 async function hkdf(info: string, length: number): Promise<Uint8Array> {
   const material = await crypto.subtle.importKey('raw', syncKey as BufferSource, 'HKDF', false, ['deriveBits']);
   const bits = await crypto.subtle.deriveBits(
@@ -119,7 +126,7 @@ describe('keys', () => {
   });
 
   it.each([0, 31, 33])('refuses a sync key of %i bytes', async length => {
-    await expect(deriveSyncKeys(new Uint8Array(length))).rejects.toThrow(SealedDataError);
+    await expectRefusal(deriveSyncKeys(new Uint8Array(length)), 'unsupportedKey');
   });
 
   it('are made from 32 random bytes', () => {
@@ -163,14 +170,14 @@ describe('items', () => {
 
   it('refuses a body that is not UTF-8', async () => {
     expect(await openItem(keys, name, await sealRaw(name, new Uint8Array([0x78])))).toBe('x');
-    await expect(openItem(keys, name, await sealRaw(name, new Uint8Array([0xff])))).rejects.toThrow(SealedDataError);
+    await expectRefusal(openItem(keys, name, await sealRaw(name, new Uint8Array([0xff]))), 'unreadable');
   });
 
   it.each(['kind', 'id', 'rev'] as const)('refuses a line feed in the %s', async field => {
     const bad = { ...name, [field]: 'a\nb' };
-    await expect(sealItem(keys, bad, 'x')).rejects.toThrow(SealedDataError);
+    await expectRefusal(sealItem(keys, bad, 'x'), 'invalidName');
     // Sealed around the very same additional data, so only the check can refuse it
-    await expect(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78])))).rejects.toThrow(SealedDataError);
+    await expectRefusal(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78]))), 'invalidName');
   });
 
   // TextEncoder would write U+FFFD for half a pair, so something else than this would open
@@ -179,20 +186,20 @@ describe('items', () => {
     ['a low surrogate alone', '\udc00'],
     ['a pair the wrong way round', '\udc00\ud800'],
   ])('refuses %s, in the body or a name', async (_name, text) => {
-    await expect(sealItem(keys, name, text)).rejects.toThrow(SealedDataError);
+    await expectRefusal(sealItem(keys, name, text), 'unreadable');
     for (const field of ['kind', 'id', 'rev'] as const) {
       const bad = { ...name, [field]: text };
-      await expect(sealItem(keys, bad, 'x')).rejects.toThrow(SealedDataError);
-      await expect(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78])))).rejects.toThrow(SealedDataError);
+      await expectRefusal(sealItem(keys, bad, 'x'), 'invalidName');
+      await expectRefusal(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78]))), 'invalidName');
     }
-    await expect(sealBlob(keys, text, new Uint8Array(1))).rejects.toThrow(SealedDataError);
-    await expect(revisionId(keys, 'note', text, 't')).rejects.toThrow(SealedDataError);
-    await expect(revisionId(keys, 'note', 'i', text)).rejects.toThrow(SealedDataError);
-    await expect(legacyToken(keys, 'note', 'i', text)).rejects.toThrow(SealedDataError);
+    await expectRefusal(sealBlob(keys, text, new Uint8Array(1)), 'invalidName');
+    await expectRefusal(revisionId(keys, 'note', text, 't'), 'invalidName');
+    await expectRefusal(revisionId(keys, 'note', 'i', text), 'invalidName');
+    await expectRefusal(legacyToken(keys, 'note', 'i', text), 'invalidName');
   });
 
   it.each([0, 11, 13])('refuses a nonce of %i bytes', async length => {
-    await expect(sealItem(keys, name, 'x', new Uint8Array(length))).rejects.toThrow(SealedDataError);
+    await expectRefusal(sealItem(keys, name, 'x', new Uint8Array(length)), 'unreadable');
   });
 });
 
@@ -225,8 +232,8 @@ describe('files', () => {
   });
 
   it('refuses a line feed in the id', async () => {
-    await expect(sealBlob(keys, 'a\nb', new Uint8Array(1))).rejects.toThrow(SealedDataError);
-    await expect(openBlob(keys, 'a\nb', new Uint8Array(29))).rejects.toThrow(SealedDataError);
+    await expectRefusal(sealBlob(keys, 'a\nb', new Uint8Array(1)), 'invalidName');
+    await expectRefusal(openBlob(keys, 'a\nb', new Uint8Array(29)), 'invalidName');
   });
 });
 
@@ -234,7 +241,7 @@ describe('refused', () => {
   it.each(fixture.refused)('$name', async ({ kind, id, rev, sealed }) => {
     const bytes = base64ToUint8Array(sealed);
     const opened = kind === 'blob' ? openBlob(keys, id, bytes) : openItem(keys, { kind, id, rev }, bytes);
-    await expect(opened).rejects.toThrow(SealedDataError);
+    await expectRefusal(opened, 'unreadable');
   });
 });
 
@@ -248,12 +255,12 @@ describe('revision ids and tokens', () => {
   });
 
   it('refuses a line feed', async () => {
-    await expect(revisionId(keys, 'note', 'a\nb', 't')).rejects.toThrow(SealedDataError);
-    await expect(revisionId(keys, 'note', 'i', 'a\nb')).rejects.toThrow(SealedDataError);
-    await expect(revisionId(keys, 'no\nte' as RevisionKind, 'i', 't')).rejects.toThrow(SealedDataError);
-    await expect(legacyToken(keys, 'a\nb', 'i', 'd')).rejects.toThrow(SealedDataError);
-    await expect(legacyToken(keys, 'note', 'a\nb', 'd')).rejects.toThrow(SealedDataError);
-    await expect(legacyToken(keys, 'note', 'i', 'a\nb')).rejects.toThrow(SealedDataError);
+    await expectRefusal(revisionId(keys, 'note', 'a\nb', 't'), 'invalidName');
+    await expectRefusal(revisionId(keys, 'note', 'i', 'a\nb'), 'invalidName');
+    await expectRefusal(revisionId(keys, 'no\nte' as RevisionKind, 'i', 't'), 'invalidName');
+    await expectRefusal(legacyToken(keys, 'a\nb', 'i', 'd'), 'invalidName');
+    await expectRefusal(legacyToken(keys, 'note', 'a\nb', 'd'), 'invalidName');
+    await expectRefusal(legacyToken(keys, 'note', 'i', 'a\nb'), 'invalidName');
   });
 
   it('makes new tokens of 16 bytes', () => {
@@ -276,18 +283,49 @@ describe('the wrapped sync key', () => {
     expect(await unwrapSyncKey(blob, password, userId, generation)).toEqual(syncKey);
   });
 
-  it.each(fixture.wrappedRefused)('refuses $name', async ({ blob, password, userId, generation }) => {
-    await expect(unwrapSyncKey(blob, password, userId, generation)).rejects.toThrow(SealedDataError);
+  // AES-GCM can't tell a wrong password from a key wrapped for someone or something else
+  const wrongPasswordCases = [
+    'wrong password',
+    'the same password, decomposed',
+    'another user id',
+    'generation 2 for a key wrapped at 1',
+  ];
+
+  it('has every case that reads as a wrong password in the fixture', () => {
+    expect(fixture.wrappedRefused.map(({ name }) => name)).toEqual(expect.arrayContaining(wrongPasswordCases));
+  });
+
+  it.each(fixture.wrappedRefused)('refuses $name', async ({ name, blob, password, userId, generation }) => {
+    const reason = wrongPasswordCases.includes(name) ? 'wrongPassword' : 'unsupportedKey';
+    await expectRefusal(unwrapSyncKey(blob, password, userId, generation), reason);
+  });
+
+  // A JSON or crypto error passed on could quote what it was given
+  it.each(fixture.wrappedRefused)('says nothing it was given when it refuses $name', async wrapped => {
+    const { blob, password, userId, generation } = wrapped;
+    const error: unknown = await unwrapSyncKey(blob, password, userId, generation).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(SealedDataError);
+    const { message, cause } = error as SealedDataError;
+    expect(cause).toBeUndefined();
+    expect([
+      'Not a wrapped sync key',
+      'Could not unwrap the sync key',
+      'Wrong password, or the wrapped sync key is damaged or belongs elsewhere',
+    ]).toContain(message);
+  });
+
+  // Well formed, so only the decryption can refuse them
+  it.each([
+    ['an empty salt', { salt: '' }],
+    ['an empty ciphertext', { ciphertext: '' }],
+    ['a ciphertext shorter than its tag', { ciphertext: 'AAAA' }],
+  ])('takes %s for a wrong password', async (_name, change) => {
+    await expectRefusal(unwrap(JSON.stringify({ ...fields, ...change })), 'wrongPassword');
   });
 
   // Everything but a wrong password, name or generation is told from the blob alone
   it.each(fixture.wrappedRefused)('derives for $name only if the blob is the one text', async wrapped => {
-    const wrongPassword = [
-      'wrong password',
-      'the same password, decomposed',
-      'another user id',
-      'generation 2 for a key wrapped at 1',
-    ].includes(wrapped.name);
+    const wrongPassword = wrongPasswordCases.includes(wrapped.name);
     const spy = vi.spyOn(crypto.subtle, 'deriveKey');
     const { blob, password, userId, generation } = wrapped;
     await expect(unwrapSyncKey(blob, password, userId, generation)).rejects.toThrow(SealedDataError);
@@ -297,7 +335,7 @@ describe('the wrapped sync key', () => {
   it('wraps and unwraps a password holding a NUL', async () => {
     const blob = await wrapSyncKey(syncKey, 'a\0b', userId, 1);
     expect(await unwrapSyncKey(blob, 'a\0b', userId, 1)).toEqual(syncKey);
-    await expect(unwrapSyncKey(blob, 'a', userId, 1)).rejects.toThrow(SealedDataError);
+    await expectRefusal(unwrapSyncKey(blob, 'a', userId, 1), 'wrongPassword');
   });
 
   it('wraps so that it can be unwrapped, with a new salt each time', async () => {
@@ -322,14 +360,14 @@ describe('the wrapped sync key', () => {
     'refuses a bad iteration count without deriving: %j',
     async iterations => {
       const spies = derivations();
-      await expect(unwrap(JSON.stringify({ ...fields, iterations }))).rejects.toThrow(SealedDataError);
+      await expectRefusal(unwrap(JSON.stringify({ ...fields, iterations })), 'unsupportedKey');
       for (const spy of spies) expect(spy).not.toHaveBeenCalled();
     }
   );
 
   it.each([100_000, 10_000_000])('goes on to derive at %i iterations', async iterations => {
     const spy = vi.spyOn(crypto.subtle, 'deriveKey').mockRejectedValue(new Error('stop here'));
-    await expect(unwrap(JSON.stringify({ ...fields, iterations }))).rejects.toThrow(SealedDataError);
+    await expectRefusal(unwrap(JSON.stringify({ ...fields, iterations })), 'unsupportedKey');
     expect(spy).toHaveBeenCalledWith(
       expect.objectContaining({ iterations }),
       expect.anything(),
@@ -353,22 +391,22 @@ describe('the wrapped sync key', () => {
     ['a ciphertext with whitespace in it', JSON.stringify({ ...fields, ciphertext: `${fields.ciphertext}\n` })],
   ])('refuses %s without deriving', async (_name, blob) => {
     const spies = derivations();
-    await expect(unwrap(blob)).rejects.toThrow(SealedDataError);
+    await expectRefusal(unwrap(blob), 'unsupportedKey');
     for (const spy of spies) expect(spy).not.toHaveBeenCalled();
   });
 
   it.each([-1, 1.5, NaN, 1e21])('refuses generation %d', async generation => {
-    await expect(wrapSyncKey(syncKey, 'p', userId, generation)).rejects.toThrow(SealedDataError);
-    await expect(unwrapSyncKey(usual.blob, usual.password, usual.userId, generation)).rejects.toThrow(SealedDataError);
+    await expectRefusal(wrapSyncKey(syncKey, 'p', userId, generation), 'invalidName');
+    await expectRefusal(unwrapSyncKey(usual.blob, usual.password, usual.userId, generation), 'invalidName');
   });
 
   it('refuses a line feed in the user id', async () => {
-    await expect(wrapSyncKey(syncKey, 'p', 'a\nb', 1)).rejects.toThrow(SealedDataError);
-    await expect(unwrapSyncKey(usual.blob, usual.password, 'a\nb', 1)).rejects.toThrow(SealedDataError);
+    await expectRefusal(wrapSyncKey(syncKey, 'p', 'a\nb', 1), 'invalidName');
+    await expectRefusal(unwrapSyncKey(usual.blob, usual.password, 'a\nb', 1), 'invalidName');
   });
 
   it('refuses to wrap a key of the wrong length', async () => {
-    await expect(wrapSyncKey(new Uint8Array(16), 'p', userId, 1)).rejects.toThrow(SealedDataError);
+    await expectRefusal(wrapSyncKey(new Uint8Array(16), 'p', userId, 1), 'unsupportedKey');
   });
 
   it('refuses a wrapped key of the wrong length', async () => {
@@ -393,6 +431,6 @@ describe('the wrapped sync key', () => {
       ciphertext: arrayBufferToBase64(ciphertext),
     });
 
-    await expect(unwrapSyncKey(blob, 'p', userId, 1)).rejects.toThrow(SealedDataError);
+    await expectRefusal(unwrapSyncKey(blob, 'p', userId, 1), 'unsupportedKey');
   });
 });

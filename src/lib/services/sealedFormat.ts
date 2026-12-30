@@ -24,9 +24,21 @@ export interface ItemName {
   rev: string;
 }
 
+/**
+ * Why something was refused, as the TUI and iOS tell it too. A key wrapped for another user or
+ * generation also reads as a wrong password: AES-GCM can't tell them apart.
+ */
+export type SealedDataReason = 'invalidName' | 'unreadable' | 'unsupportedKey' | 'wrongPassword';
+
 /** The message never holds a key, a password or anything that was sealed */
 export class SealedDataError extends Error {
   override name = 'SealedDataError';
+  readonly reason: SealedDataReason;
+
+  constructor(reason: SealedDataReason, message: string) {
+    super(message);
+    this.reason = reason;
+  }
 }
 
 const FORMAT = 'jottery/2';
@@ -43,29 +55,29 @@ const MAX_ITERATIONS = 10_000_000;
 const encoder = new TextEncoder();
 
 /** Run a step, turning any failure inside it into a SealedDataError */
-async function guarded<T>(failure: string, step: () => Promise<T>): Promise<T> {
+async function guarded<T>(reason: SealedDataReason, failure: string, step: () => Promise<T>): Promise<T> {
   try {
     return await step();
   } catch (error) {
-    throw error instanceof SealedDataError ? error : new SealedDataError(failure);
+    throw error instanceof SealedDataError ? error : new SealedDataError(reason, failure);
   }
 }
 
 /** TextEncoder writes U+FFFD for half a surrogate pair, so what opened would differ from what was sealed */
-function checkWellFormed(text: string): void {
+function checkWellFormed(text: string, reason: SealedDataReason): void {
   // With the u flag a whole pair is one character, so this finds only halves
-  if (/\p{Surrogate}/u.test(text)) throw new SealedDataError('Text holds half a surrogate pair');
+  if (/\p{Surrogate}/u.test(text)) throw new SealedDataError(reason, 'Text holds half a surrogate pair');
 }
 
 /** A line feed inside a part would let one set of names pass for another */
 function joined(...parts: string[]): Uint8Array<ArrayBuffer> {
-  if (parts.some(part => part.includes('\n'))) throw new SealedDataError('A name holds a line feed');
-  parts.forEach(checkWellFormed);
+  if (parts.some(part => part.includes('\n'))) throw new SealedDataError('invalidName', 'A name holds a line feed');
+  parts.forEach(part => checkWellFormed(part, 'invalidName'));
   return encoder.encode(parts.join('\n'));
 }
 
 function checkSyncKey(syncKey: Uint8Array): void {
-  if (syncKey.length !== SYNC_KEY_BYTES) throw new SealedDataError('A sync key is 32 bytes');
+  if (syncKey.length !== SYNC_KEY_BYTES) throw new SealedDataError('unsupportedKey', 'A sync key is 32 bytes');
 }
 
 function randomBytes(length: number): Uint8Array<ArrayBuffer> {
@@ -77,7 +89,7 @@ export function generateSyncKey(): Uint8Array {
 }
 
 export function deriveSyncKeys(syncKey: Uint8Array): Promise<SyncKeys> {
-  return guarded('Could not derive the sync keys', async () => {
+  return guarded('unsupportedKey', 'Could not derive the sync keys', async () => {
     checkSyncKey(syncKey);
     const material = await crypto.subtle.importKey('raw', syncKey as BufferSource, 'HKDF', false, [
       'deriveKey',
@@ -113,11 +125,11 @@ async function shortHmac(keys: SyncKeys, ...parts: string[]): Promise<string> {
 
 /** The token of an item from before sealed sync that has no hash of its own */
 export function legacyToken(keys: SyncKeys, kind: string, id: string, date: string): Promise<string> {
-  return guarded('Could not make a token', () => shortHmac(keys, 'legacy', kind, id, date));
+  return guarded('invalidName', 'Could not make a token', () => shortHmac(keys, 'legacy', kind, id, date));
 }
 
 export function revisionId(keys: SyncKeys, kind: RevisionKind, id: string, token: string): Promise<string> {
-  return guarded('Could not make a revision id', () => shortHmac(keys, kind, id, token));
+  return guarded('invalidName', 'Could not make a revision id', () => shortHmac(keys, kind, id, token));
 }
 
 async function sealEnvelope(
@@ -126,7 +138,7 @@ async function sealEnvelope(
   plaintext: Uint8Array,
   nonce: Uint8Array
 ): Promise<Uint8Array> {
-  if (nonce.length !== NONCE_BYTES) throw new SealedDataError('A nonce is 12 bytes');
+  if (nonce.length !== NONCE_BYTES) throw new SealedDataError('unreadable', 'A nonce is 12 bytes');
   const encrypted = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv: nonce as BufferSource, additionalData },
     keys.seal,
@@ -146,7 +158,7 @@ async function openEnvelope(
   sealed: Uint8Array
 ): Promise<ArrayBuffer> {
   if (sealed.length < 1 + NONCE_BYTES + TAG_BYTES || sealed[0] !== ENVELOPE_VERSION) {
-    throw new SealedDataError('Not a sealed envelope');
+    throw new SealedDataError('unreadable', 'Not a sealed envelope');
   }
   return crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: sealed.subarray(1, 1 + NONCE_BYTES) as BufferSource, additionalData },
@@ -160,14 +172,14 @@ const blobData = (id: string) => joined(FORMAT, 'blob', id);
 
 /** Pass a nonce only in tests: using one twice under a key gives the text away */
 export function sealItem(keys: SyncKeys, name: ItemName, body: string, nonce?: Uint8Array): Promise<Uint8Array> {
-  return guarded('Could not seal the item', () => {
-    checkWellFormed(body);
+  return guarded('unreadable', 'Could not seal the item', () => {
+    checkWellFormed(body, 'unreadable');
     return sealEnvelope(keys, itemData(name), encoder.encode(body), nonce ?? randomBytes(NONCE_BYTES));
   });
 }
 
 export function openItem(keys: SyncKeys, name: ItemName, sealed: Uint8Array): Promise<string> {
-  return guarded('Could not open the item', async () => {
+  return guarded('unreadable', 'Could not open the item', async () => {
     const body = await openEnvelope(keys, itemData(name), sealed);
     // Exactly the text that was sealed: no replacement characters, and a byte order mark stays
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(body);
@@ -176,17 +188,21 @@ export function openItem(keys: SyncKeys, name: ItemName, sealed: Uint8Array): Pr
 
 /** Pass a nonce only in tests: using one twice under a key gives the file away */
 export function sealBlob(keys: SyncKeys, id: string, bytes: Uint8Array, nonce?: Uint8Array): Promise<Uint8Array> {
-  return guarded('Could not seal the file', () =>
+  return guarded('unreadable', 'Could not seal the file', () =>
     sealEnvelope(keys, blobData(id), bytes, nonce ?? randomBytes(NONCE_BYTES))
   );
 }
 
 export function openBlob(keys: SyncKeys, id: string, sealed: Uint8Array): Promise<Uint8Array> {
-  return guarded('Could not open the file', async () => new Uint8Array(await openEnvelope(keys, blobData(id), sealed)));
+  return guarded('unreadable', 'Could not open the file', async () =>
+    new Uint8Array(await openEnvelope(keys, blobData(id), sealed))
+  );
 }
 
 function wrapData(userId: string, generation: number): Uint8Array<ArrayBuffer> {
-  if (!Number.isSafeInteger(generation) || generation < 0) throw new SealedDataError('Not a key generation');
+  if (!Number.isSafeInteger(generation) || generation < 0) {
+    throw new SealedDataError('invalidName', 'Not a key generation');
+  }
   return joined(`${FORMAT}/key`, userId, String(generation));
 }
 
@@ -208,7 +224,7 @@ async function wrappingKey(
 }
 
 export function wrapSyncKey(syncKey: Uint8Array, password: string, userId: string, generation: number): Promise<string> {
-  return guarded('Could not wrap the sync key', async () => {
+  return guarded('unsupportedKey', 'Could not wrap the sync key', async () => {
     checkSyncKey(syncKey);
     const additionalData = wrapData(userId, generation);
     const salt = randomBytes(SALT_BYTES);
@@ -237,7 +253,7 @@ function wrappedText(iterations: number, salt: Uint8Array, iv: Uint8Array, ciphe
 }
 
 export function unwrapSyncKey(blob: string, password: string, userId: string, generation: number): Promise<Uint8Array> {
-  return guarded('Could not unwrap the sync key', async () => {
+  return guarded('unsupportedKey', 'Could not unwrap the sync key', async () => {
     const wrapped: unknown = JSON.parse(blob);
     const { iterations, salt, iv, ciphertext } = wrapped as Record<string, unknown>;
     // The server chose all of this. Check it before deriving, or a huge count would freeze the client
@@ -250,7 +266,7 @@ export function unwrapSyncKey(blob: string, password: string, userId: string, ge
       typeof iv !== 'string' ||
       typeof ciphertext !== 'string'
     ) {
-      throw new SealedDataError('Not a wrapped sync key');
+      throw new SealedDataError('unsupportedKey', 'Not a wrapped sync key');
     }
 
     const additionalData = wrapData(userId, generation);
@@ -261,17 +277,19 @@ export function unwrapSyncKey(blob: string, password: string, userId: string, ge
     // is taken. This checks `v` and `kdf` too, but not that the count is whole: a fraction is written back as read.
     // AES-GCM would take another length of nonce, which the other clients would not
     if (blob !== wrappedText(iterations, saltBytes, ivBytes, sealedKey) || ivBytes.length !== NONCE_BYTES) {
-      throw new SealedDataError('Not a wrapped sync key');
+      throw new SealedDataError('unsupportedKey', 'Not a wrapped sync key');
     }
 
     const key = await wrappingKey(password, saltBytes, iterations, 'decrypt');
-    const syncKey = new Uint8Array(
-      await crypto.subtle.decrypt(
+    const refusal = 'Wrong password, or the wrapped sync key is damaged or belongs elsewhere';
+    const opened = await guarded('wrongPassword', refusal, () =>
+      crypto.subtle.decrypt(
         { name: 'AES-GCM', iv: ivBytes as BufferSource, additionalData },
         key,
         sealedKey as BufferSource
       )
     );
+    const syncKey = new Uint8Array(opened);
     checkSyncKey(syncKey);
     return syncKey;
   });
