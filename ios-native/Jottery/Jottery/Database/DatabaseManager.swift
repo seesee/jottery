@@ -408,7 +408,8 @@ final class DatabaseManager: Sendable {
                 generation INTEGER NOT NULL,
                 key_id TEXT NOT NULL,
                 cursor TEXT,
-                last_full_pull TEXT
+                last_full_pull TEXT,
+                is_pulling_all INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE sealed_unverified (
                 kind TEXT NOT NULL,
@@ -424,6 +425,10 @@ final class DatabaseManager: Sendable {
                 reason TEXT NOT NULL,
                 held_at TEXT NOT NULL,
                 PRIMARY KEY (kind, id)
+            );
+            CREATE TABLE sealed_lost_uploads (
+                id TEXT PRIMARY KEY,
+                times INTEGER NOT NULL
             );
             """)
     }

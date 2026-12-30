@@ -1028,6 +1028,17 @@ struct ChangeSitesTests {
             ".markNeedingSync(", ".markSynced(", ".markSynced(", ".rewrite(", ".rewrite(", ".stampEdit(", ".stampEdit(",
         ],
         "BackupService.swift": [".insertOrReplace("],
+        // Joined: what a sync stores of a note or a search, with the tokens that a server has
+        "SealedArrivals.swift": [
+            ".delete(db", "DeletionRecord.deleteOne(db", "deletion.save(db", "id).save(db", "id).save(db",
+            "nil).insert(db", "now).save(db", "pushed.update(db", "rebased.update(db",
+        ],
+        "SealedArrivals+Notes.swift": [
+            ".cancelDeletion(", "held.update(db", "note.update(db", "now).save(db", "settled.update(db", "waiting.update(db",
+        ],
+        "SealedSync+Push.swift": [
+            "changed.update(db", "deletion.update(db", "held.save(db", "item.save(db", "note.update(db", "search.update(db",
+        ],
         // Other tables
         "EncryptionRepository.swift": ["metadata.save(db"],
         "SettingsRepository.swift": ["settings.save(db"],

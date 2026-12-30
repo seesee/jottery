@@ -220,9 +220,9 @@ struct ChangeVault: Sendable {
 
     // MARK: - A Conflict
 
-    static func conflict(content: String = "theirs") throws -> ConflictInfo {
+    static func conflict(id: String = noteId, content: String = "theirs") throws -> ConflictInfo {
         ConflictInfo(
-            id: noteId,
+            id: id,
             localContent: "before", localTags: [], localModifiedAt: modifiedAt, localAttachments: [],
             serverContent: content, serverTags: [], serverModifiedAt: "2026-01-06T00:00:00.000Z",
             serverEncryptedContent: try sealed(content), serverEncryptedTags: [],

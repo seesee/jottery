@@ -136,11 +136,7 @@ struct SealedItems: Sendable {
             throw UnsendableItem(kind: deletion.kind, id: deletion.id, field: "id")
         }
         return try naming(deletion.id, kind) { read in
-            // One from before this device joined has none
-            let token = try read("contentHash") {
-                if let token = deletion.token, !token.isEmpty { return token }
-                return try keys.legacyToken(kind: deletion.kind, id: deletion.id, stored: deletion.deletedAt)
-            }
+            let token = try read("contentHash") { try self.token(of: deletion) }
             return DeletionBody(
                 deletedAt: try read.date("deletedAt", deletion.deletedAt),
                 contentHash: token,
@@ -159,6 +155,12 @@ struct SealedItems: Sendable {
         return try keys.legacyToken(
             kind: BodyItem.Kind.version.rawValue, id: version.versionKey, stored: version.createdAt
         )
+    }
+
+    /// One from before this device joined has none of its own.
+    func token(of deletion: DeletionRecord) throws -> String {
+        try deletion.token?.nonEmpty
+            ?? keys.legacyToken(kind: deletion.kind, id: deletion.id, stored: deletion.deletedAt)
     }
 
     private func kind(of deletion: DeletionRecord) throws -> BodyItem.Kind {

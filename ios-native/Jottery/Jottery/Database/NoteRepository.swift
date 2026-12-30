@@ -433,6 +433,14 @@ struct NoteRepository: Sendable {
         try removeUnreferencedBlobs(listedIn: [note.attachments] + versions, in: db)
     }
 
+    /// Delete the versions of a note that is gone, and any attachment that only they had.
+    static func deleteHistory(of id: String, in db: Database) throws {
+        let versions = try String.fetchAll(
+            db, sql: "DELETE FROM note_versions WHERE note_id = ? RETURNING attachments", arguments: [id]
+        )
+        if !versions.isEmpty { try removeUnreferencedBlobs(listedIn: versions, in: db) }
+    }
+
     /// Delete the blobs in these attachment lists that nothing refers to any
     /// more. Several notes can share an attachment, and a version of another
     /// note can still need it. Ids are UUIDs, so a substring match is exact.

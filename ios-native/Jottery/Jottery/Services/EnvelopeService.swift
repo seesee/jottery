@@ -553,6 +553,8 @@ enum EnvelopeService {
                 Log.debug("[Envelope] Setup skipped — no userId in sync metadata")
                 return true
             }
+            // Its sync key is another one, which the server has wrapped in version 2
+            guard try !syncRepo.isJoined() else { return true }
 
             // A password change that hasn't reached the server yet comes first,
             // or this device would take its own old blob for someone else's.
@@ -707,6 +709,8 @@ enum EnvelopeService {
                 Log.debug("[Envelope] Server re-wrap skipped — no userId")
                 return true
             }
+            // A sealed account has another key, which nothing wraps anew yet
+            guard try !syncRepo.isJoined() else { return false }
 
             // Saved before the upload, so that neither a failure nor the app
             // being killed leaves the server on the old password with nothing
@@ -728,7 +732,7 @@ enum EnvelopeService {
     /// Needs no password, so a Face ID unlock can finish the job. Throws if it
     /// couldn't be uploaded, and the key stays queued.
     static func flushPendingWrappedKey(syncClient: SyncClient, syncRepo: SyncRepository) async throws {
-        guard let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
+        guard try !syncRepo.isJoined(), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
         try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
         try syncRepo.markServerKeyOpened()
         try syncRepo.savePendingWrappedKey(nil)

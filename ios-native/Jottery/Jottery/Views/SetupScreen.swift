@@ -405,14 +405,15 @@ private struct ConnectToServerView: View {
                     return
                 }
 
-                appState.syncStatusMessage = L.setupProgressPushing
-                try await syncService.push()
-
-                appState.syncStatusMessage = L.setupProgressPulling
-                try await syncService.pull()
-
-                appState.syncStatusMessage = L.setupProgressFinishing
-                try await syncService.finalise()
+                try await syncService.syncAfterSetUp { step in
+                    await MainActor.run {
+                        appState.syncStatusMessage = switch step {
+                        case .push: L.setupProgressPushing
+                        case .pull: L.setupProgressPulling
+                        case .finish: L.setupProgressFinishing
+                        }
+                    }
+                }
                 try await appState.loadNotes()
                 appState.lastSyncAt = Date()
                 appState.isSyncing = false

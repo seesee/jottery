@@ -1109,7 +1109,7 @@ final class AppState {
         guard settings.syncEnabled,
               let syncClient,
               let userId = (try? syncRepo?.getMetadata())?.userId,
-              !userId.isEmpty else {
+              !userId.isEmpty, (try? syncRepo?.isJoined()) == false else {
             return
         }
         do {
@@ -2103,6 +2103,8 @@ final class AppState {
     func handlePostSyncCompletion(_ changes: SyncChanges, from service: SyncService) async {
         await applySyncChanges(changes)
         guard syncService === service else { return }
+        if changes.hasNewConflicts { await showWaitingConflicts(of: service) }
+        guard syncService === service else { return }
         if !changes.isFromFailedSync { lastSyncAt = Date() }
         if changes.removedByServerIds.count >= Self.suspiciousRemovalCount {
             notesRemovedByServer = Array(Set(notesRemovedByServer).union(changes.removedByServerIds))
@@ -2168,6 +2170,9 @@ final class AppState {
             await service.setPostSyncHandler { [weak self, weak service] changes in
                 guard let service else { return }
                 await self?.handlePostSyncCompletion(changes, from: service)
+            }
+            await service.setUnsavedTextHandler { [weak self] in
+                _ = await self?.flushPendingEditorNote()
             }
             await service.startSSE()
             await self?.triggerSync()

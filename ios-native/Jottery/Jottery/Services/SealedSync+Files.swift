@@ -1,0 +1,223 @@
+import CryptoKit
+import Foundation
+import GRDB
+
+/// The files of a sealed sync. One never changes, so it goes up once, and before the items that
+/// name it. They are read, sealed, sent and stored one at a time, as each can take 100 MB.
+///
+/// A file goes by the id of its `AttachmentRef`, but this device keeps it under `data`.
+extension SealedSync {
+    /// The connection may be lost because the server closed it on a file that is too large, before
+    /// its answer could be read.
+    static let maxLostUploads = 3
+
+    private enum FileProblem: Error { case gone, unreadable }
+
+    // MARK: - Sending
+
+    /// Send every file that the server isn't known to have.
+    func sendFiles() async throws {
+        let files = try store.read(Self.filesToSend).filter { !$0.isUploaded }
+        for file in files { _ = try await send(file.id, storedAs: file.data) }
+    }
+
+    /// Send the files that the answers to a push have named, whatever was known of them before.
+    /// Throws `storageQuotaExceeded` too.
+    func sendMissingFiles() async throws {
+        let (missing, again) = (missingFiles, toAskAgain)
+        (missingFiles, toAskAgain) = ([], [])
+        guard !missing.isEmpty else { return }
+        var hasSentAny = false
+        for file in try store.read(Self.filesToSend) where missing.contains(file.id) {
+            if try await send(file.id, storedAs: file.data) { hasSentAny = true }
+        }
+        guard !again.isEmpty else { return }
+        if hasSentAny {
+            // Those that are pushed again say what else is missing
+            hasMoreToPush = true
+        } else {
+            // It has all that can be had from here
+            var effects = SealedEffects()
+            try store.write { db in
+                var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db, isAnswer: true)
+                for sent in again { try arrivals.accepted(sent, isAnother: false) }
+                effects = arrivals.effects
+            }
+            add(effects)
+        }
+    }
+
+    /// The files on this device that belong on the server, because a note or a version there
+    /// names them, or is to.
+    private static func filesToSend(_ db: Database) throws -> [(id: String, data: String, isUploaded: Bool)] {
+        let belongsThere = """
+            NOT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = notes.id AND conflict_data IS NOT NULL)
+            AND NOT (deleted_elsewhere = 1 AND NOT \(NoteRepository.isUnsentSQL))
+            """
+        let lists = try String.fetchAll(db, sql: """
+            SELECT attachments FROM notes WHERE attachments != '[]' AND \(belongsThere)
+            """) + String.fetchAll(db, sql: """
+            SELECT attachments FROM note_versions
+            WHERE attachments != '[]' AND NOT \(NoteVersionRecord.isDeviceLocalSQL)
+                AND note_id IN (SELECT id FROM notes WHERE \(belongsThere))
+            """)
+        let uploaded = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, uploaded FROM attachments").map {
+            ($0["id"] as String, $0["uploaded"] as Int == 1)
+        })
+        var (known, files) = (Set<String>(), [(id: String, data: String, isUploaded: Bool)]())
+        for ref in lists.flatMap(SyncService.decodeAttachments) where known.insert(ref.id).inserted {
+            if let isUploaded = uploaded[ref.data] { files.append((ref.id, ref.data, isUploaded)) }
+        }
+        return files
+    }
+
+    /// Returns whether the server has the file now. One that it doesn't take is held back, and
+    /// doesn't stop the others.
+    private func send(_ id: String, storedAs data: String) async throws -> Bool {
+        let key = ItemKey(kind: HeldBackItem.file, id: id)
+        guard !givenUp.contains(key),
+              try !store.read({ try store.isHeldBack(kind: HeldBackItem.file, id: id, token: id, in: $0) }) else { return false }
+        do {
+            try await client.putFile(id: id) { [store, items] in
+                guard let blob = try store.read({ db in
+                    try Data.fetchOne(db, sql: "SELECT data FROM attachments WHERE id = ?", arguments: [data])
+                }) else { throw FileProblem.gone }
+                do {
+                    return try CryptoService.decrypt(
+                        CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self)), key: items.key
+                    )
+                } catch {
+                    throw FileProblem.unreadable
+                }
+            }
+        } catch FileProblem.gone {
+            return false
+        } catch FileProblem.unreadable {
+            try hold(id, HeldBackItem.unreadable)
+            return false
+        } catch SealedSyncError.connectionLost {
+            let times = try store.write { try SyncRepository.countLostUpload(id: id, in: $0) }
+            guard times >= Self.maxLostUploads else { throw SealedSyncError.connectionLost }
+            // If there's no connection at all, the next request says so
+            try hold(id, HeldBackItem.connectionLost)
+            return false
+        } catch SealedSyncError.offline {
+            // It never set out
+            throw SealedSyncError.offline
+        } catch SealedSyncError.cancelled {
+            throw SealedSyncError.cancelled
+        } catch let error as SealedSyncError {
+            // Any other end isn't one in a row
+            try store.write { try SyncRepository.clearLostUploads(id: id, in: $0) }
+            switch error {
+            case .tooLarge:
+                try hold(id, HeldBackItem.tooLarge)
+                return false
+            case .badRequest:
+                accuse([HeldBackItem(
+                    kind: HeldBackItem.file, id: id, token: id, reason: HeldBackItem.badRequest, heldAt: store.now
+                )])
+                if hasServerTakenAny { try serverMakesSense() }
+                return false
+            case .notSendable:
+                try hold(id, HeldBackItem.unreadable)
+                return false
+            default: throw error
+            }
+        }
+        try store.write { db in
+            try db.execute(sql: "UPDATE attachments SET uploaded = 1 WHERE id = ?", arguments: [data])
+            try SyncRepository.clearSetAside(kind: HeldBackItem.file, id: id, in: db)
+            try SyncRepository.clearLostUploads(id: id, in: db)
+        }
+        try serverMakesSense()
+        return true
+    }
+
+    private func hold(_ id: String, _ reason: String) throws {
+        try store.write { db in
+            try SyncRepository.recordHeldBack(
+                kind: HeldBackItem.file, id: id, token: id, reason: reason, heldAt: store.now, in: db
+            )
+            try SyncRepository.clearLostUploads(id: id, in: db)
+        }
+    }
+
+    /// The server lacks files that it may have been known to have.
+    func noteMissing(_ ids: [String], namedBy sent: [SealedPushQueue.Sent], in db: Database) throws {
+        for id in ids {
+            let data = sent.lazy.compactMap { $0.files[id] }.first ?? id
+            try db.execute(sql: "UPDATE attachments SET uploaded = 0 WHERE id = ?", arguments: [data])
+        }
+    }
+
+    // MARK: - Fetching
+
+    /// Fetch the files that notes name and this device lacks. What nobody has is only told.
+    func fetchFiles() async throws {
+        var lacking: [String: [String]] = [:]
+        for (ref, noteIds) in try store.read(lackingFiles) {
+            if !absentFiles.contains(ref.id, in: store.joining), try await fetch(ref, for: noteIds) { continue }
+            for noteId in noteIds { lacking[noteId, default: []].append(ref.id) }
+        }
+        outcome.lackingFiles = lacking
+    }
+
+    private func lackingFiles(_ db: Database) throws -> [(ref: AttachmentRef, noteIds: [String])] {
+        let held = Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
+        var (order, named) = ([String](), [String: (ref: AttachmentRef, noteIds: [String])]())
+        func add(_ refs: [AttachmentRef], of noteId: String) {
+            for ref in refs where !held.contains(ref.data) {
+                if named[ref.id] == nil { order.append(ref.id) }
+                named[ref.id, default: (ref, [])].noteIds.append(noteId)
+            }
+        }
+        for row in try Row.fetchAll(db, sql: "SELECT id, attachments FROM notes WHERE attachments != '[]' ORDER BY rowid") {
+            add(SyncService.decodeAttachments(row["attachments"]), of: row["id"])
+        }
+        // The user may keep the other side of a conflict
+        for noteId in try String.fetchAll(db, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL") {
+            let conflict = try ConflictRepository.stored(noteId: noteId, key: key, in: db)
+            add(conflict?.serverAttachments ?? [], of: noteId)
+        }
+        return order.compactMap { named[$0] }
+    }
+
+    /// Returns whether it's here now.
+    private func fetch(_ ref: AttachmentRef, for noteIds: [String]) async throws -> Bool {
+        let file: Data
+        do {
+            file = try await client.file(id: ref.id)
+        } catch SealedSyncError.notFound, SealedSyncError.notSendable {
+            absentFiles.insert(ref.id, in: store.joining)
+            return false
+        } catch SealedSyncError.unverifiedFile {
+            // Or it would be fetched again and again
+            absentFiles.insert(ref.id, in: store.joining)
+            try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
+            return false
+        }
+        let blob = Data(try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(file, key: key)).utf8)
+        try store.write { db in
+            // The user may have removed it meanwhile
+            let isNamed = try lackingFiles(db).contains { $0.ref.id == ref.id }
+                || Bool.fetchOne(
+                    db, sql: "SELECT EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?) > 0)", arguments: [ref.id]
+                ) == true
+            guard isNamed else { return }
+            try AttachmentRepository.storeBlob(
+                id: ref.data, mimeType: ref.mimeType, size: file.count, data: blob, uploaded: true, in: db
+            )
+            try SyncRepository.clearSetAside(kind: HeldBackItem.file, id: ref.id, in: db)
+        }
+        var effects = SealedEffects()
+        effects.changes.updatedIds = Set(noteIds)
+        add(effects)
+        return true
+    }
+}
+
+extension HeldBackItem {
+    /// The kind of a file, which is no item.
+    static let file = "file"
+}

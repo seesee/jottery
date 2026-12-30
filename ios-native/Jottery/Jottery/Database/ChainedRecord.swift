@@ -162,6 +162,16 @@ struct BodyComparison {
         )
     }
 
+    /// Whether a version shows what the note does. Its flags aren't in its history.
+    func isSame(_ version: NoteVersionRecord, as note: NoteRecord) -> Bool {
+        (version.syntaxLanguage ?? "").hasSameBytes(as: note.syntaxLanguage)
+            && version.wordWrap == note.wordWrap && sameName(version.color, note.color)
+            && sameAttachments(version.attachments, note.attachments)
+            && sameText(version.extra, note.extra)
+            && same(version.tags, note.tags) { try NoteRepository.decryptTags($0, key: $1).map { Data($0.utf8) } }
+            && sameText(version.content, note.content)
+    }
+
     private func binDifference(
         _ isOtherwiseSame: Bool, before: (deleted: Bool, at: String?), after: (deleted: Bool, at: String?)
     ) -> Difference {

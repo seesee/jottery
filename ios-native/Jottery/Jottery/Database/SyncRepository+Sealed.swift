@@ -13,13 +13,25 @@ struct SealedSyncState: Codable, FetchableRecord, Equatable, Sendable {
     /// belongs to today's sync.
     let cursor: String?
     let lastFullPull: String?
+    /// A pull from the beginning is under way, and goes on from `cursor`.
+    var isPullingAll = false
 
     enum CodingKeys: String, CodingKey {
         case generation
         case keyId = "key_id"
         case cursor
         case lastFullPull = "last_full_pull"
+        case isPullingAll = "is_pulling_all"
     }
+}
+
+/// One joining, told from every other, one of the same account included: what a sync has begun
+/// is only stored while the device is still in it.
+struct SealedJoining: Equatable, Sendable {
+    let generation: Int
+    let keyId: String
+    /// The stored sync key, which is encrypted anew at each joining.
+    fileprivate let mark: String
 }
 
 /// Something deleted for good. Today's sync removes the row once the server has
@@ -94,8 +106,18 @@ extension SyncRepository {
 
     /// Nil unless joined.
     func sealedState() throws -> SealedSyncState? {
-        try db.dbPool.read {
-            try SealedSyncState.fetchOne($0, sql: "SELECT generation, key_id, cursor, last_full_pull FROM sealed_sync")
+        try db.dbPool.read { try Self.sealedState(in: $0) }
+    }
+
+    static func sealedState(in db: Database) throws -> SealedSyncState? {
+        try SealedSyncState.fetchOne(
+            db, sql: "SELECT generation, key_id, cursor, last_full_pull, is_pulling_all FROM sealed_sync"
+        )
+    }
+
+    static func joining(in db: Database) throws -> SealedJoining? {
+        try Row.fetchOne(db, sql: "SELECT generation, key_id, sync_key FROM sealed_sync").map {
+            SealedJoining(generation: $0["generation"], keyId: $0["key_id"], mark: $0["sync_key"])
         }
     }
 
@@ -138,6 +160,7 @@ extension SyncRepository {
             DELETE FROM sealed_sync;
             DELETE FROM sealed_unverified;
             DELETE FROM sealed_held_back;
+            DELETE FROM sealed_lost_uploads;
             UPDATE note_deletions SET sent = 0 WHERE sent = 1;
             UPDATE note_versions SET sent = 0 WHERE sent = 1;
             """)
@@ -153,8 +176,18 @@ extension SyncRepository {
         try db.execute(sql: "UPDATE sealed_sync SET cursor = ?", arguments: [cursor])
     }
 
+    /// A pull from the beginning has come to its end.
     static func setLastFullPull(_ time: String?, in db: Database) throws {
-        try db.execute(sql: "UPDATE sealed_sync SET last_full_pull = ?", arguments: [time])
+        try db.execute(sql: "UPDATE sealed_sync SET last_full_pull = ?, is_pulling_all = 0", arguments: [time])
+    }
+
+    /// Have the next pull start from the beginning, and count as a full one until it ends.
+    /// Everything comes again, so what still doesn't open is found again.
+    static func beginFullPull(in db: Database) throws {
+        try db.execute(sql: """
+            UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1;
+            DELETE FROM sealed_unverified;
+            """)
     }
 
     // MARK: - Deletions
@@ -190,5 +223,24 @@ extension SyncRepository {
 
     static func clearHeldBack(kind: String, id: String, in db: Database) throws {
         try db.execute(sql: "DELETE FROM sealed_held_back WHERE kind = ? AND id = ?", arguments: [kind, id])
+    }
+
+    /// An item is in step with the server again.
+    static func clearSetAside(kind: String, id: String, in db: Database) throws {
+        try clearUnverified(kind: kind, id: id, in: db)
+        try clearHeldBack(kind: kind, id: id, in: db)
+    }
+
+    /// The connection was lost while a file was being sent. Returns how many times in a row.
+    static func countLostUpload(id: String, in db: Database) throws -> Int {
+        try Int.fetchOne(db, sql: """
+            INSERT INTO sealed_lost_uploads (id, times) VALUES (?, 1)
+            ON CONFLICT (id) DO UPDATE SET times = times + 1
+            RETURNING times
+            """, arguments: [id]) ?? 1
+    }
+
+    static func clearLostUploads(id: String, in db: Database) throws {
+        try db.execute(sql: "DELETE FROM sealed_lost_uploads WHERE id = ?", arguments: [id])
     }
 }

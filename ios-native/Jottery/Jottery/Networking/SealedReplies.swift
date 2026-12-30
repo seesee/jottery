@@ -109,12 +109,17 @@ enum SealedRules {
     }
 }
 
-/// An item's kind and id, by their bytes.
+/// An item's kind and id, compared by their bytes.
 struct ItemKey: Hashable, Sendable {
-    private let bytes: Data
+    let kind, id: String
 
-    init(kind: String, id: String) {
-        bytes = Data("\(kind)\n\(id)".utf8)
+    static func == (lhs: ItemKey, rhs: ItemKey) -> Bool {
+        lhs.kind.hasSameBytes(as: rhs.kind) && lhs.id.hasSameBytes(as: rhs.id)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(Data(kind.utf8))
+        hasher.combine(Data(id.utf8))
     }
 }
 

@@ -14,20 +14,20 @@ struct ConflictInfo: Identifiable, Sendable, Codable {
 
     var serverContent: String
     var serverTags: [String]
-    let serverModifiedAt: String
+    var serverModifiedAt: String
 
     // Encrypted server data for applying "Keep Server" / "Keep Both"
     var serverEncryptedContent: String
     var serverEncryptedTags: [String]
-    let serverVersion: Int
+    var serverVersion: Int
     var serverAttachments: [AttachmentRef]
-    let serverPinned: Bool
-    let serverSyntaxLanguage: String?
-    let serverWordWrap: Bool?
+    var serverPinned: Bool
+    var serverSyntaxLanguage: String?
+    var serverWordWrap: Bool?
     let serverShowPreview: Bool?
-    let serverContentHash: String?
-    let serverParentHash: String?
-    let serverHashChain: [String]?
+    var serverContentHash: String?
+    var serverParentHash: String?
+    var serverHashChain: [String]?
     // Nil when the server didn't say, and the local value then stands.
     var serverArchived: Bool?
     var serverArchivedAt: String?
@@ -51,6 +51,8 @@ struct ConflictInfo: Identifiable, Sendable, Codable {
     var serverGeneration: Int?
     /// The version both sides came from, if the server found one that opens.
     var ancestor: ConflictAncestor?
+    /// Its token. Only sealed sync sets it.
+    var ancestorHash: String?
 
     /// Whether the two sides have different drawings, and both can be read, so that
     /// keeping the drawings of both is worth offering.

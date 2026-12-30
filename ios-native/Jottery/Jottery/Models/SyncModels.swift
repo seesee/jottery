@@ -342,6 +342,9 @@ struct SyncChanges: Sendable {
     /// What a sync stored before it failed, so it's no sign that one finished.
     /// Never set by `merge`.
     var isFromFailedSync = false
+    /// A note waits for the user to choose, or something else is to be chosen from.
+    /// Never set by `merge`. Only sealed sync says so.
+    var hasNewConflicts = false
 
     /// Whether anything in memory is out of date because of this.
     var isEmpty: Bool { updatedIds.isEmpty && deletedIds.isEmpty && !fullReloadRequired }

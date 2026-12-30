@@ -27,29 +27,43 @@ struct ConflictRepository: Sendable {
                     """, arguments: [conflict.id])
                 if isSettled == true { return false }
             }
-            try db.execute(sql: """
-                INSERT INTO note_sync_metadata
-                    (note_id, synced_at, sync_hash, server_version, last_sync_status, conflict_data)
-                SELECT id, ?, ?, ?, 'conflict', ? FROM notes WHERE id = ?
-                ON CONFLICT (note_id) DO UPDATE SET
-                    synced_at = excluded.synced_at, sync_hash = excluded.sync_hash,
-                    server_version = excluded.server_version, last_sync_status = excluded.last_sync_status,
-                    conflict_data = excluded.conflict_data
-                """, arguments: [
-                    conflict.serverModifiedAt, conflict.serverContentHash ?? "", conflict.serverVersion, data, conflict.id,
-                ])
+            try Self.save(conflict, sealed: data, in: db)
             return true
         }
     }
 
+    /// As part of `db`'s transaction. `data` is what `sealed` gives.
+    static func save(_ conflict: ConflictInfo, sealed data: String, in db: Database) throws {
+        try db.execute(sql: """
+            INSERT INTO note_sync_metadata
+                (note_id, synced_at, sync_hash, server_version, last_sync_status, conflict_data)
+            SELECT id, ?, ?, ?, 'conflict', ? FROM notes WHERE id = ?
+            ON CONFLICT (note_id) DO UPDATE SET
+                synced_at = excluded.synced_at, sync_hash = excluded.sync_hash,
+                server_version = excluded.server_version, last_sync_status = excluded.last_sync_status,
+                conflict_data = excluded.conflict_data
+            """, arguments: [
+                conflict.serverModifiedAt, conflict.serverContentHash ?? "", conflict.serverVersion, data, conflict.id,
+            ])
+    }
+
     /// The conflict stored for a note, nil if there's none or it can't be read.
     func stored(noteId: String, key: SymmetricKey) throws -> ConflictInfo? {
-        let data = try db.dbPool.read {
-            try String.fetchOne($0, sql: """
-                SELECT conflict_data FROM note_sync_metadata WHERE note_id = ? AND conflict_data IS NOT NULL
-                """, arguments: [noteId])
-        }
-        return data.flatMap { try? Self.opened($0, key: key) }
+        try db.dbPool.read { try Self.stored(noteId: noteId, key: key, in: $0) }
+    }
+
+    static func stored(noteId: String, key: SymmetricKey, in db: Database) throws -> ConflictInfo? {
+        let data = try String.fetchOne(db, sql: """
+            SELECT conflict_data FROM note_sync_metadata WHERE note_id = ? AND conflict_data IS NOT NULL
+            """, arguments: [noteId])
+        return data.flatMap { try? opened($0, key: key) }
+    }
+
+    /// Whether the note waits for the user, even if the conflict can't be read.
+    static func isWaiting(noteId: String, in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = ? AND conflict_data IS NOT NULL)
+            """, arguments: [noteId]) == true
     }
 
     /// The conflict over a note is settled, whether or not anyone has it in memory or

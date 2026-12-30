@@ -28,7 +28,8 @@ struct VersionRepository: Sendable {
     /// Once this device has joined a sealed account, every version has a UUID and may go
     /// up, whether or not the server has had that state. One that's this device's alone
     /// stays so: it gets no number, and its state isn't stored again under a UUID. `key`
-    /// is for a note from before there were hashes, which has its token as one then.
+    /// is for a note from before there were hashes, which has its token as one then. A flag gives
+    /// a note another token, but history shows none, so that alone makes no version.
     static func createVersion(from record: NoteRecord, reason: String, key: SymmetricKey?, in db: Database) throws {
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
         guard try !SyncRepository.isJoined(in: db) else {
@@ -39,6 +40,11 @@ struct VersionRepository: Sendable {
             if key != nil { version.contentHash = try record.ownToken(key: key, in: db) }
             guard !history.contains(where: { $0.contentHash != nil && $0.contentHash == version.contentHash
                 && $0.hasSameAttachments(as: record) }) else { return }
+            let newest = history.enumerated().filter { !$1.isDeviceLocal }.max {
+                (Date(iso8601: $0.element.createdAt) ?? .distantPast, $0.offset)
+                    < (Date(iso8601: $1.element.createdAt) ?? .distantPast, $1.offset)
+            }?.element
+            if let newest, BodyComparison(key: key).isSame(newest, as: record) { return }
             try version.insert(db)
             return
         }
