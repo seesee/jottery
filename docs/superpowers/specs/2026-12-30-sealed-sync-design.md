@@ -166,6 +166,7 @@ The table under "Applying a pulled note" still holds, with these changes:
 - **An item that doesn't open or validate is never applied.** The local copy stays. The client carries on, remembers the id, and tells the user that some items from the server couldn't be verified. Vault health lists them, and can fetch each again or, if the user agrees, replace it with this device's copy. To replace it, the client adds the bad head's `rev` to the `ancestors` it sends. Until then an edit to that note stays unsent, and the note says so.
 - **Newer is tested first**: a pulled revision whose chain holds the local one is newer, even if the local chain holds it too, as chains from before the upgrade can.
 - **An older revision than the local one is never taken**, even with nothing unsent. The local copy is marked unsent, so a server restored from a backup is brought up to date. If neither chain holds the other and nothing is unsent, the pulled one is taken, as now.
+- **A note held only because another device deleted it** isn't sent back, even if the server lacks the deletion, unless it has an unsent edit. The device that deleted it sends the deletion again.
 - **A note this device deleted for good** isn't brought back by a revision its deletion already covers. The deletion is sent again.
 - **Only a sealed deletion deletes.** A missing item means nothing.
 
@@ -231,10 +232,10 @@ A device that finds a higher generation than its own:
 1. Asks for the notes password, unless it was just typed to unlock and it opens the new wrapped key.
 2. Unwraps and stores the sync key, clears its cursor and pulls everything.
 3. Before comparing, gives every unsent note a new token on top of its chain, because a bin, pin or archive from before the upgrade may not have moved its hash.
-4. Compares by `contentHash`, which conversion doesn't change. An unsent edit is pushed on top, or becomes an ordinary conflict. A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
+4. Compares by `contentHash`, which conversion doesn't change. If the hashes are equal and nothing is unsent, the server's copy is taken, because a bin, pin or flag from before the upgrade may differ under the same hash. An unsent edit is pushed on top, or becomes an ordinary conflict. A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
 5. For a deletion waiting from before the upgrade: if the note's `modifiedAt` isn't later than the deletion, it is sent on top of the server's copy; otherwise the note stays.
 6. Keeps files it already holds.
-7. **Uploads what the server lacks**: any note, saved search, version or file it holds that the full pull didn't bring, unless the server has a deletion for it. The server may have lost it, or the move left it behind. This can bring back a note whose deletion was never recorded, which is better than losing one silently.
+7. **Uploads what the server lacks**: any note, saved search, version or file it holds that the full pull didn't bring, unless the server has a deletion for it, or this device holds it only because it was deleted elsewhere. The server may have lost it, or the move left it behind. This can bring back a note whose deletion was never recorded, which is better than losing one silently.
 
 Until then it works offline and nothing is lost by waiting.
 

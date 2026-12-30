@@ -227,7 +227,7 @@ enum WrappedSyncKey {
 export type LocalItem =
   | { state: 'none' }
   | { state: 'live'; token: string | null; chain: string[]; unsent: boolean; onlyBinned: boolean; deletedElsewhere: boolean }
-  | { state: 'deleted'; token: string | null; chain: string[] };   // this device deleted it for good
+  | { state: 'deleted'; token: string; chain: string[] };   // this device deleted it for good
 export type RemoteItem =
   | { state: 'unverified' }                                         // didn't open or validate
   | { state: 'absent' }                                             // only after a complete pull, when joining
@@ -257,19 +257,30 @@ The rules, first match wins. "L in R" means the local token is in the remote cha
 | 5 | deleted | live | L in R | take |
 | 6 | deleted | live | R in L | resendDeletion |
 | 7 | deleted | live | otherwise | take |
-| 8 | live | absent | `deletedElsewhere` | ignore |
+| 8 | live | absent | `deletedElsewhere`, no unsent edit | ignore |
 | 9 | live | absent | otherwise | push |
-| 10 | live | live, gone | tokens equal | ignore |
-| 11 | live | live | L in R | take |
-| 12 | live | gone | L in R, `unsent` and not `onlyBinned` | rebase |
-| 13 | live | gone | L in R | delete |
-| 14 | live | live, gone | R in L | push |
-| 15 | live | gone | `unsent` and not `onlyBinned` | rebase |
-| 16 | live | gone | otherwise | delete |
-| 17 | live | live | `unsent` | conflict |
-| 18 | live | live | otherwise | take |
+| 10 | live | live | tokens equal, not `unsent` | take |
+| 11 | live | live, gone | tokens equal | ignore |
+| 12 | live | live | L in R | take |
+| 13 | live | gone | L in R, an unsent edit | rebase |
+| 14 | live | gone | L in R | delete |
+| 15 | live | live, gone | R in L, `deletedElsewhere`, no unsent edit | ignore |
+| 16 | live | live, gone | R in L | push |
+| 17 | live | gone | an unsent edit | rebase |
+| 18 | live | gone | otherwise | delete |
+| 19 | live | live | `unsent` | conflict |
+| 20 | live | live | otherwise | take |
 
-- [ ] **Step 1: Write the fixture**: at least one case for each row, and also: L in R and R in L together, live (take); a local token of null, unsent (conflict) and not (take); a note only binned here and edited elsewhere (conflict); a server replaying the live note a sent deletion covers (row 6); a server replaying a deletion the user's restore has since built on (row 14); A pins and unpins with new tokens while B holds the pin (row 11, take).
+"An unsent edit" is `unsent` and not `onlyBinned`.
+
+- `unsent`: this device has something of this note that no server has accepted. That includes a note never accepted at all, and the local side of a conflict that isn't settled yet, whatever the client's own "needs sync" flag says. It doesn't include a vault restored on a device that has never synced.
+- `onlyBinned`: the note is in the bin, and putting it there is the only unsent change. False for a note never accepted or in conflict, and for one taken out of the bin, which is an edit.
+- `deletedElsewhere`: this device carried out another device's deletion but still holds the note, in the bin. Its token and chain are then the deletion's. Cleared when the user restores the note, or a live revision is taken.
+- Row 10 matters when joining: a bin, pin or flag from before the upgrade may differ under an equal hash. Later it changes nothing.
+- Row 15: whoever deleted the note sends the deletion again by row 6. This device may hold the note because its guard against mass deletion doubted it, so it does neither.
+- A deletion waiting from before the upgrade has no token. Joining settles it by date and never brings it here.
+
+- [ ] **Step 1: Write the fixture**: at least one case for each row, and also: L in R and R in L together, live (take); a local token of null, unsent (conflict) and not (take); a note only binned here and edited elsewhere (conflict); a server replaying the live note a sent deletion covers (row 6); a server replaying a deletion the user's restore has since built on (row 16); A pins and unpins with new tokens while B holds the pin (row 12, take).
 - [ ] **Step 2: Write the failing test**: `it.each` over the cases, and one that every row's action appears in the fixture.
 - [ ] **Step 3: Run** `npx vitest run src/lib/services/pullRules.test.ts`. Expected: FAIL, module not found.
 - [ ] **Step 4: Implement `decidePull`** in the table's order. **Run** again. Expected: PASS.
