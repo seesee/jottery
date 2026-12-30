@@ -394,6 +394,7 @@ struct JoinedChangeTests {
         var conflict = try ChangeVault.conflict()
         conflict.serverExtra = theirExtra
         conflict.serverCreatedAt = "2026-01-01T12:00:00.000Z"
+        conflict.serverKeyId = try SyncKeys(syncKey: ChangeVault.syncKey).keyId
         change(&conflict)
         return conflict
     }
@@ -463,6 +464,32 @@ struct JoinedChangeTests {
             kept("pre-overwrite", from: start),
             "uuid 7 2026-01-06T00:00:00.000Z sync-conflict-resolved server<server-parent: theirs",
         ])
+    }
+
+    /// What it's sure of is then not enough to say that a server has the note so: the
+    /// conflict is from before joining, from another account, or lacks a part.
+    @Test(arguments: ["before joining", "another account", "no hash", "no flags"], [false, true])
+    func keepingAServersSideThatIsNotWholeMakesAToken(what: String, isDeleted: Bool) async throws {
+        let vault = try ChangeVault(.unsent, joined: true)
+        var conflict = try what == "before joining" ? ChangeVault.conflict() : theirs {
+            if what == "another account" { $0.serverKeyId = "another" }
+            if what == "no flags" { $0.serverLocked = nil }
+        }
+        if what == "no hash" {
+            conflict = try withoutHash()
+            conflict.serverKeyId = try theirs().serverKeyId
+        }
+        if isDeleted { conflict.serverDeletedForGoodAt = "2026-01-06T01:00:00.000Z" }
+
+        try await settle(conflict, .keepServer, in: vault)
+
+        let stored = try #require(try vault.note(asStored: noteId))
+        #expect(stored["content"] == "theirs")
+        #expect(stored["content_hash"] == "token")
+        #expect(stored["hash_chain"] == (what == "no hash" ? "token,accepted" : "token,server,server-parent,accepted"))
+        #expect(stored["needs_sync"] == "1")
+        #expect(stored["deleted"] == "0")
+        #expect(stored["modified_at"] == "new")
     }
 
     @Test(arguments: ChangeVault.Start.allCases)
@@ -552,17 +579,20 @@ struct JoinedChangeTests {
     }
 
     /// Found by an older server, which said less.
-    @Test func aConflictWithoutTheServersHashStillGetsAToken() async throws {
-        let vault = try ChangeVault(.unsent, joined: true)
+    private func withoutHash() throws -> ConflictInfo {
         let full = try theirs()
-        let bare = ConflictInfo(
+        return ConflictInfo(
             id: noteId, localContent: "before", localTags: [], localModifiedAt: full.localModifiedAt, localAttachments: [],
             serverContent: "theirs", serverTags: [], serverModifiedAt: full.serverModifiedAt,
             serverEncryptedContent: full.serverEncryptedContent, serverEncryptedTags: [], serverVersion: 7,
             serverAttachments: [], serverPinned: false, serverSyntaxLanguage: nil, serverWordWrap: nil,
             serverShowPreview: nil, serverContentHash: nil, serverParentHash: nil, serverHashChain: nil
         )
-        try await settle(bare, .keepLocal, in: vault)
+    }
+
+    @Test func aConflictWithoutTheServersHashStillGetsAToken() async throws {
+        let vault = try ChangeVault(.unsent, joined: true)
+        try await settle(withoutHash(), .keepLocal, in: vault)
         let stored = try #require(try vault.note(asStored: noteId))
         #expect(stored["hash_chain"] == "token,accepted")
         #expect(stored["sync_hash"] == "accepted")

@@ -43,6 +43,10 @@ struct ConflictInfo: Identifiable, Sendable, Codable {
     /// Fields of the server's body this client doesn't know. Only sealed sync has any.
     var serverExtra: BodyExtra?
     var serverCreatedAt: String?
+    /// The key id of the sealed account whose server the other side came from, whole. Only
+    /// sealed sync sets it. If that side is a deletion, `serverDeletedForGoodAt` is set, the
+    /// hash and chain are the deletion's, and the rest is the last copy there was.
+    var serverKeyId: String?
     /// The version both sides came from, if the server found one that opens.
     var ancestor: ConflictAncestor?
 

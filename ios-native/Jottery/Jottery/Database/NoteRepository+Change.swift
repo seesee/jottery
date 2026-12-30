@@ -173,4 +173,12 @@ extension ConflictInfo {
     var repairedServerChain: [String] {
         Chain.repair(ChainItem(contentHash: serverContentHash, hashChain: serverHashChain))
     }
+
+    /// Whether the other side is just what the server of this device's sealed account had.
+    /// One found before joining isn't, nor one that lacks a part.
+    func holdsServerSideWhole(in db: Database) throws -> Bool {
+        guard let serverKeyId, serverContentHash?.isEmpty == false, serverHashChain != nil, serverCreatedAt != nil,
+              serverArchived != nil, serverLocked != nil, serverDeleted != nil else { return false }
+        return try String.fetchOne(db, sql: "SELECT key_id FROM sealed_sync") == serverKeyId
+    }
 }

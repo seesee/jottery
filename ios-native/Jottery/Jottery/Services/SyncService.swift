@@ -1396,9 +1396,15 @@ actor SyncService {
     /// that both choose this would be in conflict again, over the same text. If the note has
     /// been deleted for good elsewhere, that's the server's side, and is carried out as a
     /// pulled deletion is, by way of the bin.
+    ///
+    /// All that only if the conflict says that this is what this account's server has, and
+    /// all of it. Otherwise it's settled like any other choice, and goes up.
     private func takingServerSide(
         _ updated: NoteRecord, of conflict: ConflictInfo, over stored: NoteRecord?, at date: String, in db: Database
     ) throws -> NoteRecord {
+        guard try conflict.holdsServerSideWhole(in: db) else {
+            return try noteRepo.settled(updated, over: stored, onto: conflict, at: date, in: db)
+        }
         if stored == nil {
             let isSent = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": updated.id])?.sent == true
             // What the server has is this device's own deletion by now
