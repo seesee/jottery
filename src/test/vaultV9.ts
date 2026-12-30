@@ -1,7 +1,8 @@
 /**
  * A vault as version 1.6.2 left it: IndexedDB schema 9, which is what every web client had
  * before version 10. The stores and indexes are written out here, so that a later change to
- * db.ts can't change what the upgrade is tested against.
+ * db.ts can't change what the upgrade is tested against. Version 7 is there for the steps
+ * between: it had no archive and no record of deletions.
  */
 
 import { openDB, type IDBPDatabase } from 'idb';
@@ -14,16 +15,23 @@ export function closeVaultsV9(): void {
   opened.clear();
 }
 
-export async function openVaultV9(name = 'jottery', blocking?: (db: IDBPDatabase) => void): Promise<IDBPDatabase> {
-  const db: IDBPDatabase = await openDB(name, 9, {
+export function openVaultV9(name = 'jottery', blocking?: (db: IDBPDatabase) => void): Promise<IDBPDatabase> {
+  return openVault(9, name, blocking);
+}
+
+export function openVaultV7(): Promise<IDBPDatabase> {
+  return openVault(7, 'jottery');
+}
+
+async function openVault(schema: 7 | 9, name: string, blocking?: (db: IDBPDatabase) => void): Promise<IDBPDatabase> {
+  const db: IDBPDatabase = await openDB(name, schema, {
     upgrade(database) {
       const notes = database.createObjectStore('notes', { keyPath: 'id' });
-      for (const index of ['modifiedAt', 'createdAt', 'deleted', 'pinned', 'needsSync', 'archived']) {
+      for (const index of ['modifiedAt', 'createdAt', 'deleted', 'pinned', 'needsSync']) {
         notes.createIndex(index, index);
       }
       notes.createIndex('deleted-modifiedAt', ['deleted', 'modifiedAt']);
       notes.createIndex('needsSync-deleted', ['needsSync', 'deleted']);
-      notes.createIndex('archived-modifiedAt', ['archived', 'modifiedAt']);
 
       for (const store of ['attachments', 'thumbnails', 'settings', 'encryption', 'sync_metadata']) {
         database.createObjectStore(store);
@@ -38,6 +46,9 @@ export async function openVaultV9(name = 'jottery', blocking?: (db: IDBPDatabase
       for (const index of ['order', 'deleted', 'modifiedAt', 'needsSync']) searches.createIndex(index, index);
       searches.createIndex('deleted-order', ['deleted', 'order']);
 
+      if (schema === 7) return;
+      notes.createIndex('archived', 'archived');
+      notes.createIndex('archived-modifiedAt', ['archived', 'modifiedAt']);
       database.createObjectStore('deletions', { keyPath: 'id' }).createIndex('synced', 'synced');
     },
     blocking: () => blocking?.(db),

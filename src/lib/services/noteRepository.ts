@@ -77,12 +77,25 @@ export function isUnsent(item: Pick<Note, 'needsSync' | 'syncedAt'>, syncState?:
  * The last hash or token of a note or a search that a server accepted, or that was taken
  * from one. `serverHash` is kept only while something is unsent, and is out of date once
  * nothing is: the item's own hash is then the accepted one.
+ *
+ * In a conflict it can be wrong. A refused push clears `needsSync`, so the next edit takes
+ * the refused hash for the server's. It counts only if the server's side knows it.
  */
 export function acceptedTokenOf(
   item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'serverHash'>,
   syncState?: NoteSyncMetadata
 ): string | null {
-  return (isUnsent(item, syncState) ? item.serverHash : item.contentHash) ?? null;
+  if (syncState?.lastSyncStatus !== 'conflict') {
+    return (needsPush(item) ? item.serverHash : item.contentHash) ?? null;
+  }
+
+  const { serverContentHash, serverHashChain = [], ancestorHash } = syncState.conflictData ?? {};
+  if (item.serverHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
+    return item.serverHash;
+  }
+  // The server's present hash would say that the note was built on it, and so that the
+  // conflict is settled
+  return ancestorHash && ancestorHash !== serverContentHash ? ancestorHash : null;
 }
 
 /**

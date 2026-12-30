@@ -96,6 +96,219 @@ export interface JotteryDB {
 
 let dbInstance: IDBPDatabase<JotteryDB> | null = null;
 
+/** Every step from a database's version to this one. If any fails, none may be kept */
+async function upgradeSchema(
+  db: IDBPDatabase<JotteryDB>,
+  oldVersion: number,
+  newVersion: number | null,
+  transaction: IDBPTransaction<JotteryDB, StoreNames<JotteryDB>[], 'versionchange'>
+): Promise<void> {
+  console.log(`[DB] Upgrading database from v${oldVersion} to v${newVersion}`);
+
+  // Version 1: Initial schema
+  if (oldVersion < 1) {
+    console.log('[DB] Creating v1 schema...');
+    // Notes store
+    const notesStore = db.createObjectStore(STORES.NOTES, {
+      keyPath: 'id',
+    });
+    notesStore.createIndex('modifiedAt', 'modifiedAt');
+    notesStore.createIndex('createdAt', 'createdAt');
+    notesStore.createIndex('deleted', 'deleted');
+    notesStore.createIndex('pinned', 'pinned');
+
+    // Compound index for active notes sorting
+    notesStore.createIndex('deleted-modifiedAt', ['deleted', 'modifiedAt']);
+
+    // Attachments store (blob storage)
+    db.createObjectStore(STORES.ATTACHMENTS);
+
+    // Thumbnails store (blob storage)
+    db.createObjectStore(STORES.THUMBNAILS);
+
+    // Settings store
+    db.createObjectStore(STORES.SETTINGS);
+
+    // Encryption metadata store
+    db.createObjectStore(STORES.ENCRYPTION);
+  }
+
+  // Version 2: Add sync metadata store
+  if (oldVersion < 2) {
+    console.log('[DB] Creating v2 schema (sync_metadata store)...');
+    db.createObjectStore(STORES.SYNC_METADATA);
+    console.log('[DB] sync_metadata store created successfully');
+  }
+
+  // Version 3: Add note versions store
+  if (oldVersion < 3) {
+    console.log('[DB] Creating v3 schema (note_versions store)...');
+    const versionsStore = db.createObjectStore(STORES.NOTE_VERSIONS, {
+      keyPath: 'versionKey',
+    });
+    versionsStore.createIndex('noteId', 'noteId');
+    versionsStore.createIndex('createdAt', 'createdAt');
+    versionsStore.createIndex('noteId-version', ['noteId', 'version'], { unique: true });
+    console.log('[DB] note_versions store created successfully');
+  }
+
+  // Version 4: Ensure note_versions store exists (fix for v3 migration issues)
+  if (oldVersion < 4) {
+    console.log('[DB] Applying v4 schema updates...');
+    // Check if note_versions exists, create if missing
+    if (!db.objectStoreNames.contains(STORES.NOTE_VERSIONS)) {
+      console.log('[DB] Creating note_versions store (was missing from v3)...');
+      const versionsStore = db.createObjectStore(STORES.NOTE_VERSIONS, {
+        keyPath: 'versionKey',
+      });
+      versionsStore.createIndex('noteId', 'noteId');
+      versionsStore.createIndex('createdAt', 'createdAt');
+      versionsStore.createIndex('noteId-version', ['noteId', 'version'], { unique: true });
+      console.log('[DB] note_versions store created successfully');
+    } else {
+      console.log('[DB] note_versions store already exists, no changes needed');
+    }
+  }
+
+  // Version 5: Add needsSync index for faster sync queries
+  if (oldVersion < 5) {
+    console.log('[DB] Applying v5 schema updates (performance indices)...');
+
+    // Access the notes object store through the upgrade transaction
+    if (db.objectStoreNames.contains(STORES.NOTES)) {
+      const notesStore = transaction.objectStore(STORES.NOTES);
+
+      // Add index for needsSync flag (improves getNotesNeedingSync query)
+      if (!notesStore.indexNames.contains('needsSync')) {
+        notesStore.createIndex('needsSync', 'needsSync');
+        console.log('[DB] Created needsSync index');
+      }
+
+      // Add compound index for efficient sync queries (needsSync + deleted)
+      if (!notesStore.indexNames.contains('needsSync-deleted')) {
+        notesStore.createIndex('needsSync-deleted', ['needsSync', 'deleted']);
+        console.log('[DB] Created needsSync-deleted compound index');
+      }
+    }
+    console.log('[DB] v5 schema updates complete');
+  }
+
+  // Version 6: Add saved_searches store
+  if (oldVersion < 6) {
+    console.log('[DB] Creating v6 schema (saved_searches store)...');
+    const savedSearchesStore = db.createObjectStore(STORES.SAVED_SEARCHES, {
+      keyPath: 'id',
+    });
+
+    savedSearchesStore.createIndex('order', 'order');
+    savedSearchesStore.createIndex('deleted', 'deleted');
+    savedSearchesStore.createIndex('modifiedAt', 'modifiedAt');
+    savedSearchesStore.createIndex('deleted-order', ['deleted', 'order']);
+    savedSearchesStore.createIndex('needsSync', 'needsSync');
+    console.log('[DB] saved_searches store created successfully');
+  }
+
+  // Version 7: Defensive fix - ensure saved_searches exists (fix corrupted v6 databases)
+  if (oldVersion < 7) {
+    console.log('[DB] Applying v7 schema updates (defensive saved_searches check)...');
+
+    // Check if saved_searches exists, create if missing
+    if (!db.objectStoreNames.contains(STORES.SAVED_SEARCHES)) {
+      console.log('[DB] saved_searches store is missing from v6 database, creating it now...');
+      const savedSearchesStore = db.createObjectStore(STORES.SAVED_SEARCHES, {
+        keyPath: 'id',
+      });
+
+      savedSearchesStore.createIndex('order', 'order');
+      savedSearchesStore.createIndex('deleted', 'deleted');
+      savedSearchesStore.createIndex('modifiedAt', 'modifiedAt');
+      savedSearchesStore.createIndex('deleted-order', ['deleted', 'order']);
+      savedSearchesStore.createIndex('needsSync', 'needsSync');
+      console.log('[DB] saved_searches store created successfully (defensive fix)');
+    } else {
+      console.log('[DB] saved_searches store already exists, no migration needed');
+    }
+
+    console.log('[DB] v7 schema updates complete');
+  }
+
+  // Version 8: Add archive support (archived field and index)
+  if (oldVersion < 8) {
+    console.log('[DB] Applying v8 schema updates (archive support)...');
+
+    // Add archived index to notes store
+    if (db.objectStoreNames.contains(STORES.NOTES)) {
+      const notesStore = transaction.objectStore(STORES.NOTES);
+
+      if (!notesStore.indexNames.contains('archived')) {
+        notesStore.createIndex('archived', 'archived');
+        console.log('[DB] Created archived index');
+      }
+
+      // Add compound index for efficient archived queries
+      if (!notesStore.indexNames.contains('archived-modifiedAt')) {
+        notesStore.createIndex('archived-modifiedAt', ['archived', 'modifiedAt']);
+        console.log('[DB] Created archived-modifiedAt compound index');
+      }
+    }
+
+    // Migrate existing notes to add archived field (default: false)
+    const notesStore = transaction.objectStore(STORES.NOTES);
+    let notesCursor = await notesStore.openCursor();
+    let migratedCount = 0;
+
+    while (notesCursor) {
+      const note = notesCursor.value;
+      if (note.archived === undefined) {
+        note.archived = false;
+        note.archivedAt = undefined;
+        await notesCursor.update(note);
+        migratedCount++;
+      }
+      notesCursor = await notesCursor.continue();
+    }
+
+    console.log(`[DB] Migrated ${migratedCount} notes to add archived field`);
+    console.log('[DB] v8 schema updates complete');
+  }
+
+  // Version 9: Add deletions store for tracking hard-deleted notes (for sync)
+  if (oldVersion < 9) {
+    console.log('[DB] Creating v9 schema (deletions store)...');
+
+    const deletionsStore = db.createObjectStore(STORES.DELETIONS, {
+      keyPath: 'id',
+    });
+    deletionsStore.createIndex('synced', 'synced');
+
+    console.log('[DB] deletions store created successfully');
+    console.log('[DB] v9 schema updates complete');
+  }
+
+  // Version 10: Room for sealed sync. Two devices can give a version the same number, so
+  // a note's versions needn't differ in it any more. No record is rewritten: a field that
+  // is new has its default by being absent. This runs before the vault is unlocked.
+  if (oldVersion < 10) {
+    console.log('[DB] Applying v10 schema updates (sealed sync)...');
+
+    const versionsStore = transaction.objectStore(STORES.NOTE_VERSIONS);
+    if (versionsStore.indexNames.contains('noteId-version')) {
+      versionsStore.deleteIndex('noteId-version');
+    }
+    versionsStore.createIndex('noteId-version', ['noteId', 'version']);
+
+    // An earlier upgrade could fail part-way and still be kept, without this store
+    if (!db.objectStoreNames.contains(STORES.DELETIONS)) {
+      db.createObjectStore(STORES.DELETIONS, { keyPath: 'id' }).createIndex('synced', 'synced');
+    }
+
+    db.createObjectStore(STORES.SEALED_SYNC);
+    console.log('[DB] v10 schema updates complete');
+  }
+
+  console.log('[DB] Upgrade complete');
+}
+
 /**
  * Initialize and open the database
  */
@@ -108,213 +321,19 @@ export async function initDB(): Promise<IDBPDatabase<JotteryDB>> {
 
   dbInstance = await openDB<JotteryDB>(DB_NAME, DB_VERSION, {
     async upgrade(db, oldVersion, newVersion, transaction) {
-      console.log(`[DB] Upgrading database from v${oldVersion} to v${newVersion}`);
-
-      // Version 1: Initial schema
-      if (oldVersion < 1) {
-        console.log('[DB] Creating v1 schema...');
-        // Notes store
-        const notesStore = db.createObjectStore(STORES.NOTES, {
-          keyPath: 'id',
-        });
-        notesStore.createIndex('modifiedAt', 'modifiedAt');
-        notesStore.createIndex('createdAt', 'createdAt');
-        notesStore.createIndex('deleted', 'deleted');
-        notesStore.createIndex('pinned', 'pinned');
-
-        // Compound index for active notes sorting
-        notesStore.createIndex('deleted-modifiedAt', ['deleted', 'modifiedAt']);
-
-        // Attachments store (blob storage)
-        db.createObjectStore(STORES.ATTACHMENTS);
-
-        // Thumbnails store (blob storage)
-        db.createObjectStore(STORES.THUMBNAILS);
-
-        // Settings store
-        db.createObjectStore(STORES.SETTINGS);
-
-        // Encryption metadata store
-        db.createObjectStore(STORES.ENCRYPTION);
-      }
-
-      // Version 2: Add sync metadata store
-      if (oldVersion < 2) {
-        console.log('[DB] Creating v2 schema (sync_metadata store)...');
-        db.createObjectStore(STORES.SYNC_METADATA);
-        console.log('[DB] sync_metadata store created successfully');
-      }
-
-      // Version 3: Add note versions store
-      if (oldVersion < 3) {
-        console.log('[DB] Creating v3 schema (note_versions store)...');
-        const versionsStore = db.createObjectStore(STORES.NOTE_VERSIONS, {
-          keyPath: 'versionKey',
-        });
-        versionsStore.createIndex('noteId', 'noteId');
-        versionsStore.createIndex('createdAt', 'createdAt');
-        versionsStore.createIndex('noteId-version', ['noteId', 'version'], { unique: true });
-        console.log('[DB] note_versions store created successfully');
-      }
-
-      // Version 4: Ensure note_versions store exists (fix for v3 migration issues)
-      if (oldVersion < 4) {
-        console.log('[DB] Applying v4 schema updates...');
-        // Check if note_versions exists, create if missing
-        if (!db.objectStoreNames.contains(STORES.NOTE_VERSIONS)) {
-          console.log('[DB] Creating note_versions store (was missing from v3)...');
-          const versionsStore = db.createObjectStore(STORES.NOTE_VERSIONS, {
-            keyPath: 'versionKey',
-          });
-          versionsStore.createIndex('noteId', 'noteId');
-          versionsStore.createIndex('createdAt', 'createdAt');
-          versionsStore.createIndex('noteId-version', ['noteId', 'version'], { unique: true });
-          console.log('[DB] note_versions store created successfully');
-        } else {
-          console.log('[DB] note_versions store already exists, no changes needed');
-        }
-      }
-
-      // Version 5: Add needsSync index for faster sync queries
-      if (oldVersion < 5) {
-        console.log('[DB] Applying v5 schema updates (performance indices)...');
-
-        // Access the notes object store through the upgrade transaction
-        if (db.objectStoreNames.contains(STORES.NOTES)) {
-          const notesStore = transaction.objectStore(STORES.NOTES);
-
-          // Add index for needsSync flag (improves getNotesNeedingSync query)
-          if (!notesStore.indexNames.contains('needsSync')) {
-            notesStore.createIndex('needsSync', 'needsSync');
-            console.log('[DB] Created needsSync index');
-          }
-
-          // Add compound index for efficient sync queries (needsSync + deleted)
-          if (!notesStore.indexNames.contains('needsSync-deleted')) {
-            notesStore.createIndex('needsSync-deleted', ['needsSync', 'deleted']);
-            console.log('[DB] Created needsSync-deleted compound index');
-          }
-        }
-        console.log('[DB] v5 schema updates complete');
-      }
-
-      // Version 6: Add saved_searches store
-      if (oldVersion < 6) {
-        console.log('[DB] Creating v6 schema (saved_searches store)...');
-        const savedSearchesStore = db.createObjectStore(STORES.SAVED_SEARCHES, {
-          keyPath: 'id',
-        });
-
-        savedSearchesStore.createIndex('order', 'order');
-        savedSearchesStore.createIndex('deleted', 'deleted');
-        savedSearchesStore.createIndex('modifiedAt', 'modifiedAt');
-        savedSearchesStore.createIndex('deleted-order', ['deleted', 'order']);
-        savedSearchesStore.createIndex('needsSync', 'needsSync');
-        console.log('[DB] saved_searches store created successfully');
-      }
-
-      // Version 7: Defensive fix - ensure saved_searches exists (fix corrupted v6 databases)
-      if (oldVersion < 7) {
-        console.log('[DB] Applying v7 schema updates (defensive saved_searches check)...');
-
-        // Check if saved_searches exists, create if missing
-        if (!db.objectStoreNames.contains(STORES.SAVED_SEARCHES)) {
-          console.log('[DB] saved_searches store is missing from v6 database, creating it now...');
-          const savedSearchesStore = db.createObjectStore(STORES.SAVED_SEARCHES, {
-            keyPath: 'id',
-          });
-
-          savedSearchesStore.createIndex('order', 'order');
-          savedSearchesStore.createIndex('deleted', 'deleted');
-          savedSearchesStore.createIndex('modifiedAt', 'modifiedAt');
-          savedSearchesStore.createIndex('deleted-order', ['deleted', 'order']);
-          savedSearchesStore.createIndex('needsSync', 'needsSync');
-          console.log('[DB] saved_searches store created successfully (defensive fix)');
-        } else {
-          console.log('[DB] saved_searches store already exists, no migration needed');
-        }
-
-        console.log('[DB] v7 schema updates complete');
-      }
-
-      // Version 8: Add archive support (archived field and index)
-      if (oldVersion < 8) {
-        console.log('[DB] Applying v8 schema updates (archive support)...');
-
-        // Add archived index to notes store
-        if (db.objectStoreNames.contains(STORES.NOTES)) {
-          const notesStore = transaction.objectStore(STORES.NOTES);
-
-          if (!notesStore.indexNames.contains('archived')) {
-            notesStore.createIndex('archived', 'archived');
-            console.log('[DB] Created archived index');
-          }
-
-          // Add compound index for efficient archived queries
-          if (!notesStore.indexNames.contains('archived-modifiedAt')) {
-            notesStore.createIndex('archived-modifiedAt', ['archived', 'modifiedAt']);
-            console.log('[DB] Created archived-modifiedAt compound index');
-          }
-        }
-
-        // Migrate existing notes to add archived field (default: false)
-        const notesStore = transaction.objectStore(STORES.NOTES);
-        let notesCursor = await notesStore.openCursor();
-        let migratedCount = 0;
-
-        while (notesCursor) {
-          const note = notesCursor.value;
-          if (note.archived === undefined) {
-            note.archived = false;
-            note.archivedAt = undefined;
-            await notesCursor.update(note);
-            migratedCount++;
-          }
-          notesCursor = await notesCursor.continue();
-        }
-
-        console.log(`[DB] Migrated ${migratedCount} notes to add archived field`);
-        console.log('[DB] v8 schema updates complete');
-      }
-
-      // Version 9: Add deletions store for tracking hard-deleted notes (for sync)
-      if (oldVersion < 9) {
-        console.log('[DB] Creating v9 schema (deletions store)...');
-
-        const deletionsStore = db.createObjectStore(STORES.DELETIONS, {
-          keyPath: 'id',
-        });
-        deletionsStore.createIndex('synced', 'synced');
-
-        console.log('[DB] deletions store created successfully');
-        console.log('[DB] v9 schema updates complete');
-      }
-
-      // Version 10: Room for sealed sync. Two devices can give a version the same number, so
-      // a note's versions needn't differ in it any more. No record is rewritten: a field that
-      // is new has its default by being absent. This runs before the vault is unlocked.
-      if (oldVersion < 10) {
-        console.log('[DB] Applying v10 schema updates (sealed sync)...');
-
+      try {
+        await upgradeSchema(db, oldVersion, newVersion, transaction);
+      } catch (error) {
+        // idb ignores what this function throws, and would keep the steps that worked as
+        // the new version, for good. Aborting leaves the database at the version it had
+        console.error('[DB] The upgrade failed, so the database stays as it was:', error);
+        transaction.done.catch(() => {});
         try {
-          const versionsStore = transaction.objectStore(STORES.NOTE_VERSIONS);
-          if (versionsStore.indexNames.contains('noteId-version')) {
-            versionsStore.deleteIndex('noteId-version');
-          }
-          versionsStore.createIndex('noteId-version', ['noteId', 'version']);
-
-          db.createObjectStore(STORES.SEALED_SYNC);
-          console.log('[DB] v10 schema updates complete');
-        } catch (error) {
-          // idb ignores what this function throws, and would commit half of it as version 10
-          console.error('[DB] v10 schema updates failed, so the database stays as it was:', error);
-          transaction.done.catch(() => {});
           transaction.abort();
-          return;
+        } catch {
+          // It had already aborted
         }
       }
-
-      console.log('[DB] Upgrade complete');
     },
     blocked() {
       console.warn(

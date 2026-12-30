@@ -199,12 +199,30 @@ still counts towards `summary.attachments`.
 Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `parentHash`,
 `extra`.
 
-`versionKey` can also be a UUID, so don't take it apart: use `noteId` and `version`.
+**`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
+the same `version`.** In a vault made for sealed sync neither need be so: a version can have
+a UUID for its key, and two devices can give one number. But released clients up to 1.6.2
+look a version up by that key when it is to be restored, and can't hold two with one number:
+web gives up the whole restore, and the TUI leaves one out. So a writer changes them in the
+backup, and leaves the vault as it is:
 
-**No two versions of one note may have the same `version` in a backup.** In a vault they can,
-since two devices can give the same number. But web up to 1.6.2 gives up the whole restore
-over it, and the TUI leaves one out. So web gives all but one of them the next free number
-as it writes the backup, and leaves the vault as it is.
+- **`versionId`** (optional) is the key that the version has in the vault, if that isn't its
+  `versionKey` in the backup.
+- A version that shares its number, or would then share one, gets a higher free one. Web
+  moves versions up only as far as it must to keep the order of the history. That can't
+  always be done, since a version already keyed by its number keeps it.
+- A version is never given the note's own `version`, which would show it as the current one.
+  A version that has that number already keeps it.
+
+A reader that knows `versionId` makes it the version's key again, and doesn't store the
+field. The number stays as it is in the backup. **It keeps the version under its
+`versionKey` instead**, and never drops it, if the `versionId`:
+
+- is malformed: neither a UUID nor `<noteId>:<number>`;
+- belongs to another note: `<another noteId>:<number>`;
+- appears on more than one version in the backup, whichever notes they are of. None of them
+  gets it;
+- is the key under which another version is kept.
 
 `reason` says why the version was kept:
 

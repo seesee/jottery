@@ -35,7 +35,7 @@ function holdsSameContents(version: NoteVersion, note: Note): boolean {
 }
 
 /** Newest first, always in the same order: two devices can have given one number */
-function byNewest(a: NoteVersion, b: NoteVersion): number {
+export function byNewest(a: NoteVersion, b: NoteVersion): number {
   return b.version - a.version
     || compareTimestamps(b.createdAt, a.createdAt)
     || compareTimestamps(a.versionKey, b.versionKey);
