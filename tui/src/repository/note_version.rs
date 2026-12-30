@@ -10,7 +10,7 @@ use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
 /// Note version snapshot for version history
 #[derive(Debug, Clone)]
 pub struct NoteVersion {
-    pub version_key: String,      // `${note_id}:${version}`, or a UUID from a sealed account
+    pub version_key: String,      // `${note_id}:${version}`, or see `is_named_by_number`
     pub note_id: String,
     pub version: i32,
     pub created_at: DateTime<Utc>,
@@ -30,9 +30,28 @@ pub struct NoteVersion {
 }
 
 impl NoteVersion {
-    /// Whether its key is made from its number, as every version's was before sealed sync
+    /// Whether its key is made from its number, as every version's was before sealed sync.
+    ///
+    /// Two other kinds of key exist. A version from a sealed account can have a UUID. One
+    /// whose number was taken when this device made it has `<note id>:local:<uuid>`, which
+    /// `is_device_only` tells, and is in the history and nothing else: it's never sent, by
+    /// sealed sync either, nor put in a backup.
     pub fn is_named_by_number(&self) -> bool {
-        self.version_key == format!("{}:{}", self.note_id, self.version)
+        self.version_key == Self::key_for(&self.note_id, self.version)
+    }
+
+    /// Whether only this device may have it, as `is_named_by_number` explains
+    pub fn is_device_only(&self) -> bool {
+        self.version_key.strip_prefix(&self.note_id).is_some_and(|rest| rest.starts_with(":local:"))
+    }
+
+    fn key_for(note_id: &str, number: i32) -> String {
+        format!("{note_id}:{number}")
+    }
+
+    /// As iOS makes them
+    fn device_only_key(note_id: &str) -> String {
+        format!("{note_id}:local:{}", uuid::Uuid::new_v4())
     }
 }
 
@@ -151,8 +170,11 @@ impl<'a> NoteVersionRepository<'a> {
     }
 
     /// Create a new version snapshot of a note
-    /// Includes deduplication - skips if content unchanged from latest version, or if the
-    /// version with the note's number is the same state
+    /// Includes deduplication - skips if content unchanged from latest version
+    ///
+    /// The number is always the note's own. If another state has the key that makes, as other
+    /// clients choose numbers too, the snapshot stays on this device: under any other number
+    /// it would take that one from the version another device makes with it later.
     pub fn create_version(
         &self,
         note: &Note,
@@ -160,18 +182,26 @@ impl<'a> NoteVersionRepository<'a> {
         reason: VersionReason,
         key: &[u8; 32],
     ) -> Result<Option<String>> {
-        // Deduplication check
         let versions = self.get_versions_for_note(&note.id, key)?;
-        if versions.first().is_some_and(|latest| latest.content == note.content) {
+        let latest = versions.first();
+        let own_key = NoteVersion::key_for(&note.id, note.version);
+        let is_taken = self.is_number_taken(note)?;
+
+        // Deduplication check
+        let is_kept = if is_taken {
+            versions.iter()
+                .filter(|version| version.version == note.version || version.version_key == own_key)
+                .chain(latest)
+                .any(|version| version.content == note.content && version.tags == note.tags)
+        } else {
+            latest.is_some_and(|latest| latest.content == note.content)
+        };
+        if is_kept {
             debug!("Skipping duplicate version for note {}", note.id);
             return Ok(None);
         }
 
-        let Some(number) = self.number_for_snapshot(note, &versions)? else {
-            debug!("Skipping version for note {}, which has it already", note.id);
-            return Ok(None);
-        };
-        let version_key = format!("{}:{}", note.id, number);
+        let version_key = if is_taken { NoteVersion::device_only_key(&note.id) } else { own_key };
 
         // Encrypt content and tags
         let encrypted_content = self.crypto.encrypt_text(&note.content, key)?;
@@ -189,7 +219,7 @@ impl<'a> NoteVersionRepository<'a> {
             params![
                 &version_key,
                 &note.id,
-                number,
+                note.version,
                 Utc::now().to_rfc3339(),
                 synced_at.to_rfc3339(),
                 serde_json::to_string(&encrypted_content)?,
@@ -203,41 +233,13 @@ impl<'a> NoteVersionRepository<'a> {
             ],
         )?;
 
-        debug!("Created version {} for note {}", number, note.id);
+        debug!("Created version {} for note {}", note.version, note.id);
         Ok(Some(version_key))
     }
 
-    /// The number for a snapshot of a note: its own, or the next free one if another version
-    /// has the key that makes, as other clients can choose numbers too. None if a version met
-    /// on the way is the same state.
-    fn number_for_snapshot(&self, note: &Note, versions: &[NoteVersion]) -> Result<Option<i32>> {
-        let key_for = |number: i32| format!("{}:{}", note.id, number);
-        if self.get_version_by_key(&key_for(note.version))?.is_none() {
-            return Ok(Some(note.version));
-        }
-
-        let is_same_state = |version: &NoteVersion| {
-            (version.content_hash.is_some() && version.content_hash == note.content_hash)
-                || (version.content == note.content && version.tags == note.tags)
-        };
-        for number in note.version..=i32::MAX {
-            // Versions that can't be read count as well, so this asks the table
-            let taken: bool = self.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM note_versions
-                 WHERE version_key = ?1 OR (note_id = ?2 AND version = ?3))",
-                params![key_for(number), &note.id, number],
-                |row| row.get(0),
-            )?;
-            if !taken {
-                return Ok(Some(number));
-            }
-            let mut with_number = versions.iter()
-                .filter(|version| version.version == number || version.version_key == key_for(number));
-            if with_number.any(is_same_state) {
-                return Ok(None);
-            }
-        }
-        anyhow::bail!("Note {} has no number left for a version", note.id)
+    /// Whether a version has the key that the note's number makes.
+    pub fn is_number_taken(&self, note: &Note) -> Result<bool> {
+        Ok(self.get_version_by_key(&NoteVersion::key_for(&note.id, note.version))?.is_some())
     }
 
     /// Get all versions for a note, sorted by version number (newest first). Two devices can
@@ -501,32 +503,35 @@ mod tests {
         assert!(duplicate.is_none());
     }
 
-    /// The web app can choose a number that this device then reaches by itself.
+    /// The web app can choose a number that this device then reaches by itself, and gives one
+    /// number to several states while a note is being written.
     #[test]
-    fn a_snapshot_whose_key_is_taken_gets_the_next_free_number() {
+    fn a_snapshot_whose_key_is_taken_stays_on_this_device_under_its_own_number() {
         let (db, key) = setup_test_db();
         let repo = NoteVersionRepository::new(db.connection());
-        let note = Note { version: 2, ..Note::new("Mine".to_string()) };
+        let mut note = Note { version: 2, ..Note::new("Mine".to_string()) };
         NoteRepository::new(db.connection()).create(&note, &key).unwrap();
-        let id = |number: i32| format!("{}:{number}", note.id);
-        for (version_key, number, text) in [
-            (id(2), 2, "Theirs"),
-            // Neither a number that a version has nor a key is free
-            (uuid::Uuid::new_v4().to_string(), 3, "Also theirs"),
-            (id(4), 9, "Theirs too"),
-        ] {
+        let own_key = format!("{}:2", note.id);
+        for (version_key, number, text) in [(own_key.clone(), 2, "Theirs"), (format!("{}:7", note.id), 7, "Later")] {
             repo.insert_version_from_sync(&pulled_version(&note, &version_key, number, "2026-01-01T00:00:00Z", text), &key).unwrap();
         }
+        let snapshot = |note: &Note| repo.create_version(note, Utc::now(), VersionReason::Sync, &key).unwrap();
 
-        let made = repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap();
+        let made = snapshot(&note).unwrap();
 
-        assert_eq!(made, Some(id(5)));
-        let stored = repo.get_version_with_key(&id(5), &key).unwrap().unwrap();
-        assert_eq!((stored.version, stored.content.as_str()), (5, "Mine"));
-        assert_eq!(repo.get_version_with_key(&id(2), &key).unwrap().unwrap().content, "Theirs");
+        let id = made.strip_prefix(&format!("{}:local:", note.id)).unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok());
+        let stored = repo.get_version_with_key(&made, &key).unwrap().unwrap();
+        assert_eq!((stored.version, stored.content.as_str()), (2, "Mine"));
+        assert_eq!(repo.get_version_with_key(&own_key, &key).unwrap().unwrap().content, "Theirs");
 
         // Once is enough, whatever is shown as the latest
-        assert_eq!(repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap(), None);
+        assert_eq!(snapshot(&note), None);
+        assert_eq!(repo.count_versions_for_note(&note.id).unwrap(), 3);
+
+        // Another state with that number is kept as well, and other tags make one
+        note.tags = vec!["tag".to_string()];
+        assert!(snapshot(&note).is_some_and(|version_key| version_key != made));
         assert_eq!(repo.count_versions_for_note(&note.id).unwrap(), 4);
     }
 
@@ -536,18 +541,20 @@ mod tests {
         let repo = NoteVersionRepository::new(db.connection());
         let mut note = Note { version: 2, ..Note::new("The same".to_string()) };
         note.tags = vec!["tag".to_string()];
+        note.content_hash = Some("one".to_string());
         NoteRepository::new(db.connection()).create(&note, &key).unwrap();
-        let own_key = format!("{}:2", note.id);
-        let mut same = pulled_version(&note, &own_key, 2, "2026-01-01T00:00:00Z", "The same");
+        let mut same = pulled_version(&note, &format!("{}:2", note.id), 2, "2026-01-01T00:00:00Z", "The same");
         same.tags = note.tags.clone();
+        same.content_hash = Some("two".to_string());
         repo.insert_version_from_sync(&same, &key).unwrap();
         repo.insert_version_from_sync(&pulled_version(&note, &format!("{}:7", note.id), 7, "2026-01-01T00:00:00Z", "Later"), &key).unwrap();
 
         assert_eq!(repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap(), None);
 
-        // Other tags are another state
-        note.tags.clear();
-        assert_eq!(repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap(), Some(format!("{}:3", note.id)));
+        // An equal hash doesn't make another text the same
+        note.content = "Not the same".to_string();
+        note.content_hash = same.content_hash;
+        assert!(repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap().is_some());
     }
 
     #[test]

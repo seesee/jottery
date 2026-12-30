@@ -203,6 +203,9 @@ still counts towards `summary.attachments`.
 
 Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `parentHash`.
 
+The TUI can hold a version that exists only on that device, because another version already had
+its number. It leaves those out of a backup.
+
 `reason` says why the version was kept:
 
 | Value | Written by | When |

@@ -1203,8 +1203,15 @@ fn take_remote_note(
     }
     let complete = attachments.len() == remote_note.attachments.len();
 
-    // Capture local version BEFORE overwriting with remote
-    let _ = run.version_repo().create_version(&local_note, page.synced_at, VersionReason::Sync, run.key);
+    // Capture local version BEFORE overwriting with remote. A text that came from a server
+    // is only kept if its number is free: the web app sends a note many times under one
+    // number while it's being written, and those drafts would fill the history.
+    let version_repo = run.version_repo();
+    if local_note.needs_sync {
+        version_repo.create_version(&local_note, page.synced_at, VersionReason::Sync, run.key)?;
+    } else if !version_repo.is_number_taken(&local_note)? {
+        let _ = version_repo.create_version(&local_note, page.synced_at, VersionReason::Sync, run.key);
+    }
 
     local_note.content = decrypted_content;
     local_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
@@ -2369,8 +2376,8 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
 
     // Get the local note to save a version before overwriting
     if let Some(local_note) = note_repo.get(&note_id, key)? {
-        // Create version snapshot of local before overwriting
-        let _ = version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key);
+        // Create version snapshot of local before overwriting, or leave it as it is
+        version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
 
         // Create updated note with server content (already decrypted in conflict_server_content)
         let mut updated_note = local_note.clone();
@@ -6181,6 +6188,172 @@ mod tests {
         perform_sync(&mut app, false).unwrap();
 
         assert_eq!(history(&app, &note.id), ["Mine", "Theirs"]);
+    }
+
+    /// Note 0 as the web app sends it, with a hash made from its text.
+    fn web_note(text: &str, version: i32, minute: usize) -> Value {
+        let mut note = remote_notes(1).remove(0);
+        note["content"] = json!(encrypted(text));
+        note["version"] = json!(version);
+        note["contentHash"] = json!(text);
+        note["hashChain"] = json!([text]);
+        note["modifiedAt"] = json!(format!("2020-01-01T00:{minute:02}:00Z"));
+        note
+    }
+
+    /// A version of note 0 as the web app sends it.
+    fn web_version(text: &str, version: i32) -> Value {
+        json!({
+            "versionKey": format!("{}:{version}", note_id(0)), "noteId": note_id(0), "version": version,
+            "createdAt": "2020-01-01T00:30:00Z", "syncedAt": "2020-01-01T00:30:00Z", "content": encrypted(text),
+            "tags": [], "attachments": [], "syntaxLanguage": "plain", "wordWrap": true, "reason": "manual-sync",
+        })
+    }
+
+    /// Note 0 at version 1, with nothing unsent, whose key another state has.
+    fn app_with_a_taken_number(server: &StubServer) -> App {
+        let mut app = app_connected_to(&server.endpoint);
+        let mut page = cursor_page(vec![web_note("Here", 1, 1)], "c1", false);
+        page["versions"] = json!([web_version("Theirs", 1)]);
+        server.script(vec![page]);
+        perform_sync(&mut app, false).unwrap();
+        app
+    }
+
+    /// Fail every version stored from now on.
+    fn fail_snapshots(app: &App) {
+        app.db.as_ref().unwrap().connection().execute_batch(
+            "CREATE TRIGGER no_snapshots BEFORE INSERT ON note_versions
+             BEGIN SELECT RAISE(ABORT, 'No room'); END",
+        ).unwrap();
+    }
+
+    /// The web app sends a note after each pause in the typing, always with one number. When
+    /// the editor is left, that text becomes the next number's version.
+    #[test]
+    fn pulling_a_note_as_it_is_written_takes_no_number_from_its_real_versions() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let id = note_id(0);
+        for (index, text) in ["Draft 1", "Draft 2", "Draft 3", "Draft 4"].into_iter().enumerate() {
+            server.script(vec![cursor_page(vec![web_note(text, 1, index + 1)], &format!("c{index}"), false)]);
+            perform_sync(&mut app, false).unwrap();
+        }
+        let mut page = cursor_page(vec![web_note("Closed B", 3, 10)], "c8", false);
+        page["versions"] = json!([web_version("Closed A", 2), web_version("Closed B", 3)]);
+        server.script(vec![page]);
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(history(&app, &id), ["Closed A", "Closed B", "Draft 1"]);
+        edit_note(&app, &id, |note| note.content = "Edited here".to_string());
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_versions(&server.last_push(), &id), [format!("{id}:1")]);
+    }
+
+    /// Another device's history can hold a number this one reaches later.
+    #[test]
+    fn edits_that_meet_a_taken_number_are_all_in_the_history() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let id = note_id(0);
+        let mut page = cursor_page(vec![web_note("Five", 5, 1)], "c1", false);
+        page["versions"] = json!([web_version("Taken", 6)]);
+        server.script(vec![page]);
+        perform_sync(&mut app, false).unwrap();
+
+        for text in ["Six", "Seven", "Eight"] {
+            edit_note(&app, &id, |note| note.content = text.to_string());
+            perform_sync(&mut app, false).unwrap();
+        }
+
+        assert_eq!(history(&app, &id), ["Eight", "Seven", "Six", "Taken"]);
+        // The one that can't have its number stays here
+        assert_eq!(sent_versions(&server.last_push(), &id), [format!("{id}:7")]);
+    }
+
+    #[test]
+    fn a_version_only_this_device_has_is_never_sent_and_can_be_restored() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_with_a_taken_number(&server);
+        let id = note_id(0);
+        app.notes = vec![stored_note(&app, &id)];
+        app.versions_note_id = Some(id.clone());
+        let made = NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+            .create_version(&app.notes[0], Utc::now(), VersionReason::Sync, key()).unwrap().unwrap();
+        assert!(made.starts_with(&format!("{id}:local:")));
+
+        for text in ["Later", "Later still"] {
+            edit_note(&app, &id, |note| note.content = text.to_string());
+            perform_sync(&mut app, true).unwrap();
+        }
+        assert!(!json!(server.all_pushes()).to_string().contains(":local:"));
+        assert!(unpushed_versions(&app, &id).contains(&made));
+
+        app.notes = vec![stored_note(&app, &id)];
+        crate::ui::operations::notes::restore_version(&mut app, &made).unwrap();
+        assert_eq!(stored_note(&app, &id).content, "Here");
+    }
+
+    /// The server's copy is built on an edit it accepted but whose reply never came.
+    #[test]
+    fn a_pull_keeps_the_unsent_text_it_replaces_or_does_not_replace_it() {
+        for fails in [false, true] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_with_a_taken_number(&server);
+            let id = note_id(0);
+            let mut unsent = stored_note(&app, &id);
+            unsent.content = "Unsent".to_string();
+            unsent.content_hash = Some("Unsent".to_string());
+            unsent.needs_sync = true;
+            NoteRepository::new(app.db.as_ref().unwrap().connection()).store(&unsent, key()).unwrap();
+            if fails {
+                fail_snapshots(&app);
+            }
+            let mut newer = web_note("Newer", 3, 9);
+            newer["hashChain"] = json!(["Newer", "Unsent"]);
+            server.pass_over(&id);
+            server.script(vec![cursor_page(vec![newer], "c2", false)]);
+
+            perform_sync(&mut app, false).unwrap();
+
+            let stored = stored_note(&app, &id);
+            if fails {
+                assert_eq!((stored.content.as_str(), stored.needs_sync), ("Unsent", true));
+            } else {
+                assert_eq!(stored.content, "Newer");
+                assert_eq!(history(&app, &id), ["Theirs", "Unsent"]);
+            }
+        }
+    }
+
+    #[test]
+    fn keeping_the_servers_side_keeps_the_text_it_replaces_though_its_number_is_taken() {
+        let note = Note::new("My edit".to_string());
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_resolving_a_conflict(&server, &note);
+        add_version(&app, &note, &format!("{}:{}", note.id, note.version), note.version, "Theirs");
+
+        resolve_keep_server(&mut app).unwrap();
+
+        assert_eq!(stored_note(&app, &note.id).content, "The server's text");
+        assert_eq!(history(&app, &note.id), ["My edit", "Theirs"]);
+    }
+
+    #[test]
+    fn a_snapshot_that_fails_leaves_the_conflict_and_the_text() {
+        let note = Note::new("My edit".to_string());
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_resolving_a_conflict(&server, &note);
+        fail_snapshots(&app);
+
+        assert!(resolve_keep_server(&mut app).is_err());
+
+        let stored = stored_note(&app, &note.id);
+        assert_eq!((stored.content.as_str(), stored.needs_sync), ("My edit", true));
+        let conflicts = SyncRepository::new(app.db.as_ref().unwrap().connection()).get_conflict_note_ids().unwrap();
+        assert_eq!(conflicts, std::slice::from_ref(&note.id));
+        assert!(app.conflict_note_id.is_some());
     }
 
     /// For a vault without versions like that, what goes to the server is what always went.

@@ -650,7 +650,8 @@ pub fn create_backup(
     let mut version_items = Vec::new();
     for (i, note) in notes.iter().enumerate() {
         note_items.push(note_for_backup(&crypto, note, in_conflict.contains(&note.id), key)?);
-        let versions = version_repo.get_versions_for_note(&note.id, key)?;
+        let mut versions = version_repo.get_versions_for_note(&note.id, key)?;
+        versions.retain(|version| !version.is_device_only());
         for (version, number) in versions.iter().zip(numbers_for_backup(&versions, note.version)) {
             version_items.push(version_for_backup(&crypto, version, number, key)?);
         }
@@ -2459,6 +2460,28 @@ mod tests {
         }
         let versions = repo.get_versions_for_note(&note.id, &key).unwrap();
         (db, key, password, note, versions)
+    }
+
+    /// Another client restoring it would send it under a number.
+    #[test]
+    fn a_version_only_this_device_has_is_not_in_a_backup() {
+        let (db, key, _, mut note, _) = vault_with_shared_numbers();
+        let before = items_of(&create_backup(&db, &key, None).unwrap(), "versions", &key);
+        let versions = NoteVersionRepository::new(db.connection());
+        // The oldest with its number, had it been counted
+        note.content = "Only here".to_string();
+        let made = versions.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap().unwrap();
+        db.connection().execute(
+            "UPDATE note_versions SET created_at = '2025-01-01T00:00:00Z' WHERE version_key = ?1", [&made],
+        ).unwrap();
+
+        let after = items_of(&create_backup(&db, &key, None).unwrap(), "versions", &key);
+
+        let named = |items: &[Value]| -> Vec<(Value, Value)> {
+            items.iter().map(|item| (item["versionKey"].clone(), item["versionId"].clone())).collect()
+        };
+        assert_eq!(named(&after), named(&before));
+        assert_eq!(versions.get_versions_for_note(&note.id, &key).unwrap().len(), before.len() + 1);
     }
 
     /// Released clients look a version up by its number.

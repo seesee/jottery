@@ -1650,6 +1650,10 @@ mod tests {
         repo.create(&note, &key).unwrap();
         let versions = crate::repository::NoteVersionRepository::new(db.connection());
         versions.create_version(&note, Utc::now(), crate::repository::VersionReason::Sync, &key).unwrap();
+        // Another state with that number, which only this device has
+        note.content = "Later".to_string();
+        versions.create_version(&note, Utc::now(), crate::repository::VersionReason::Sync, &key).unwrap();
+        assert_eq!(versions.count_versions_for_note(&note.id).unwrap(), 2);
 
         repo.hold_deletion(&note.id).unwrap();
         repo.apply_held_deletions().unwrap();
