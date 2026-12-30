@@ -300,12 +300,13 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
  * is left that this device can send. Until then they aren't marked as taken.
  */
 export async function sendMissing(run: SealedRun): Promise<void> {
-  for (;;) {
+  for (let isFirst = true; ; isFirst = false) {
     const sent = await sendNamed(run);
     const batch = run.askAgain;
     run.askAgain = [];
     if (batch.length === 0) return;
-    if (sent > 0) {
+    // At first in any case, as files that went up before the push may have been among them
+    if (sent > 0 || isFirst) {
       await sendBatch(run, batch);
     } else {
       for (const outgoing of batch) await accepted(run, outgoing);
