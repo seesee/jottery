@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use super::{
     blobs::{check_id, read_file},
     read_body,
     sync::{validate_items, Allowance},
-    MOVE_IDLE_MINUTES,
+    MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES,
 };
 use crate::{
     api::extractors::AuthClient,
@@ -45,7 +46,34 @@ impl From<HeldMove> for StartResponse {
     }
 }
 
-/// What has arrived, for a device that carries on after an interruption.
+/// The last entry of a page, where the next one goes on: an entry rather than a
+/// count, as more can arrive meanwhile. A client is given it as text to send back,
+/// in base64url because an id can hold characters that a URL can't.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Entry {
+    Item(String, String),
+    Blob(String),
+}
+
+impl Entry {
+    fn encode(&self) -> String {
+        URL_SAFE_NO_PAD.encode(serde_json::json!(self).to_string())
+    }
+
+    fn decode(text: &str) -> Option<Self> {
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(text).ok()?).ok()
+    }
+}
+
+#[derive(Deserialize)]
+pub struct InspectQuery {
+    /// The last page's `after`; absent for the first.
+    after: Option<String>,
+}
+
+/// What has arrived, for a device that carries on after an interruption: a page of
+/// it, the items first and then the files.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentsResponse {
@@ -53,6 +81,8 @@ pub struct ContentsResponse {
     generation: i64,
     items: Vec<PreparedItem>,
     blobs: Vec<String>,
+    /// What to ask for the next page with, if there is one.
+    after: Option<String>,
 }
 
 /// Which move a request belongs to. One that was taken over is refused.
@@ -90,23 +120,25 @@ pub async fn start(
 
     // The write lock from the start, so that of two devices only one finds no move
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-    if let Some(held) = MoveRepository::held_by(&mut tx, user_id, client_id).await? {
-        MoveRepository::hold(&mut tx, user_id, client_id, &held.move_id).await?;
-        tx.commit().await?;
-        return Ok((StatusCode::CREATED, Json(held.into())));
+    // An account emptied during a move has nothing left to move. The move is ended
+    // all the same, by its own device too, as it would keep a first key out
+    let vault = VaultRepository::get(&mut tx, user_id).await?;
+    let is_empty = vault.state == VaultState::Empty;
+    if !is_empty {
+        if let Some(held) = MoveRepository::held_by(&mut tx, user_id, client_id).await? {
+            MoveRepository::hold(&mut tx, user_id, client_id, &held.move_id).await?;
+            tx.commit().await?;
+            return Ok((StatusCode::CREATED, Json(held.into())));
+        }
     }
-    let abandoned = match VaultRepository::current_move(&mut tx, user_id, client_id).await? {
+    let ended = match VaultRepository::current_move(&mut tx, user_id, client_id).await? {
         None => None,
-        Some(other) if take_over && is_abandoned(&other) => {
+        Some(found) if found.mine || (take_over && is_abandoned(&found)) => {
             Some(MoveRepository::end(&mut tx, user_id).await?)
         }
         Some(other) => return Err(MoveRepository::in_progress(other)),
     };
-
-    // An account emptied during a move has nothing left to move either, but is
-    // freed of the abandoned one, which would keep a first key out
-    let vault = VaultRepository::get(&mut tx, user_id).await?;
-    let started = if vault.state == VaultState::Empty {
+    let started = if is_empty {
         None
     } else {
         let generation =
@@ -115,7 +147,7 @@ pub async fn start(
     };
     tx.commit().await?;
 
-    if let Some(generation) = abandoned {
+    if let Some(generation) = ended {
         MoveRepository::delete_copy(&state.pool, user_id, generation).await?;
     }
     let started = started.ok_or_else(VaultRepository::changed)?;
@@ -129,21 +161,55 @@ pub async fn start(
     Ok((StatusCode::CREATED, Json(started.into())))
 }
 
-/// This device's move, and what has arrived of its copy.
+/// This device's move, and a page of what has arrived of its copy.
 pub async fn inspect(
     State(state): State<Arc<AppState>>,
     AuthClient(client): AuthClient,
+    Query(InspectQuery { after }): Query<InspectQuery>,
 ) -> AppResult<Json<ContentsResponse>> {
+    // Everything comes after empty names, as no item or file has one
+    let after = match after {
+        None => Entry::Item(String::new(), String::new()),
+        Some(text) => Entry::decode(&text)
+            .ok_or_else(|| AppError::BadRequest("Invalid place in the list".to_string()))?,
+    };
+
     // One transaction, so that both lists are of the move that was found
     let mut tx = state.pool.begin().await?;
     let HeldMove { move_id, generation } =
         MoveRepository::held_by(&mut tx, &client.user_id, &client.client_id)
             .await?
             .ok_or_else(|| AppError::NotFound("This device has no move under way".to_string()))?;
-    let items = MoveRepository::items(&mut tx, &client.user_id, generation).await?;
-    let blobs = MoveRepository::blobs(&mut tx, &client.user_id, generation).await?;
 
-    Ok(Json(ContentsResponse { move_id, generation, items, blobs }))
+    // One entry more than fits tells whether this is the last page
+    let mut items = Vec::new();
+    if let Entry::Item(kind, id) = &after {
+        items = MoveRepository::items(
+            &mut tx,
+            &client.user_id,
+            generation,
+            (kind, id),
+            MOVE_PAGE_ENTRIES + 1,
+        )
+        .await?;
+    }
+    let after_blob = if let Entry::Blob(id) = &after { id } else { "" };
+    let room = (MOVE_PAGE_ENTRIES + 1).saturating_sub(items.len());
+    let mut blobs =
+        MoveRepository::blobs(&mut tx, &client.user_id, generation, after_blob, room).await?;
+
+    let has_more = items.len() + blobs.len() > MOVE_PAGE_ENTRIES;
+    if has_more && blobs.pop().is_none() {
+        items.pop();
+    }
+    let last = match (blobs.last(), items.last()) {
+        (Some(id), _) => Some(Entry::Blob(id.clone())),
+        (None, Some(item)) => Some(Entry::Item(item.kind.clone(), item.id.clone())),
+        (None, None) => None,
+    };
+    let after = last.filter(|_| has_more).map(|entry| entry.encode());
+
+    Ok(Json(ContentsResponse { move_id, generation, items, blobs, after }))
 }
 
 /// Give up a move, and delete its copy.
@@ -187,9 +253,8 @@ pub async fn put_items(
             - ItemRepository::size(&mut tx, user_id, generation, &item.kind, &item.id).await?;
         ItemRepository::put(&mut tx, user_id, client_id, generation, item, &now).await?;
     }
-    // The copy has the quota to itself, whatever the vault in use takes, or a full
-    // account could never move. A refusal drops the transaction, and all it stored
-    allowance.check_quota(MoveRepository::grow(&mut tx, user_id, growth).await?)?;
+    // A refusal here drops the transaction, and all it has stored
+    allowance.check_copy(MoveRepository::grow(&mut tx, user_id, growth).await?)?;
     tx.commit().await?;
 
     tracing::info!(
@@ -232,7 +297,7 @@ pub async fn put_blob(
     if is_new {
         let total = MoveRepository::grow(&mut tx, user_id, data.len() as i64).await?;
         // A refusal here drops the transaction, and the file with it
-        Allowance::read(&mut tx, user_id, &state.config).await?.check_quota(total)?;
+        Allowance::read(&mut tx, user_id, &state.config).await?.check_copy(total)?;
     } else {
         BlobRepository::renew_unused(&mut tx, user_id, generation, &id, &now).await?;
     }

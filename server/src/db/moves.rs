@@ -6,8 +6,9 @@ use crate::{
     models::{MoveInfo, PreparedItem},
 };
 
-/// How a copy is deleted: each statement removes at most this many of its rows.
-/// Few files go at a time, as each can be large.
+/// How a copy is deleted: each statement removes as many of its rows as it is told,
+/// and this is how many `delete_copy` asks for. Few files go at a time, as each can
+/// be large.
 const DELETE_BATCHES: [(&str, u64); 4] = [
     (
         "DELETE FROM items WHERE rowid IN (
@@ -184,41 +185,71 @@ impl MoveRepository {
         .await
     }
 
-    /// The items of a copy, without what is sealed in them.
+    /// The items of a copy, without what is sealed in them: at most `limit` of those
+    /// that come after this kind and id.
     pub async fn items(
         conn: &mut SqliteConnection,
         user_id: &str,
         generation: i64,
+        (kind, id): (&str, &str),
+        limit: usize,
     ) -> Result<Vec<PreparedItem>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT kind, id, rev FROM items WHERE user_id = ? AND generation = ?
-             ORDER BY kind, id",
+            "SELECT kind, id, rev FROM items
+             WHERE user_id = ? AND generation = ? AND (kind, id) > (?, ?)
+             ORDER BY kind, id LIMIT ?",
         )
         .bind(user_id)
         .bind(generation)
+        .bind(kind)
+        .bind(id)
+        .bind(limit as i64)
         .fetch_all(conn)
         .await
     }
 
-    /// The ids of the files of a copy.
+    /// The ids of the files of a copy: at most `limit` of those that come after `id`.
     pub async fn blobs(
         conn: &mut SqliteConnection,
         user_id: &str,
         generation: i64,
+        id: &str,
+        limit: usize,
     ) -> Result<Vec<String>, sqlx::Error> {
-        sqlx::query_scalar("SELECT id FROM blobs WHERE user_id = ? AND generation = ? ORDER BY id")
-            .bind(user_id)
-            .bind(generation)
-            .fetch_all(conn)
-            .await
+        sqlx::query_scalar(
+            "SELECT id FROM blobs WHERE user_id = ? AND generation = ? AND id > ?
+             ORDER BY id LIMIT ?",
+        )
+        .bind(user_id)
+        .bind(generation)
+        .bind(id)
+        .bind(limit as i64)
+        .fetch_all(conn)
+        .await
+    }
+
+    /// Delete all rows of a generation at once, for a transaction that is about to
+    /// use its number for something else.
+    pub async fn delete_leftovers(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+    ) -> Result<(), sqlx::Error> {
+        for (sql, _) in DELETE_BATCHES {
+            // To SQLite, a negative limit is none
+            sqlx::query(sql).bind(user_id).bind(generation).bind(-1).execute(&mut *conn).await?;
+        }
+        Ok(())
     }
 
     /// Delete all rows of a generation that nothing uses, a batch at a time so that
-    /// other writes get their turn. Each batch checks again that it is neither the
-    /// account's current one nor being prepared, and stops if it is.
+    /// other writes get their turn. Each batch checks again that it is neither a
+    /// ready account's current one nor being prepared, and stops if it is. An empty
+    /// account has a generation too, but nothing in it.
     ///
-    /// Stopping half-way is harmless: no route reads such rows, and no later move
-    /// gets their number while there are any.
+    /// If the server stops half-way, no route reads the rows that are left. Nor do
+    /// they come alive later: a new move gets a number above theirs, and a first key,
+    /// whose number the client chooses, deletes what is there.
     pub async fn delete_copy(
         pool: &SqlitePool,
         user_id: &str,
@@ -228,8 +259,10 @@ impl MoveRepository {
             loop {
                 let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                 let in_use: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM vaults WHERE user_id = ?1 AND generation = ?2)
-                         OR EXISTS (SELECT 1 FROM vault_moves WHERE user_id = ?1 AND generation = ?2)",
+                    "SELECT EXISTS (SELECT 1 FROM vaults
+                                    WHERE user_id = ?1 AND generation = ?2 AND state = 'ready')
+                         OR EXISTS (SELECT 1 FROM vault_moves
+                                    WHERE user_id = ?1 AND generation = ?2)",
                 )
                 .bind(user_id)
                 .bind(generation)

@@ -102,6 +102,9 @@ pub async fn put_key(
         if let Some(found) = in_progress {
             return Err(MoveRepository::in_progress(found));
         }
+        // What an ended move left there, if its deletion was cut short, is sealed
+        // under a lost key, and would be in the new vault
+        MoveRepository::delete_leftovers(&mut tx, &client.user_id, generation).await?;
         VaultRepository::put_first_key(
             &mut tx,
             &client.user_id,

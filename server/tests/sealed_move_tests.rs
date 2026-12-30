@@ -16,6 +16,7 @@ use jottery_server::{
     app::build_app,
     config::Config,
     db::{BlobRepository, ItemRepository, MoveRepository},
+    models::SealedItem,
     AppState,
 };
 use serde_json::{json, Value};
@@ -174,17 +175,39 @@ impl Fixture {
 
     /// How many rows the account has in each of `TABLES` at this generation.
     async fn rows(&self, generation: i64) -> [i64; 4] {
+        self.rows_of(&self.user, generation).await
+    }
+
+    async fn rows_of(&self, user: &str, generation: i64) -> [i64; 4] {
         let mut counts = [0; 4];
         for (count, table) in counts.iter_mut().zip(TABLES) {
             let sql = format!("SELECT COUNT(*) FROM {table} WHERE user_id = ? AND generation = ?");
             *count = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-                .bind(&self.user)
+                .bind(user)
                 .bind(generation)
                 .fetch_one(&self.db.pool)
                 .await
                 .unwrap();
         }
         counts
+    }
+
+    /// Every page of what has arrived, from the start: (items, files) of each.
+    async fn pages(&self) -> Vec<(Vec<Value>, Vec<Value>)> {
+        let mut pages = Vec::new();
+        let mut uri = NEXT.to_string();
+        loop {
+            let (status, page) = call(&self.app, "GET", &uri, Some(&self.key), None).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            let list = |name: &str| page[name].as_array().unwrap().clone();
+            pages.push((list("items"), list("blobs")));
+            // Sent back exactly as it came
+            let Some(after) = page["after"].as_str() else {
+                assert_eq!(page["after"], Value::Null);
+                return pages;
+            };
+            uri = format!("{NEXT}?after={after}");
+        }
     }
 
     async fn unused(&self, generation: i64) -> Vec<String> {
@@ -507,7 +530,7 @@ async fn the_device_can_ask_what_has_arrived() {
     let f = setup().await;
     ready_vault(&f.app, &f.key).await;
     let (move_id, generation) = f.started(&f.key, false).await;
-    let empty = json!({ "moveId": move_id, "generation": generation, "items": [], "blobs": [] });
+    let empty = json!({ "moveId": move_id, "generation": generation, "items": [], "blobs": [], "after": null });
     assert_eq!(f.inspect(&f.key).await, (StatusCode::OK, empty));
 
     f.staged(&move_id, [sealed("search", "s", "s1", &[]), sealed("note", "n", "r1", &[])]).await;
@@ -521,8 +544,113 @@ async fn the_device_can_ask_what_has_arrived() {
             { "kind": "search", "id": "s", "rev": rev("s1") },
         ],
         "blobs": ["f"],
+        "after": null,
     });
     assert_eq!(f.inspect(&f.key).await, (StatusCode::OK, expected));
+}
+
+/// Rows in the copy at generation 2, their ids padded so that they sort by number.
+const MANY_ITEMS: &str =
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+     INSERT INTO items (user_id, generation, kind, id, rev, ancestors, data, seq, received_at)
+     SELECT ?, 2, 'note', printf('n%04d', i), 'r', '[]', x'02', i, '2026-01-01T00:00:00Z' FROM n";
+const MANY_FILES: &str =
+    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2001)
+     INSERT INTO blobs (user_id, generation, id, data, received_at)
+     SELECT ?, 2, printf('f%04d', i), x'02', '2026-01-01T00:00:00Z' FROM n";
+
+#[tokio::test]
+async fn what_has_arrived_comes_in_pages() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    let sizes = |pages: &[(Vec<Value>, Vec<Value>)]| -> Vec<(usize, usize)> {
+        pages.iter().map(|(items, blobs)| (items.len(), blobs.len())).collect()
+    };
+
+    f.sql(MANY_ITEMS).await;
+    assert_eq!(sizes(&f.pages().await), [(1999, 0)]);
+    // Exactly a page, of items or of both, is the last one
+    f.staged(&move_id, [sealed("search", "s", "s1", &[])]).await;
+    assert_eq!(sizes(&f.pages().await), [(2000, 0)]);
+    f.sql("DELETE FROM items WHERE user_id = ? AND id = 'n0001'").await;
+    f.stage_file(&f.key, &move_id, "f0000", vec![1; 40]).await;
+    assert_eq!(sizes(&f.pages().await), [(1999, 1)]);
+    // The items fill it, and the files are still to come
+    f.staged(&move_id, [sealed("search", "t", "t1", &[])]).await;
+    assert_eq!(sizes(&f.pages().await), [(2000, 0), (0, 1)]);
+    // One more item than fits
+    f.staged(&move_id, [sealed("search", "u", "u1", &[])]).await;
+    assert_eq!(sizes(&f.pages().await), [(2000, 0), (1, 1)]);
+
+    f.sql(MANY_FILES).await;
+    let pages = f.pages().await;
+    assert_eq!(sizes(&pages), [(2000, 0), (1, 1999), (0, 3)]);
+    let (items, blobs): (Vec<_>, Vec<_>) = pages.into_iter().unzip();
+    let ids: Vec<Value> = items.concat().iter().map(|item| item["id"].clone()).collect();
+    let mut expected: Vec<Value> = (2..2000).map(|n| json!(format!("n{n:04}"))).collect();
+    expected.extend([json!("s"), json!("t"), json!("u")]);
+    assert_eq!(ids, expected);
+    let expected: Vec<Value> = (0..=2001).map(|n| json!(format!("f{n:04}"))).collect();
+    assert_eq!(blobs.concat(), expected);
+}
+
+#[tokio::test]
+async fn what_arrives_between_pages_hides_nothing() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    f.sql(MANY_ITEMS).await;
+    f.staged(&move_id, [sealed("note", "o1", "r", &[]), sealed("note", "o2", "r", &[])]).await;
+    let (_, first) = f.inspect(&f.key).await;
+    assert_eq!(first["items"][1999]["id"], "o1");
+
+    // Before the cursor, and the very item it names is replaced
+    f.staged(&move_id, [sealed("note", "a", "r", &[]), sealed("note", "o1", "x", &[])]).await;
+
+    let uri = format!("{NEXT}?after={}", first["after"].as_str().unwrap());
+    let (_, second) = call(&f.app, "GET", &uri, Some(&f.key), None).await;
+    assert_eq!(second["items"], json!([{ "kind": "note", "id": "o2", "rev": rev("r") }]));
+}
+
+#[tokio::test]
+async fn a_page_may_end_at_any_id() {
+    let awkward = "é/%2F?&=+# \"'\\";
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    f.sql(MANY_ITEMS).await;
+    // It sorts after the others, so it is the 2,000th entry, and one follows
+    f.staged(&move_id, [sealed("note", awkward, "r", &[]), sealed("search", "s", "r", &[])]).await;
+    let pages = f.pages().await;
+    assert_eq!(pages[0].0[1999]["id"], awkward);
+    assert_eq!(pages[1].0.len(), 1);
+
+    // The same for a file
+    f.sql("DELETE FROM items WHERE user_id = ?").await;
+    f.sql(MANY_FILES).await;
+    f.sql("UPDATE blobs SET id = 'é/%2F?&=+# \"''\\' WHERE user_id = ? AND id = 'f0001'").await;
+    f.sql("UPDATE blobs SET id = 'éa' WHERE user_id = ? AND id = 'f0002'").await;
+    f.sql("DELETE FROM blobs WHERE user_id = ? AND id = 'f0003'").await;
+    f.stage_file(&f.key, &move_id, "a", vec![1; 40]).await;
+    let pages = f.pages().await;
+    assert_eq!(pages.len(), 2);
+    assert_eq!(pages[0].1[1999], awkward);
+    assert_eq!(pages[1].1, [json!("éa")]);
+}
+
+#[tokio::test]
+async fn an_unreadable_place_in_the_list_is_refused() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    f.started(&f.key, false).await;
+
+    // Not base64url, not JSON, and JSON of another shape
+    for after in ["", "%25", "bm90ZQ", "WzFd", "WyJhIiwiYiIsImMiXQ"] {
+        let uri = format!("{NEXT}?after={after}");
+        let (status, reply) = call(&f.app, "GET", &uri, Some(&f.key), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{after}: {reply}");
+    }
 }
 
 #[tokio::test]
@@ -697,22 +825,64 @@ async fn an_account_at_its_quota_can_still_move() {
 
     let (move_id, generation) = f.started(&f.key, false).await;
     f.staged(&move_id, [live.clone()]).await;
-    // By itself the copy may not pass it, in an item or a file
+    // By itself the copy may take twice what the live one does, in items and files
+    let padding = sealed_with_data("note", "p", "r1", &[], &vec![2; MB - 1000]);
+    f.staged(&move_id, [padding.clone()]).await;
     let (status, reply) = f.stage(&f.key, &move_id, [more]).await;
     assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE, "{reply}");
     assert_eq!(reply["code"], "storage_quota_exceeded");
     let (status, _) = f.stage_file(&f.key, &move_id, "f", vec![1; 1000]).await;
     assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
     // The refused ones left nothing
-    assert_eq!(f.rows(generation).await, [1, 0, 0, 0]);
+    assert_eq!(f.rows(generation).await, [2, 0, 0, 0]);
     f.assert_total_is_right(generation).await;
 
     // Neither the same item again nor the same file adds anything
     f.staged(&move_id, [live]).await;
-    assert_eq!(f.stage_file(&f.key, &move_id, "f", vec![1; 900]).await.0, StatusCode::CREATED);
-    assert_eq!(f.stage_file(&f.key, &move_id, "f", vec![1; 900]).await.0, StatusCode::OK);
+    f.staged(&move_id, [sealed("note", "p", "r2", &[])]).await;
+    assert_eq!(f.stage_file(&f.key, &move_id, "f", vec![1; MB - 2000]).await.0, StatusCode::CREATED);
+    assert_eq!(f.stage_file(&f.key, &move_id, "f", vec![1; MB - 2000]).await.0, StatusCode::OK);
     f.assert_total_is_right(generation).await;
     assert_eq!(f.storage_used().await, used);
+}
+
+#[tokio::test]
+async fn a_full_legacy_account_can_move_though_sealing_adds_to_it() {
+    let f = setup_with(Config { enforce_storage_quota: true, ..test_config() }).await;
+    f.make_legacy().await;
+    f.sql(
+        "UPDATE users SET storage_quota_mb = 1, storage_used_bytes = 1024 * 1024 WHERE id = ?",
+    )
+    .await;
+    let (move_id, generation) = f.started(&f.key, false).await;
+    let note = |id: &str, size: usize| sealed_with_data("note", id, "r1", &[], &vec![2; size]);
+
+    f.staged(&move_id, [note("a", MB), note("b", MB - 1000)]).await;
+
+    let (status, _) = f.stage(&f.key, &move_id, [note("c", 1000)]).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+    assert_eq!(f.rows(generation).await, [2, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn an_account_over_its_quota_can_still_move() {
+    let f = setup_with(Config { enforce_storage_quota: true, ..test_config() }).await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    f.sql(
+        "UPDATE users SET storage_quota_mb = 1, storage_used_bytes = 3 * 1024 * 1024 WHERE id = ?",
+    )
+    .await;
+    let (move_id, _) = f.started(&f.key, false).await;
+
+    assert_eq!(f.stage_file(&f.key, &move_id, "a", vec![1; 3 * MB]).await.0, StatusCode::CREATED);
+    assert_eq!(f.stage_file(&f.key, &move_id, "b", vec![1; 3 * MB]).await.0, StatusCode::CREATED);
+    let (status, _) = f.stage_file(&f.key, &move_id, "c", vec![1; 29]).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
+
+    // An ordinary push has only the quota
+    let (status, _) =
+        try_push_sealed(&f.app, &f.key, &vault, [sealed("note", "n", "r1", &[])]).await;
+    assert_eq!(status, StatusCode::INSUFFICIENT_STORAGE);
 }
 
 #[tokio::test]
@@ -858,13 +1028,8 @@ async fn a_move_lost_during_an_upload_takes_nothing() {
 
 // Abandoning
 
-#[tokio::test]
-async fn an_abandoned_copy_goes_and_nothing_else_does() {
-    let f = setup().await;
-    let vault = ready_vault(&f.app, &f.key).await;
-    push_sealed(&f.app, &f.key, &vault, [naming(sealed("note", "n", "r1", &[]), &["f"])]).await;
-    let (move_id, generation) = f.started(&f.key, false).await;
-    // More than two batches of each
+/// More than two batches of each kind of row at generation 2.
+async fn fill_a_copy(f: &Fixture) {
     for sql in [
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1201)
          INSERT INTO items (user_id, generation, kind, id, rev, ancestors, data, seq, received_at)
@@ -881,7 +1046,17 @@ async fn an_abandoned_copy_goes_and_nothing_else_does() {
     ] {
         f.sql(sql).await;
     }
-    assert_eq!(f.rows(generation).await, [1201, 1201, 45, 1201]);
+    assert_eq!(f.rows(2).await, [1201, 1201, 45, 1201]);
+}
+
+#[tokio::test]
+async fn an_abandoned_copy_goes_and_nothing_else_does() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    push_sealed(&f.app, &f.key, &vault, [naming(sealed("note", "n", "r1", &[]), &["f"])]).await;
+    let (move_id, generation) = f.started(&f.key, false).await;
+    assert_eq!(generation, 2);
+    fill_a_copy(&f).await;
 
     assert_eq!(f.abandon(&f.key, &move_id).await, (StatusCode::NO_CONTENT, Value::Null));
 
@@ -907,7 +1082,102 @@ async fn a_copy_in_use_is_never_deleted() {
     assert_eq!(f.rows(generation).await[0], 1);
 }
 
+#[tokio::test]
+async fn a_copy_that_comes_into_use_between_two_batches_keeps_the_rest() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    fill_a_copy(&f).await;
+    // As part of the first batch, so before the second
+    sqlx::query(
+        "CREATE TRIGGER into_use AFTER DELETE ON items BEGIN
+             UPDATE vaults SET generation = OLD.generation WHERE user_id = OLD.user_id;
+         END",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+
+    MoveRepository::delete_copy(&f.db.pool, &f.user, 2).await.unwrap();
+
+    assert_eq!(f.rows(2).await, [701, 1201, 45, 1201]);
+}
+
+#[tokio::test]
+async fn what_is_left_at_an_empty_accounts_generation_can_go() {
+    let f = setup().await;
+    f.sql("INSERT INTO vaults (user_id, state, generation) VALUES (?, 'empty', 2)").await;
+    fill_a_copy(&f).await;
+
+    MoveRepository::delete_copy(&f.db.pool, &f.user, 2).await.unwrap();
+
+    assert_eq!(f.rows(2).await, [0; 4]);
+}
+
 // An account emptied meanwhile
+
+/// What an unfinished deletion of a copy can leave: a note, its link and file, and
+/// a file that nothing names.
+async fn leave_rows(f: &Fixture, user: &str, generation: i64) {
+    let item: SealedItem = serde_json::from_value(naming(sealed("note", "n", "r1", &[]), &["f"]))
+        .unwrap();
+    let now = "2026-01-01T00:00:00Z";
+    let device: String = sqlx::query_scalar("SELECT id FROM clients WHERE user_id = ?")
+        .bind(user)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    let mut tx = f.db.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    ItemRepository::put(&mut tx, user, &device, generation, &item, now).await.unwrap();
+    for file in ["f", "unnamed"] {
+        BlobRepository::put(&mut tx, user, generation, file, &[1; 40], now).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(f.rows_of(user, generation).await, [1, 1, 2, 1]);
+}
+
+#[tokio::test]
+async fn a_first_key_brings_nothing_left_behind_alive() {
+    // The account has no row of its own yet, or was emptied at that generation
+    for emptied in [false, true] {
+        let f = setup().await;
+        if emptied {
+            f.sql("INSERT INTO vaults (user_id, state, generation) VALUES (?, 'empty', 1)").await;
+        }
+        let stranger = account(&f.db).await;
+        create_device(&f.db.pool, &stranger).await;
+        leave_rows(&f, &f.user, 1).await;
+        leave_rows(&f, &f.user, 5).await;
+        leave_rows(&f, &stranger, 1).await;
+
+        let vault = ready_vault(&f.app, &f.key).await;
+
+        assert_eq!(pull_sealed(&f.app, &f.key, &vault, "", None).await["items"], json!([]));
+        for path in ["items/note/n", "blobs/f", "blobs/unnamed"] {
+            let uri = format!("/api/v2/{path}?generation=1&keyId={}", vault.1);
+            let (status, _) = call(&f.app, "GET", &uri, Some(&f.key), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        }
+        assert_eq!(f.rows(1).await, [0; 4]);
+        // Neither another copy's nor another account's
+        assert_eq!(f.rows(5).await, [1, 1, 2, 1]);
+        assert_eq!(f.rows_of(&stranger, 1).await, [1, 1, 2, 1]);
+    }
+}
+
+#[tokio::test]
+async fn an_emptied_accounts_device_does_not_get_its_move_back() {
+    let f = setup().await;
+    f.make_legacy().await;
+    let (move_id, generation) = f.started(&f.key, false).await;
+    f.staged(&move_id, [sealed("note", "n", "r1", &[])]).await;
+    f.sql("DELETE FROM notes WHERE user_id = ?").await;
+
+    assert_code(f.start(&f.key, false).await, "vault_changed");
+
+    assert_eq!(f.rows(generation).await, [0; 4]);
+    assert_eq!(f.inspect(&f.key).await.0, StatusCode::NOT_FOUND);
+    ready_vault(&f.app, &f.second).await;
+}
 
 #[tokio::test]
 async fn no_first_key_is_stored_while_a_move_exists() {

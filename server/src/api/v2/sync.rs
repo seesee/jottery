@@ -172,9 +172,12 @@ impl Allowance {
         account.saturating_mul(1024 * 1024).min(config.max_payload_size)
     }
 
-    /// The limit on one copy of the vault, by its whole size.
-    pub(super) fn check_quota(&self, total: i64) -> AppResult<()> {
-        if self.quota.is_some_and(|quota| total > quota) {
+    /// The limit on a copy being prepared, by its whole size: the quota, or twice
+    /// what the vault in use takes if that is more. The two aren't added up, and
+    /// sealing can make the same notes larger, so a full account could otherwise
+    /// never move.
+    pub(super) fn check_copy(&self, size: i64) -> AppResult<()> {
+        if self.quota.is_some_and(|quota| size > quota.max(self.used.saturating_mul(2))) {
             return Err(AppError::StorageQuotaExceeded);
         }
         Ok(())
@@ -192,7 +195,10 @@ impl Allowance {
     /// Count what is about to be stored against the quota.
     pub(super) fn add(&mut self, size: i64) -> AppResult<()> {
         self.growth += size;
-        self.check_quota(self.used + self.growth)
+        if self.quota.is_some_and(|quota| self.used + self.growth > quota) {
+            return Err(AppError::StorageQuotaExceeded);
+        }
+        Ok(())
     }
 
     /// Housekeeping corrects this to what is really stored, every hour.

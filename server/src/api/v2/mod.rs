@@ -46,6 +46,9 @@ pub const PAGE_BYTES: i64 = 16 * 1024 * 1024;
 /// How long a move may go without activity before another device can take it over.
 pub const MOVE_IDLE_MINUTES: i64 = 15;
 
+/// The most items and files in one page of what has arrived of a move's copy.
+pub const MOVE_PAGE_ENTRIES: usize = 2000;
+
 /// The most sealed data one item may hold: a note's content, and room for all that
 /// is sealed with it.
 pub fn max_item_bytes(config: &Config) -> usize {
