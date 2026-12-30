@@ -357,6 +357,7 @@ wrappedRefused.push(
   reworded('an extra field', /}$/, ',"extra":1}'),
   reworded('two fields swapped', '"v":2,"kdf":"pbkdf2-sha256"', '"kdf":"pbkdf2-sha256","v":2'),
   reworded('a trailing line feed', /$/, '\n'),
+  reworded('iterations 100000.5', COUNT, '"iterations":100000.5'),
 );
 
 // ---------------------------------------------------------------- Output

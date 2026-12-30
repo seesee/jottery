@@ -243,6 +243,7 @@ export function unwrapSyncKey(blob: string, password: string, userId: string, ge
     // The server chose all of this. Check it before deriving, or a huge count would freeze the client
     if (
       typeof iterations !== 'number' ||
+      !Number.isInteger(iterations) ||
       iterations < MIN_ITERATIONS ||
       iterations > MAX_ITERATIONS ||
       typeof salt !== 'string' ||
@@ -257,8 +258,8 @@ export function unwrapSyncKey(blob: string, password: string, userId: string, ge
     const ivBytes = base64ToUint8Array(iv);
     const sealedKey = base64ToUint8Array(ciphertext);
     // Readers differ on duplicate fields, number spellings and malformed text, so only the one text
-    // is taken. This checks `v`, `kdf` and a whole count too. AES-GCM would take another length of
-    // nonce, which the other clients would not
+    // is taken. This checks `v` and `kdf` too, but not that the count is whole: a fraction is written back as read.
+    // AES-GCM would take another length of nonce, which the other clients would not
     if (blob !== wrappedText(iterations, saltBytes, ivBytes, sealedKey) || ivBytes.length !== NONCE_BYTES) {
       throw new SealedDataError('Not a wrapped sync key');
     }

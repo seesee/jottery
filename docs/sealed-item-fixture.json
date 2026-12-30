@@ -423,6 +423,13 @@
       "userId": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
       "generation": 1,
       "blob": "{\"v\":2,\"kdf\":\"pbkdf2-sha256\",\"iterations\":100000,\"salt\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=\",\"iv\":\"p6enp6enp6enp6en\",\"ciphertext\":\"gKsiIBoNOI1kXfUefo0ls9WjpL5Fhyzk6+OtoiatcbgMAzPunXOqxAGuovxF7Yf+\"}\n"
+    },
+    {
+      "name": "iterations 100000.5",
+      "password": "correct horse battery staple",
+      "userId": "6fa459ea-ee8a-4ca4-894e-db77e160355e",
+      "generation": 1,
+      "blob": "{\"v\":2,\"kdf\":\"pbkdf2-sha256\",\"iterations\":100000.5,\"salt\":\"WlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlo=\",\"iv\":\"p6enp6enp6enp6en\",\"ciphertext\":\"gKsiIBoNOI1kXfUefo0ls9WjpL5Fhyzk6+OtoiatcbgMAzPunXOqxAGuovxF7Yf+\"}"
     }
   ]
 }
