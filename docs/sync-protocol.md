@@ -917,7 +917,7 @@ For each page:
 
 If the record is lost, or may not match the cursor, begin again from `""` with an empty one and send everything again. That does no harm.
 
-**What can't be converted.** An item that doesn't open, or that is over a limit by itself even with its [ancestors cut](#items), is recorded as such, and the move goes on. So is a file that doesn't open or is too large. At the end the device says how many there are, and leaves them behind only if the user agrees. The versions of such a note are sent all the same.
+**What can't be converted.** An item that doesn't open, that has an id which isn't allowed here, or that is over a limit by itself even with its [ancestors cut](#items), is recorded as such, and the move goes on. So is a file that doesn't open or is too large. At the end the device says how many there are, and leaves them behind only if the user agrees. The versions of such a note are sent all the same.
 
 **A kind you don't know** can't be converted, because its body may hold what only a newer client knows how to seal again. Stop: [give the move up](#giving-up) and tell the user to update Jottery on this device.
 
