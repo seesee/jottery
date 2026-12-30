@@ -3,9 +3,22 @@
  */
 
 import type { SyncMetadata, NoteSyncMetadata } from '../types';
-import { getDB, STORES } from './db';
+import { getDB, STORES, writeTogether } from './db';
 
 const METADATA_KEY = 'metadata';
+
+/**
+ * Whether a note waits for the person to choose between its two sides. The one here is then
+ * the only copy of its text, though `needsSync` is off: the push that was refused cleared it.
+ *
+ * Go by this and not by the status alone. Versions up to 1.6.2 put `error` over `conflict`
+ * when a later push of the note failed, and some vaults still hold that. They also left the
+ * data of a settled conflict behind, but then the status is `synced`.
+ */
+export function isInConflict(syncState: NoteSyncMetadata | null | undefined): boolean {
+  return syncState?.lastSyncStatus === 'conflict'
+    || (!!syncState?.conflictData && syncState.lastSyncStatus !== 'synced');
+}
 
 /** Facts about one account on one server, so they can't outlive a change of either. */
 const ACCOUNT_SCOPED_FIELDS: (keyof SyncMetadata)[] = [
@@ -97,6 +110,28 @@ class IndexedDBSyncRepository {
   }
 
   /**
+   * Record why a note couldn't be pushed. One in a conflict stays in it: an error in its
+   * place would let the next pull take the server's side, or a deletion remove the note.
+   */
+  async recordPushFailure(noteId: string, errorMessage: string): Promise<void> {
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+      const waiting = isInConflict(current);
+      await store.put({
+        syncedAt: new Date().toISOString(),
+        syncHash: '',
+        serverVersion: 1,
+        ...current,
+        noteId,
+        lastSyncStatus: waiting ? 'conflict' : 'error',
+        errorMessage,
+        conflictData: waiting ? current?.conflictData : undefined,
+      }, `note:${noteId}`);
+    });
+  }
+
+  /**
    * Attachments whose note the server has, but whose blob it still has to be sent
    */
   async getOwedAttachmentIds(): Promise<string[]> {
@@ -163,7 +198,7 @@ class IndexedDBSyncRepository {
     let count = 0;
     for (const key of noteKeys) {
       const metadata = await db.get(STORES.SYNC_METADATA, key);
-      if (metadata && metadata.lastSyncStatus === 'conflict') {
+      if (isInConflict(metadata as NoteSyncMetadata | undefined)) {
         count++;
       }
     }

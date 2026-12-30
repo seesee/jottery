@@ -5,6 +5,7 @@
 import type { NoteRepository } from '../types';
 import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether } from './db';
+import { isInConflict } from './syncRepository';
 import { applyContentHash, cryptoService } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
@@ -69,7 +70,7 @@ function needsPush(note: Note): boolean {
  * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
  */
 function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
-  if (syncState?.lastSyncStatus === 'conflict') return true;
+  if (isInConflict(syncState)) return true;
   if (!needsPush(note)) return false;
 
   const onlyBinned = note.deleted && note.syncedAt != null
@@ -216,7 +217,7 @@ class IndexedDBNoteRepository implements NoteRepository {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
       if (note && hasUnsentChange(note, syncState)) {
-        if (syncState?.lastSyncStatus === 'conflict') {
+        if (syncState && isInConflict(syncState)) {
           const conflict = syncState.conflictData;
           if (conflict && !(Date.parse(conflict.serverDeletedAt ?? '') >= Date.parse(deletedAt))) {
             conflict.serverDeletedAt = deletedAt;

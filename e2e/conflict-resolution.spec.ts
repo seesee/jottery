@@ -56,6 +56,7 @@ async function injectConflictData(
     serverContentHash?: string;
     serverParentHash?: string | null;
     ancestorHash?: string;
+    status?: 'conflict' | 'error';
   } = {}
 ) {
   const {
@@ -66,10 +67,11 @@ async function injectConflictData(
     serverContentHash = 'server-hash-abc123',
     serverParentHash = 'parent-hash-xyz789',
     ancestorHash,
+    status = 'conflict',
   } = options;
 
   await page.evaluate(
-    async ({ noteId, serverContent, serverTags, ancestorContent, ancestorTags, serverContentHash, serverParentHash, ancestorHash }) => {
+    async ({ noteId, serverContent, serverTags, ancestorContent, ancestorTags, serverContentHash, serverParentHash, ancestorHash, status }) => {
       // Access IndexedDB directly
       const dbName = 'jottery-test'; // Test environment uses this name
       const request = indexedDB.open(dbName);
@@ -105,7 +107,7 @@ async function injectConflictData(
             syncedAt: new Date().toISOString(),
             syncHash: '',
             serverVersion: 1,
-            lastSyncStatus: 'conflict',
+            lastSyncStatus: status,
             errorMessage: 'Conflict: diverged from common ancestor - manual resolution required',
             conflictData,
           };
@@ -125,7 +127,7 @@ async function injectConflictData(
         };
       });
     },
-    { noteId, serverContent, serverTags, ancestorContent, ancestorTags, serverContentHash, serverParentHash, ancestorHash }
+    { noteId, serverContent, serverTags, ancestorContent, ancestorTags, serverContentHash, serverParentHash, ancestorHash, status }
   );
 }
 
@@ -272,6 +274,43 @@ test.describe('Conflict Resolution UI', () => {
     // It used to come back 100ms later, for as long as the note stayed selected
     await page.waitForTimeout(500);
     await expect(dialog).toHaveCount(0);
+  });
+
+  test('should still offer a conflict that a failed push put an error over', async ({ page }) => {
+    const jp = new JotteryPage(page);
+    await jp.newNoteButton.click();
+    await jp.editorContent.click();
+    await jp.editorContent.pressSequentially('My local changes');
+    await waitForAutosave(page, 'My local changes');
+
+    // As versions up to 1.6.2 left it
+    const noteId = await getCurrentNoteId(page);
+    await injectConflictData(page, noteId!, { serverContent: 'Server made different changes', status: 'error' });
+    await page.evaluate(async () => {
+      const { settingsRepository } = await import('/src/lib/services/settingsRepository.ts' as string);
+      await settingsRepository.update({ syncEnabled: true });
+    });
+    await reloadAndUnlock(page, jp);
+
+    const badge = page.locator('[data-testid="note-list-item"] .text-amber-500[role="button"]');
+    await expect(badge.first()).toBeVisible();
+    await page.locator('[data-testid="note-list-item"]').first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('My local changes');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    // The open note says so too
+    await page.getByRole('button', { name: 'Resolve Conflict' }).click();
+    await expect(dialog).toContainText('My local changes');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    await badge.first().click();
+    await dialog.getByRole('button', { name: /keep (mine|my|local)/i }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(jp.editorContent).toContainText('My local changes');
+    await expect(badge).toHaveCount(0);
   });
 
   test('should show and keep text typed just before the list badge is clicked', async ({ page }) => {

@@ -11,7 +11,7 @@
 import type { Note, ConflictData, Attachment, NoteSyncMetadata } from '../types';
 import { STORES, writeTogether } from './db';
 import { dateToOutlast, isSameSave, noteRepository } from './noteRepository';
-import { syncRepository } from './syncRepository';
+import { isInConflict, syncRepository } from './syncRepository';
 import { noteService } from './noteService';
 import { advanceContentHash, cryptoService, encryptStringArray, updateHashChain } from './crypto';
 import { keyManager } from './keyManager';
@@ -144,7 +144,7 @@ export async function getConflicts(): Promise<string[]> {
 
   for (const note of notes) {
     const syncMeta = await syncRepository.getNoteSyncMetadata(note.id);
-    if (syncMeta?.lastSyncStatus === 'conflict' && syncMeta.conflictData) {
+    if (isInConflict(syncMeta) && syncMeta?.conflictData) {
       conflictIds.push(note.id);
     }
   }
