@@ -499,6 +499,54 @@ describe('joined, settling a conflict', () => {
     expect((await versionsMade()).map(version => version.color)).toEqual(['blue']);
   });
 
+  describe('with a server\'s side that lacks every optional field', () => {
+    const OPTIONAL = {
+      syntaxLanguage: 'css', wordWrap: false, color: 'red', archivedAt: BEFORE, lockedAt: BEFORE, deletedAt: BEFORE, binnedAt: BEFORE,
+    } satisfies Partial<Note>;
+
+    /** The note here has each of them */
+    async function lackingVault() {
+      const { sealed } = await joinedVault('in conflict');
+      await getDB().put(STORES.NOTES, { ...await stored(MAIN), ...OPTIONAL, archived: true, locked: true, deleted: true, extra: sealed.extra });
+      const { serverContent, serverTags, serverModifiedAt, serverVersion, serverPinned, serverContentHash, serverHashChain, serverCreatedAt } =
+        (await syncState(MAIN))!.conflictData!;
+      await storeConflict(MAIN, {
+        serverContent, serverTags, serverModifiedAt, serverVersion, serverPinned, serverContentHash, serverHashChain, serverCreatedAt,
+        serverAttachments: [],
+      });
+    }
+    const lacks = (item: Partial<Note>, fields: string[]) =>
+      Object.fromEntries(fields.map(field => [field, item[field as keyof Note]])) as Record<string, unknown>;
+    const FIELDS = [...Object.keys(OPTIONAL), 'extra'];
+    const NONE = Object.fromEntries(FIELDS.map(field => [field, undefined]));
+
+    it('keeping it takes none of them from here', async () => {
+      await lackingVault();
+      await resolveKeepServer(MAIN);
+      const note = await stored(MAIN);
+      expect(note.contentHash).toBe('server');
+      expect(lacks(note, FIELDS)).toEqual(NONE);
+      expect([note.archived, note.locked, note.deleted, note.attachments]).toEqual([false, false, false, []]);
+    });
+
+    it('keeping mine puts it in history without them', async () => {
+      await lackingVault();
+      await resolveKeepMine(MAIN);
+      const [theirs] = await versionsMade();
+      expect(theirs.contentHash).toBe('server');
+      expect([theirs.syntaxLanguage, theirs.wordWrap, theirs.color, theirs.extra]).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
+    it('keeping both makes a copy without them', async () => {
+      await lackingVault();
+      const copy = await stored(await resolveKeepBoth(MAIN));
+      const { color, archivedAt, lockedAt, deletedAt, binnedAt, extra } = copy;
+      expect([color, archivedAt, lockedAt, deletedAt, binnedAt, extra]).toEqual(Array(6).fill(undefined));
+      expect([copy.syntaxLanguage, copy.wordWrap]).not.toContain('css');
+      expect([!!copy.archived, !!copy.locked, copy.deleted]).toEqual([false, false, false]);
+    });
+  });
+
   it('by keeping the server\'s puts the note in the bin if it is there', async () => {
     await joinedVault('in conflict');
     const state = (await syncState(MAIN))!;
