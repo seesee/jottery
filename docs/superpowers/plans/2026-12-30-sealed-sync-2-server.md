@@ -28,15 +28,16 @@
 |---|---|
 | `MAX_KIND_LENGTH` | 20, `a`–`z` only |
 | `MAX_ID_LENGTH` | 200 bytes, no control characters |
-| `MAX_REV_LENGTH` | 64 bytes, `A`–`Z a`–`z 0`–`9 - _` |
+| `REV_LENGTH` | exactly 22 of `A`–`Z a`–`z 0`–`9 - _`: 16 bytes as base64url |
+| `MAX_LIST_BYTES` | 1 MiB for one item's `ancestors`, and for its `blobs`; over it, 413 |
 | `MIN_SEALED_BYTES` | 29 |
 | `MAX_ITEM_BYTES` | `config.max_note_content_size` + 1 MiB, decoded |
-| `PAGE_BYTES` | 16 MiB of decoded `data`; the first item always goes |
+| `PAGE_BYTES` | 16 MiB of counted size; the first item always goes. Also the most that the heads and ancestors in one push's reply may take |
 | `MOVE_IDLE_MINUTES` | 15 |
 | `MOVE_RETENTION_DAYS` | 7 |
 | `OLD_COPY_RETENTION_DAYS` | 30 |
 
-The account's upload limit applies to the decoded `data` of one request, or to one file. Over it: 413.
+An item's **counted size** is what storing it takes: its decoded `data`, its `ancestors` as stored, and for each file it names, the text of the link's row twice (table and index). The upload limit, the quota, a page and the storage used all go by it, so that no list of ids escapes them. The account's upload limit applies to one request, or to one file. Over it: 413.
 
 ### Error codes
 
@@ -150,12 +151,12 @@ impl ItemRepository {
 pub fn validate_item(item: &SealedItem, config: &Config) -> AppResult<Vec<u8>>;   // decoded data
 ```
 
-- `POST /api/v2/sync/push` `{ generation, keyId, items }` → `{ accepted: [{kind, id, rev}], rejected: [{kind, id, head, ancestor?}], skipped: [{kind, id}], missingBlobs: [id] }`
+- `POST /api/v2/sync/push` `{ generation, keyId, items }` → `{ accepted: [{kind, id, rev}], rejected: [{kind, id, head?, ancestor?}], skipped: [{kind, id}], missingBlobs: [id] }`
 - `POST /api/v2/sync/pull` `{ generation, keyId, cursor, limit? }` → `{ items, nextCursor, hasMore, remaining, inboxCount }`. `limit` defaults to 100, clamped to 1–500.
 - `GET /api/v2/items/{kind}/{id}?generation=&keyId=` → a `SealedItem`, or 404
 - Test helpers: `sealed(kind, id, rev, ancestors: &[&str]) -> Value`, `push_sealed`, `pull_sealed`
 
-Acceptance is the spec's four rules. A `version` whose id exists is accepted and changes nothing. A new one is accepted if its note exists and isn't `gone`, counting notes accepted earlier in the same push whatever order the items came in; otherwise it is `skipped`. `ancestor` is the stored version of that note with the first `rev` in the pushed `ancestors` that is also in the head's. Accepting a `gone` note deletes its versions. One bad item fails the whole push with 400 or 413, before anything is written.
+Acceptance is the spec's four rules. A `version` whose id exists is accepted and changes nothing. A new one is accepted if its note exists and isn't `gone`, counting notes accepted earlier in the same push whatever order the items came in; otherwise it is `skipped`. `ancestor` is the stored version of that note with the first `rev` in the pushed `ancestors` that is also in the head's. Accepting a `gone` note deletes its versions. Once the heads and ancestors in a reply pass `PAGE_BYTES`, the remaining rejections carry neither, and the client fetches each head with `GET /items`; the first always carries its own. Only what is newly stored counts towards the quota, so a repeated push isn't charged twice. One bad item fails the whole push with 400 or 413, before anything is written.
 
 - [ ] **Step 1: Write the failing tests** for acceptance: each of the four rules; `an_equal_revision_changes_nothing` (its `data` and `seq` stay as they were); `a_rejection_carries_the_head_and_the_common_version`; versions as above; `a_deletion_built_on_an_old_revision_is_rejected`; `an_edit_built_on_the_deletion_brings_the_note_back`; a wrong generation, a wrong key id and a `legacy` account each get `vault_changed`; an unknown kind `settings` round-trips; an account at an enforced quota can push a `gone` item and nothing else (507).
 - [ ] **Step 2: Write the failing tests** for reading: paging in commit order with `hasMore`; a page ends at 16 MiB; an unusable cursor restarts; `gone` items are sent; other accounts' items never are; `an_old_version_id_can_be_fetched`, with `<uuid>:5` percent-encoded and not, and an id holding `/` encoded as `%2F`; another device gets the live event and the sender doesn't.
