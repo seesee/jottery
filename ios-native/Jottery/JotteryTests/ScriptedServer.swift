@@ -59,12 +59,17 @@ final class ScriptedServer: Sendable {
 
     var requests: [Request] { state.withLock { $0.requests } }
 
+    /// Has a client's requests come here.
+    var configuration: URLSessionConfiguration {
+        let configuration = SealedClient.defaultConfiguration
+        configuration.protocolClasses = [ScriptedTransport.self]
+        return configuration
+    }
+
     func client(
         endpoint: String? = nil, generation: Int = 3, keys: SyncKeys = SealedSamples.keys
     ) -> SealedClient {
-        let configuration = SealedClient.defaultConfiguration
-        configuration.protocolClasses = [ScriptedTransport.self]
-        return SealedClient(
+        SealedClient(
             endpoint: endpoint ?? "https://\(host)", apiKey: "the api key", generation: generation, keys: keys,
             configuration: configuration
         )
