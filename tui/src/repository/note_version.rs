@@ -196,6 +196,7 @@ impl<'a> NoteVersionRepository<'a> {
     ///
     /// Once the device has joined a sealed account, a version has a random id and the token of
     /// the state it holds, and that state goes into the history once, whichever version has it.
+    /// A snapshot that stays on this device doesn't count: no other device or backup gets it.
     pub fn create_version(
         &self,
         note: &Note,
@@ -207,7 +208,9 @@ impl<'a> NoteVersionRepository<'a> {
         let note_repo = NoteRepository::new(self.conn);
         if note_repo.is_joined()? {
             let standing = note_repo.standing(&note.id, key)?;
-            if versions.iter().any(|version| version.holds(note, standing.content_hash.as_deref())) {
+            let is_held = versions.iter()
+                .any(|version| !version.is_device_only() && version.holds(note, standing.content_hash.as_deref()));
+            if is_held {
                 debug!("Skipping duplicate version for note {}", note.id);
                 return Ok(None);
             }
