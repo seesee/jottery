@@ -85,6 +85,26 @@ function versionOf(note: Note, number: number, metadata: SnapshotMetadata): Note
   };
 }
 
+/**
+ * Put what something replaces into a note's history, in a transaction of the caller's. Moves
+ * `note` on to a number of its own, which the caller stores.
+ */
+export async function keepReplacedIn(
+  tx: Pick<IDBPTransaction<JotteryDB, Array<'note_versions'>, 'readwrite'>, 'objectStore'>,
+  note: Note,
+  replaced: Note[],
+  metadata: SnapshotMetadata
+): Promise<void> {
+  const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+  for (const side of replaced) {
+    const { version, noteVersion } = versionRepository.buildSnapshot(
+      { ...side, version: note.version }, metadata, await versions.index('noteId').getAll(note.id)
+    );
+    if (version) await versions.add(version);
+    note.version = noteVersion;
+  }
+}
+
 /** Delete a note's versions, and that a server has them, in a transaction of the caller's */
 export async function deleteVersionsIn(
   tx: Pick<IDBPTransaction<JotteryDB, Array<'note_versions' | 'sealed_sync'>, 'readwrite'>, 'objectStore'>,

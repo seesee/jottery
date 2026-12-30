@@ -22,14 +22,14 @@ import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { settingsRepository } from './settingsRepository';
 import { keyManager } from './keyManager';
-import { isKeyedByNumber, versionRepository } from './versionRepository';
+import { isKeyedByNumber, keepReplacedIn, versionRepository } from './versionRepository';
 import { savedSearchRepository } from './savedSearchRepository';
 import { cryptoService, findCommonAncestor } from './crypto';
 import { compareTimestamps } from '../utils/timestamps';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { noteService } from './noteService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
-import { storeConflict } from './conflictService';
+import { serverCopyForHistory, storeConflict } from './conflictService';
 import { arrayBufferToBase64, base64Length, base64ToArrayBuffer, pushedBlobBytes } from '../utils/base64';
 import { searchService } from './searchService';
 import { arrivedAttachments, notes, remoteNoteUpdate, settings, isSyncRefreshing, isSyncing as isSyncingStore, syncProgress, inboxItems } from '../stores/appStore';
@@ -789,7 +789,8 @@ class SyncService {
     pushedNotes: Map<string, Note>,
     conflicts: Map<string, ConflictData>,
     sentBlobs: Set<string>,
-    deferred: Set<string>
+    deferred: Set<string>,
+    masterKey: CryptoKey
   ): Promise<void> {
     for (const item of accepted) {
       if (!isUuid(item?.id)) continue;
@@ -813,7 +814,12 @@ class SyncService {
       const uploadedAttachmentIds = attachmentIds
         .filter(id => !pendingAttachmentIds.includes(id) && (sentBlobs.has(id) || alreadyThere.has(id)));
 
-      await noteRepository.amendWithSyncState(item.id, (note, syncState) => {
+      // The answer can end a conflict, as after a deletion made elsewhere, and then nobody is
+      // asked about the server's side
+      const pushedNote = pushedNotes.get(item.id);
+      const otherSide = pushedNote ? await serverCopyForHistory(pushedNote, conflicts.get(item.id), masterKey, false) : [];
+
+      await noteRepository.amendWithSyncState(item.id, async (note, syncState, tx) => {
         const settled = { lastSyncStatus: 'synced' as const, errorMessage: undefined, conflictData: undefined };
         const pushed = pushedNotes.get(item.id);
         const unchanged = this.isUnchangedSincePush(note, pushed);
@@ -828,6 +834,9 @@ class SyncService {
         } else if (pushed?.contentHash) {
           // What the server now holds, which has to stay in the chain until the next push
           note.serverHash = pushed.contentHash;
+        }
+        if (isInConflict(syncState) && !isAnotherConflict) {
+          await keepReplacedIn(tx, note, otherSide, { syncedAt, reason: 'sync' });
         }
         return { syncedAt, serverVersion, uploadedAttachmentIds, pendingAttachmentIds, ...(isAnotherConflict ? {} : settled) };
       });
@@ -1010,7 +1019,7 @@ class SyncService {
     }
     const result = validatePushResponse(response);
     const pushedNotes = new Map(sendable.map(note => [note.id, note]));
-    await this.processAcceptedNotes(result.accepted, pushedNotes, conflicts, new Set(blobs.keys()), deferred);
+    await this.processAcceptedNotes(result.accepted, pushedNotes, conflicts, new Set(blobs.keys()), deferred, masterKey);
     await this.processRejectedNotes(result.rejected, pushedNotes);
     this.recordSkippedNotes(result, pushedNotes);
     const warnings = result.attachmentWarnings ?? [];

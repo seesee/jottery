@@ -22,7 +22,7 @@ import { keyManager } from './keyManager';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { attachmentRepository } from './attachmentRepository';
 import { repairAttachment } from './vaultHealthService';
-import { versionRepository } from './versionRepository';
+import { keepReplacedIn } from './versionRepository';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { isInkFilename } from '../../../ink/src';
 import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
@@ -302,16 +302,9 @@ async function saveResolution(
       if (!current || !isSameConflict) return false;
 
       const updated: Note = { ...current, ...changes };
-      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
-      for (const side of replaced) {
-        const { version, noteVersion } = versionRepository.buildSnapshot(
-          { ...(side === read ? forHistory(read, prepared) : side), version: updated.version },
-          { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined },
-          await versions.index('noteId').getAll(noteId)
-        );
-        if (version) await versions.add(version);
-        updated.version = noteVersion;
-      }
+      await keepReplacedIn(tx, updated, replaced.map(side => side === read ? forHistory(read, prepared) : side), {
+        syncedAt: new Date().toISOString(), reason: 'manual-sync', joined,
+      });
 
       await recordSettled(tx, current, updated, prepared, conflict, isServerSide);
       if (copy && preparedCopy) await addNew(tx, copy, preparedCopy);
@@ -420,7 +413,7 @@ async function serverSide(conflict: ConflictData, key: CryptoKey, joined: boolea
  * The server's copy for the note's history, as the server keeps no version of a note that a
  * push replaces. Nothing if it can't be read: nobody could open it there either.
  */
-async function serverCopyForHistory(note: Note, conflict: ConflictData | undefined, key: CryptoKey, joined: boolean): Promise<Note[]> {
+export async function serverCopyForHistory(note: Note, conflict: ConflictData | undefined, key: CryptoKey, joined: boolean): Promise<Note[]> {
   if (!conflict || (await decryptServerContent(conflict, key)) === null) return [];
   return [{ ...note, ...await serverSide(conflict, key, joined) }];
 }

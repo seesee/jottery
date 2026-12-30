@@ -4,7 +4,8 @@
 
 import type { NoteRepository } from '../types';
 import type { DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
-import { getDB, STORES, writeTogether } from './db';
+import type { IDBPTransaction } from 'idb';
+import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
 import { NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNoteDeletion } from './recordChange';
 import { NotFoundError } from '../errors';
@@ -171,18 +172,23 @@ class IndexedDBNoteRepository implements NoteRepository {
   /**
    * As `amend`, for a change to a note that goes with one to its sync state. Both are read
    * and written in one transaction, so what another tab did meanwhile is taken into account.
-   * @param change - Changes the note, and returns what to change in its sync state
+   * @param change - Changes the note, and returns what to change in its sync state. It can
+   *   add to the note's history, and must wait for nothing but that
    */
   async amendWithSyncState(
     id: string,
-    change: (note: Note, syncState: NoteSyncMetadata | undefined) => Partial<NoteSyncMetadata> | void
+    change: (
+      note: Note,
+      syncState: NoteSyncMetadata | undefined,
+      tx: IDBPTransaction<JotteryDB, Array<'notes' | 'sync_metadata' | 'note_versions'>, 'readwrite'>
+    ) => Partial<NoteSyncMetadata> | void | Promise<Partial<NoteSyncMetadata>>
   ): Promise<void> {
-    await writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => {
+    await writeTogether([STORES.NOTES, STORES.SYNC_METADATA, STORES.NOTE_VERSIONS], async tx => {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       if (!note) return;
 
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
-      const changes = change(note, syncState);
+      const changes = await change(note, syncState, tx);
       await tx.objectStore(STORES.NOTES).put(note);
       if (changes) {
         await tx.objectStore(STORES.SYNC_METADATA).put({

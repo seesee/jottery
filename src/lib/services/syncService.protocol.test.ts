@@ -209,6 +209,33 @@ describe('sync protocol', () => {
       expect([await unsent(id), await accepted(id)]).toEqual([true, taken]);
     });
 
+    it.each(['text', 'text that cannot be read'])('keeps the server\'s side in history when a push settles its conflict: %s', async kind => {
+      const { id } = await noteInConflict();
+      if (kind !== 'text') {
+        const { conflictData } = (await stateOf(id))!;
+        await syncRepository.updateNoteSyncMetadata(id, { conflictData: { ...conflictData!, serverContent: '{"ciphertext":"AAAA","iv":"AAAA"}' } });
+      }
+      await noteService.updateNote(id, { content: 'mine again' });
+      // As after a deletion made elsewhere, which this note is later than
+      reply.push = accepts;
+      await syncService.syncNow();
+
+      expect(await stateOf(id)).toMatchObject({ lastSyncStatus: 'synced', conflictData: undefined });
+      const versions = await versionRepository.getVersionsForNote(id);
+      const texts = await Promise.all(versions.map(({ content }) => cryptoService.decryptText(JSON.parse(content), masterKey).catch(() => 'unreadable')));
+      expect(texts.filter(text => text === 'theirs')).toHaveLength(kind === 'text' ? 1 : 0);
+      expect(texts).not.toContain('unreadable');
+
+      const note = (await noteRepository.getById(id))!;
+      expect(await cryptoService.decryptText(JSON.parse(note.content), masterKey)).toBe('mine again');
+      expect(versions.map(({ version }) => version)).not.toContain(note.version);
+      expect(note.needsSync).toBe(false);
+
+      // Once only
+      await syncService.syncNow();
+      expect(await versionRepository.getVersionsForNote(id)).toHaveLength(versions.length);
+    });
+
     it.each<[string, (id: string) => Promise<unknown>]>([
       ['refused', async () => {}],
       ['refused and edited again', id => noteService.updateNote(id, { content: 'mine again' })],
