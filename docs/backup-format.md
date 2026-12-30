@@ -149,6 +149,11 @@ Lists are JSON arrays, not strings holding JSON.
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`.
 
+iOS writes `needsSync` since 1.5.0, and after 1.6.2 a note it says was unsent is unsent
+again once restored. Earlier versions ignore it. iOS also writes `extra`, `onlyBinned` and
+`deletedElsewhere`, each only when there's something to say, and reads web's `deletionHeld`
+as `deletedElsewhere`.
+
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
 JSON-encoded string, so a reader has to accept both. Soft-deleted notes are included.
