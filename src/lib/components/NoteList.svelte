@@ -93,9 +93,15 @@
     conflictsLoaded = true;
   }
 
-  function handleConflictClick(note: DecryptedNote) {
-    conflictNoteId = note.id;
+  async function openConflict(noteId: string) {
+    // The dialog shows and resolves what's stored, so that has to include what was just typed
+    if (!(await saveOpenNote())) return;
+    conflictNoteId = noteId;
     showConflictModal = true;
+  }
+
+  function handleConflictClick(note: DecryptedNote) {
+    void openConflict(note.id);
   }
 
   function handleConflictResolved() {
@@ -123,10 +129,7 @@
       const selected = $selectedNoteId;
       // Delay slightly to ensure the note selection completes first
       setTimeout(() => {
-        if ($selectedNoteId === selected) {
-          conflictNoteId = selected;
-          showConflictModal = true;
-        }
+        if ($selectedNoteId === selected) void openConflict(selected);
       }, 100);
     }
   }

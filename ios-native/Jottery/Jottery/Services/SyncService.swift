@@ -29,6 +29,8 @@ actor SyncService {
     private var unansweredTimes: [String] = []
     /// The server's clock, from the last pull.
     private var lastServerTime: Date?
+    /// What the last pull stored, also if it failed after that.
+    private var lastPulled = SyncChanges()
     /// Blobs the server refused by themselves, by the id they're stored under.
     /// They stay owed, but sending one again would only waste the upload, so
     /// that waits for a full sync, or the next service: the next unlock or launch.
@@ -70,6 +72,7 @@ actor SyncService {
         if let retryNotBefore, Date() < retryNotBefore { return .skipped }
         isSyncing = true
         lastError = nil
+        lastPulled = SyncChanges()
 
         defer { isSyncing = false }
 
@@ -79,6 +82,7 @@ actor SyncService {
             do {
                 changes.merge(try await pull())
             } catch {
+                await reportStoredBeforeFailure()
                 throw pushError ?? error
             }
             changes.clockLooksWrong = clockLooksWrong
@@ -90,6 +94,18 @@ actor SyncService {
             noteFailure(error)
             throw error
         }
+    }
+
+    /// Hand over what a pull stored before it failed. The cursor is past those
+    /// pages, so no later sync would: the list would keep the old copies, and a
+    /// save from one would overwrite the edit that arrived. Nothing is handed over
+    /// if nothing arrived, as reloading the vault whenever the device is offline
+    /// would cost a lot.
+    private func reportStoredBeforeFailure() async {
+        guard !lastPulled.isEmpty else { return }
+        var stored = lastPulled
+        stored.isFromFailedSync = true
+        await postSyncHandler?(stored)
     }
 
     /// A push that throws has still marked earlier batches synced, without
@@ -517,6 +533,7 @@ actor SyncService {
                 acceptedRefs[accepted.id] = refs
                 // First, so that a note never counts as synced with a blob forgotten.
                 try attachmentRepo.markOwed(ids: refs.map(\.data).filter(deferred.contains))
+                try settleConflict(id: accepted.id, syncedAt: now)
                 try noteRepo.markSynced(
                     id: accepted.id,
                     syncedAt: accepted.syncedAt.flatMap { SyncValidation.isTimestamp($0) ? $0 : nil } ?? now,
@@ -774,6 +791,8 @@ actor SyncService {
         fullPullIfCursorsWork: Bool
     ) async throws -> SyncChanges {
         var changes = SyncChanges()
+        lastPulled = changes
+        defer { lastPulled = changes }
         var request = SyncPullRequest(
             cursor: cursor,
             lastSyncAt: lastSyncAt,
@@ -1320,6 +1339,20 @@ actor SyncService {
         return updated
     }
 
+    /// End a waiting conflict over a note the server has now accepted: its own side
+    /// was deleted for good meanwhile, and the note here is later than that. There's
+    /// nothing left to choose between, but the user hadn't chosen yet, and this may be
+    /// the last copy of the server's side, so it goes into history.
+    private func settleConflict(id: String, syncedAt: String) throws {
+        guard let index = pendingConflicts.firstIndex(where: { $0.id == id }) else { return }
+        let conflict = pendingConflicts[index]
+        try noteRepo.rewrite(id: id) { stored, db in
+            if let stored { try keepServerSideInHistory(of: conflict, over: stored, syncedAt: syncedAt, in: db) }
+            return []
+        }
+        pendingConflicts.remove(at: index)
+    }
+
     /// Put the server's side into history, before Keep Mine is pushed over it.
     /// It's a state the server has, so it goes under the server's number and up
     /// with the note, for the other devices to have as well. If this device has
@@ -1611,6 +1644,7 @@ actor SyncService {
         guard !isSyncing, !isShutDown else { return }
         isSyncing = true
         lastError = nil
+        lastPulled = SyncChanges()
         refusedBlobs = []
         defer { isSyncing = false }
 
@@ -1624,6 +1658,7 @@ actor SyncService {
                     cursor: "", lastSyncAt: nil, knownAttachmentIds: [], fullPullIfCursorsWork: false
                 )
             } catch {
+                await reportStoredBeforeFailure()
                 throw pushError ?? error
             }
 

@@ -2052,7 +2052,7 @@ final class AppState {
     func handlePostSyncCompletion(_ changes: SyncChanges, from service: SyncService) async {
         await applySyncChanges(changes)
         guard syncService === service else { return }
-        lastSyncAt = Date()
+        if !changes.isFromFailedSync { lastSyncAt = Date() }
         if changes.removedByServerIds.count >= Self.suspiciousRemovalCount {
             notesRemovedByServer = Array(Set(notesRemovedByServer).union(changes.removedByServerIds))
         }

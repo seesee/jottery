@@ -2,9 +2,9 @@
  * Storage cleanup service for finding and removing orphaned/duplicate attachments
  */
 
-import { noteRepository } from './noteRepository';
+import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { attachmentRepository } from './attachmentRepository';
-import { versionRepository } from './versionRepository';
+import { getDB, STORES, writeTogether } from './db';
 
 export interface StorageStats {
   totalAttachments: number;
@@ -21,53 +21,53 @@ export interface CleanupResult {
   errors: string[];
 }
 
-/**
- * Collect all attachment IDs referenced by notes and versions
- */
-async function getReferencedAttachmentIds(): Promise<Set<string>> {
-  const referencedIds = new Set<string>();
-
-  // Get all notes (including deleted ones, as they might still have attachments)
-  const allNotes = await noteRepository.getAll();
-  for (const note of allNotes) {
-    if (note.attachments) {
-      for (const attachment of note.attachments) {
-        referencedIds.add(attachment.id);
-      }
-    }
-  }
-
-  // Also check note versions
-  const allVersions = await versionRepository.getAll();
-  for (const version of allVersions) {
-    if (version.attachments) {
-      for (const attachment of version.attachments) {
-        referencedIds.add(attachment.id);
-      }
-    }
-  }
-
-  return referencedIds;
+/** Every attachment id that a note, a version, or the server's side of a waiting conflict lists */
+function referencedBy(notes: Note[], versions: NoteVersion[], syncStates: Partial<NoteSyncMetadata>[]): Set<string> {
+  const lists = [
+    ...[...notes, ...versions].map(owner => owner.attachments),
+    ...syncStates.map(state => state.conflictData?.serverAttachments),
+  ];
+  return new Set(lists.flatMap(list => (list ?? []).map(attachment => attachment.id)));
 }
 
 /**
- * Delete the blobs for these attachments, unless a note or version still refers to
- * them. A blob can be shared: combining notes reuses the originals' attachments, and
- * version snapshots keep theirs. Call this after the reference being dropped has been
- * saved, or it will count as still in use.
+ * Collect all attachment IDs still in use, by deleted notes as well
+ */
+async function getReferencedAttachmentIds(): Promise<Set<string>> {
+  const db = getDB();
+  return referencedBy(
+    await db.getAll(STORES.NOTES),
+    await db.getAll(STORES.NOTE_VERSIONS),
+    await db.getAll(STORES.SYNC_METADATA)
+  );
+}
+
+/**
+ * Delete the blobs for these attachments, unless something still refers to them. A blob can
+ * be shared: combining notes reuses the originals' attachments, and version snapshots keep
+ * theirs. Call this after the reference being dropped has been saved, or it will count as
+ * still in use. One transaction, so a reference made meanwhile counts too.
  */
 export async function deleteUnreferencedAttachments(ids: string[]): Promise<void> {
   if (ids.length === 0) return;
 
-  const referenced = await getReferencedAttachmentIds();
-  for (const id of ids) {
-    if (referenced.has(id)) continue;
-
-    try {
-      await attachmentRepository.deleteAll(id);
-    } catch (error) {
-      console.error(`Failed to delete attachment blob ${id}:`, error);
-    }
+  const stores = [
+    STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA, STORES.ATTACHMENTS, STORES.THUMBNAILS,
+  ];
+  try {
+    await writeTogether(stores, async tx => {
+      const referenced = referencedBy(
+        await tx.objectStore(STORES.NOTES).getAll(),
+        await tx.objectStore(STORES.NOTE_VERSIONS).getAll(),
+        await tx.objectStore(STORES.SYNC_METADATA).getAll()
+      );
+      for (const id of ids.filter(id => !referenced.has(id))) {
+        await tx.objectStore(STORES.ATTACHMENTS).delete(id);
+        await tx.objectStore(STORES.THUMBNAILS).delete(id);
+      }
+    });
+  } catch (error) {
+    console.error('Failed to delete attachment blobs:', error);
   }
 }
 

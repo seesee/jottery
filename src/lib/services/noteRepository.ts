@@ -5,7 +5,7 @@
 import type { NoteRepository } from '../types';
 import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether } from './db';
-import { advanceContentHash } from './crypto';
+import { applyContentHash, cryptoService } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
 
@@ -315,89 +315,102 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
+   * Make a change to a note and stamp it as one, without undoing a save that lands
+   * meanwhile: if one does, the change is made again to what it stored.
+   * @param edit - Must give the same result each time it is run on the same note
+   * @param rehash - False for a change that the content hash doesn't cover
+   */
+  async change(id: string, edit: (note: Note) => void, rehash: boolean = true): Promise<Note> {
+    for (;;) {
+      const read = await this.getById(id);
+      if (!read) {
+        throw new NotFoundError('Note', id);
+      }
+
+      // Hashed beforehand, as a transaction can't wait for it
+      const edited = { ...read };
+      edit(edited);
+      const contentHash = rehash ? await cryptoService.computeContentHash(edited) : undefined;
+
+      const saved = await writeTogether([STORES.NOTES], async tx => {
+        const current = await tx.objectStore(STORES.NOTES).get(id);
+        if (!current || !isSameSave(current, read)) return null;
+
+        edit(current);
+        if (contentHash !== undefined) applyContentHash(current, contentHash);
+        stampChange(current);
+        await tx.objectStore(STORES.NOTES).put(current);
+        return current;
+      });
+      if (saved) return saved;
+    }
+  }
+
+  /**
    * Soft delete a note
    */
   async softDelete(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    rememberServerHash(note);
-    note.deleted = true;
-    note.deletedAt = new Date().toISOString();
-    await this.update(note);
+    const now = new Date().toISOString();
+    await this.change(id, note => {
+      rememberServerHash(note);
+      note.deleted = true;
+      note.deletedAt = now;
+    }, false);
   }
 
   /**
    * Restore a soft-deleted note
    */
   async restore(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    rememberServerHash(note);
-    note.deleted = false;
-    note.deletedAt = undefined;
-    note.deletionHeld = undefined;
-    note.binnedAt = undefined;
-    await this.update(note);
+    await this.change(id, note => {
+      rememberServerHash(note);
+      note.deleted = false;
+      note.deletedAt = undefined;
+      note.deletionHeld = undefined;
+      note.binnedAt = undefined;
+    }, false);
   }
 
   /**
    * Archive a note
    */
   async archive(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    note.archived = true;
-    note.archivedAt = new Date().toISOString();
-    await advanceContentHash(note);
-    await this.update(note);
+    const now = new Date().toISOString();
+    await this.change(id, note => {
+      note.archived = true;
+      note.archivedAt = now;
+    });
   }
 
   /**
    * Unarchive a note
    */
   async unarchive(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    note.archived = false;
-    note.archivedAt = undefined;
-    await advanceContentHash(note);
-    await this.update(note);
+    await this.change(id, note => {
+      note.archived = false;
+      note.archivedAt = undefined;
+    });
   }
 
   /**
    * Lock a note (prevent editing)
    */
   async lock(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    note.locked = true;
-    note.lockedAt = new Date().toISOString();
-    await advanceContentHash(note);
-    await this.update(note);
+    const now = new Date().toISOString();
+    await this.change(id, note => {
+      note.locked = true;
+      note.lockedAt = now;
+    });
   }
 
   /**
    * Unlock a note (allow editing)
    */
   async unlock(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    note.locked = false;
-    note.lockedAt = undefined;
-    await advanceContentHash(note);
-    await this.update(note);
+    await this.change(id, note => {
+      note.locked = false;
+      note.lockedAt = undefined;
+    });
   }
 
   /**
@@ -498,11 +511,7 @@ class IndexedDBNoteRepository implements NoteRepository {
    * Update note's modified timestamp
    */
   async touch(id: string): Promise<void> {
-    const note = await this.getById(id);
-    if (!note) {
-      throw new NotFoundError('Note', id);
-    }
-    await this.update(note);
+    await this.change(id, () => {}, false);
   }
 
   /**

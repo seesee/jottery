@@ -274,6 +274,39 @@ test.describe('Conflict Resolution UI', () => {
     await expect(dialog).toHaveCount(0);
   });
 
+  test('should show and keep text typed just before the list badge is clicked', async ({ page }) => {
+    const jp = new JotteryPage(page);
+    await jp.newNoteButton.click();
+    await jp.editorContent.click();
+    await jp.editorContent.pressSequentially('My local changes');
+    await waitForAutosave(page, 'My local changes');
+
+    const noteId = await getCurrentNoteId(page);
+    await injectConflictData(page, noteId!, { serverContent: 'Server made different changes' });
+    await page.evaluate(async () => {
+      const { settingsRepository } = await import('/src/lib/services/settingsRepository.ts' as string);
+      await settingsRepository.update({ syncEnabled: true });
+    });
+    await reloadAndUnlock(page, jp);
+
+    // Selecting the note offers the dialog once
+    await page.locator('[data-testid="note-list-item"]').first().click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+
+    await jp.editorContent.click();
+    // In one go, so that the badge is clicked before the autosave
+    await page.keyboard.insertText('Typed at the last moment. ');
+    await page.locator('[data-testid="note-list-item"] .text-amber-500[role="button"]').first().click();
+
+    await expect(dialog).toContainText('Typed at the last moment');
+    await dialog.getByRole('button', { name: /keep (mine|my|local)/i }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(jp.editorContent).toContainText('Typed at the last moment');
+  });
+
   test('should open conflict resolution modal and show 3-way merge UI with ancestor', async ({ page }) => {
     const jp = new JotteryPage(page);
 

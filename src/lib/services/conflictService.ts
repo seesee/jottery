@@ -8,8 +8,9 @@
  * - Merge: Save merged content as new version
  */
 
-import type { Note, ConflictData, Attachment } from '../types';
-import { dateToOutlast, noteRepository } from './noteRepository';
+import type { Note, ConflictData, Attachment, NoteSyncMetadata } from '../types';
+import { STORES, writeTogether } from './db';
+import { dateToOutlast, isSameSave, noteRepository } from './noteRepository';
 import { syncRepository } from './syncRepository';
 import { noteService } from './noteService';
 import { advanceContentHash, cryptoService, encryptStringArray, updateHashChain } from './crypto';
@@ -17,6 +18,7 @@ import { keyManager } from './keyManager';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { attachmentRepository } from './attachmentRepository';
 import { repairAttachment } from './vaultHealthService';
+import { versionRepository } from './versionRepository';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { isInkFilename } from '../../../ink/src';
 import { type DrawingIds, drawingIdsFrom, drawingsDiffer, mergeDrawingText, mergedAttachmentIds } from '../utils/drawingMerge';
@@ -252,50 +254,128 @@ async function copyServerAttachments(
   return { attachments, idMap };
 }
 
+/** What a resolution makes of the note and conflict it was given */
+interface Resolution {
+  changes: Partial<Note>;
+  syncState: Partial<NoteSyncMetadata>;
+  /** What this replaces, which goes into the note's history */
+  replaced: Note[];
+}
+
+/**
+ * Save the resolution of a conflict, the note and its conflict in one transaction, so that
+ * neither a save nor a sync that lands meanwhile is undone. If one does, `resolve` is asked
+ * again with what is stored then.
+ */
+async function saveResolution(
+  noteId: string,
+  resolve: (note: Note, conflict: ConflictData | undefined) => Promise<Resolution>
+): Promise<void> {
+  for (;;) {
+    const read = await noteRepository.getById(noteId);
+    if (!read) {
+      throw new NotFoundError('Note', noteId);
+    }
+    const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
+    const { changes, syncState, replaced } = await resolve(read, conflict);
+
+    const stores = [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA];
+    const saved = await writeTogether(stores, async tx => {
+      const current: Note | undefined = await tx.objectStore(STORES.NOTES).get(noteId);
+      const state = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+      const isSameConflict = JSON.stringify(state?.conflictData) === JSON.stringify(conflict);
+      if (!current || !isSameSave(current, read) || !isSameConflict) return false;
+
+      const updated: Note = { ...current, ...changes };
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      for (const side of replaced) {
+        const { version, noteVersion } = versionRepository.buildSnapshot(
+          { ...side, version: updated.version },
+          { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
+          await versions.index('noteId').getAll(noteId)
+        );
+        if (version) await versions.add(version);
+        updated.version = noteVersion;
+      }
+
+      await tx.objectStore(STORES.NOTES).put(updated);
+      await tx.objectStore(STORES.SYNC_METADATA).put({
+        syncedAt: new Date().toISOString(),
+        syncHash: '',
+        serverVersion: 1,
+        ...state,
+        ...syncState,
+        noteId,
+      }, `note:${noteId}`);
+      return true;
+    });
+    if (saved) return;
+  }
+}
+
+/** The conflict is over, and the note is to be sent */
+const TO_BE_PUSHED = {
+  lastSyncStatus: 'pending',
+  errorMessage: undefined,
+  conflictData: undefined,
+} satisfies Partial<NoteSyncMetadata>;
+
+/**
+ * What makes the next push of a note build on the server's copy: the server's hash becomes
+ * its parent, and it is dated to outlast a deletion there.
+ */
+async function buildingOnServer(note: Note, conflict: ConflictData | undefined): Promise<Partial<Note>> {
+  const contentHash = await cryptoService.computeContentHash(note);
+  const serverHashes = [conflict?.serverContentHash, ...(conflict?.serverHashChain ?? [])];
+  return {
+    modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
+    needsSync: true,
+    contentHash,
+    parentHash: conflict?.serverContentHash || note.parentHash,
+    hashChain: updateHashChain(contentHash, serverHashes.filter((h): h is string => !!h)),
+  };
+}
+
+/** The fields of a note that the server's copy replaces. Conflict data holds tags in the sync format. */
+async function serverSide(conflict: ConflictData, key: CryptoKey) {
+  return {
+    content: conflict.serverContent,
+    tags: await syncToStorage(conflict.serverTags, key),
+    pinned: conflict.serverPinned,
+    syntaxLanguage: conflict.serverSyntaxLanguage,
+    wordWrap: conflict.serverWordWrap,
+    attachments: conflict.serverAttachments as Attachment[],
+    contentHash: conflict.serverContentHash,
+    parentHash: conflict.serverParentHash,
+  } satisfies Partial<Note>;
+}
+
+/**
+ * The server's copy for the note's history, as the server keeps no version of a note that a
+ * push replaces. Nothing if it can't be read: nobody could open it there either.
+ */
+async function serverCopyForHistory(note: Note, conflict: ConflictData | undefined, key: CryptoKey): Promise<Note[]> {
+  if (!conflict || (await decryptServerContent(conflict, key)) === null) return [];
+  return [{ ...note, ...await serverSide(conflict, key) }];
+}
+
 /**
  * Resolve conflict by keeping the local version
  * Clears conflict status and marks note for sync with updated timestamp
  */
 export async function resolveKeepMine(noteId: string): Promise<void> {
-  const note = await noteRepository.getById(noteId);
-  if (!note) {
-    throw new NotFoundError('Note', noteId);
+  const masterKey = keyManager.getMasterKey();
+  if (!masterKey) {
+    throw new ApplicationLockedError();
   }
 
-  // Get conflict data for server's hash info
-  const syncMeta = await syncRepository.getNoteSyncMetadata(noteId);
-  const conflict = syncMeta?.conflictData;
-  note.attachments = withServerAttachments(note, conflict);
-
-  // Recompute content hash for current local content
-  const contentHash = await cryptoService.computeContentHash(note);
-
-  // Set parentHash to server's contentHash (acknowledges server version)
-  // This makes the next push a fast-forward from the server's perspective
-  const serverChain = conflict?.serverHashChain || [];
-  const parentHash = conflict?.serverContentHash || note.parentHash;
-
-  // Merge hash chains: local content hash + server hash + server chain
-  const hashChain = updateHashChain(contentHash,
-    [conflict?.serverContentHash, ...serverChain].filter((h): h is string => !!h)
-  );
-
-  // Update note with current timestamp and corrected hash chain
-  await noteRepository.update({
-    ...note,
-    modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
-    needsSync: true,
-    contentHash,
-    parentHash,
-    hashChain,
-  }, false);
-
-  // Clear conflict status
-  await syncRepository.updateNoteSyncMetadata(noteId, {
-    noteId,
-    lastSyncStatus: 'pending',
-    errorMessage: undefined,
-    conflictData: undefined,
+  await saveResolution(noteId, async (note, conflict) => {
+    const attachments = withServerAttachments(note, conflict);
+    return {
+      changes: { attachments, ...await buildingOnServer({ ...note, attachments }, conflict) },
+      syncState: TO_BE_PUSHED,
+      replaced: await serverCopyForHistory(note, conflict, masterKey.key),
+    };
   });
 }
 
@@ -309,53 +389,39 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     throw new ApplicationLockedError();
   }
 
-  const syncMeta = await syncRepository.getNoteSyncMetadata(noteId);
-  if (!syncMeta?.conflictData) {
-    throw new NotFoundError('ConflictData', noteId);
-  }
+  await saveResolution(noteId, async (note, conflict) => {
+    if (!conflict) {
+      throw new NotFoundError('ConflictData', noteId);
+    }
+    if ((await decryptServerContent(conflict, masterKey.key)) === null) {
+      throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
+    }
 
-  const conflict = syncMeta.conflictData;
-  const existingNote = await noteRepository.getById(noteId);
-  if (!existingNote) {
-    throw new NotFoundError('Note', noteId);
-  }
+    // The server may have deleted the note since. The person chose to keep it, so it has to
+    // go up again, dated to come back. Not from the bin, though: another device's bin
+    // needn't have it back.
+    const goneFromServer = conflict.serverDeletedAt !== undefined && !note.deleted;
 
-  if ((await decryptServerContent(conflict, masterKey.key)) === null) {
-    throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
-  }
-
-  // The server may have deleted the note since. The person chose to keep it, so it has to
-  // go up again, dated to come back. Not from the bin, though: another device's bin
-  // needn't have it back.
-  const goneFromServer = conflict.serverDeletedAt !== undefined && !existingNote.deleted;
-
-  // Update note with server data, including hash chain fields. Otherwise it now matches
-  // the server, so it keeps the server's time and isn't marked for sync. Conflict data
-  // holds tags in the sync format, which a stored note can't.
-  await noteRepository.update({
-    ...existingNote,
-    content: conflict.serverContent,
-    tags: await syncToStorage(conflict.serverTags, masterKey.key),
-    modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
-    pinned: conflict.serverPinned,
-    syntaxLanguage: conflict.serverSyntaxLanguage,
-    wordWrap: conflict.serverWordWrap,
-    attachments: conflict.serverAttachments as Attachment[],
-    needsSync: goneFromServer,
-    contentHash: conflict.serverContentHash,
-    parentHash: conflict.serverParentHash,
-    hashChain: conflict.serverHashChain || [],
-  }, false, true);
-
-  // Clear conflict and mark as synced with matching syncHash
-  await syncRepository.updateNoteSyncMetadata(noteId, {
-    noteId,
-    syncedAt: new Date().toISOString(),
-    syncHash: conflict.serverContentHash || '',
-    serverVersion: conflict.serverVersion,
-    lastSyncStatus: goneFromServer ? 'pending' : 'synced',
-    errorMessage: undefined,
-    conflictData: undefined,
+    // Otherwise the note now matches the server, so it keeps the server's time and isn't
+    // marked for sync
+    return {
+      changes: {
+        ...await serverSide(conflict, masterKey.key),
+        modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
+        needsSync: goneFromServer,
+        hashChain: conflict.serverHashChain || [],
+      },
+      syncState: {
+        syncedAt: new Date().toISOString(),
+        syncHash: conflict.serverContentHash || '',
+        serverVersion: conflict.serverVersion,
+        lastSyncStatus: goneFromServer ? 'pending' : 'synced',
+        errorMessage: undefined,
+        conflictData: undefined,
+      },
+      // An unreadable note can only be repaired by this, and nobody could open it in history
+      replaced: (await decryptLocalContent(note, masterKey.key)) === null ? [] : [note],
+    };
   });
 }
 
@@ -404,32 +470,14 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
     await noteRepository.update(copy);
   }
 
-  // Update original note's hash chain to acknowledge server version
-  const originalNote = await noteRepository.getById(noteId);
-  if (originalNote) {
-    const contentHash = await cryptoService.computeContentHash(originalNote);
-    const serverChain = conflict.serverHashChain || [];
-    const parentHash = conflict.serverContentHash || originalNote.parentHash;
-    const hashChain = updateHashChain(contentHash,
-      [conflict.serverContentHash, ...serverChain].filter((h): h is string => !!h)
-    );
-
-    await noteRepository.update({
-      ...originalNote,
-      modifiedAt: dateToOutlast(conflict.serverDeletedAt),
-      needsSync: true,
-      contentHash,
-      parentHash,
-      hashChain,
-    }, false);
+  // The original stays as it is, and its next push builds on the server's copy
+  if (await noteRepository.getById(noteId)) {
+    await saveResolution(noteId, async (note, current) => ({
+      changes: await buildingOnServer(note, current ?? conflict),
+      syncState: TO_BE_PUSHED,
+      replaced: [],
+    }));
   }
-
-  await syncRepository.updateNoteSyncMetadata(noteId, {
-    noteId,
-    lastSyncStatus: 'pending',
-    errorMessage: undefined,
-    conflictData: undefined,
-  });
 
   return newNote.id;
 }
@@ -448,24 +496,19 @@ export async function resolveMerge(
     throw new ApplicationLockedError();
   }
 
-  const note = await noteRepository.getById(noteId);
-  if (!note) {
-    throw new NotFoundError('Note', noteId);
-  }
+  const contents = {
+    content: JSON.stringify(await cryptoService.encryptText(mergedContent, masterKey.key)),
+    tags: [JSON.stringify(await encryptStringArray(mergedTags, masterKey.key))],
+  };
 
-  // Get conflict data for server's hash info
-  const syncMeta = await syncRepository.getNoteSyncMetadata(noteId);
-  const conflict = syncMeta?.conflictData;
-
-  const encryptedContent = await cryptoService.encryptText(mergedContent, masterKey.key);
-  const encryptedTags = await encryptStringArray(mergedTags, masterKey.key);
-
-  await saveMerged({
-    ...note,
-    content: JSON.stringify(encryptedContent),
-    tags: [JSON.stringify(encryptedTags)],
-    attachments: withServerAttachments(note, conflict),
-  }, conflict);
+  await saveResolution(noteId, async (note, conflict) => {
+    const merged = { ...contents, attachments: withServerAttachments(note, conflict) };
+    return {
+      changes: { ...merged, ...await buildingOnServer({ ...note, ...merged }, conflict) },
+      syncState: TO_BE_PUSHED,
+      replaced: [...await serverCopyForHistory(note, conflict, masterKey.key), note],
+    };
+  });
 }
 
 /**
@@ -481,73 +524,45 @@ export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
     throw new ApplicationLockedError();
   }
 
-  const note = await noteRepository.getById(noteId);
-  if (!note) {
-    throw new NotFoundError('Note', noteId);
-  }
+  await saveResolution(noteId, async (note, conflict) => {
+    if (!conflict) {
+      throw new NotFoundError('ConflictData', noteId);
+    }
 
-  const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
-  if (!conflict) {
-    throw new NotFoundError('ConflictData', noteId);
-  }
+    const local = await decryptLocalContent(note, masterKey.key);
+    if (local === null) {
+      throw new CryptoError('decrypt', 'the copy of this note on this device is unreadable');
+    }
+    const server = await decryptServerContent(conflict, masterKey.key);
+    if (server === null) {
+      throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
+    }
+    const ancestor = await decryptAncestorContent(conflict, masterKey.key);
 
-  const local = await decryptLocalContent(note, masterKey.key);
-  if (local === null) {
-    throw new CryptoError('decrypt', 'the copy of this note on this device is unreadable');
-  }
-  const server = await decryptServerContent(conflict, masterKey.key);
-  if (server === null) {
-    throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
-  }
-  const ancestor = await decryptAncestorContent(conflict, masterKey.key);
+    const drawingIds = await drawingIdsOf(note, conflict, ancestor, masterKey.key);
+    const merged = mergeDrawingText(local, server, ancestor, drawingIds);
 
-  const drawingIds = await drawingIdsOf(note, conflict, ancestor, masterKey.key);
-  const merged = mergeDrawingText(local, server, ancestor, drawingIds);
+    const serverAttachments = conflict.serverAttachments as Attachment[];
+    const attachments = new Map<string, Attachment>();
+    // An attachment that both sides have is the local one
+    for (const attachment of [...serverAttachments, ...note.attachments]) {
+      attachments.set(attachment.id.toLowerCase(), attachment);
+    }
+    const keptIds = mergedAttachmentIds({
+      merged, local, server, drawingIds,
+      localIds: note.attachments.map(({ id }) => id),
+      serverIds: serverAttachments.map(({ id }) => id),
+    });
 
-  const serverAttachments = conflict.serverAttachments as Attachment[];
-  const attachments = new Map<string, Attachment>();
-  // An attachment that both sides have is the local one
-  for (const attachment of [...serverAttachments, ...note.attachments]) {
-    attachments.set(attachment.id.toLowerCase(), attachment);
-  }
-  const keptIds = mergedAttachmentIds({
-    merged, local, server, drawingIds,
-    localIds: note.attachments.map(({ id }) => id),
-    serverIds: serverAttachments.map(({ id }) => id),
-  });
-
-  await saveMerged({
-    ...note,
-    content: JSON.stringify(await cryptoService.encryptText(merged, masterKey.key)),
-    attachments: keptIds.map(id => attachments.get(id.toLowerCase())!),
-  }, conflict);
-}
-
-/** Save a note that includes what the server has, and clear its conflict */
-async function saveMerged(note: Note, conflict: ConflictData | undefined): Promise<void> {
-  const contentHash = await cryptoService.computeContentHash(note);
-
-  // Set parentHash to server's hash (acknowledges both versions)
-  const serverChain = conflict?.serverHashChain || [];
-  const parentHash = conflict?.serverContentHash || note.parentHash;
-  const hashChain = updateHashChain(contentHash,
-    [conflict?.serverContentHash, ...serverChain].filter((h): h is string => !!h)
-  );
-
-  await noteRepository.update({
-    ...note,
-    modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
-    needsSync: true,
-    contentHash,
-    parentHash,
-    hashChain,
-  }, false);
-
-  await syncRepository.updateNoteSyncMetadata(note.id, {
-    noteId: note.id,
-    lastSyncStatus: 'pending',
-    errorMessage: undefined,
-    conflictData: undefined,
+    const both = {
+      content: JSON.stringify(await cryptoService.encryptText(merged, masterKey.key)),
+      attachments: keptIds.map(id => attachments.get(id.toLowerCase())!),
+    };
+    return {
+      changes: { ...both, ...await buildingOnServer({ ...note, ...both }, conflict) },
+      syncState: TO_BE_PUSHED,
+      replaced: await serverCopyForHistory(note, conflict, masterKey.key),
+    };
   });
 }
 

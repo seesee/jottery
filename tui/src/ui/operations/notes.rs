@@ -93,10 +93,13 @@ fn write_open_note(app: &mut App) -> Result<()> {
                 )?;
             }
 
-            note.content = app.note_input.clone();
-            note.tags = app.current_tags.clone();
-            note.touch();
-            repo.update(note, key)?;
+            let mut edited = note.clone();
+            edited.content = app.note_input.clone();
+            edited.tags = app.current_tags.clone();
+            edited.touch();
+            repo.update(&edited, key)?;
+            // Only once it's stored, or a retry would find the text unchanged and drop it
+            *note = edited;
         } else if !app.note_input.is_empty() {
             // Create new note
             let mut note = Note::new(app.note_input.clone());
@@ -802,6 +805,24 @@ mod tests {
         assert!(app.editing_note_id.is_some());
         assert!(matches!(app.state, AppState::NoteView));
         assert!(app.error.is_some());
+    }
+
+    /// Only the write fails here, after the note has been read and its version kept.
+    #[test]
+    fn retrying_a_failed_save_writes_the_edit() {
+        let mut app = unlocked_app();
+        let id = app.notes[0].id.clone();
+        app.state = AppState::NoteView;
+        app.note_input = "My edit".to_string();
+        let run = |app: &App, sql: &str| app.db.as_ref().unwrap().connection().execute_batch(sql).unwrap();
+        run(&app, "CREATE TRIGGER disk_full BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        press(&mut app, KeyCode::Char('q'));
+        assert!(app.save_failed);
+
+        run(&app, "DROP TRIGGER disk_full");
+        press(&mut app, KeyCode::Char('q'));
+
+        assert_eq!(stored_note(&app, &id).content, "My edit");
     }
 
     #[test]

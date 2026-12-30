@@ -339,6 +339,12 @@ struct SyncChanges: Sendable {
     var clockLooksWrong = false
     /// Nothing ran: a sync was in progress, or the server has said to wait.
     var wasSkipped = false
+    /// What a sync stored before it failed, so it's no sign that one finished.
+    /// Never set by `merge`.
+    var isFromFailedSync = false
+
+    /// Whether anything in memory is out of date because of this.
+    var isEmpty: Bool { updatedIds.isEmpty && deletedIds.isEmpty && !fullReloadRequired }
 
     /// No changes, no reload needed — the default/no-op value.
     static let none = SyncChanges()

@@ -23,9 +23,12 @@ fn change_selected(app: &mut App, mut change: impl FnMut(&mut crate::models::Not
 
     let mut changed = 0;
     for note in app.notes.iter_mut().filter(|note| ids.contains(&note.id)) {
-        if change(note) {
-            note.touch();
-            repo.update(note, key)?;
+        let mut edited = note.clone();
+        if change(&mut edited) {
+            edited.touch();
+            repo.update(&edited, key)?;
+            // Only once it's stored, or a retry would find nothing left to change
+            *note = edited;
             changed += 1;
         }
     }
@@ -276,6 +279,22 @@ mod tests {
         let conn = app.db.as_ref().unwrap().connection();
         assert!(NoteRepository::new(conn).get(&open.id, &key).unwrap().unwrap().archived);
         assert!(!NoteRepository::new(conn).get(&locked.id, &key).unwrap().unwrap().archived);
+    }
+
+    /// A note is changed in the list only once it is stored, or a retry finds nothing to do.
+    #[test]
+    fn retrying_a_failed_bulk_tag_stores_the_tag() {
+        let (mut app, key, ids) = app_selecting(&["Locked", "Open"]);
+        let run = |app: &App, sql: &str| app.db.as_ref().unwrap().connection().execute_batch(sql).unwrap();
+        run(&app, "CREATE TRIGGER disk_full BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        assert!(add_tags_to_selected(&mut app, &["new".to_string()]).is_err());
+
+        run(&app, "DROP TRIGGER disk_full");
+        assert_eq!(add_tags_to_selected(&mut app, &["new".to_string()]).unwrap(), 1);
+
+        let conn = app.db.as_ref().unwrap().connection();
+        let stored = NoteRepository::new(conn).get(&ids[1], &key).unwrap().unwrap();
+        assert!(stored.tags.contains(&"new".to_string()));
     }
 
     /// A selection of these notes, the first of them locked.
