@@ -154,11 +154,6 @@ struct SealedSyncFileTests {
             $0.method == "PUT" ? .failure(.networkConnectionLost) : nil
         }
         device.server.change { $0.before = losesIt }
-        #expect(try await device.syncing().stop == .connectionLost)
-        // Anything else in between, and it wasn't three in a row
-        device.server.change { $0.before = { $0.method == "PUT" ? .status(500) : nil } }
-        #expect(try await device.syncing().stop == .serverFault)
-        device.server.change { $0.before = losesIt }
         // Counted across the closing of the app
         for _ in 0..<2 { #expect(try await device.reopened().syncing().stop == .connectionLost) }
         let outcome = try await device.reopened().synced()
@@ -176,7 +171,7 @@ struct SealedSyncFileTests {
         #expect(try device.textOnServer(id) == "text")
     }
 
-    /// A file by itself says no more than one item does: the pull makes sense, so the file is bad.
+    /// The server takes the note, so it's the file that is bad.
     @Test func aFileThatIsCalledBad() async throws {
         let device = try SealedDevice()
         let file = try device.file("a file")

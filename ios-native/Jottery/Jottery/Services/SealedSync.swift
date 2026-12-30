@@ -71,8 +71,13 @@ actor SealedSync {
     /// Items that the server called bad, by themselves. They are only to blame if it takes something.
     var accused: [HeldBackItem] = []
     var hasServerTakenAny = false
+    /// What kept a part of this sync from being done, while the rest went on.
+    var setback: SealedSyncStop?
     /// Files that the server lacks, though items that it has name them.
     var missingFiles: Set<String> = []
+    /// Files that this sync has sent, or tried to. Once is enough.
+    var triedFiles: Set<String> = []
+    var failedFetches: Set<String> = []
     /// What was taken by an answer that had no room for every file that is missing.
     var toAskAgain: [SealedPushQueue.Sent] = []
 
@@ -120,11 +125,14 @@ actor SealedSync {
             await end(for: error)
         }
         await tell()
+        if outcome.error == nil { outcome.stop = setback }
         // Told however it ended, but not of another account
         if outcome.stop != .left {
             let records = SyncRepository(db: store.db)
             outcome.unverified = (try? records.unverifiedItems()) ?? []
             outcome.heldBack = (try? records.heldBackItems()) ?? []
+            // It may be to blame or not, so it isn't stored, but the user is to know
+            if accused.count == 1, !hasServerTakenAny { outcome.heldBack += accused }
         }
         return outcome
     }
@@ -135,26 +143,31 @@ actor SealedSync {
 
         for _ in 1...Self.maxRounds {
             hasMoreToPush = false
-            // An account that is full can still be pulled
-            var isFull = try await !hasRoom { try await self.push() }
+            var isWhole = try await sending { try await self.push() }
             await tell()
             try await pull()
             try await fetchFiles()
             await tell()
-            if !isFull { isFull = try await !hasRoom { try await self.sendMissingFiles() } }
-            if isFull { outcome.stop = .overQuota }
-            if isFull || !hasMoreToPush { return }
+            if outcome.stop != .overQuota { isWhole = try await sending { try await self.sendMissingFiles() } && isWhole }
+            if !isWhole || !hasMoreToPush { return }
         }
     }
 
-    private func hasRoom(_ send: () async throws -> Void) async throws -> Bool {
+    /// What this device can't send doesn't keep it from getting what others have: the account is
+    /// full, or the server fails for something that is in the push. Returns whether all was sent.
+    private func sending(_ send: () async throws -> Void) async throws -> Bool {
         do {
             try await send()
             return true
-        } catch SealedSyncError.storageQuotaExceeded {
+        } catch {
+            guard let stop = SealedSyncStop(error) else { throw error }
+            if stop == .overQuota { outcome.stop = stop } else if stop.isPassing { setBack(by: stop) } else { throw error }
             return false
         }
     }
+
+    /// The first one is told, unless something else ends the sync.
+    func setBack(by stop: SealedSyncStop) { setback = setback ?? stop }
 
     /// Go on only if the account is the one that this device has joined. A server that is behind
     /// this device comes first: whatever else it says is from before what is known here.
@@ -204,6 +217,9 @@ actor SealedSync {
 /// after the next unlock.
 final class AbsentFiles: Sendable {
     private let ids = OSAllocatedUnfairLock(initialState: (joining: SealedJoining?.none, ids: Set<String>()))
+    /// Files that couldn't be fetched for now. They come last the next time, so that no other
+    /// waits behind them for ever.
+    let failed = OSAllocatedUnfairLock(initialState: Set<String>())
 
     func insert(_ id: String, in joining: SealedJoining) {
         ids.withLock { state in

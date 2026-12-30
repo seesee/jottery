@@ -1040,7 +1040,7 @@ struct ChangeSitesTests {
         "EncryptionRepository.swift": ["metadata.save(db"],
         "SettingsRepository.swift": ["settings.save(db"],
         "SyncRepository.swift": ["record.save(db"],
-        "SyncRepository+Sealed.swift": ["heldAt).save(db", "reason).save(db"],
+        "SyncRepository+Sealed.swift": ["heldAt).save(db", "isReplaced).save(db", "own.update(db", "replaced.save(db"],
         "VaultFromBackup.swift": ["metadata.insert(db"],
         "VersionRepository.swift": ["record.insert(db", "version.insert(db", "version.insert(db"],
     ]

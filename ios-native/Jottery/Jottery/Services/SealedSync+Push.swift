@@ -192,7 +192,7 @@ extension SealedSync {
     // MARK: - What is called bad
 
     /// The server called an item bad, by itself. That is held against the item only once the
-    /// server makes sense: once it takes something, or answers a pull.
+    /// server takes something.
     func accuse(_ items: [HeldBackItem]) {
         accused += items
         givenUp.formUnion(items.map { ItemKey(kind: $0.kind, id: $0.id) })
@@ -202,8 +202,7 @@ extension SealedSync {
         for item in accused { try item.save(db) }
     }
 
-    /// The server has taken something, or answered a pull.
-    func serverMakesSense() throws {
+    func serverHasTakenSome() throws {
         hasServerTakenAny = true
         guard !accused.isEmpty else { return }
         try store.write(holdAccused)

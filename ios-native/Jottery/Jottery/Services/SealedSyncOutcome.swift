@@ -76,6 +76,16 @@ extension SealedSyncStop {
         }
     }
 
+    /// Whether it says nothing about the account or this device, but only about one request, or the
+    /// moment. The sync then goes on with what doesn't depend on that request.
+    var isPassing: Bool {
+        switch self {
+        case .busy, .timedOut, .connectionLost, .serverFault, .unreadableReply, .replyTooLarge: true
+        case .lowerGeneration, .needsKey, .needsUpgrade, .serverEmpty, .moving, .oldServer, .revoked, .disabled, .switchedOff,
+             .overQuota, .offline, .insecureConnection, .badAddress, .locked, .left, .cancelled: false
+        }
+    }
+
     /// How long the server asked for it to be left alone, if it did.
     var requestedWait: TimeInterval? {
         switch self {
@@ -109,7 +119,8 @@ extension SealedSyncStop: LocalizedError {
 /// What came of one sync of a sealed account. It says no more of an item than its kind, its id
 /// and what is wrong, so it can be logged.
 struct SealedSyncOutcome: Sendable {
-    /// Nil if it got to the end, or failed for something that isn't known: see `failure`.
+    /// Nil if it got to the end, or failed for something that isn't known: see `failure`. If only a
+    /// part of it couldn't be done, that is told here too.
     var stop: SealedSyncStop?
     var failure: (any Error)?
     /// Items that the server took, and that were stored here.

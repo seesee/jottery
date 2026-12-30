@@ -69,6 +69,13 @@ struct UnverifiedItem: Codable, FetchableRecord, PersistableRecord, Equatable, S
     let id: String
     let rev: String
     let reason: String
+    /// The user has put this device's copy over it, which the server is still to take.
+    var isReplaced = false
+
+    enum CodingKeys: String, CodingKey {
+        case kind, id, rev, reason
+        case isReplaced = "is_replaced"
+    }
 }
 
 /// An item or file the server refused by itself.
@@ -186,7 +193,7 @@ extension SyncRepository {
     static func beginFullPull(in db: Database) throws {
         try db.execute(sql: """
             UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1;
-            DELETE FROM sealed_unverified;
+            DELETE FROM sealed_unverified WHERE is_replaced = 0;
             """)
     }
 
@@ -204,11 +211,58 @@ extension SyncRepository {
     }
 
     static func recordUnverified(kind: String, id: String, rev: String, reason: String, in db: Database) throws {
-        try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason).save(db)
+        // The user's choice was about that very copy
+        let isReplaced = try replacedRev(kind: kind, id: id, in: db) == rev
+        try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason, isReplaced: isReplaced).save(db)
     }
 
     static func clearUnverified(kind: String, id: String, in db: Database) throws {
         try db.execute(sql: "DELETE FROM sealed_unverified WHERE kind = ? AND id = ?", arguments: [kind, id])
+    }
+
+    /// The server's copy that this device's is to go over, though it doesn't open.
+    static func replacedRev(kind: String, id: String, in db: Database) throws -> String? {
+        try String.fetchOne(
+            db, sql: "SELECT rev FROM sealed_unverified WHERE kind = ? AND id = ? AND is_replaced = 1", arguments: [kind, id]
+        )
+    }
+
+    /// Have the next sync put this device's copy of a note or a search over the server's, which
+    /// doesn't open. It goes up as a change, and says that it follows the bad one, or the server
+    /// would refuse it. Returns false, having done nothing, if the server's copy isn't known, or
+    /// there's none here, or one that waits in a conflict.
+    func replaceWithOwn(_ item: UnverifiedItem, key: SymmetricKey) throws -> Bool {
+        guard !item.rev.isEmpty else { return false }
+        return try db.dbPool.write { db in
+            guard try Self.isJoined(in: db) else { return false }
+            let hasOwn = switch item.kind {
+            case NoteRecord.kind:
+                try !ConflictRepository.isWaiting(noteId: item.id, in: db)
+                    && Self.reviseOwn(NoteRecord.self, id: item.id, key: key, in: db) { $0.onlyBinned = false }
+            case SavedSearchRepository.SavedSearchRecord.kind:
+                try Self.reviseOwn(SavedSearchRepository.SavedSearchRecord.self, id: item.id, key: key, in: db) { _ in }
+            default: false
+            }
+            guard hasOwn else { return false }
+            var replaced = item
+            replaced.isReplaced = true
+            try replaced.save(db)
+            try Self.clearHeldBack(kind: item.kind, id: item.id, in: db)
+            return true
+        }
+    }
+
+    private static func reviseOwn<Record: ChainedRecord & FetchableRecord & PersistableRecord & TableRecord>(
+        _ type: Record.Type, id: String, key: SymmetricKey, in db: Database, _ change: (inout Record) -> Void
+    ) throws -> Bool {
+        guard var own = try Record.fetchOne(db, sql: "SELECT * FROM \(Record.databaseTableName) WHERE id = ?", arguments: [id]) else {
+            return false
+        }
+        let item = try own.chainItem(key: key, in: db)
+        try own.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: item.acceptedToken)
+        change(&own)
+        try own.update(db)
+        return true
     }
 
     func heldBackItems() throws -> [HeldBackItem] {

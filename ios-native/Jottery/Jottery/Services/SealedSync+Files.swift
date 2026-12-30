@@ -7,8 +7,8 @@ import GRDB
 ///
 /// A file goes by the id of its `AttachmentRef`, but this device keeps it under `data`.
 extension SealedSync {
-    /// The connection may be lost because the server closed it on a file that is too large, before
-    /// its answer could be read.
+    /// How often in a row a file can fail. The server may close the connection on one that is too
+    /// large before its answer could be read, or fail for this one alone.
     static let maxLostUploads = 3
 
     private enum FileProblem: Error { case gone, unreadable }
@@ -17,8 +17,7 @@ extension SealedSync {
 
     /// Send every file that the server isn't known to have.
     func sendFiles() async throws {
-        let files = try store.read(Self.filesToSend).filter { !$0.isUploaded }
-        for file in files { _ = try await send(file.id, storedAs: file.data) }
+        try await send(try store.read(Self.filesToSend).filter { !$0.isUploaded })
     }
 
     /// Send the files that the answers to a push have named, whatever was known of them before.
@@ -27,12 +26,9 @@ extension SealedSync {
         let (missing, again) = (missingFiles, toAskAgain)
         (missingFiles, toAskAgain) = ([], [])
         guard !missing.isEmpty else { return }
-        var hasSentAny = false
-        for file in try store.read(Self.filesToSend) where missing.contains(file.id) {
-            if try await send(file.id, storedAs: file.data) { hasSentAny = true }
-        }
-        guard !again.isEmpty else { return }
-        if hasSentAny {
+        let sent = try await send(try store.read(Self.filesToSend).filter { missing.contains($0.id) })
+        guard !again.isEmpty, !sent.isSetBack else { return }
+        if sent.count > 0 {
             // Those that are pushed again say what else is missing
             hasMoreToPush = true
         } else {
@@ -47,9 +43,29 @@ extension SealedSync {
         }
     }
 
+    private typealias File = (id: String, data: String, isUploaded: Bool)
+
+    /// One after another. A file that fails for now is left for the next sync, and what isn't a
+    /// file goes in any case. Two in a row, and it isn't the file: the rest is left too.
+    @discardableResult
+    private func send(_ files: [File]) async throws -> (count: Int, isSetBack: Bool) {
+        var (count, inARow, isSetBack) = (0, 0, false)
+        for file in files where !triedFiles.contains(file.id) {
+            switch try await send(file.id, storedAs: file.data) {
+            case .sent: (count, inARow) = (count + 1, 0)
+            case .notTaken: inARow = 0
+            case .failed(let stop):
+                setBack(by: stop)
+                (inARow, isSetBack) = (inARow + 1, true)
+            }
+            if inARow == 2 { break }
+        }
+        return (count, isSetBack)
+    }
+
     /// The files on this device that belong on the server, because a note or a version there
     /// names them, or is to.
-    private static func filesToSend(_ db: Database) throws -> [(id: String, data: String, isUploaded: Bool)] {
+    private static func filesToSend(_ db: Database) throws -> [File] {
         let belongsThere = """
             NOT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = notes.id AND conflict_data IS NOT NULL)
             AND NOT (deleted_elsewhere = 1 AND NOT \(NoteRepository.isUnsentSQL))
@@ -64,19 +80,24 @@ extension SealedSync {
         let uploaded = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, uploaded FROM attachments").map {
             ($0["id"] as String, $0["uploaded"] as Int == 1)
         })
-        var (known, files) = (Set<String>(), [(id: String, data: String, isUploaded: Bool)]())
+        var (known, files) = (Set<String>(), [File]())
         for ref in lists.flatMap(SyncService.decodeAttachments) where known.insert(ref.id).inserted {
             if let isUploaded = uploaded[ref.data] { files.append((ref.id, ref.data, isUploaded)) }
         }
         return files
     }
 
-    /// Returns whether the server has the file now. One that it doesn't take is held back, and
-    /// doesn't stop the others.
-    private func send(_ id: String, storedAs data: String) async throws -> Bool {
-        let key = ItemKey(kind: HeldBackItem.file, id: id)
-        guard !givenUp.contains(key),
-              try !store.read({ try store.isHeldBack(kind: HeldBackItem.file, id: id, token: id, in: $0) }) else { return false }
+    private enum Upload {
+        case sent
+        /// It's held back, gone, or accused.
+        case notTaken
+        case failed(SealedSyncStop)
+    }
+
+    /// Throws what concerns the account or this device.
+    private func send(_ id: String, storedAs data: String) async throws -> Upload {
+        guard try !store.read({ try store.isHeldBack(kind: HeldBackItem.file, id: id, token: id, in: $0) }) else { return .notTaken }
+        triedFiles.insert(id)
         do {
             try await client.putFile(id: id) { [store, items] in
                 guard let blob = try store.read({ db in
@@ -91,47 +112,51 @@ extension SealedSync {
                 }
             }
         } catch FileProblem.gone {
-            return false
+            return .notTaken
         } catch FileProblem.unreadable {
             try hold(id, HeldBackItem.unreadable)
-            return false
-        } catch SealedSyncError.connectionLost {
-            let times = try store.write { try SyncRepository.countLostUpload(id: id, in: $0) }
-            guard times >= Self.maxLostUploads else { throw SealedSyncError.connectionLost }
-            // If there's no connection at all, the next request says so
-            try hold(id, HeldBackItem.connectionLost)
-            return false
-        } catch SealedSyncError.offline {
-            // It never set out
-            throw SealedSyncError.offline
-        } catch SealedSyncError.cancelled {
-            throw SealedSyncError.cancelled
+            return .notTaken
         } catch let error as SealedSyncError {
-            // Any other end isn't one in a row
-            try store.write { try SyncRepository.clearLostUploads(id: id, in: $0) }
-            switch error {
-            case .tooLarge:
-                try hold(id, HeldBackItem.tooLarge)
-                return false
-            case .badRequest:
-                accuse([HeldBackItem(
-                    kind: HeldBackItem.file, id: id, token: id, reason: HeldBackItem.badRequest, heldAt: store.now
-                )])
-                if hasServerTakenAny { try serverMakesSense() }
-                return false
-            case .notSendable:
-                try hold(id, HeldBackItem.unreadable)
-                return false
-            default: throw error
-            }
+            return try refused(id, error)
         }
         try store.write { db in
             try db.execute(sql: "UPDATE attachments SET uploaded = 1 WHERE id = ?", arguments: [data])
             try SyncRepository.clearSetAside(kind: HeldBackItem.file, id: id, in: db)
             try SyncRepository.clearLostUploads(id: id, in: db)
         }
-        try serverMakesSense()
-        return true
+        try serverHasTakenSome()
+        return .sent
+    }
+
+    private func refused(_ id: String, _ error: SealedSyncError) throws -> Upload {
+        switch error {
+        case .tooLarge:
+            try hold(id, HeldBackItem.tooLarge)
+            return .notTaken
+        case .notSendable:
+            try hold(id, HeldBackItem.unreadable)
+            return .notTaken
+        case .badRequest:
+            try store.write { try SyncRepository.clearLostUploads(id: id, in: $0) }
+            accuse([HeldBackItem(
+                kind: HeldBackItem.file, id: id, token: id, reason: HeldBackItem.badRequest, heldAt: store.now
+            )])
+            if hasServerTakenAny { try serverHasTakenSome() }
+            return .notTaken
+        case .storageQuotaExceeded:
+            // There may be room once the deletions have gone
+            triedFiles.remove(id)
+            throw error
+        case .busy(let wait):
+            // It asks to be left alone, whatever is sent
+            return .failed(.busy(retryAfter: wait))
+        default:
+            guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
+            let times = try store.write { try SyncRepository.countLostUpload(id: id, in: $0) }
+            guard times >= Self.maxLostUploads else { return .failed(stop) }
+            try hold(id, HeldBackItem.connectionLost)
+            return .notTaken
+        }
     }
 
     private func hold(_ id: String, _ reason: String) throws {
@@ -153,12 +178,28 @@ extension SealedSync {
 
     // MARK: - Fetching
 
-    /// Fetch the files that notes name and this device lacks. What nobody has is only told.
+    /// Fetch the files that notes name and this device lacks. What nobody has is only told. One that
+    /// can't be fetched for now doesn't keep the others away, but after two in a row the rest waits.
     func fetchFiles() async throws {
-        var lacking: [String: [String]] = [:]
-        for (ref, noteIds) in try store.read(lackingFiles) {
-            if !absentFiles.contains(ref.id, in: store.joining), try await fetch(ref, for: noteIds) { continue }
-            for noteId in noteIds { lacking[noteId, default: []].append(ref.id) }
+        var (lacking, inARow) = ([String: [String]](), 0)
+        let failedBefore = absentFiles.failed.withLock { $0 }
+        let named = try store.read(lackingFiles)
+        for (ref, noteIds) in named.filter({ !failedBefore.contains($0.ref.id) }) + named.filter({ failedBefore.contains($0.ref.id) }) {
+            var isAbsent = absentFiles.contains(ref.id, in: store.joining)
+            if !isAbsent, inARow < 2, !failedFetches.contains(ref.id) {
+                do {
+                    isAbsent = try await !fetch(ref, for: noteIds)
+                    inARow = 0
+                    absentFiles.failed.withLock { _ = $0.remove(ref.id) }
+                } catch {
+                    guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
+                    setBack(by: stop)
+                    inARow += 1
+                    failedFetches.insert(ref.id)
+                    absentFiles.failed.withLock { _ = $0.insert(ref.id) }
+                }
+            }
+            if isAbsent { noteIds.forEach { lacking[$0, default: []].append(ref.id) } }
         }
         outcome.lackingFiles = lacking
     }

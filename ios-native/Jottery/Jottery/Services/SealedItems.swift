@@ -38,6 +38,18 @@ struct SealedItem: Sendable {
 struct OutgoingItem: Sendable {
     let item: SealedItem
     let token: String
+
+    /// The server takes an item only over what it says that it follows.
+    func replacing(_ rev: String?) -> OutgoingItem {
+        guard let rev, !item.ancestors.contains(rev), item.rev != rev else { return self }
+        return OutgoingItem(
+            item: SealedItem(
+                kind: item.kind, id: item.id, noteId: item.noteId, rev: item.rev, ancestors: item.ancestors + [rev],
+                blobs: item.blobs, gone: item.gone, data: item.data
+            ),
+            token: token
+        )
+    }
 }
 
 /// An item that can't be sent as it's stored, so it has to be held back. It names the field

@@ -1,0 +1,261 @@
+import CryptoKit
+import Foundation
+import GRDB
+import Testing
+
+@testable import Jottery
+
+/// A sync that can't do one thing still does the others: a file never stops the notes, and what
+/// can't be sent never stops what comes.
+struct SealedSyncGoesOnTests {
+    private let key = SealedDevice.key
+    typealias Reply = FakeSealedServer.Reply
+
+    struct Setback: Sendable, CustomTestStringConvertible {
+        let testDescription: String
+        let reply: Reply
+        let stop: SealedSyncStop
+
+        static let passing = [
+            Setback(testDescription: "500", reply: .status(500), stop: .serverFault),
+            Setback(testDescription: "time-out", reply: .failure(.timedOut), stop: .timedOut(retryAfter: nil)),
+            Setback(testDescription: "lost", reply: .failure(.networkConnectionLost), stop: .connectionLost),
+            Setback(testDescription: "busy", reply: .status(503, headers: ["Retry-After": "7"]), stop: .busy(retryAfter: 7)),
+            Setback(testDescription: "nonsense", reply: .status(200, "{"), stop: .unreadableReply),
+        ]
+        static let ofTheAccount = [
+            Setback(testDescription: "disabled", reply: FakeSealedServer.refuse(403), stop: .disabled),
+            Setback(testDescription: "switched off", reply: FakeSealedServer.refuse(403, "sealed_sync_off"), stop: .switchedOff),
+            Setback(testDescription: "moved", reply: FakeSealedServer.refuse(409, "vault_changed"), stop: .moving),
+        ]
+    }
+
+    /// A device with two notes, and "theirs" of another on the server that it hasn't seen.
+    private func device(files: Int = 0) async throws -> (device: SealedDevice, files: [AttachmentRef], notes: [String], theirs: String) {
+        let other = try SealedDevice()
+        let theirs = try other.note("theirs")
+        try await other.synced()
+        let device = try other.another()
+        let files = try (0..<files).map { try device.file("file \($0)") }
+        return (device, files, [try device.note("one", files: files), try device.note("two")], theirs)
+    }
+
+    private static func file(_ request: FakeSealedServer.Request) -> String? {
+        request.path.split(separator: "/").last?.split(separator: "?").first.map(String.init)
+    }
+
+    private func puts(_ device: SealedDevice) -> [String] {
+        device.server.requests.filter { $0.method == "PUT" }.compactMap(Self.file)
+    }
+
+    // MARK: - Files
+
+    // Any 200 says that it has the file
+    @Test(arguments: Setback.passing.dropLast())
+    func aFileThatFailsStopsNothingElse(setback: Setback) async throws {
+        let (device, files, notes, theirs) = try await device(files: 2)
+        device.server.change { $0.before = { $0.method == "PUT" && $0.path.contains(files[0].id) ? setback.reply : nil } }
+        let outcome = try await device.syncing()
+        #expect(outcome.stop == setback.stop && outcome.heldBack.isEmpty)
+        #expect(try device.textOnServer(notes[0]) == "one" && device.textOnServer(notes[1]) == "two" && device.text(theirs) == "theirs")
+        #expect(device.server.vault(of: device.account).blobs[files[1].id] != nil)
+        // Left for this sync, though the server named it as missing
+        #expect(puts(device).filter { $0 == files[0].id }.count == 1)
+
+        device.server.change { $0.before = { _ in nil } }
+        // Reopened, as the app leaves a busy server alone for as long as it asked for
+        try await device.reopened().synced()
+        #expect(device.server.vault(of: device.account).blobs[files[0].id] != nil)
+    }
+
+    /// Then it isn't one file, and no other is tried. If the line is gone, the next request says so.
+    @Test func afterTwoFilesInARowTheRestWait() async throws {
+        let (device, files, notes, theirs) = try await device(files: 4)
+        device.server.change { $0.before = { $0.method == "PUT" ? .status(500) : nil } }
+        #expect(try await device.syncing().stop == .serverFault)
+        #expect(Set(puts(device).prefix(2)) == Set(files.prefix(2).map(\.id)) && Set(puts(device)).count == puts(device).count)
+        #expect(try device.textOnServer(notes[0]) == "one" && device.text(theirs) == "theirs")
+    }
+
+    @Test(arguments: Setback.ofTheAccount)
+    func whatConcernsTheAccountStopsTheSyncAtAFile(setback: Setback) async throws {
+        let (device, _, notes, theirs) = try await device(files: 2)
+        device.server.change { $0.before = { $0.method == "PUT" ? setback.reply : nil } }
+        #expect(try await device.syncing().stop == setback.stop)
+        #expect(puts(device).count == 1)
+        #expect(try device.textOnServer(notes[0]) == nil && device.text(theirs) == nil)
+    }
+
+    /// However it ends: three in a row hold it back.
+    @Test func threeFailuresInARowHoldAFileBack() async throws {
+        let (device, files, _, _) = try await device(files: 1)
+        for reply in [Reply.status(500), .failure(.timedOut)] {
+            device.server.change { $0.before = { $0.method == "PUT" ? reply : nil } }
+            #expect(try await device.reopened().syncing().heldBack.isEmpty)
+        }
+        device.server.change { $0.before = { $0.method == "PUT" ? .failure(.networkConnectionLost) : nil } }
+        #expect(try await device.reopened().synced().heldBack.map(\.id) == files.map(\.id))
+        try await device.synced()
+        #expect(puts(device).count == 3)
+    }
+
+    /// It asks for all of them to be left alone, and says nothing about this one.
+    @Test func aBusyServerIsNoFaultOfTheFile() async throws {
+        let (device, _, _, _) = try await device(files: 1)
+        device.server.change { $0.before = { $0.method == "PUT" ? .status(429) : nil } }
+        for _ in 0..<4 { #expect(try await device.reopened().syncing().heldBack.isEmpty) }
+        #expect(puts(device).count == 4)
+    }
+
+    @Test func aFileGoesUpOnceInASync() async throws {
+        let (device, files, notes, _) = try await device(files: 1)
+        // It loses it as soon as it has it
+        device.server.change { $0.after = { [server = device.server, account = device.account] request, _ in
+            if request.method == "PUT" { server.vault(of: account) { $0.blobs = [:] } }
+            return nil
+        } }
+        try await device.synced()
+        #expect(puts(device) == [files[0].id])
+        #expect(try device.stored(notes[0])?.needsSync == false && device.files.getBlobToUpload(id: files[0].data) != nil)
+        try await device.synced()
+        #expect(puts(device).count == 2)
+    }
+
+    // MARK: - The push
+
+    @Test(arguments: Setback.passing)
+    func aPushThatEndsEarlyDoesNotStopThePull(setback: Setback) async throws {
+        let (device, _, notes, theirs) = try await device()
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? setback.reply : nil } }
+        #expect(try await device.syncing().stop == setback.stop)
+        #expect(try device.text(theirs) == "theirs" && device.stored(notes[0])?.needsSync == true)
+        #expect(device.server.requests.count { $0.name == "v2/sync/push" && $0.apiKey == device.account.apiKey } == 1)
+    }
+
+    @Test(arguments: Setback.ofTheAccount)
+    func whatConcernsTheAccountStopsAtThePush(setback: Setback) async throws {
+        let (device, _, _, theirs) = try await device()
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? setback.reply : nil } }
+        #expect(try await device.syncing().stop == setback.stop)
+        #expect(try device.text(theirs) == nil)
+    }
+
+    /// Two bad items and nothing new to say would otherwise keep every change of the others away.
+    @Test func aPushOfNothingButBadItemsDoesNotStopThePull() async throws {
+        let (device, _, notes, theirs) = try await device()
+        device.server.change { $0.isBad = { notes.contains($0.id) || $0.kind == "version" } }
+        let outcome = try await device.syncing()
+        #expect(outcome.stop == .unreadableReply && outcome.heldBack.isEmpty)
+        #expect(try device.text(theirs) == "theirs")
+    }
+
+    /// That a pull is answered doesn't say whose fault it was. The user still hears of the item.
+    @Test func aBadItemIsHeldBackOnlyOnceTheServerTakesSomething() async throws {
+        let device = try SealedDevice()
+        let id = try device.search("bad")
+        device.server.change { $0.isBad = { $0.id == id } }
+        for _ in 0..<2 {
+            var outcome: SealedSyncOutcome?
+            #expect(try await device.pushed { outcome = try await device.synced() } == ["search \(id)"])
+            #expect(outcome?.heldBack.map(\.id) == [id])
+            #expect(try device.sync.heldBackItems().isEmpty)
+        }
+        try device.note("good")
+        try await device.synced()
+        #expect(try device.sync.heldBackItems().map(\.id) == [id])
+    }
+
+    // MARK: - Files that come
+
+    @Test(arguments: Setback.passing.dropLast())
+    func aFileThatCannotBeFetchedDoesNotKeepTheOthersAway(setback: Setback) async throws {
+        let (device, files, notes, _) = try await device(files: 3)
+        try await device.synced()
+        let other = try device.another()
+        let gets: @Sendable () -> [String] = {
+            other.server.requests.filter { $0.method == "GET" && $0.apiKey == other.account.apiKey && $0.path.contains("blobs") }
+                .compactMap(Self.file)
+        }
+        other.server.change { $0.before = { $0.method == "GET" && $0.path.contains(files[0].id) ? setback.reply : nil } }
+        let outcome = try await other.syncing()
+        #expect(outcome.stop == setback.stop && outcome.lackingFiles.isEmpty)
+        #expect(try other.text(notes[0]) == "one")
+        #expect(try files.map { try other.fileText($0) } == [nil, "file 1", "file 2"])
+
+        // Two in a row are taken for the server. The next time those come last
+        try other.write { try $0.execute(sql: "DELETE FROM attachments") }
+        other.server.change { $0.before = { request in
+            request.method == "GET" && files.prefix(2).contains { request.path.contains($0.id) } ? setback.reply : nil
+        } }
+        let before = gets().count
+        for _ in 0..<2 { try await other.syncing() }
+        #expect(try setback.testDescription == "busy" || other.fileText(files[2]) == "file 2")
+        #expect(gets().count - before <= 5)
+    }
+
+    // MARK: - A copy that doesn't open
+
+    /// Once the user has said so, this device's copy takes its place.
+    @Test(arguments: [false, true])
+    func thisDevicesCopyTakesThePlaceOfABadOne(isPulledAgain: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("mine")
+        let search = try device.search("mine too")
+        try await device.synced()
+        for (kind, id) in [("note", id), ("search", search)] {
+            var bad = try #require(device.server.held(kind, id, in: device.account))
+            (bad.rev, bad.data) = (try device.items.keys.revisionId(kind == "note" ? .note : .search, id: id, token: "bad"), WireItem.bytes(100))
+            device.server.plant(bad, in: device.account)
+        }
+        let bad = try await device.synced().unverified
+        #expect(Set(bad.map(\.id)) == [id, search])
+        #expect(try await device.pushed { try await device.synced() }.isEmpty)
+
+        for item in bad { #expect(try device.sync.replaceWithOwn(item, key: key)) }
+        #expect(try device.stored(id)?.needsSync == true)
+        if isPulledAgain { try device.write(SyncRepository.beginFullPull) }
+        // An answer that is lost changes nothing about that
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? .failure(.networkConnectionLost) : nil } }
+        try await device.syncing()
+        device.server.change { $0.before = { _ in nil } }
+        #expect(try await device.synced().unverified.isEmpty)
+        #expect(try device.textOnServer(id) == "mine" && device.stored(id)?.needsSync == false)
+        guard case .search(let theirs) = try device.onServer("search", search) else { Issue.record("no search"); return }
+        #expect(theirs.name == "mine too")
+
+        // From then on it's an item like any other
+        let other = try device.another()
+        try await other.synced()
+        try other.edit(id, "theirs")
+        try await other.synced()
+        try await device.synced()
+        #expect(try device.text(id) == "theirs")
+    }
+
+    @Test func whatCannotTakeItsPlaceDoesNot() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("mine")
+        let unknown = UnverifiedItem(kind: "note", id: UUID().uuidString.lowercased(), rev: "bad", reason: "sealed")
+        #expect(try !device.sync.replaceWithOwn(unknown, key: key))
+        #expect(try !device.sync.replaceWithOwn(UnverifiedItem(kind: "version", id: id, rev: "bad", reason: "sealed"), key: key))
+        #expect(try !device.sync.replaceWithOwn(UnverifiedItem(kind: "note", id: id, rev: "", reason: "noHead"), key: key))
+        try ConflictRepository(db: device.db).save(ChangeVault.conflict(id: id, content: "theirs"), key: key)
+        #expect(try !device.sync.replaceWithOwn(UnverifiedItem(kind: "note", id: id, rev: "bad", reason: "sealed"), key: key))
+    }
+
+    // MARK: - Held notes
+
+    /// Only the user or the 30 days end that.
+    @Test func aLaterDeletionDoesNotDeleteAHeldNote() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("mine")
+        try await device.synced()
+        let chain = try #require(try device.stored(id)?.contentHash)
+        for token in [SyncKeys.newToken(), SyncKeys.newToken()] {
+            try device.plantDeletion(id, chain: [token, chain])
+            try await device.synced()
+            let held = try #require(try device.stored(id))
+            #expect(try device.text(id) == "bin: mine" && held.deletedElsewhere && !held.needsSync && held.contentHash == token)
+        }
+    }
+}

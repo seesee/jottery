@@ -18,7 +18,6 @@ extension SealedSync {
             followed.insert(Data(cursor.utf8))
             let page = try await client.pull(cursor: cursor)
             guard !page.hasMore || !followed.contains(Data(page.nextCursor.utf8)) else { throw SealedSyncError.unreadableReply }
-            try serverMakesSense()
             outcome.inboxCount = page.inboxCount
             hasMore = page.hasMore
             try await store(page, isLastOfAll: isWhole && !page.hasMore)

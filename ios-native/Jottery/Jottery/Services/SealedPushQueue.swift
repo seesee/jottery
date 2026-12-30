@@ -98,7 +98,8 @@ final class SealedPushQueue: Sequence, Sendable {
             let made = try store.write { db -> (item: OutgoingItem, sent: Sent)? in
                 token = try storedToken(kind: kind, id: id, in: db)
                 guard try !store.isHeldBack(kind: kind, id: id, token: token, in: db) else { return nil }
-                return try read(db)
+                guard let (item, sent) = try read(db) else { return nil }
+                return (item.replacing(try SyncRepository.replacedRev(kind: kind, id: id, in: db)), sent)
             }
             guard let made else { return nil }
             state.withLock { $0.sent[made.sent.key] = made.sent }

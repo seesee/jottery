@@ -201,8 +201,10 @@ struct SealedSyncPushTests {
         device.server.change { $0.after = { asked, _ in asked.name == request && asked.method != "GET" ? reply : nil } }
         // Deletions go in a push of their own, so it takes two to lose all of them
         for _ in 0..<2 { #expect(try await device.syncing().stop != nil) }
-        #expect(try device.stored(note)?.needsSync == true && device.stored(fresh)?.needsSync == true)
-        #expect(try device.deletion(gone)?.sent == false && device.storedSearch(search)?.needsSync == true)
+        // Files stop nothing else
+        let isUnsent = request == "v2/sync/push"
+        #expect(try device.stored(note)?.needsSync == isUnsent && device.stored(fresh)?.needsSync == isUnsent)
+        #expect(try device.deletion(gone)?.sent == !isUnsent && device.storedSearch(search)?.needsSync == isUnsent)
         #expect(try device.sync.heldBackItems().isEmpty)
 
         let tokens = try [note, fresh].map { try device.stored($0)?.contentHash }
