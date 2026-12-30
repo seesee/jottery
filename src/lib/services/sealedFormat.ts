@@ -190,16 +190,6 @@ function wrapData(userId: string, generation: number): Uint8Array<ArrayBuffer> {
   return joined(`${FORMAT}/key`, userId, String(generation));
 }
 
-/**
- * The format allows one spelling of base64, padded. atob takes others, and a client that took them
- * would accept what another refuses
- */
-function strictBase64(text: string): Uint8Array {
-  const bytes = base64ToUint8Array(text);
-  if (arrayBufferToBase64(bytes) !== text) throw new SealedDataError('Not standard base64');
-  return bytes;
-}
-
 /** The password is used exactly as typed: normalising it would lock out the other clients */
 async function wrappingKey(
   password: string,
@@ -230,27 +220,29 @@ export function wrapSyncKey(syncKey: Uint8Array, password: string, userId: strin
       syncKey as BufferSource
     );
 
-    return JSON.stringify({
-      v: 2,
-      kdf: 'pbkdf2-sha256',
-      iterations: WRAP_ITERATIONS,
-      salt: arrayBufferToBase64(salt),
-      iv: arrayBufferToBase64(iv),
-      ciphertext: arrayBufferToBase64(ciphertext),
-    });
+    return wrappedText(WRAP_ITERATIONS, salt, iv, new Uint8Array(ciphertext));
+  });
+}
+
+/** The one accepted text of a wrapped key: JSON.stringify keeps this order and adds no whitespace */
+function wrappedText(iterations: number, salt: Uint8Array, iv: Uint8Array, ciphertext: Uint8Array): string {
+  return JSON.stringify({
+    v: 2,
+    kdf: 'pbkdf2-sha256',
+    iterations,
+    salt: arrayBufferToBase64(salt),
+    iv: arrayBufferToBase64(iv),
+    ciphertext: arrayBufferToBase64(ciphertext),
   });
 }
 
 export function unwrapSyncKey(blob: string, password: string, userId: string, generation: number): Promise<Uint8Array> {
   return guarded('Could not unwrap the sync key', async () => {
     const wrapped: unknown = JSON.parse(blob);
-    const { v, kdf, iterations, salt, iv, ciphertext } = wrapped as Record<string, unknown>;
+    const { iterations, salt, iv, ciphertext } = wrapped as Record<string, unknown>;
     // The server chose all of this. Check it before deriving, or a huge count would freeze the client
     if (
-      v !== 2 ||
-      kdf !== 'pbkdf2-sha256' ||
       typeof iterations !== 'number' ||
-      !Number.isInteger(iterations) ||
       iterations < MIN_ITERATIONS ||
       iterations > MAX_ITERATIONS ||
       typeof salt !== 'string' ||
@@ -261,11 +253,15 @@ export function unwrapSyncKey(blob: string, password: string, userId: string, ge
     }
 
     const additionalData = wrapData(userId, generation);
-    const saltBytes = strictBase64(salt);
-    const ivBytes = strictBase64(iv);
-    const sealedKey = strictBase64(ciphertext);
-    // AES-GCM would take other lengths here, which the other clients would not
-    if (ivBytes.length !== NONCE_BYTES) throw new SealedDataError('Not a wrapped sync key');
+    const saltBytes = base64ToUint8Array(salt);
+    const ivBytes = base64ToUint8Array(iv);
+    const sealedKey = base64ToUint8Array(ciphertext);
+    // Readers differ on duplicate fields, number spellings and malformed text, so only the one text
+    // is taken. This checks `v`, `kdf` and a whole count too. AES-GCM would take another length of
+    // nonce, which the other clients would not
+    if (blob !== wrappedText(iterations, saltBytes, ivBytes, sealedKey) || ivBytes.length !== NONCE_BYTES) {
+      throw new SealedDataError('Not a wrapped sync key');
+    }
 
     const key = await wrappingKey(password, saltBytes, iterations, 'decrypt');
     const syncKey = new Uint8Array(

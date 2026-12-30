@@ -57,7 +57,6 @@ const fixture = JSON.parse(
   wrapped: Wrapped[];
   refused: Array<{ name: string; kind: string; id: string; rev: string; sealed: string }>;
   wrappedRefused: Wrapped[];
-  wrappedSpellings: Wrapped[];
 };
 
 const syncKey = base64ToUint8Array(fixture.syncKey);
@@ -277,13 +276,28 @@ describe('the wrapped sync key', () => {
     expect(await unwrapSyncKey(blob, password, userId, generation)).toEqual(syncKey);
   });
 
-  it.each(fixture.wrappedSpellings)('unwraps with $name', async ({ blob, password, userId, generation }) => {
-    expect(blob).not.toBe(usual.blob);
-    expect(await unwrapSyncKey(blob, password, userId, generation)).toEqual(syncKey);
-  });
-
   it.each(fixture.wrappedRefused)('refuses $name', async ({ blob, password, userId, generation }) => {
     await expect(unwrapSyncKey(blob, password, userId, generation)).rejects.toThrow(SealedDataError);
+  });
+
+  // Everything but a wrong password, name or generation is told from the blob alone
+  it.each(fixture.wrappedRefused)('derives for $name only if the blob is the one text', async wrapped => {
+    const wrongPassword = [
+      'wrong password',
+      'the same password, decomposed',
+      'another user id',
+      'generation 2 for a key wrapped at 1',
+    ].includes(wrapped.name);
+    const spy = vi.spyOn(crypto.subtle, 'deriveKey');
+    const { blob, password, userId, generation } = wrapped;
+    await expect(unwrapSyncKey(blob, password, userId, generation)).rejects.toThrow(SealedDataError);
+    expect(spy).toHaveBeenCalledTimes(wrongPassword ? 1 : 0);
+  });
+
+  it('wraps and unwraps a password holding a NUL', async () => {
+    const blob = await wrapSyncKey(syncKey, 'a\0b', userId, 1);
+    expect(await unwrapSyncKey(blob, 'a\0b', userId, 1)).toEqual(syncKey);
+    await expect(unwrapSyncKey(blob, 'a', userId, 1)).rejects.toThrow(SealedDataError);
   });
 
   it('wraps so that it can be unwrapped, with a new salt each time', async () => {
@@ -292,6 +306,9 @@ describe('the wrapped sync key', () => {
     const second = await wrapSyncKey(syncKey, password, userId, 3);
     const [a, b] = [JSON.parse(first), JSON.parse(second)];
 
+    expect(first).toMatch(
+      /^\{"v":2,"kdf":"pbkdf2-sha256","iterations":1000000,"salt":"[A-Za-z0-9+/]{43}=","iv":"[A-Za-z0-9+/]{16}","ciphertext":"[A-Za-z0-9+/]{64}"\}$/
+    );
     expect(a).toMatchObject({ v: 2, kdf: 'pbkdf2-sha256', iterations: 1_000_000 });
     expect(Object.keys(a)).toEqual(['v', 'kdf', 'iterations', 'salt', 'iv', 'ciphertext']);
     expect(base64ToUint8Array(a.salt)).toHaveLength(32);

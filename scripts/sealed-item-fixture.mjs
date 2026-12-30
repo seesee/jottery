@@ -335,23 +335,35 @@ const wrappedRefused = [
   spelt('base64 with a spare bit set', (text) => text.replace(/o=$/, 'p=')),
 ];
 
-// ---------------------------------------------------------------- Spellings
+// A wrapped key has one accepted text. These hold the values of the good ASCII
+// case in other texts, which some JSON reader would take, so only comparing the
+// text refuses them.
+const reworded = (name, from, to) => {
+  const blob = ascii.blob.replace(from, to);
+  if (blob === ascii.blob) throw new Error(`${name}: nothing changed`);
+  return wrongly(name, ascii, { blob });
+};
 
-// The same count written as other JSON numbers. Only the text of the blob
-// changes, so these open, and no new nonce is needed.
-const respelt = (number) => ({
-  ...ascii,
-  name: `iterations spelt ${number}`,
-  blob: ascii.blob.replace('"iterations":100000', `"iterations":${number}`),
-});
+const COUNT = '"iterations":100000';
 
-const wrappedSpellings = [respelt('100000.0'), respelt('1e5')];
+wrappedRefused.push(
+  reworded('iterations spelt 100000.0', COUNT, '"iterations":100000.0'),
+  reworded('iterations spelt 1e5', COUNT, '"iterations":1e5'),
+  reworded('a leading byte order mark', /^/, '\ufeff'),
+  reworded('a trailing comma', /}$/, ',}'),
+  reworded('a space after a colon', '"v":2', '"v": 2'),
+  reworded('iterations twice, 100000 then 200000', COUNT, `${COUNT},"iterations":200000`),
+  reworded('iterations twice, 200000 then 100000', COUNT, `"iterations":200000,${COUNT}`),
+  reworded('an extra field', /}$/, ',"extra":1}'),
+  reworded('two fields swapped', '"v":2,"kdf":"pbkdf2-sha256"', '"kdf":"pbkdf2-sha256","v":2'),
+  reworded('a trailing line feed', /$/, '\n'),
+);
 
 // ---------------------------------------------------------------- Output
 
 const fixture = {
   description:
-    'The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note\'s id, the version\'s token), not of its own kind and id. The note\'s id is `noteId` in the body; do not split it out of the item\'s id. `wrappedSpellings` have the shape of `wrapped` and must open: a whole iteration count written as another JSON number.',
+    'The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note\'s id, the version\'s token), not of its own kind and id. The note\'s id is `noteId` in the body; do not split it out of the item\'s id. A wrapped key has exactly one accepted text: the six fields of a `wrapped` blob in that order, no others, no whitespace, the count in plain decimal digits and padded standard base64.',
   syncKey: b64(syncKey),
   sealKey: b64(sealKey),
   revKey: b64(revKey),
@@ -363,7 +375,6 @@ const fixture = {
   wrapped,
   refused,
   wrappedRefused,
-  wrappedSpellings,
 };
 
 const text = `${JSON.stringify(fixture, null, 2)}\n`;

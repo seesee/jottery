@@ -15,7 +15,7 @@ use aes_gcm::{
 use base64::{engine::general_purpose, Engine as _};
 use hmac::{Hmac, Mac};
 use pbkdf2::pbkdf2_hmac;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -251,16 +251,19 @@ pub fn wrap_sync_key(
         )
         .map_err(|_| SealedDataError::UnsupportedKey)?;
 
+    Ok(wrapped_text(WRAP_ITERATIONS, &salt, &iv, &ciphertext))
+}
+
+/// The one accepted text of a wrapped key. Written by hand, as `json!` sorts the
+/// fields; nothing in it needs escaping.
+fn wrapped_text(iterations: u32, salt: &[u8], iv: &[u8], ciphertext: &[u8]) -> String {
     let base64 = |bytes: &[u8]| general_purpose::STANDARD.encode(bytes);
-    Ok(json!({
-        "v": 2,
-        "kdf": "pbkdf2-sha256",
-        "iterations": WRAP_ITERATIONS,
-        "salt": base64(&salt),
-        "iv": base64(&iv),
-        "ciphertext": base64(&ciphertext),
-    })
-    .to_string())
+    format!(
+        r#"{{"v":2,"kdf":"pbkdf2-sha256","iterations":{iterations},"salt":"{}","iv":"{}","ciphertext":"{}"}}"#,
+        base64(salt),
+        base64(iv),
+        base64(ciphertext)
+    )
 }
 
 pub fn unwrap_sync_key(
@@ -286,20 +289,12 @@ fn unwrap_with(
     let unsupported = || SealedDataError::UnsupportedKey;
     let wrapped: Value = serde_json::from_str(blob).map_err(|_| unsupported())?;
 
-    // Numbers are compared as the web client reads them, where 2.0 is 2
-    let version = wrapped["v"].as_f64();
     let iterations = wrapped["iterations"]
         .as_f64()
-        .filter(|n| {
-            n.fract() == 0.0 && (f64::from(MIN_ITERATIONS)..=f64::from(MAX_ITERATIONS)).contains(n)
-        })
+        .filter(|n| (f64::from(MIN_ITERATIONS)..=f64::from(MAX_ITERATIONS)).contains(n))
         .ok_or_else(unsupported)? as u32;
-    if version != Some(2.0) || wrapped["kdf"] != "pbkdf2-sha256" {
-        return Err(unsupported());
-    }
     let aad = wrap_data(user_id, generation)?;
 
-    // STANDARD takes one spelling only: padded, no whitespace, no spare bits set
     let field = |name: &str| {
         let text = wrapped[name].as_str().ok_or_else(unsupported)?;
         general_purpose::STANDARD
@@ -309,6 +304,11 @@ fn unwrap_with(
     let salt = field("salt")?;
     let iv: [u8; NONCE_BYTES] = field("iv")?.try_into().map_err(|_| unsupported())?;
     let ciphertext = field("ciphertext")?;
+    // Readers differ on duplicate fields, number spellings and malformed text, so
+    // only the one text is taken. `v`, `kdf` and a whole count are checked by this
+    if blob != wrapped_text(iterations, &salt, &iv, &ciphertext) {
+        return Err(unsupported());
+    }
 
     let key = derive(&salt, iterations);
     let opened = Aes256Gcm::new((&*key).into())
@@ -502,18 +502,32 @@ mod tests {
     }
 
     #[test]
-    fn unwraps_an_iteration_count_however_it_is_spelt() {
-        let plain = cases("wrapped").remove(0);
-        for case in cases("wrappedSpellings") {
-            assert_ne!(
-                text(&case, "blob"),
-                text(&plain, "blob"),
-                "{}",
-                case["name"]
+    fn writes_the_one_accepted_text() {
+        for case in cases("wrapped") {
+            let blob = text(&case, "blob");
+            let value: Value = serde_json::from_str(blob).expect("a JSON blob");
+            let field = |name: &str| bytes(&value, name);
+            let count = value["iterations"].as_u64().expect("a count") as u32;
+            assert_eq!(
+                wrapped_text(count, &field("salt"), &field("iv"), &field("ciphertext")),
+                blob
             );
-            let unwrapped = unwrap_case(&case).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
-            assert_eq!(*unwrapped, sync_key(), "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn wraps_and_unwraps_a_password_holding_a_nul() {
+        let key = sync_key();
+        let blob = wrap_sync_key(&key, "a\0b", "user", 1).expect("wraps");
+        assert_eq!(
+            *unwrap_sync_key(&blob, "a\0b", "user", 1).expect("unwraps"),
+            key
+        );
+        let result = unwrap_sync_key(&blob, "a", "user", 1).map(drop);
+        assert!(
+            matches!(result, Err(SealedDataError::WrongPassword)),
+            "{result:?}"
+        );
     }
 
     #[test]
@@ -529,15 +543,7 @@ mod tests {
             let ciphertext = Aes256Gcm::new(&key.into())
                 .encrypt(&[0; 12].into(), payload)
                 .expect("seals");
-            json!({
-                "v": 2,
-                "kdf": "pbkdf2-sha256",
-                "iterations": 100_000,
-                "salt": "",
-                "iv": general_purpose::STANDARD.encode([0; 12]),
-                "ciphertext": general_purpose::STANDARD.encode(ciphertext),
-            })
-            .to_string()
+            wrapped_text(100_000, &[], &[0; 12], &ciphertext)
         };
         let unwrap = |length| unwrap_with(&wrapped(length), "user", 1, |_, _| Zeroizing::new(key));
 
@@ -785,6 +791,11 @@ mod tests {
         let second = wrap_sync_key(&key, "password", "user", 3).unwrap();
         let [a, b] = [&first, &second].map(|blob| serde_json::from_str::<Value>(blob).unwrap());
 
+        let text = regex::Regex::new(
+            r#"^\{"v":2,"kdf":"pbkdf2-sha256","iterations":1000000,"salt":"[A-Za-z0-9+/]{43}=","iv":"[A-Za-z0-9+/]{16}","ciphertext":"[A-Za-z0-9+/]{64}"\}$"#,
+        )
+        .expect("a pattern");
+        assert!(text.is_match(&first), "{first}");
         assert_eq!(a["v"], 2);
         assert_eq!(a["kdf"], "pbkdf2-sha256");
         assert_eq!(a["iterations"], 1_000_000);

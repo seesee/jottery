@@ -61,7 +61,8 @@ private func shortId(_ bytes: some Sequence<UInt8>) -> String {
     base64URL(Data(bytes.prefix(16)))
 }
 
-/// The keys derived from a sync key. It has no description, so that they can't be printed.
+/// The keys derived from a sync key. Printing one shows no key bytes, as
+/// `SymmetricKey` doesn't expose them.
 struct SyncKeys: Sendable {
     let keyId: String
     // Visible so that the fixture can check them
@@ -164,18 +165,16 @@ struct SyncKeys: Sendable {
 
 /// The sync key as the server holds it: encrypted under the user's password.
 enum WrappedSyncKey {
-    private static let kdf = "pbkdf2-sha256"
-    private static let version = 2
     private static let wrapIterations: UInt32 = 1_000_000
     private static let iterationRange = 100_000.0...10_000_000.0
     private static let ivBytes = 12
     // The web client holds no larger whole number exactly
     private static let maxGeneration = (1 << 53) - 1
 
+    /// The values read from a blob. `v` and `kdf` aren't among them: they are
+    /// constants of the one text it is compared with.
     private struct Blob: Decodable {
-        // Doubles, so that numbers are compared as the web client reads them, where 2.0 is 2
-        let v: Double
-        let kdf: String
+        // A Double, so that no number is too large to read before the range check
         let iterations: Double
         let salt, iv, ciphertext: String
     }
@@ -192,14 +191,19 @@ enum WrappedSyncKey {
               let box = try? AES.GCM.seal(syncKey, using: key, authenticating: data)
         else { throw SealedDataError.unsupportedKey }
 
-        // Written by hand so that `v` and `iterations` are written as whole numbers.
-        // Nothing in it needs escaping
-        return """
-            {"v":\(version),"kdf":"\(kdf)","iterations":\(wrapIterations),\
-            "salt":"\(salt.base64EncodedString())",\
-            "iv":"\(Data(box.nonce).base64EncodedString())",\
-            "ciphertext":"\((box.ciphertext + box.tag).base64EncodedString())"}
-            """
+        return text(
+            iterations: wrapIterations, salt: salt, iv: Data(box.nonce), ciphertext: box.ciphertext + box.tag)
+    }
+
+    /// The one accepted text of a wrapped key. Written by hand, as the order of
+    /// the fields matters; nothing in it needs escaping.
+    private static func text(iterations: UInt32, salt: Data, iv: Data, ciphertext: Data) -> String {
+        """
+        {"v":2,"kdf":"pbkdf2-sha256","iterations":\(iterations),\
+        "salt":"\(salt.base64EncodedString())",\
+        "iv":"\(iv.base64EncodedString())",\
+        "ciphertext":"\(ciphertext.base64EncodedString())"}
+        """
     }
 
     static func unwrap(_ blob: String, password: String, userId: String, generation: Int) throws -> Data {
@@ -217,20 +221,22 @@ enum WrappedSyncKey {
         derive: (_ salt: Data, _ iterations: UInt32) throws -> SymmetricKey
     ) throws -> Data {
         guard let wrapped = try? JSONDecoder().decode(Blob.self, from: Data(blob.utf8)),
-              wrapped.v == Double(version),
-              wrapped.kdf == kdf,
               // In range before it is converted, which traps on what a UInt32 can't hold
               iterationRange.contains(wrapped.iterations),
-              wrapped.iterations.rounded() == wrapped.iterations
+              let salt = Data(base64Encoded: wrapped.salt),
+              let iv = Data(base64Encoded: wrapped.iv),
+              let ciphertext = Data(base64Encoded: wrapped.ciphertext)
+        else { throw SealedDataError.unsupportedKey }
+        let iterations = UInt32(wrapped.iterations)
+        // Readers differ on duplicate fields, number spellings and malformed text,
+        // so only the one text is taken. Its bytes: `==` on strings would pass
+        // another spelling of the same characters
+        let expected = text(iterations: iterations, salt: salt, iv: iv, ciphertext: ciphertext)
+        guard blob.utf8.elementsEqual(expected.utf8), iv.count == ivBytes
         else { throw SealedDataError.unsupportedKey }
         let data = try wrapData(userId: userId, generation: generation)
 
-        let salt = try decodeBase64(wrapped.salt)
-        let iv = try decodeBase64(wrapped.iv)
-        let ciphertext = try decodeBase64(wrapped.ciphertext)
-        guard iv.count == ivBytes else { throw SealedDataError.unsupportedKey }
-
-        guard let key = try? derive(salt, UInt32(wrapped.iterations)) else {
+        guard let key = try? derive(salt, iterations) else {
             throw SealedDataError.unsupportedKey
         }
         guard let box = try? AES.GCM.SealedBox(combined: iv + ciphertext),
@@ -243,14 +249,5 @@ enum WrappedSyncKey {
     private static func wrapData(userId: String, generation: Int) throws -> Data {
         guard (0...maxGeneration).contains(generation) else { throw SealedDataError.invalidName }
         return try joined(["\(format)/key", userId, String(generation)])
-    }
-
-    /// One spelling only: padded, no whitespace, no spare bits set. Foundation
-    /// takes some others, so what it read must encode back to the same text.
-    private static func decodeBase64(_ text: String) throws -> Data {
-        guard let data = Data(base64Encoded: text),
-              data.base64EncodedString().utf8.elementsEqual(text.utf8)
-        else { throw SealedDataError.unsupportedKey }
-        return data
     }
 }

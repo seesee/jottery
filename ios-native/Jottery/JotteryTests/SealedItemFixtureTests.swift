@@ -13,7 +13,7 @@ enum SealedItemFixture {
         let blobs: [Blob]
         let revs: [Rev]
         let legacyTokens: [LegacyToken]
-        let wrapped, wrappedRefused, wrappedSpellings: [Wrapped]
+        let wrapped, wrappedRefused: [Wrapped]
         let refused: [Refused]
     }
 
@@ -99,7 +99,6 @@ struct SealedItemFixtureTests {
         #expect(!file.revs.isEmpty)
         #expect(!file.legacyTokens.isEmpty)
         #expect(!file.wrapped.isEmpty)
-        #expect(!file.wrappedSpellings.isEmpty)
         #expect(!file.refused.isEmpty)
         #expect(!file.wrappedRefused.isEmpty)
     }
@@ -141,7 +140,7 @@ struct SealedItemFixtureTests {
     @Test(arguments: Fixture.file?.items ?? [])
     func opensAnItemThatIsASliceOfData(_ item: Fixture.Item) throws {
         let body = try Fixture.keys().openItem(item.itemName, slice(Fixture.bytes(item.sealed)))
-        #expect(body == item.body)
+        #expect(Array(body.utf8) == Array(item.body.utf8))
     }
 
     @Test(arguments: Fixture.file?.blobs ?? [])
@@ -282,7 +281,7 @@ struct SealedItemFixtureTests {
 
     // MARK: - Wrapped keys
 
-    @Test(arguments: (Fixture.file?.wrapped ?? []) + (Fixture.file?.wrappedSpellings ?? []))
+    @Test(arguments: Fixture.file?.wrapped ?? [])
     func unwrapsAWrappedKey(_ wrapped: Fixture.Wrapped) throws {
         let file = try #require(Fixture.file)
         #expect(try wrapped.unwrap() == Fixture.bytes(file.syncKey))
@@ -300,18 +299,42 @@ struct SealedItemFixtureTests {
 
     @Test(arguments: Fixture.file?.wrappedRefused ?? [])
     func refusesAWrappedKey(_ wrapped: Fixture.Wrapped) {
-        // AES-GCM can't tell a wrong password from a key wrapped for someone or something else
-        let wrongPassword = [
-            "wrong password",
-            "the same password, decomposed",
-            "another user id",
-            "generation 2 for a key wrapped at 1",
-        ]
-        let expected: SealedDataError = wrongPassword.contains(wrapped.name) ? .wrongPassword : .unsupportedKey
+        let expected: SealedDataError = Self.wrongPasswordCases.contains(wrapped.name) ? .wrongPassword : .unsupportedKey
         #expect(throws: expected) { try wrapped.unwrap() }
     }
 
     private struct Derived: Error {}
+
+    /// Everything but a wrong password, name or generation is told from the blob alone.
+    @Test(arguments: Fixture.file?.wrappedRefused ?? [])
+    func refusesAnUnsupportedBlobWithoutDeriving(_ wrapped: Fixture.Wrapped) {
+        var derived = false
+        #expect(throws: (any Error).self) {
+            try WrappedSyncKey.unwrap(wrapped.blob, userId: wrapped.userId, generation: wrapped.generation) { _, _ in
+                derived = true
+                throw Derived()
+            }
+        }
+        #expect(derived == Self.wrongPasswordCases.contains(wrapped.name))
+    }
+
+    // AES-GCM can't tell a wrong password from a key wrapped for someone or something else
+    private static let wrongPasswordCases = [
+        "wrong password",
+        "the same password, decomposed",
+        "another user id",
+        "generation 2 for a key wrapped at 1",
+    ]
+
+    /// The password is passed with its length, so a NUL doesn't end it.
+    @Test func aPasswordHoldingANulWrapsAndUnwraps() throws {
+        let key = WrappedSyncKey.generate()
+        let blob = try WrappedSyncKey.wrap(key, password: "a\0b", userId: "user", generation: 1)
+        #expect(try WrappedSyncKey.unwrap(blob, password: "a\0b", userId: "user", generation: 1) == key)
+        #expect(throws: SealedDataError.wrongPassword) {
+            try WrappedSyncKey.unwrap(blob, password: "a", userId: "user", generation: 1)
+        }
+    }
 
     /// Unwraps the first fixture blob, altered, and counts the derivations it starts.
     private func derivations(
@@ -319,7 +342,7 @@ struct SealedItemFixtureTests {
     ) throws -> [UInt32] {
         let wrapped = try #require(Fixture.file?.wrapped.first)
         let blob = wrapped.blob.replacingOccurrences(of: part, with: other)
-        #expect(Array(blob.utf8) != Array(wrapped.blob.utf8))
+        #expect(wrapped.blob.contains(part))
         var counts: [UInt32] = []
         #expect(throws: error) {
             try WrappedSyncKey.unwrap(blob, userId: wrapped.userId, generation: 1) { _, iterations in
@@ -344,7 +367,7 @@ struct SealedItemFixtureTests {
     func takesTheLowestAndHighestIterationCounts(_ count: UInt32) throws {
         // The derivation here fails, so only the count that reached it matters
         let counts = try derivations(
-            replacing: "\"iterations\":100000", with: "\"iterations\":\(count).0", expecting: .unsupportedKey)
+            replacing: "\"iterations\":100000", with: "\"iterations\":\(count)", expecting: .unsupportedKey)
         #expect(counts == [count])
     }
 
@@ -429,6 +452,13 @@ struct SealedItemFixtureTests {
         }
         let parsed = try blobs.map { try JSONDecoder().decode(Blob.self, from: Data($0.utf8)) }
 
+        // The one accepted text
+        let oneText = #/\{"v":2,"kdf":"pbkdf2-sha256","iterations":1000000,"salt":"[A-Za-z0-9+\/]{43}=",/#
+        let rest = #/"iv":"[A-Za-z0-9+\/]{16}","ciphertext":"[A-Za-z0-9+\/]{64}"\}/#
+        for blob in blobs {
+            let head = try #require(blob.prefixMatch(of: oneText))
+            #expect(try rest.wholeMatch(in: blob[head.range.upperBound...]) != nil)
+        }
         #expect(parsed[0].v == 2)
         #expect(parsed[0].kdf == "pbkdf2-sha256")
         #expect(parsed[0].iterations == 1_000_000)
