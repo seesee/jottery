@@ -28,6 +28,11 @@ pub struct Revision {
     pub hash_chain: Vec<String>,
 }
 
+/// An empty token is none.
+fn token(value: Option<&str>) -> Option<&str> {
+    value.filter(|token| !token.is_empty())
+}
+
 fn holds(chain: &[String], token: &str) -> bool {
     chain.iter().any(|entry| entry == token)
 }
@@ -48,20 +53,21 @@ fn cut(mut chain: Vec<String>, accepted: Option<&str>) -> Vec<String> {
 /// The item's chain as it should be: its own hash first, and what it was built on
 /// somewhere in it.
 pub fn repair_chain(item: &ChainItem<'_>) -> Vec<String> {
-    let own = item.content_hash;
+    let own = token(item.content_hash);
+    let accepted = token(item.accepted_token);
     let rest: Vec<String> = item.hash_chain.unwrap_or_default().iter()
-        .filter(|token| Some(token.as_str()) != own)
+        .filter(|entry| !entry.is_empty() && Some(entry.as_str()) != own)
         .cloned()
         .collect();
 
     let mut chain: Vec<String> = own.map(str::to_string).into_iter().collect();
-    for token in [item.accepted_token, item.parent_hash].into_iter().flatten() {
-        if !token.is_empty() && !holds(&chain, token) && !holds(&rest, token) {
-            chain.push(token.to_string());
+    for lacking in [accepted, token(item.parent_hash)].into_iter().flatten() {
+        if !holds(&chain, lacking) && !holds(&rest, lacking) {
+            chain.push(lacking.to_string());
         }
     }
     chain.extend(rest);
-    cut(chain, item.accepted_token)
+    cut(chain, accepted)
 }
 
 /// The item after a change, or as its deletion.
@@ -70,24 +76,25 @@ pub fn extend_chain(item: &ChainItem<'_>, new_token: &str) -> Revision {
     chain.extend(repair_chain(item));
     Revision {
         content_hash: new_token.to_string(),
-        parent_hash: item.content_hash.map(str::to_string),
-        hash_chain: cut(chain, item.accepted_token),
+        parent_hash: token(item.content_hash).map(str::to_string),
+        hash_chain: cut(chain, token(item.accepted_token)),
     }
 }
 
 /// The item on top of the server's chain: a settled conflict, or an edit that outlives a
 /// deletion.
 pub fn place_on(item: &ChainItem<'_>, remote_chain: &[String], new_token: &str) -> Revision {
+    let accepted = token(item.accepted_token);
     let mut chain = vec![new_token.to_string()];
     chain.extend_from_slice(remote_chain);
     // Another device may hold it, and what the user kept was made knowing it
-    if let Some(accepted) = item.accepted_token.filter(|token| !token.is_empty() && !holds(&chain, token)) {
+    if let Some(accepted) = accepted.filter(|token| !holds(&chain, token)) {
         chain.push(accepted.to_string());
     }
     Revision {
         content_hash: new_token.to_string(),
         parent_hash: remote_chain.first().cloned(),
-        hash_chain: cut(chain, item.accepted_token),
+        hash_chain: cut(chain, accepted),
     }
 }
 
@@ -119,7 +126,7 @@ pub enum VersionAction {
 pub fn resolve_version(held: Option<HeldVersion<'_>>, pulled: PulledVersion<'_>) -> VersionAction {
     match held {
         Some(held) if held.id == pulled.id => {
-            if held.content_hash == Some(pulled.content_hash) {
+            if token(held.content_hash) == Some(pulled.content_hash) {
                 VersionAction::Ignore
             } else {
                 VersionAction::StoreAndRename

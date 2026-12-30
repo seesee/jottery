@@ -6,7 +6,7 @@ import Foundation
 //
 // A refused body is never stored, so refusing locks the item out of sync. Only
 // what would be unsafe or meaningless to store is refused. What only affects how
-// a note looks is dropped instead.
+// a note looks, or where a search stands, is dropped instead.
 //
 // Fields this client doesn't know are kept in `extra` and written back, so that a
 // later version can add one without losing it here.
@@ -95,16 +95,16 @@ extension JSONValue: Codable {
     }
 }
 
-/// The item a body came from, by what the server calls it.
+/// The item a body came from, by what the server calls it. The server also gives a
+/// version's noteId, which is for its own use: clients go by the one in the body.
 struct BodyItem: Sendable {
     enum Kind: String, Decodable, Sendable { case note, version, search }
 
     let kind: Kind
     let id, rev: String
-    /// A version's, if the server gave it.
-    var noteId: String?
 }
 
+/// Why a body isn't read or written. It never says what the value was, only the field.
 enum BodyRefusal: Error, Equatable {
     /// Not a JSON object in UTF-8 that every client can hold.
     case unreadable
@@ -349,6 +349,18 @@ private struct Fields {
         try optional(name) { $0.integer.flatMap { range.contains($0) ? Int($0) : nil } }
     }
 
+    /// Where a search stands. A number that is no place is dropped, not refused.
+    mutating func place(_ name: String) throws -> Int? {
+        let places = -FieldRules.maxWhole...FieldRules.maxWhole
+        return try optional(name) { value -> Int?? in
+            switch value {
+            case .integer(let place): .some(places.contains(place) ? Int(place) : nil)
+            case .double: .some(nil)
+            default: nil
+            }
+        } ?? nil
+    }
+
     /// The TUI holds a version in 32 bits.
     mutating func version() throws -> Int {
         guard let version = try whole("version", in: 0...Int64(Int32.max)) else { throw BodyRefusal.field("version") }
@@ -450,7 +462,7 @@ extension SearchBody {
         id = try fields.text("id", where: FieldRules.isUUID)
         name = try fields.text("name")
         query = try fields.text("query")
-        order = try fields.whole("order", in: -FieldRules.maxWhole...FieldRules.maxWhole) ?? 0
+        order = try fields.place("order") ?? 0
         createdAt = try fields.date("createdAt")
         modifiedAt = try fields.date("modifiedAt")
         deleted = try fields.flag("deleted") ?? false
@@ -475,45 +487,45 @@ extension DeletionBody {
 extension SealedBody {
     /// Read an opened item. Every error is a `BodyRefusal`.
     static func read(_ item: BodyItem, _ bytes: Data, keys: SyncKeys) throws -> SealedBody {
+        let body = try decode(item.kind, bytes)
+        let isItsOwn: Bool
+        let rev: String?
+        switch body {
+        case .note(let note):
+            isItsOwn = isSame(note.id, item.id)
+            rev = try? keys.revisionId(.note, id: note.id, token: note.contentHash)
+        case .version(let version):
+            isItsOwn = isSame(version.versionKey, item.id)
+            // That of the state it holds
+            rev = try? keys.revisionId(.note, id: version.noteId, token: version.contentHash)
+        case .search(let search):
+            isItsOwn = isSame(search.id, item.id)
+            rev = try? keys.revisionId(.search, id: search.id, token: search.contentHash)
+        case .deletion(let deletion):
+            // It has no id: the rev is made from the item's
+            isItsOwn = FieldRules.isUUID(item.id)
+            rev = try? keys.revisionId(item.kind == .search ? .search : .note, id: item.id, token: deletion.contentHash)
+        }
+        guard isItsOwn else { throw BodyRefusal.wrongItem }
+        guard rev == item.rev else { throw BodyRefusal.wrongRevision }
+        return body
+    }
+
+    /// The body, by itself: whether it is that of the item it came from is for
+    /// `read` to say.
+    private static func decode(_ kind: BodyItem.Kind, _ bytes: Data) throws -> SealedBody {
         let object = try parse(bytes)
         let isGone = object["gone"] != nil
         var fields = Fields(object)
-        let body: SealedBody
-        let rev: String?
-
-        switch item.kind {
+        switch kind {
         case .version:
             // A version goes with its note
             guard !isGone else { throw BodyRefusal.field("gone") }
-            let version = try VersionBody(&fields)
-            guard isSame(version.versionKey, item.id), isSame(item.noteId ?? version.noteId, version.noteId)
-            else { throw BodyRefusal.wrongItem }
-            // That of the state it holds
-            rev = try? keys.revisionId(.note, id: version.noteId, token: version.contentHash)
-            body = .version(version)
-
-        case .note where isGone, .search where isGone:
-            let deletion = try DeletionBody(&fields)
-            // The body has no id: the rev is made from the item's
-            guard FieldRules.isUUID(item.id) else { throw BodyRefusal.wrongItem }
-            rev = try? keys.revisionId(item.kind == .search ? .search : .note, id: item.id, token: deletion.contentHash)
-            body = .deletion(deletion)
-
-        case .note:
-            let note = try NoteBody(&fields)
-            guard isSame(note.id, item.id) else { throw BodyRefusal.wrongItem }
-            rev = try? keys.revisionId(.note, id: note.id, token: note.contentHash)
-            body = .note(note)
-
-        case .search:
-            let search = try SearchBody(&fields)
-            guard isSame(search.id, item.id) else { throw BodyRefusal.wrongItem }
-            rev = try? keys.revisionId(.search, id: search.id, token: search.contentHash)
-            body = .search(search)
+            return .version(try VersionBody(&fields))
+        case .note where isGone, .search where isGone: return .deletion(try DeletionBody(&fields))
+        case .note: return .note(try NoteBody(&fields))
+        case .search: return .search(try SearchBody(&fields))
         }
-
-        guard rev == item.rev else { throw BodyRefusal.wrongRevision }
-        return body
     }
 
     /// By bytes: `==` would call a composed and a decomposed é the same.
@@ -558,12 +570,25 @@ private func json(_ attachments: [AttachmentBody]) -> JSONValue {
 }
 
 extension SealedBody {
-    /// Write a body for sealing. Fails only for a number in `extra` that JSON
-    /// can't hold, which reading never gives.
+    /// Write a body for sealing. Throws a `BodyRefusal` for one that no client would
+    /// read: sent, it would lock its item out of sync on every other device. What
+    /// reading only drops is no error.
     func write() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(JSONValue.object(fields))
+        // A number that JSON can't hold. The encoder's own error has it in it
+        guard let bytes = try? encoder.encode(JSONValue.object(fields)) else { throw BodyRefusal.unreadable }
+        // With the reader itself, so that the two can't come to differ
+        _ = try Self.decode(kind, bytes)
+        return bytes
+    }
+
+    private var kind: BodyItem.Kind {
+        switch self {
+        case .note, .deletion: .note
+        case .version: .version
+        case .search: .search
+        }
     }
 
     private var fields: BodyExtra {

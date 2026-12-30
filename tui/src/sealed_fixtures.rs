@@ -42,16 +42,15 @@ mod bodies {
         fields: BTreeMap<String, BTreeMap<String, Field>>,
         read: Vec<ReadCase>,
         refused: Vec<RefusedCase>,
+        unwritable: Vec<UnwritableCase>,
     }
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Field {
         r#type: String,
-        #[serde(rename = "required")]
-        _required: bool,
-        #[serde(rename = "default")]
-        _default: Option<Value>,
+        required: bool,
+        default: Option<Value>,
     }
 
     #[derive(Deserialize)]
@@ -60,7 +59,9 @@ mod bodies {
         name: String,
         kind: String,
         id: String,
-        note_id: Option<String>,
+        /// What the server says, which `read_body` has no use for
+        #[serde(rename = "noteId")]
+        _note_id: Option<String>,
         rev: String,
         body: Option<Map<String, Value>>,
         text: Option<String>,
@@ -79,7 +80,8 @@ mod bodies {
         name: String,
         like: String,
         id: Option<String>,
-        note_id: Option<String>,
+        #[serde(rename = "noteId")]
+        _note_id: Option<String>,
         rev: Option<String>,
         rev_of: Option<RevOf>,
         #[serde(default)]
@@ -88,6 +90,19 @@ mod bodies {
         remove: Vec<String>,
         text: Option<String>,
         bytes: Option<String>,
+        chain_length: Option<usize>,
+        nested_lists: Option<usize>,
+        reason: String,
+        field: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields, rename_all = "camelCase")]
+    struct UnwritableCase {
+        name: String,
+        like: String,
+        #[serde(default)]
+        set: Map<String, Value>,
         chain_length: Option<usize>,
         nested_lists: Option<usize>,
         reason: String,
@@ -105,6 +120,20 @@ mod bodies {
     fn fixture() -> Fixture {
         serde_json::from_str(include_str!("../../docs/sealed-body-fixture.json"))
             .expect("the fixture is readable, with no field unknown here")
+    }
+
+    /// A case of each kind with a value in every field.
+    const FULL: [(&str, &str); 4] = [
+        ("note", "note: every field"),
+        ("version", "version: every field, and an id from before UUIDs"),
+        ("search", "search: every field"),
+        ("deletion", "deletion of a note"),
+    ];
+
+    impl Fixture {
+        fn case(&self, name: &str) -> &ReadCase {
+            self.read.iter().find(|case| case.name == name).unwrap_or_else(|| panic!("no case called {name}"))
+        }
     }
 
     fn keys(fixture: &Fixture) -> SyncKeys {
@@ -160,7 +189,7 @@ mod bodies {
         }
 
         fn item(&self) -> BodyItem<'_> {
-            BodyItem { kind: body_kind(&self.kind), id: &self.id, rev: &self.rev, note_id: self.note_id.as_deref() }
+            BodyItem { kind: body_kind(&self.kind), id: &self.id, rev: &self.rev }
         }
 
         fn read(&self, keys: &SyncKeys) -> Result<Body, String> {
@@ -200,7 +229,7 @@ mod bodies {
     }
 
     fn written(body: &Body) -> Value {
-        comparable(serde_json::from_slice(&write_body(body)).unwrap())
+        comparable(serde_json::from_slice(&write_body(body).unwrap()).unwrap())
     }
 
     /// What was read, field by field, so that `write_body` can't hide a mistake in reading.
@@ -284,6 +313,67 @@ mod bodies {
         }
     }
 
+    /// A field that is missing or null is refused, or has its default from the table.
+    #[test]
+    fn the_table_of_fields_is_what_is_read() {
+        let fixture = fixture();
+        let keys = keys(&fixture);
+        let kinds: BTreeSet<&str> = FULL.iter().map(|(kind, _)| *kind).chain(["attachment"]).collect();
+        assert_eq!(fixture.fields.keys().map(String::as_str).collect::<BTreeSet<_>>(), kinds);
+
+        let without = |object: &Map<String, Value>, name: &str| {
+            let mut missing = object.clone();
+            assert!(missing.remove(name).is_some(), "{name} has no value to take away");
+            let mut null = object.clone();
+            null.insert(name.to_string(), Value::Null);
+            [missing, null]
+        };
+        let check = |case: &ReadCase, body: Map<String, Value>, name: &str, field: &Field, of_attachment: bool| {
+            let refused = if of_attachment { "attachments" } else { name };
+            // A date's default is the name of another date
+            let stand_in = match &field.default {
+                Some(Value::String(other)) if field.r#type == "date" => Some(body[other].clone()),
+                other => other.clone(),
+            };
+            match read_body(&case.item(), &to_bytes(body), &keys) {
+                Err(BodyRefusal::Field(found)) => assert!(field.required && found == refused, "{name}: {found} refused"),
+                Err(other) => panic!("{name}: {other:?}"),
+                Ok(body) => {
+                    assert!(!field.required, "{name}: read without it");
+                    let seen = seen(&body);
+                    let found = if of_attachment { seen["attachments"][0].get(name) } else { seen.get(name) };
+                    if field.r#type == "date" {
+                        let instant = |date: &Value| date.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+                        assert_eq!(found.map(instant), stand_in.as_ref().map(instant), "{name}");
+                    } else {
+                        assert_eq!(found, stand_in.as_ref(), "{name}");
+                    }
+                }
+            }
+        };
+
+        for (name, field) in fixture.fields.values().flatten() {
+            assert!(!field.required || field.default.is_none(), "{name} is required, so nothing stands in for it");
+        }
+        for (kind, case) in FULL {
+            let case = fixture.case(case);
+            // Without 'gone' it is no deletion
+            for (name, field) in fixture.fields[kind].iter().filter(|(name, _)| *name != "gone") {
+                for body in without(&case.body(), name) {
+                    check(case, body, name, field, false);
+                }
+            }
+        }
+        let case = fixture.case(FULL[0].1);
+        for (name, field) in &fixture.fields["attachment"] {
+            for attachment in without(case.body()["attachments"][0].as_object().unwrap(), name) {
+                let mut body = case.body();
+                body.insert("attachments".to_string(), json!([attachment]));
+                check(case, body, name, field, true);
+            }
+        }
+    }
+
     #[test]
     fn every_case_has_the_rev_its_body_gives() {
         let fixture = fixture();
@@ -319,7 +409,7 @@ mod bodies {
         each(&fixture.read, |case| &case.name, |case| {
             let body = case.read(&keys)?;
             expect("the body written", &written(&body), &case.gives())?;
-            expect("the body read again", &read_body(&case.item(), &write_body(&body), &keys), &Ok(body))
+            expect("the body read again", &read_body(&case.item(), &write_body(&body).unwrap(), &keys), &Ok(body))
         });
     }
 
@@ -350,7 +440,7 @@ mod bodies {
         let fixture = fixture();
         let keys = keys(&fixture);
         each(&fixture.refused, |case| &case.name, |case| {
-            let like = fixture.read.iter().find(|read| read.name == case.like).ok_or("no such case")?;
+            let like = fixture.case(&case.like);
             let rev = case.rev.as_ref().unwrap_or(&like.rev);
             if let Some(of) = &case.rev_of {
                 expect("rev", rev, &keys.revision_id(revision_kind(&of.kind), &of.id, &of.token).unwrap())?;
@@ -370,17 +460,90 @@ mod bodies {
                 kind: body_kind(&like.kind),
                 id: case.id.as_ref().unwrap_or(&like.id),
                 rev,
-                note_id: case.note_id.as_ref().or(like.note_id.as_ref()).map(String::as_str),
             };
 
-            let (reason, field) = match read_body(&item, &bytes, &keys) {
-                Ok(_) => return Err("read".to_string()),
-                Err(BodyRefusal::Unreadable) => ("unreadable", None),
-                Err(BodyRefusal::Field(field)) => ("field", Some(field)),
-                Err(BodyRefusal::WrongItem) => ("wrongItem", None),
-                Err(BodyRefusal::WrongRevision) => ("wrongRevision", None),
-            };
-            expect("the refusal", &(reason, field), &(case.reason.as_str(), case.field.as_deref()))
+            let refusal = read_body(&item, &bytes, &keys).err().ok_or("read")?;
+            expect("the refusal", &reason(&refusal), &(case.reason.as_str(), case.field.as_deref()))
+        });
+    }
+
+    fn reason(refusal: &BodyRefusal) -> (&str, Option<&str>) {
+        match refusal {
+            BodyRefusal::Unreadable => ("unreadable", None),
+            BodyRefusal::Field(field) => ("field", Some(field)),
+            BodyRefusal::WrongItem => ("wrongItem", None),
+            BodyRefusal::WrongRevision => ("wrongRevision", None),
+        }
+    }
+
+    /// Change a field of a body that was read. Only those that the fixture changes.
+    fn set(body: &mut Body, name: &str, value: Value) {
+        fn to<T: serde::de::DeserializeOwned>(value: Value) -> T {
+            serde_json::from_value(value).unwrap()
+        }
+        let attachment = |value: &Value| AttachmentBody {
+            id: to(value["id"].clone()),
+            filename: to(value["filename"].clone()),
+            mime_type: to(value["mimeType"].clone()),
+            size: to(value["size"].clone()),
+            extra: Map::new(),
+        };
+        // Its own parsing takes a year of five digits, as it writes one
+        let date = |value: Value| value.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+        match (body, name) {
+            (Body::Note(note), "id") => note.id = to(value),
+            (Body::Note(note), "createdAt") => note.created_at = date(value),
+            (Body::Note(note), "modifiedAt") => note.modified_at = date(value),
+            (Body::Note(note), "archivedAt") => note.archived_at = Some(date(value)),
+            (Body::Note(note), "lockedAt") => note.locked_at = Some(date(value)),
+            (Body::Note(note), "deletedAt") => note.deleted_at = Some(date(value)),
+            (Body::Note(note), "version") => note.version = to(value),
+            (Body::Note(note), "contentHash") => note.content_hash = to(value),
+            (Body::Note(note), "hashChain") => note.hash_chain = to(value),
+            (Body::Note(note), "attachments") => {
+                note.attachments = value.as_array().unwrap().iter().map(attachment).collect();
+            }
+            (Body::Note(note), "nested") => _ = note.extra.insert(name.to_string(), value),
+            (Body::Version(version), "versionKey") => version.version_key = to(value),
+            (Body::Version(version), "noteId") => version.note_id = to(value),
+            (Body::Version(version), "version") => version.version = to(value),
+            (Body::Version(version), "createdAt") => version.created_at = date(value),
+            (Body::Version(version), "syncedAt") => version.synced_at = date(value),
+            (Body::Version(version), "contentHash") => version.content_hash = to(value),
+            (Body::Search(search), "id") => search.id = to(value),
+            (Body::Search(search), "createdAt") => search.created_at = date(value),
+            (Body::Search(search), "modifiedAt") => search.modified_at = date(value),
+            (Body::Search(search), "deletedAt") => search.deleted_at = Some(date(value)),
+            (Body::Search(search), "version") => search.version = to(value),
+            (Body::Search(search), "contentHash") => search.content_hash = to(value),
+            (Body::Search(search), "hashChain") => search.hash_chain = to(value),
+            (Body::Deletion(deletion), "deletedAt") => deletion.deleted_at = date(value),
+            (Body::Deletion(deletion), "contentHash") => deletion.content_hash = to(value),
+            (Body::Deletion(deletion), "hashChain") => deletion.hash_chain = to(value),
+            (_, other) => panic!("{other} can't be changed here yet"),
+        }
+    }
+
+    #[test]
+    fn does_not_write_what_no_client_would_read() {
+        let fixture = fixture();
+        let keys = keys(&fixture);
+        each(&fixture.unwritable, |case| &case.name, |case| {
+            let like = fixture.case(&case.like);
+            let mut body = like.read(&keys)?;
+            let mut changes = case.set.clone();
+            let mut made = filled_in(like.body(), case.chain_length, case.nested_lists);
+            made.retain(|name, _| name == "nested" || (name == "hashChain" && case.chain_length.is_some()));
+            changes.extend(made);
+            for (name, value) in changes {
+                set(&mut body, &name, value);
+            }
+
+            let refusal = write_body(&body).err().ok_or("written")?;
+            expect("the error", &reason(&refusal), &(case.reason.as_str(), case.field.as_deref()))?;
+            // The reason and the field, and never the value
+            let text = case.field.as_ref().map(|field| format!("{field} is missing or not allowed"));
+            expect("its text", &refusal.to_string(), &text.unwrap_or("not a JSON object in UTF-8".to_string()))
         });
     }
 }

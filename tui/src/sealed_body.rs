@@ -3,8 +3,8 @@
 //! clients: every field, its default, and what is refused. src/sealed_fixtures.rs runs it.
 //!
 //! A refused body is never stored, so refusing locks the item out of sync. Only what
-//! would be unsafe or meaningless to store is refused. What only affects how a note looks
-//! is dropped instead.
+//! would be unsafe or meaningless to store is refused. What only affects how a note looks,
+//! or where a search stands, is dropped instead.
 //!
 //! Fields this client doesn't know are kept in `extra` and written back, so that a later
 //! version can add one without losing it here.
@@ -31,16 +31,16 @@ pub enum BodyKind {
     Search,
 }
 
-/// The item a body came from, by what the server calls it.
+/// The item a body came from, by what the server calls it. The server also gives a
+/// version's noteId, which is for its own use: clients go by the one in the body.
 #[derive(Debug, Clone, Copy)]
 pub struct BodyItem<'a> {
     pub kind: BodyKind,
     pub id: &'a str,
     pub rev: &'a str,
-    /// A version's, if the server gave it
-    pub note_id: Option<&'a str>,
 }
 
+/// Why a body isn't read or written. It never says what the value was, only the field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BodyRefusal {
     #[error("not a JSON object in UTF-8")]
@@ -311,7 +311,7 @@ fn attachment(value: Value) -> Read<AttachmentBody> {
 // A struct's fields are read in the order they are written in, which is the fixture's:
 // the first bad one is named
 
-fn note(mut fields: Fields, id: &str) -> Read<NoteBody> {
+fn note(mut fields: Fields) -> Read<NoteBody> {
     let mut read = NoteBody {
         id: fields.uuid("id")?,
         created_at: fields.date("createdAt")?,
@@ -337,13 +337,10 @@ fn note(mut fields: Fields, id: &str) -> Read<NoteBody> {
     };
     read.hash_chain = fields.chain(&read.content_hash)?;
     read.extra = fields.0;
-    if read.id != id {
-        return Err(BodyRefusal::WrongItem);
-    }
     Ok(read)
 }
 
-fn version(mut fields: Fields, id: &str, note_id: Option<&str>) -> Read<VersionBody> {
+fn version(mut fields: Fields) -> Read<VersionBody> {
     let version_key = fields.text("versionKey")?;
     let body_note_id = fields.uuid("noteId")?;
     let number = fields.version()?;
@@ -370,20 +367,19 @@ fn version(mut fields: Fields, id: &str, note_id: Option<&str>) -> Read<VersionB
     if !is_uuid(&read.version_key) && !is_old_key {
         return Err(BodyRefusal::Field("versionKey"));
     }
-    if read.version_key != id || note_id.is_some_and(|note_id| note_id != read.note_id) {
-        return Err(BodyRefusal::WrongItem);
-    }
     Ok(read)
 }
 
-fn search(mut fields: Fields, id: &str) -> Read<SearchBody> {
+fn search(mut fields: Fields) -> Read<SearchBody> {
     let mut read = SearchBody {
         id: fields.uuid("id")?,
         name: fields.text("name")?,
         query: fields.text("query")?,
         order: fields.optional("order", |value| {
-            whole(&value).filter(|order| (-MAX_WHOLE..=MAX_WHOLE).contains(order))
-        })?.unwrap_or(0),
+            // A number that is no place is dropped, not refused
+            let place = whole(&value).filter(|order| (-MAX_WHOLE..=MAX_WHOLE).contains(order));
+            value.is_number().then_some(place)
+        })?.flatten().unwrap_or(0),
         created_at: fields.date("createdAt")?,
         modified_at: fields.date("modifiedAt")?,
         deleted: fields.flag("deleted")?.unwrap_or(false),
@@ -395,26 +391,20 @@ fn search(mut fields: Fields, id: &str) -> Read<SearchBody> {
     };
     read.hash_chain = fields.chain(&read.content_hash)?;
     read.extra = fields.0;
-    if read.id != id {
-        return Err(BodyRefusal::WrongItem);
-    }
     Ok(read)
 }
 
-fn deletion(mut fields: Fields, id: &str) -> Read<DeletionBody> {
+fn deletion(mut fields: Fields) -> Read<DeletionBody> {
     fields.required("gone", |value| (value == Value::Bool(true)).then_some(()))?;
     let deleted_at = fields.date("deletedAt")?;
     let content_hash = fields.token()?;
     let hash_chain = fields.chain(&content_hash)?;
-    // The body has no id: the rev is made from the item's
-    if !is_uuid(id) {
-        return Err(BodyRefusal::WrongItem);
-    }
     Ok(DeletionBody { deleted_at, content_hash, hash_chain, extra: fields.0 })
 }
 
-/// Read an opened item.
-pub fn read_body(item: &BodyItem<'_>, bytes: &[u8], keys: &SyncKeys) -> Result<Body, BodyRefusal> {
+/// The body, by itself: whether it is that of the item it came from is for `read_body` to
+/// say.
+fn decode(kind: BodyKind, bytes: &[u8]) -> Read<Body> {
     // This refuses a byte order mark, half a surrogate pair, a number no double can hold,
     // and more than 127 levels, which the other clients have to look for
     let Ok(Value::Object(object)) = serde_json::from_slice(bytes) else {
@@ -422,26 +412,36 @@ pub fn read_body(item: &BodyItem<'_>, bytes: &[u8], keys: &SyncKeys) -> Result<B
     };
     let gone = object.contains_key("gone");
     let fields = Fields(object);
-
-    let body = match item.kind {
+    match kind {
         // A version goes with its note
-        BodyKind::Version if gone => return Err(BodyRefusal::Field("gone")),
-        BodyKind::Version => Body::Version(version(fields, item.id, item.note_id)?),
-        BodyKind::Note | BodyKind::Search if gone => Body::Deletion(deletion(fields, item.id)?),
-        BodyKind::Note => Body::Note(note(fields, item.id)?),
-        BodyKind::Search => Body::Search(search(fields, item.id)?),
-    };
+        BodyKind::Version if gone => Err(BodyRefusal::Field("gone")),
+        BodyKind::Version => version(fields).map(Body::Version),
+        BodyKind::Note | BodyKind::Search if gone => deletion(fields).map(Body::Deletion),
+        BodyKind::Note => note(fields).map(Body::Note),
+        BodyKind::Search => search(fields).map(Body::Search),
+    }
+}
 
-    let (kind, id, token) = match &body {
-        // That of the state it holds
-        Body::Version(version) => (RevisionKind::Note, version.note_id.as_str(), &version.content_hash),
-        Body::Note(note) => (RevisionKind::Note, item.id, &note.content_hash),
-        Body::Search(search) => (RevisionKind::Search, item.id, &search.content_hash),
+/// Read an opened item.
+pub fn read_body(item: &BodyItem<'_>, bytes: &[u8], keys: &SyncKeys) -> Result<Body, BodyRefusal> {
+    let body = decode(item.kind, bytes)?;
+
+    let (is_its_own, kind, id, token) = match &body {
+        // The rev is that of the state it holds
+        Body::Version(version) => {
+            (version.version_key == item.id, RevisionKind::Note, version.note_id.as_str(), &version.content_hash)
+        }
+        Body::Note(note) => (note.id == item.id, RevisionKind::Note, item.id, &note.content_hash),
+        Body::Search(search) => (search.id == item.id, RevisionKind::Search, item.id, &search.content_hash),
+        // It has no id: the rev is made from the item's
         Body::Deletion(deletion) => {
             let kind = if item.kind == BodyKind::Search { RevisionKind::Search } else { RevisionKind::Note };
-            (kind, item.id, &deletion.content_hash)
+            (is_uuid(item.id), kind, item.id, &deletion.content_hash)
         }
     };
+    if !is_its_own {
+        return Err(BodyRefusal::WrongItem);
+    }
     if keys.revision_id(kind, id, token).ok().as_deref() != Some(item.rev) {
         return Err(BodyRefusal::WrongRevision);
     }
@@ -478,9 +478,12 @@ fn write_attachments(attachments: &[AttachmentBody]) -> Value {
 }
 
 /// Write a body for sealing. Dates are written in UTC.
-pub fn write_body(body: &Body) -> Vec<u8> {
-    let mut written = match body {
-        Body::Note(note) => write_fields(&note.extra, [
+///
+/// Fails for one that no client would read: sent, it would lock its item out of sync on
+/// every other device. What reading only drops is no error.
+pub fn write_body(body: &Body) -> Result<Vec<u8>, BodyRefusal> {
+    let (kind, mut written) = match body {
+        Body::Note(note) => (BodyKind::Note, write_fields(&note.extra, [
             ("id", json!(note.id)),
             ("createdAt", json!(note.created_at)),
             ("modifiedAt", json!(note.modified_at)),
@@ -501,8 +504,8 @@ pub fn write_body(body: &Body) -> Vec<u8> {
             ("contentHash", json!(note.content_hash)),
             ("parentHash", json!(note.parent_hash)),
             ("hashChain", json!(note.hash_chain)),
-        ]),
-        Body::Version(version) => write_fields(&version.extra, [
+        ])),
+        Body::Version(version) => (BodyKind::Version, write_fields(&version.extra, [
             ("versionKey", json!(version.version_key)),
             ("noteId", json!(version.note_id)),
             ("version", json!(version.version)),
@@ -517,8 +520,8 @@ pub fn write_body(body: &Body) -> Vec<u8> {
             ("reason", json!(version.reason)),
             ("contentHash", json!(version.content_hash)),
             ("parentHash", json!(version.parent_hash)),
-        ]),
-        Body::Search(search) => write_fields(&search.extra, [
+        ])),
+        Body::Search(search) => (BodyKind::Search, write_fields(&search.extra, [
             ("id", json!(search.id)),
             ("name", json!(search.name)),
             ("query", json!(search.query)),
@@ -530,17 +533,20 @@ pub fn write_body(body: &Body) -> Vec<u8> {
             ("version", json!(search.version)),
             ("contentHash", json!(search.content_hash)),
             ("hashChain", json!(search.hash_chain)),
-        ]),
-        Body::Deletion(deletion) => write_fields(&deletion.extra, [
+        ])),
+        Body::Deletion(deletion) => (BodyKind::Note, write_fields(&deletion.extra, [
             ("gone", json!(true)),
             ("deletedAt", json!(deletion.deleted_at)),
             ("contentHash", json!(deletion.content_hash)),
             ("hashChain", json!(deletion.hash_chain)),
-        ]),
+        ])),
     };
     if !matches!(body, Body::Deletion(_)) {
         // An unknown one would make it a deletion
         written.remove("gone");
     }
-    Value::Object(written).to_string().into_bytes()
+    let bytes = Value::Object(written).to_string().into_bytes();
+    // With the reader itself, so that the two can't come to differ
+    decode(kind, &bytes)?;
+    Ok(bytes)
 }

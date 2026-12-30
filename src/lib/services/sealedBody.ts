@@ -4,7 +4,8 @@
  * default, and what is refused.
  *
  * A refused body is never stored, so refusing locks the item out of sync. Only what would be unsafe
- * or meaningless to store is refused. What only affects how a note looks is dropped instead.
+ * or meaningless to store is refused. What only affects how a note looks, or where a search stands, is
+ * dropped instead.
  *
  * Fields this client doesn't know are kept in `extra` and written back, so that a later version can
  * add one without losing it here.
@@ -19,12 +20,14 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | JsonObj
 export type JsonObject = { [name: string]: JsonValue };
 export type BodyKind = 'note' | 'version' | 'search';
 
-/** The item a body came from, by what the server calls it. `noteId` is a version's, if the server gave it */
+/**
+ * The item a body came from, by what the server calls it. The server also gives a version's noteId,
+ * which is for its own use: clients go by the one in the body
+ */
 export interface BodyItem {
   kind: BodyKind;
   id: string;
   rev: string;
-  noteId?: string | null;
 }
 
 export type BodyRefusal =
@@ -33,10 +36,11 @@ export type BodyRefusal =
   | { reason: 'wrongItem' } // the genuine body of another item
   | { reason: 'wrongRevision' }; // not what the item's rev was made from
 
-class Refused extends Error {
+/** Why a body isn't read or written. It never says what the value was, only the field */
+export class RefusedBody extends Error {
   readonly refusal: BodyRefusal;
   constructor(refusal: BodyRefusal) {
-    super(refusal.reason);
+    super(refusal.reason === 'field' ? `${refusal.field} is missing or not allowed` : refusal.reason);
     this.refusal = refusal;
   }
 }
@@ -99,6 +103,15 @@ const or =
   <T>(read: Read<T | undefined>, standIn: T): Read<T> =>
   value =>
     read(value) ?? standIn;
+
+/** Where a search stands. A number that is no place is dropped, not refused */
+const place: Read<number | undefined> = value => {
+  const read = optional(entry => {
+    if (typeof entry !== 'number') throw new BadValue();
+    return entry;
+  })(value);
+  return Number.isSafeInteger(read) ? read! + 0 : undefined; // -0 is 0
+};
 
 /** Text that is dropped, not refused, if it isn't what it should be */
 const ifFit =
@@ -211,7 +224,7 @@ const SEARCH = {
   id: uuid,
   name: text,
   query: text,
-  order: or(optional(whole(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER)), 0),
+  order: or(place, 0),
   createdAt: date,
   modifiedAt: date,
   deleted: or(optional(flag), false),
@@ -249,14 +262,14 @@ function readFields<F extends Fields>(fields: F, { ...rest }: JsonObject): Value
     try {
       read[field] = readField(rest[field]);
     } catch {
-      throw new Refused({ reason: 'field', field });
+      throw new RefusedBody({ reason: 'field', field });
     }
     delete rest[field];
   }
   return { ...(read as Values<F>), extra: rest };
 }
 
-const badField = (field: string) => new Refused({ reason: 'field', field });
+const badField = (field: string) => new RefusedBody({ reason: 'field', field });
 
 /** A chain that starts with the token, without the entries that are no tokens */
 function ownChain({ contentHash, hashChain }: { contentHash: string; hashChain: string[] }): string[] {
@@ -288,35 +301,33 @@ function parse(bytes: Uint8Array): JsonObject {
   } catch {
     // Refused below
   }
-  throw new Refused({ reason: 'unreadable' });
+  throw new RefusedBody({ reason: 'unreadable' });
 }
 
-/** The body, if it is one of this item. Compares nothing with the server's word but the names it asked by */
-function readAs({ kind, id, noteId }: BodyItem, json: JsonObject): Body {
-  const wrongItem = new Refused({ reason: 'wrongItem' });
+/** The body, by itself: whether it is that of the item it came from is for readBody to say */
+function decode(kind: BodyKind, bytes: Uint8Array): Body {
+  const json = parse(bytes);
   const gone = Object.hasOwn(json, 'gone');
 
   if (kind === 'version') {
     if (gone) throw badField('gone'); // a version goes with its note
     const read = readFields(VERSION, json);
     if (!UUID.test(read.versionKey) && !read.versionKey.startsWith(`${read.noteId}:`)) throw badField('versionKey');
-    if (read.versionKey !== id || (noteId ?? read.noteId) !== read.noteId) throw wrongItem;
     return { type: kind, ...read, syncedAt: read.syncedAt ?? read.createdAt };
   }
 
-  if (gone) {
-    const read = readFields(DELETION, json);
-    const hashChain = ownChain(read);
-    // The body has no id: the rev is made from the item's
-    if (!UUID.test(id)) throw wrongItem;
-    return { type: 'deletion', ...read, hashChain };
-  }
+  const read: NoteBody | SearchBody | DeletionBody = gone
+    ? { type: 'deletion', ...readFields(DELETION, json) }
+    : kind === 'note'
+      ? { type: kind, ...readFields(NOTE, json) }
+      : { type: kind, ...readFields(SEARCH, json) };
+  return { ...read, hashChain: ownChain(read) };
+}
 
-  const read: NoteBody | SearchBody =
-    kind === 'note' ? { type: kind, ...readFields(NOTE, json) } : { type: kind, ...readFields(SEARCH, json) };
-  const hashChain = ownChain(read);
-  if (read.id !== id) throw wrongItem;
-  return { ...read, hashChain };
+function isBodyOf({ id }: BodyItem, body: Body): boolean {
+  if (body.type === 'version') return body.versionKey === id;
+  // A deletion has no id: its rev is made from the item's
+  return body.type === 'deletion' ? UUID.test(id) : body.id === id;
 }
 
 /** Read an opened item. Whatever the server or another device wrote, this doesn't throw */
@@ -326,15 +337,17 @@ export async function readBody(
   keys: SyncKeys
 ): Promise<{ ok: true; body: Body } | { ok: false; refusal: BodyRefusal }> {
   try {
-    const body = readAs(item, parse(bytes));
+    const body = decode(item.kind, bytes);
+    if (!isBodyOf(item, body)) throw new RefusedBody({ reason: 'wrongItem' });
+    // A version has that of the state it holds
     const rev =
       body.type === 'version'
         ? await revisionId(keys, 'note', body.noteId, body.contentHash)
         : await revisionId(keys, item.kind === 'search' ? 'search' : 'note', item.id, body.contentHash);
-    if (rev !== item.rev) throw new Refused({ reason: 'wrongRevision' });
+    if (rev !== item.rev) throw new RefusedBody({ reason: 'wrongRevision' });
     return { ok: true, body };
   } catch (error) {
-    if (error instanceof Refused) return { ok: false, refusal: error.refusal };
+    if (error instanceof RefusedBody) return { ok: false, refusal: error.refusal };
     throw error;
   }
 }
@@ -352,20 +365,36 @@ function writeFields(fields: Fields, { extra, ...values }: Extra): Record<string
   };
 }
 
-/** Write a body for sealing. Half a surrogate pair, which no client would read back, becomes U+FFFD */
+/** Half a surrogate pair, which no client would read back, becomes U+FFFD */
+function toJson(written: Record<string, unknown>): string {
+  const json = JSON.stringify(written);
+  // stringify writes a half as an escape, which the encoder would let through. Encrypting text replaces
+  // one in the same way, but tags are encrypted as JSON, so one in a tag is still there
+  if (!/\\ud[89a-f]/.test(json)) return json;
+  return JSON.stringify(written, (_, value: unknown) =>
+    typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value
+  );
+}
+
+/**
+ * Write a body for sealing. Throws a RefusedBody for one that no client would read: sent, it would
+ * lock its item out of sync on every other device. What reading only drops is no error.
+ */
 export function writeBody(body: Body): Uint8Array {
   const written = writeFields(FIELDS[body.type], body);
   if (body.type !== 'deletion') delete written.gone; // an unknown one would make it a deletion
   if (body.type === 'note' || body.type === 'version') {
     written.attachments = body.attachments.map(attachment => writeFields(ATTACHMENT, attachment));
   }
-  let json = JSON.stringify(written);
-  // stringify writes a half as an escape, which the encoder would let through. Encrypting text replaces
-  // one in the same way, but tags are encrypted as JSON, so one in a tag is still there
-  if (/\\ud[89a-f]/.test(json)) {
-    json = JSON.stringify(written, (_, value: unknown) =>
-      typeof value === 'string' ? value.replace(/\p{Surrogate}/gu, '\ufffd') : value
-    );
+
+  let bytes: Uint8Array;
+  try {
+    bytes = new TextEncoder().encode(toJson(written));
+  } catch {
+    // What isn't JSON at all. The error of stringify may quote it
+    throw new RefusedBody({ reason: 'unreadable' });
   }
-  return new TextEncoder().encode(json);
+  // With the reader itself, so that the two can't come to differ
+  decode(body.type === 'deletion' ? 'note' : body.type, bytes);
+  return bytes;
 }

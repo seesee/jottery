@@ -26,38 +26,42 @@ export interface Revision {
   hashChain: string[];
 }
 
+/** An empty token is none */
+const token = (value: string | null | undefined): string | null => value || null;
+
 /** Cut to the newest, except that the accepted token always stays: without it, the next push is a conflict */
-function cut(chain: string[], accepted: string | null | undefined): string[] {
+function cut(chain: string[], accepted: string | null): string[] {
   const kept = chain.slice(0, MAX_HASH_CHAIN_LENGTH);
   if (accepted && chain.includes(accepted) && !kept.includes(accepted)) kept[MAX_HASH_CHAIN_LENGTH - 1] = accepted;
   return kept;
 }
 
 /** The item's chain as it should be: its own hash first, and what it was built on somewhere in it */
-export function repairChain({ contentHash, parentHash, hashChain, acceptedToken }: ChainItem): string[] {
-  const rest = (hashChain ?? []).filter(token => token !== contentHash);
-  const lacking = [acceptedToken, parentHash].filter(
-    (token): token is string => !!token && token !== contentHash && !rest.includes(token)
-  );
-  return cut([...new Set([...(contentHash ? [contentHash] : []), ...lacking]), ...rest], acceptedToken);
+export function repairChain(item: ChainItem): string[] {
+  const own = token(item.contentHash);
+  const accepted = token(item.acceptedToken);
+  const rest = (item.hashChain ?? []).filter(entry => entry && entry !== own);
+  const lacking = [accepted, token(item.parentHash)].filter(entry => entry && !rest.includes(entry));
+  const first = [own, ...lacking].filter(entry => entry !== null);
+  return cut([...new Set(first), ...rest], accepted);
 }
 
 /** The item after a change, or as its deletion */
 export function extendChain(item: ChainItem, newToken: string): Revision {
   return {
     contentHash: newToken,
-    parentHash: item.contentHash ?? null,
-    hashChain: cut([newToken, ...repairChain(item)], item.acceptedToken),
+    parentHash: token(item.contentHash),
+    hashChain: cut([newToken, ...repairChain(item)], token(item.acceptedToken)),
   };
 }
 
 /** The item on top of the server's chain, `remoteChain`: a settled conflict, or an edit that outlives a deletion */
 export function placeOn(item: ChainItem, remoteChain: readonly string[], newToken: string): Revision {
-  const { acceptedToken } = item;
+  const accepted = token(item.acceptedToken);
   const chain = [newToken, ...remoteChain];
   // Another device may hold it, and what the user kept was made knowing it
-  if (acceptedToken && !chain.includes(acceptedToken)) chain.push(acceptedToken);
-  return { contentHash: newToken, parentHash: remoteChain[0] ?? null, hashChain: cut(chain, acceptedToken) };
+  if (accepted && !chain.includes(accepted)) chain.push(accepted);
+  return { contentHash: newToken, parentHash: remoteChain[0] ?? null, hashChain: cut(chain, accepted) };
 }
 
 export type VersionAction =
@@ -74,5 +78,5 @@ export function resolveVersion(
   pulled: { id: string; contentHash: string }
 ): VersionAction {
   if (held?.id !== pulled.id) return 'store';
-  return held.contentHash === pulled.contentHash ? 'ignore' : 'storeAndRename';
+  return token(held.contentHash) === pulled.contentHash ? 'ignore' : 'storeAndRename';
 }

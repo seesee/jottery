@@ -57,21 +57,26 @@ enum SealedBodyFixture {
         let fields: [String: [String: Field]]
         let read: [ReadCase]
         let refused: [RefusedCase]
+        let unwritable: [UnwritableCase]
     }
 
-    struct Field: Decodable { let required: Bool }
+    struct Field: Decodable {
+        let type: String
+        let required: Bool
+        let `default`: JSONValue?
+    }
 
     struct ReadCase: Decodable, Sendable, CustomTestStringConvertible {
         let name, id, rev: String
         let kind: BodyItem.Kind
-        let noteId, text: String?
+        let text: String?
         let body: [String: JSONValue]?
         let chainLength, nestedLists: Int?
         let gives: [String: JSONValue]
         let extra, attachmentExtra: Set<String>?
         var testDescription: String { name }
 
-        var item: BodyItem { BodyItem(kind: kind, id: id, rev: rev, noteId: noteId) }
+        var item: BodyItem { BodyItem(kind: kind, id: id, rev: rev) }
 
         func fields() throws -> [String: JSONValue] {
             if let body { return body }
@@ -97,7 +102,7 @@ enum SealedBodyFixture {
         struct RevOf: Decodable, Sendable { let kind, id, token: String }
 
         let name, like, reason: String
-        let id, noteId, rev, text, field: String?
+        let id, rev, text, field: String?
         let revOf: RevOf?
         let set: [String: JSONValue]?
         let remove: [String]?
@@ -106,6 +111,23 @@ enum SealedBodyFixture {
         var testDescription: String { name }
     }
 
+    struct UnwritableCase: Decodable, Sendable, CustomTestStringConvertible {
+        let name, like, reason: String
+        let field: String?
+        let set: [String: JSONValue]?
+        let chainLength, nestedLists: Int?
+        var testDescription: String { name }
+    }
+
+    /// A case of each kind with a value in every field.
+    static let full = [
+        "note": "note: every field",
+        "version": "version: every field, and an id from before UUIDs",
+        "search": "search: every field",
+        "deletion": "deletion of a note",
+    ]
+
+    // The server's 'noteId' is among them, but `read` has no use for it
     static let readKeys: Set = [
         "name", "kind", "id", "noteId", "rev", "body", "text", "chainLength", "nestedLists", "gives", "extra",
         "attachmentExtra",
@@ -114,6 +136,7 @@ enum SealedBodyFixture {
         "name", "like", "id", "noteId", "rev", "revOf", "set", "remove", "text", "bytes", "chainLength",
         "nestedLists", "reason", "field",
     ]
+    static let unwritableKeys: Set = ["name", "like", "set", "chainLength", "nestedLists", "reason", "field"]
 
     static func load() throws -> File { try SealedFixtures.load(File.self, "sealed-body-fixture.json") }
 
@@ -122,6 +145,22 @@ enum SealedBodyFixture {
     static let file = try? load()
     static let read = file?.read ?? []
     static let refused = file?.refused ?? []
+    static let unwritable = file?.unwritable ?? []
+
+    static func called(_ name: String) throws -> ReadCase {
+        try #require(read.first { $0.name == name })
+    }
+
+    static func refusal(_ reason: String, _ field: String?) throws -> BodyRefusal {
+        let refusal: BodyRefusal? = switch (reason, field) {
+        case ("unreadable", nil): .unreadable
+        case ("field", let field?): .field(field)
+        case ("wrongItem", nil): .wrongItem
+        case ("wrongRevision", nil): .wrongRevision
+        default: nil
+        }
+        return try #require(refusal, "unknown reason \(reason)")
+    }
 
     static func keys() throws -> SyncKeys { try SyncKeys(syncKey: #require(file).syncKey) }
 
@@ -205,6 +244,77 @@ enum SealedBodyFixture {
     static func written(_ body: SealedBody) throws -> String {
         try SealedFixtures.bytes(JSONDecoder().decode([String: JSONValue].self, from: body.write()))
     }
+
+    /// The body with one field changed. Only those that the fixture changes.
+    static func changing(_ body: SealedBody, _ name: String, to value: JSONValue) throws -> SealedBody {
+        func decoded<Value: Decodable>() throws -> Value {
+            try JSONDecoder().decode(Value.self, from: JSONEncoder().encode(value))
+        }
+        func attachments() throws -> [AttachmentBody] {
+            struct Attachment: Decodable {
+                let id, filename, mimeType: String
+                let size: Int
+            }
+            let list: [Attachment] = try decoded()
+            return list.map {
+                AttachmentBody(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, size: $0.size, extra: [:])
+            }
+        }
+
+        var isKnown = true
+        let changed: SealedBody
+        switch body {
+        case .note(var note):
+            switch name {
+            case "id": note.id = try decoded()
+            case "createdAt": note.createdAt = try decoded()
+            case "modifiedAt": note.modifiedAt = try decoded()
+            case "archivedAt": note.archivedAt = try decoded()
+            case "lockedAt": note.lockedAt = try decoded()
+            case "deletedAt": note.deletedAt = try decoded()
+            case "version": note.version = try decoded()
+            case "contentHash": note.contentHash = try decoded()
+            case "hashChain": note.hashChain = try decoded()
+            case "attachments": note.attachments = try attachments()
+            case "nested": note.extra[name] = value
+            default: isKnown = false
+            }
+            changed = .note(note)
+        case .version(var version):
+            switch name {
+            case "versionKey": version.versionKey = try decoded()
+            case "noteId": version.noteId = try decoded()
+            case "version": version.version = try decoded()
+            case "createdAt": version.createdAt = try decoded()
+            case "syncedAt": version.syncedAt = try decoded()
+            case "contentHash": version.contentHash = try decoded()
+            default: isKnown = false
+            }
+            changed = .version(version)
+        case .search(var search):
+            switch name {
+            case "id": search.id = try decoded()
+            case "createdAt": search.createdAt = try decoded()
+            case "modifiedAt": search.modifiedAt = try decoded()
+            case "deletedAt": search.deletedAt = try decoded()
+            case "version": search.version = try decoded()
+            case "contentHash": search.contentHash = try decoded()
+            case "hashChain": search.hashChain = try decoded()
+            default: isKnown = false
+            }
+            changed = .search(search)
+        case .deletion(var deletion):
+            switch name {
+            case "deletedAt": deletion.deletedAt = try decoded()
+            case "contentHash": deletion.contentHash = try decoded()
+            case "hashChain": deletion.hashChain = try decoded()
+            default: isKnown = false
+            }
+            changed = .deletion(deletion)
+        }
+        try #require(isKnown, "\(name) can't be changed here yet")
+        return changed
+    }
 }
 
 @Suite struct SealedBodyFixtureTests {
@@ -213,15 +323,78 @@ enum SealedBodyFixture {
     @Test func theFixtureLoads() throws {
         _ = try SealedBodyFixture.load()
         let file = try SealedFixtures.load(JSONValue.self, "sealed-body-fixture.json")
-        #expect(SealedFixtures.names(file) == ["description", "syncKey", "types", "fields", "read", "refused"])
+        #expect(SealedFixtures.names(file) == [
+            "description", "syncKey", "types", "fields", "read", "refused", "unwritable",
+        ])
+
+        let table = try #require(SealedFixtures.field("fields", of: file))
+        #expect(SealedFixtures.names(table) == Set(SealedBodyFixture.full.keys).union(["attachment"]))
+        for kind in SealedFixtures.names(table) {
+            let fields = try #require(SealedFixtures.field(kind, of: table))
+            for name in SealedFixtures.names(fields) {
+                let field = try #require(SealedFixtures.field(name, of: fields))
+                // A required field has nothing to stand in for it
+                let isRequired = SealedFixtures.field("required", of: field) == .bool(true)
+                let names = SealedFixtures.names(field).subtracting(isRequired ? [] : ["default"])
+                #expect(names == ["type", "required"], "\(kind): \(name)")
+            }
+        }
+
         for item in SealedFixtures.cases("read", in: file) {
             #expect(SealedFixtures.names(item).subtracting(SealedBodyFixture.readKeys).isEmpty)
         }
         for item in SealedFixtures.cases("refused", in: file) {
             #expect(SealedFixtures.names(item).subtracting(SealedBodyFixture.refusedKeys).isEmpty)
+            guard let revOf = SealedFixtures.field("revOf", of: item) else { continue }
+            #expect(SealedFixtures.names(revOf) == ["kind", "id", "token"])
+        }
+        for item in SealedFixtures.cases("unwritable", in: file) {
+            #expect(SealedFixtures.names(item).subtracting(SealedBodyFixture.unwritableKeys).isEmpty)
         }
         #expect(!SealedBodyFixture.read.isEmpty && !SealedBodyFixture.refused.isEmpty)
-        #expect(SealedBodyFixture.file?.fields["note"]?["id"]?.required == true)
+        #expect(!SealedBodyFixture.unwritable.isEmpty)
+    }
+
+    /// A field that is missing or null is refused, or has its default from the table.
+    @Test(arguments: SealedBodyFixture.full.keys.sorted() + ["attachment"])
+    func theTableOfFieldsIsWhatIsRead(_ kind: String) throws {
+        let keys = try SealedBodyFixture.keys()
+        let isAttachment = kind == "attachment"
+        let item = try SealedBodyFixture.called(#require(SealedBodyFixture.full[isAttachment ? "note" : kind]))
+        let body = try item.fields()
+
+        /// The attachment, or the body itself
+        func object(in body: [String: JSONValue]) throws -> [String: JSONValue] {
+            guard isAttachment else { return body }
+            guard case .array(let list)? = body["attachments"], case .object(let first)? = list.first
+            else { throw BodyRefusal.field("attachments") }
+            return first
+        }
+
+        // Without 'gone' it is no deletion
+        for (name, field) in try #require(SealedBodyFixture.file?.fields[kind]) where name != "gone" {
+            let whole = try object(in: body)
+            try #require(whole[name] != nil, "\(name) has no value to take away")
+            var missing = whole, null = whole
+            missing[name] = nil
+            null[name] = .some(.null)
+
+            for changed in [missing, null] {
+                let bytes = try JSONEncoder().encode(
+                    isAttachment ? body.merging(["attachments": .array([.object(changed)])]) { $1 } : changed)
+                if field.required {
+                    #expect(throws: BodyRefusal.field(isAttachment ? "attachments" : name)) {
+                        try SealedBody.read(item.item, bytes, keys: keys)
+                    }
+                    continue
+                }
+                var expected = field.default
+                // A date's default is the name of another date
+                if field.type == "date", case .string(let other)? = field.default { expected = body[other] }
+                let seen = try SealedBodyFixture.seen(SealedBody.read(item.item, bytes, keys: keys))
+                #expect(try object(in: seen)[name] == expected, "\(name)")
+            }
+        }
     }
 
     @Test(arguments: SealedBodyFixture.read)
@@ -304,7 +477,7 @@ enum SealedBodyFixture {
     @Test(arguments: SealedBodyFixture.refused)
     func isRefused(_ item: SealedBodyFixture.RefusedCase) throws {
         let keys = try SealedBodyFixture.keys()
-        let like = try #require(SealedBodyFixture.read.first { $0.name == item.like })
+        let like = try SealedBodyFixture.called(item.like)
         let rev = item.rev ?? like.rev
         if let of = item.revOf {
             #expect(try rev == keys.revisionId(#require(RevisionKind(rawValue: of.kind)), id: of.id, token: of.token))
@@ -320,20 +493,42 @@ enum SealedBodyFixture {
             bytes = try JSONEncoder().encode(SealedBodyFixture.filledIn(body, item.chainLength, item.nestedLists))
         }
 
-        let expected: BodyRefusal
-        switch (item.reason, item.field) {
-        case ("unreadable", nil): expected = .unreadable
-        case ("field", let field?): expected = .field(field)
-        case ("wrongItem", nil): expected = .wrongItem
-        case ("wrongRevision", nil): expected = .wrongRevision
-        default:
-            Issue.record("unknown reason \(item.reason)")
-            return
-        }
+        let expected = try SealedBodyFixture.refusal(item.reason, item.field)
         #expect(throws: expected) {
-            try SealedBody.read(
-                BodyItem(kind: like.kind, id: item.id ?? like.id, rev: rev, noteId: item.noteId ?? like.noteId),
-                bytes, keys: keys)
+            try SealedBody.read(BodyItem(kind: like.kind, id: item.id ?? like.id, rev: rev), bytes, keys: keys)
+        }
+    }
+
+    /// The error has the reason and the field, and so never the value.
+    @Test(arguments: SealedBodyFixture.unwritable)
+    func isNotWritten(_ item: SealedBodyFixture.UnwritableCase) throws {
+        let like = try SealedBodyFixture.called(item.like)
+        var body = try like.read(SealedBodyFixture.keys())
+        var changes = item.set ?? [:]
+        let made = try SealedBodyFixture.filledIn(like.fields(), item.chainLength, item.nestedLists)
+        if item.chainLength != nil { changes["hashChain"] = made["hashChain"] }
+        if item.nestedLists != nil { changes["nested"] = made["nested"] }
+        try #require(!changes.isEmpty)
+        for (name, value) in changes { body = try SealedBodyFixture.changing(body, name, to: value) }
+
+        let expected = try SealedBodyFixture.refusal(item.reason, item.field)
+        #expect(throws: expected) { try body.write() }
+    }
+
+    /// A date is text here, and an unknown number can be one that JSON can't hold.
+    @Test func whatOnlyThisClientCanHoldIsNotWrittenEither() throws {
+        let item = try SealedBodyFixture.called("note: every field")
+        guard case .note(let note) = try item.read(SealedBodyFixture.keys()) else { throw BodyRefusal.wrongItem }
+
+        for date in ["2025-01-01 14:30", "2025-01-01T14:30:00", "2025-02-30T00:00:00Z", ""] {
+            var changed = note
+            changed.modifiedAt = date
+            #expect(throws: BodyRefusal.field("modifiedAt")) { try SealedBody.note(changed).write() }
+        }
+        for number in [Double.infinity, -.infinity, .nan] {
+            var changed = note
+            changed.extra["later"] = .double(number)
+            #expect(throws: BodyRefusal.unreadable) { try SealedBody.note(changed).write() }
         }
     }
 }

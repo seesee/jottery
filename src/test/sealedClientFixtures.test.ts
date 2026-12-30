@@ -11,7 +11,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { extendChain, placeOn, repairChain, resolveVersion } from '../lib/services/chain';
 import type { ChainItem, Revision, VersionAction } from '../lib/services/chain';
 import { MAX_HASH_CHAIN_LENGTH } from '../lib/services/crypto';
-import { readBody, writeBody } from '../lib/services/sealedBody';
+import { readBody, RefusedBody, writeBody } from '../lib/services/sealedBody';
 import type { Body, BodyItem, BodyKind, BodyRefusal, JsonObject, JsonValue } from '../lib/services/sealedBody';
 import { deriveSyncKeys, newToken, revisionId, type RevisionKind, type SyncKeys } from '../lib/services/sealedFormat';
 import { base64ToUint8Array } from '../lib/utils/base64';
@@ -66,13 +66,29 @@ describe('sealed body fixture', () => {
     reason: BodyRefusal['reason'];
     field?: string;
   }
+  interface UnwritableCase extends Pick<BodyCase, 'name' | 'chainLength' | 'nestedLists'> {
+    like: string;
+    set?: JsonObject;
+    reason: BodyRefusal['reason'];
+    field?: string;
+  }
   type Kind = Body['type'];
+
+  const KINDS = ['note', 'version', 'search', 'deletion'] as const;
+  /** A case of each kind with a value in every field */
+  const FULL: Record<Kind, string> = {
+    note: 'note: every field',
+    version: 'version: every field, and an id from before UUIDs',
+    search: 'search: every field',
+    deletion: 'deletion of a note',
+  };
 
   const fixture = load('sealed-body-fixture.json') as unknown as {
     syncKey: string;
-    fields: Record<Kind | 'attachment', Record<string, { type: string; required: boolean }>>;
+    fields: Record<Kind | 'attachment', Record<string, { type: string; required: boolean; default?: JsonValue }>>;
     read: ReadCase[];
     refused: RefusedCase[];
+    unwritable: UnwritableCase[];
   };
 
   let keys: SyncKeys;
@@ -98,7 +114,25 @@ describe('sealed body fixture', () => {
   const encode = (value: string) => new TextEncoder().encode(value);
   const bodyOf = (item: BodyCase): JsonObject => item.body ?? JSON.parse(item.text!);
   const bytesOf = (item: BodyCase) => encode(item.text ?? JSON.stringify(filledIn(bodyOf(item), item)));
-  const itemOf = ({ kind, id, noteId, rev }: BodyCase): BodyItem => ({ kind, id, noteId, rev });
+  // With the server's noteId, as a pulled item has it: readBody has to pass over it
+  const itemOf = ({ kind, id, noteId, rev }: BodyCase) => ({ kind, id, noteId, rev });
+
+  function caseCalled(name: string): ReadCase {
+    const found = fixture.read.find(item => item.name === name);
+    if (!found) throw new Error(`no case called ${name}`);
+    return found;
+  }
+
+  const refusalOf = ({ reason, field }: { reason: string; field?: string }) =>
+    field === undefined ? { reason } : { reason, field };
+
+  /** What was read, as the fixture writes it */
+  function flat({ type: _, extra, ...known }: Body): JsonObject {
+    const attachments = 'attachments' in known
+      ? { attachments: known.attachments.map(({ extra: more, ...attachment }) => ({ ...attachment, ...more })) }
+      : {};
+    return { ...known, ...attachments, ...extra } as JsonObject;
+  }
 
   async function readCase(item: BodyCase): Promise<Body> {
     const result = await readBody(itemOf(item), bytesOf(item), keys);
@@ -107,8 +141,14 @@ describe('sealed body fixture', () => {
   }
 
   it('has nothing in it that this test passes over', () => {
-    expectShape(fixture as unknown as JsonObject, { required: ['description', 'syncKey', 'types', 'fields', 'read', 'refused'] }, 'the fixture');
-    expect(Object.keys(fixture.fields)).toEqual(['note', 'version', 'search', 'deletion', 'attachment']);
+    expectShape(fixture as unknown as JsonObject, { required: ['description', 'syncKey', 'types', 'fields', 'read', 'refused', 'unwritable'] }, 'the fixture');
+    expect(Object.keys(fixture.fields)).toEqual([...KINDS, 'attachment']);
+    for (const [kind, fields] of Object.entries(fixture.fields)) {
+      for (const [field, attributes] of Object.entries(fields)) {
+        // A required field has nothing to stand in for it
+        expectShape(attributes as unknown as JsonObject, { required: ['type', 'required'], optional: attributes.required ? [] : ['default'] }, `${kind}: ${field}`);
+      }
+    }
     for (const item of fixture.read) {
       expectShape(item as unknown as JsonObject, {
         required: ['name', 'kind', 'id', 'rev', item.text === undefined ? 'body' : 'text', 'gives'],
@@ -120,12 +160,54 @@ describe('sealed body fixture', () => {
         required: ['name', 'like', 'reason'],
         optional: ['id', 'noteId', 'rev', 'revOf', 'set', 'remove', 'text', 'bytes', 'chainLength', 'nestedLists', 'field'],
       }, item.name);
+      if (item.revOf) expectShape(item.revOf, { required: ['kind', 'id', 'token'] }, `${item.name}, revOf`);
+    }
+    for (const item of fixture.unwritable) {
+      expectShape(item as unknown as JsonObject, {
+        required: ['name', 'like', 'reason'],
+        optional: ['set', 'chainLength', 'nestedLists', 'field'],
+      }, item.name);
+    }
+  });
+
+  describe.each(KINDS)('the table of fields: %s', kind => {
+    const item = caseCalled(FULL[kind]);
+    const fields = Object.entries(fixture.fields[kind]).filter(([field]) => field !== 'gone'); // without it, it is no deletion
+    const readWith = (body: JsonObject) => readBody(itemOf(item), encode(JSON.stringify(body)), keys);
+
+    it.each(fields)('%s, missing or null', async (field, { type, required, default: standIn }) => {
+      const body = bodyOf(item);
+      expect(body).toHaveProperty(field);
+      for (const changed of [without(body, [field]), { ...body, [field]: null }]) {
+        const result = await readWith(changed);
+        if (required) {
+          expect(result).toEqual({ ok: false, refusal: { reason: 'field', field } });
+        } else {
+          // A date's default is the name of another date
+          const expected = type === 'date' && typeof standIn === 'string' ? body[standIn] : standIn;
+          expect(result.ok && flat(result.body)[field]).toEqual(expected);
+        }
+      }
+    });
+  });
+
+  it.each(Object.entries(fixture.fields.attachment))('the table of fields: attachment, %s, missing or null', async (field, { required, default: standIn }) => {
+    const item = caseCalled(FULL.note);
+    const [attachment] = bodyOf(item).attachments as JsonObject[];
+    expect(attachment).toHaveProperty(field);
+    for (const changed of [without(attachment, [field]), { ...attachment, [field]: null }]) {
+      const result = await readBody(itemOf(item), encode(JSON.stringify({ ...bodyOf(item), attachments: [changed] })), keys);
+      if (required) {
+        expect(result).toEqual({ ok: false, refusal: { reason: 'field', field: 'attachments' } });
+      } else {
+        expect(result.ok && (flat(result.body).attachments as JsonObject[])[0][field]).toEqual(standIn);
+      }
     }
   });
 
   it('refuses every required field when it is missing, null or of the wrong type', () => {
     const names = new Set(fixture.refused.map(item => item.name));
-    const missing = (['note', 'version', 'search', 'deletion'] as const).flatMap(kind =>
+    const missing = KINDS.flatMap(kind =>
       Object.entries(fixture.fields[kind])
         .filter(([field, { required }]) => required && field !== 'gone') // without it, it is no deletion
         .flatMap(([field]) => [`${kind}: no ${field}`, `${kind}: ${field} is null`, `${kind}: ${field} of the wrong type`])
@@ -153,18 +235,14 @@ describe('sealed body fixture', () => {
     });
 
     it('is read as the fixture says', async () => {
-      const { type, extra, ...known } = await readCase(item);
-      const attachments = 'attachments' in known ? known.attachments : [];
+      const body = await readCase(item);
+      const attachments = 'attachments' in body ? body.attachments : [];
 
-      expect(type).toBe('gone' in gives ? 'deletion' : item.kind);
-      expect(Object.keys(extra).sort()).toEqual([...(item.extra ?? [])].sort());
+      expect(body.type).toBe('gone' in gives ? 'deletion' : item.kind);
+      expect(Object.keys(body.extra).sort()).toEqual([...(item.extra ?? [])].sort());
       const unknown = attachments.flatMap(attachment => Object.keys(attachment.extra));
       expect([...new Set(unknown)].sort()).toEqual([...(item.attachmentExtra ?? [])].sort());
-
-      const flat = { ...known, ...('attachments' in known ? {
-        attachments: attachments.map(({ extra: more, ...attachment }) => ({ ...attachment, ...more })),
-      } : {}) };
-      expect(canonical({ ...flat, ...extra })).toBe(canonical(gives));
+      expect(canonical(flat(body))).toBe(canonical(gives));
     });
 
     it('is written back whole, and read the same again', async () => {
@@ -190,9 +268,7 @@ describe('sealed body fixture', () => {
   });
 
   it.each(fixture.refused)('refuses $name', async item => {
-    const like = fixture.read.find(({ name }) => name === item.like);
-    if (!like) throw new Error(`no case called ${item.like}`);
-
+    const like = caseCalled(item.like);
     const { kind, id, noteId, rev } = { ...like, ...item };
     if (item.revOf) expect(rev).toBe(await revisionId(keys, item.revOf.kind, item.revOf.id, item.revOf.token));
     const changed = filledIn({ ...without(bodyOf(like), item.remove ?? []), ...item.set }, item);
@@ -200,8 +276,61 @@ describe('sealed body fixture', () => {
       ? encode(item.text ?? JSON.stringify(changed))
       : base64ToUint8Array(item.bytes);
 
-    const refusal = item.field === undefined ? { reason: item.reason } : { reason: item.reason, field: item.field };
-    expect(await readBody({ kind, id, noteId, rev }, bytes, keys)).toEqual({ ok: false, refusal });
+    expect(await readBody(itemOf({ name: item.name, kind, id, noteId, rev }), bytes, keys)).toEqual({ ok: false, refusal: refusalOf(item) });
+  });
+
+  /** What writing a body throws, or undefined if it gives bytes */
+  function errorOfWriting(body: Body): unknown {
+    try {
+      writeBody(body);
+    } catch (error) {
+      return error;
+    }
+  }
+
+  it.each(fixture.unwritable)('does not write $name', async item => {
+    const body = await readCase(caseCalled(item.like));
+    const set: JsonObject = { ...item.set };
+    if (set.attachments) set.attachments = (set.attachments as JsonObject[]).map(attachment => ({ ...attachment, extra: {} }));
+    const { hashChain, nested } = filledIn({ contentHash: (body as { contentHash: string }).contentHash }, item);
+    const changed = {
+      ...body,
+      ...set,
+      ...(hashChain && { hashChain }),
+      extra: { ...body.extra, ...(nested && { nested }) },
+    } as Body;
+
+    const error = errorOfWriting(changed);
+
+    expect(error).toBeInstanceOf(RefusedBody);
+    expect((error as RefusedBody).refusal).toEqual(refusalOf(item));
+    // The reason and the field, and never the value
+    expect((error as RefusedBody).message).toBe(item.field === undefined ? 'unreadable' : `${item.field} is missing or not allowed`);
+  });
+
+  it('does not write what only this client can hold, and says no value', async () => {
+    const note = await readCase(caseCalled(FULL.note));
+    const search = await readCase(caseCalled(FULL.search));
+    const looped: Record<string, unknown> = {};
+    looped.secret = looped;
+    const cases: Array<[Body, Partial<Record<string, unknown>>, BodyRefusal]> = [
+      [note, { createdAt: '2025-01-01 14:30' }, { reason: 'field', field: 'createdAt' }],
+      [note, { modifiedAt: '2025-01-01T14:30:00' }, { reason: 'field', field: 'modifiedAt' }],
+      [note, { content: undefined }, { reason: 'field', field: 'content' }],
+      [note, { version: NaN }, { reason: 'field', field: 'version' }],
+      [note, { pinned: 'secret' }, { reason: 'field', field: 'pinned' }],
+      [search, { order: 'secret' }, { reason: 'field', field: 'order' }],
+      [search, { version: 1.5 }, { reason: 'field', field: 'version' }],
+      [note, { extra: { 'secret\ud83d': 1 } }, { reason: 'unreadable' }],
+      [note, { extra: looped }, { reason: 'unreadable' }],
+    ];
+    for (const [body, change, refusal] of cases) {
+      const error = errorOfWriting({ ...body, ...change } as Body);
+      expect(error).toBeInstanceOf(RefusedBody);
+      expect((error as RefusedBody).refusal).toEqual(refusal);
+      expect(String((error as RefusedBody).stack)).not.toContain('secret');
+      expect((error as RefusedBody).cause).toBeUndefined();
+    }
   });
 
   it('reads the bodies that sealed-item-fixture.json seals under the same keys', async () => {

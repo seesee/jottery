@@ -30,6 +30,11 @@ enum Chain {
     /// The most entries a stored chain has, the item's own token included.
     static let maxLength = CryptoService.maxHashChainLength
 
+    /// An empty token is none.
+    private static func token(_ value: String?) -> String? {
+        value?.isEmpty == true ? nil : value
+    }
+
     /// Cut to the newest, except that the accepted token always stays: without
     /// it, the next push is a conflict.
     private static func cut(_ chain: [String], keeping accepted: String?) -> [String] {
@@ -43,36 +48,39 @@ enum Chain {
     /// The item's chain as it should be: its own hash first, and what it was
     /// built on somewhere in it.
     static func repair(_ item: ChainItem) -> [String] {
-        let rest = (item.hashChain ?? []).filter { $0 != item.contentHash }
-        var chain = item.contentHash.map { [$0] } ?? []
-        for case let token? in [item.acceptedToken, item.parentHash]
-        where !token.isEmpty && !chain.contains(token) && !rest.contains(token) {
-            chain.append(token)
+        let own = token(item.contentHash)
+        let accepted = token(item.acceptedToken)
+        let rest = (item.hashChain ?? []).filter { !$0.isEmpty && $0 != own }
+        var chain = own.map { [$0] } ?? []
+        for case let lacking? in [accepted, token(item.parentHash)]
+        where !chain.contains(lacking) && !rest.contains(lacking) {
+            chain.append(lacking)
         }
-        return cut(chain + rest, keeping: item.acceptedToken)
+        return cut(chain + rest, keeping: accepted)
     }
 
     /// The item after a change, or as its deletion.
     static func extend(_ item: ChainItem, with newToken: String) -> Revision {
         Revision(
             contentHash: newToken,
-            parentHash: item.contentHash,
-            hashChain: cut([newToken] + repair(item), keeping: item.acceptedToken)
+            parentHash: token(item.contentHash),
+            hashChain: cut([newToken] + repair(item), keeping: token(item.acceptedToken))
         )
     }
 
     /// The item on top of the server's chain: a settled conflict, or an edit
     /// that outlives a deletion.
     static func place(_ item: ChainItem, on remoteChain: [String], with newToken: String) -> Revision {
+        let accepted = token(item.acceptedToken)
         var chain = [newToken] + remoteChain
         // Another device may hold it, and what the user kept was made knowing it
-        if let accepted = item.acceptedToken, !accepted.isEmpty, !chain.contains(accepted) {
+        if let accepted, !chain.contains(accepted) {
             chain.append(accepted)
         }
         return Revision(
             contentHash: newToken,
             parentHash: remoteChain.first,
-            hashChain: cut(chain, keeping: item.acceptedToken)
+            hashChain: cut(chain, keeping: accepted)
         )
     }
 
@@ -91,6 +99,6 @@ enum Chain {
         held: (id: String, contentHash: String?)?, pulled: (id: String, contentHash: String)
     ) -> VersionAction {
         guard let held, held.id == pulled.id else { return .store }
-        return held.contentHash == pulled.contentHash ? .ignore : .storeAndRename
+        return token(held.contentHash) == pulled.contentHash ? .ignore : .storeAndRename
     }
 }
