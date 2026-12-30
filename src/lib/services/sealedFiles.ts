@@ -5,7 +5,7 @@
 
 import type { Attachment, LostUploads, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES } from './db';
-import { MAX_MISSING_BLOBS, getBlob, pushItems, putBlob, SealedSyncError } from './sealedClient';
+import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
 import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
 import { accuse, clearRecordsIn, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
@@ -110,28 +110,19 @@ async function handleRefusal(run: SealedRun, id: string, error: unknown): Promis
 }
 
 /** The server named files that it lacks, which it may have been known to have */
-export async function noteMissing(run: SealedRun, ids: string[], items: SealedRun['askAgain']): Promise<void> {
+export async function noteMissing(run: SealedRun, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   await storeIn(run, tx => putRecords(tx, Object.fromEntries(ids.map(id => [sentKey('file', id), undefined]))));
   ids.forEach(id => run.missing.add(id));
-  if (ids.length >= MAX_MISSING_BLOBS) run.askAgain.push(...items);
 }
 
-/**
- * Send the files that the answers to the pushes named. If an answer had no room for all, the
- * same items are pushed again, which changes nothing there, and say the rest, until nothing
- * is left that this device can send.
- */
-export async function sendMissing(run: SealedRun): Promise<void> {
-  for (;;) {
-    const known = await filesToSend(run);
-    const sent = await sendFiles(run, new Map([...known].filter(([id]) => run.missing.has(id))));
-    run.missing.clear();
-    const items = run.askAgain;
-    run.askAgain = [];
-    if (sent === 0 || items.length === 0) return;
-    for await (const { missingBlobs } of pushItems(run.server, run.vault, items)) await noteMissing(run, missingBlobs, items);
-  }
+/** Send those of the files so named that this device has */
+export async function sendNamed(run: SealedRun): Promise<number> {
+  if (run.missing.size === 0) return 0;
+  const known = await filesToSend(run);
+  const sent = await sendFiles(run, new Map([...known].filter(([id]) => run.missing.has(id))));
+  run.missing.clear();
+  return sent;
 }
 
 // ---------------------------------------------------------------- Fetching

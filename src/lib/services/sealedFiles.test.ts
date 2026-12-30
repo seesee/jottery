@@ -233,9 +233,17 @@ describe('files that the server says it lacks', () => {
       const missingBlobs = [files[0].id, ...Array.from({ length: 999 }, (_, n) => ID(1000 + n))];
       return json({ ...await response.json() as object, missingBlobs });
     };
-    await synced(vault);
+    // Closed before everything was said, the note goes again
+    vault.server.before = async request => isPut(request) && answers === 1 ? json({}, 500) : undefined;
+    await syncSealed(vault.account);
+    expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: true });
+    answers = 0;
+    vault.server.before = undefined;
+    vault.server.requests = [];
+    expect(await synced(vault)).toMatchObject({ pushed: 1 });
     expect(pushes(vault).filter(names => names.includes(`note ${note.id}`))).toHaveLength(2);
     expect([...blobs().keys()].sort()).toEqual(files.map(({ id }) => id).sort());
+    expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: false });
   });
 });
 

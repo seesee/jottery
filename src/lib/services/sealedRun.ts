@@ -8,11 +8,12 @@
 
 import type { IDBPTransaction } from 'idb';
 import { AppError, ApplicationLockedError } from '../errors';
-import type { HeldBackItem, SealedItem, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
+import type { HeldBackItem, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
 import { STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
 import { getVault, SealedSyncError, type SealedServer, type SealedSyncReason, type VaultRef } from './sealedClient';
 import { deriveSyncKeys, type SyncKeys } from './sealedFormat';
+import type { Outgoing } from './sealedPush';
 import { joiningIn, syncRepository } from './syncRepository';
 
 // ---------------------------------------------------------------- Why a sync stops
@@ -140,8 +141,8 @@ export interface SealedRun {
   hasMoreToPush: boolean;
   /** Files the server says it lacks, though items that it has name them */
   missing: Set<string>;
-  /** Items whose answer had no room for all the files that are missing: sent again, they say the rest */
-  askAgain: SealedItem[];
+  /** What was taken by an answer that had no room for all the files that are missing. Sent again, it says the rest */
+  askAgain: Outgoing[];
   /** Items the server called bad, by themselves. They are only to blame if it takes something else */
   accused: HeldBackItem[];
 }

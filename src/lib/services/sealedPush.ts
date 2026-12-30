@@ -15,8 +15,8 @@ import { STORES } from './db';
 import { applyNote, deletionsToHold } from './sealedNotes';
 import { prepareChange } from './recordChange';
 import type { DeletionBody, NoteBody, SearchBody, VersionBody } from './sealedBody';
-import { countedSize, pushItems, SealedSyncError, type PushOutcome, type RejectedItem } from './sealedClient';
-import { filesToSend, noteMissing, sendFiles } from './sealedFiles';
+import { countedSize, MAX_MISSING_BLOBS, pushItems, SealedSyncError, type PushOutcome, type RejectedItem } from './sealedClient';
+import { filesToSend, noteMissing, sendFiles, sendNamed } from './sealedFiles';
 import {
   bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, isKnownKind, openSealed, sealBody, sealDeletion, UnwritableItem,
 } from './sealedItems';
@@ -33,7 +33,7 @@ import { deleteVersionsIn } from './versionRepository';
 const MAX_ITEMS_AT_ONCE = 200;
 
 /** Something on its way, with what it was made from. The stored token is none for an item from before there were any */
-type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?: string } & (
+export type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?: string } & (
   | { type: 'note'; note: Note }
   | { type: 'version'; version: NoteVersion }
   | { type: 'search' }
@@ -258,11 +258,16 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
   }
   if (outcome.accepted.length + outcome.rejected.length + outcome.skipped.length > 0) await holdAccused(run);
 
+  // First, as nothing says it again once the items that name the files are marked as taken
+  await noteMissing(run, outcome.missingBlobs);
   for (const { item, rev } of outcome.accepted) {
-    await accepted(run, outgoingOf(item), rev !== item.rev);
-    run.outcome.pushed++;
+    // A version that lost its id to another says nothing about its own files
+    if (outcome.missingBlobs.length >= MAX_MISSING_BLOBS && item.blobs.length > 0 && rev === item.rev) {
+      run.askAgain.push(outgoingOf(item));
+    } else {
+      await accepted(run, outgoingOf(item), rev !== item.rev);
+    }
   }
-  await noteMissing(run, outcome.missingBlobs, outcome.accepted.map(({ item }) => item));
 
   const headless: Outgoing[] = [];
   // What was typed since the push has to count before the server's side is stored
@@ -274,10 +279,30 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
   return headless;
 }
 
+/**
+ * Send the files that the answers to the pushes named. If an answer had no room for all, the
+ * same items are pushed again, which changes nothing there, and say the rest, until nothing
+ * is left that this device can send. Until then they aren't marked as taken.
+ */
+export async function sendMissing(run: SealedRun): Promise<void> {
+  for (;;) {
+    const sent = await sendNamed(run);
+    const batch = run.askAgain;
+    run.askAgain = [];
+    if (batch.length === 0) return;
+    if (sent > 0) {
+      await sendBatch(run, batch);
+    } else {
+      for (const outgoing of batch) await accepted(run, outgoing);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- Taken by the server
 
-async function accepted(run: SealedRun, outgoing: Outgoing, isAnother: boolean): Promise<void> {
+async function accepted(run: SealedRun, outgoing: Outgoing, isAnother = false): Promise<void> {
   const { token, chain, item: { id } } = outgoing;
+  run.outcome.pushed++;
   switch (outgoing.type) {
     case 'note':
       return noteAccepted(run, id, outgoing.note, token);

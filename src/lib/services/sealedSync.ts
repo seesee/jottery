@@ -8,9 +8,9 @@
 
 import { SyncStopped, checkVault, emptyOutcome, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
 import { SealedSyncError, type SealedServer } from './sealedClient';
-import { fetchFiles, sendMissing } from './sealedFiles';
+import { fetchFiles } from './sealedFiles';
 import { pull } from './sealedPull';
-import { push } from './sealedPush';
+import { push, sendMissing } from './sealedPush';
 import { readRecords } from './sealedRecords';
 
 
