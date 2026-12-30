@@ -1,7 +1,7 @@
 //! Every change to a synced note that's made on this device is stored here. A new note goes
 //! through [`NoteRepository::create`], and saved searches have their own two functions, both
-//! of which use what's here. `change_tests/guard.rs` lists the few other places
-//! that write these tables, and fails if there's a new one.
+//! of which use what's here. `change_tests/guard.rs` lists the few other places that write
+//! these tables, and fails if there's a new one.
 //!
 //! Until this device joins a sealed account, a change stores what it always did. Once it
 //! has, each state of an item has a random token where its hash was, and:
