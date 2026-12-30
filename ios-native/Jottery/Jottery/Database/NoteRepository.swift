@@ -249,18 +249,25 @@ struct NoteRepository: Sendable {
     }
 
     /// Save an edit that has had to wait, made to the note when its hash was
-    /// `baseHash`. What it replaces goes into history. The edit itself goes there
-    /// instead, dated `heldAt`, if the note has changed since or could have (it has
-    /// no hash to tell by), if it can't be read, which is for Keep Server to repair,
-    /// or if the caller knows of something newer (`historyOnly`). Returns false if
-    /// the note isn't here.
+    /// `baseHash`, or when it was as `base` says if it had none. What it replaces goes
+    /// into history. The edit itself goes there instead, dated `heldAt`, if the note has
+    /// changed since or could have (there's nothing to tell by), if it can't be read,
+    /// which is for Keep Server to repair, or if the caller knows of something newer
+    /// (`historyOnly`). Returns false if the note isn't here.
     func saveWaitingEdit(
-        _ edit: NoteEditorFields, baseHash: String?, heldAt: String, historyOnly: Bool, key: SymmetricKey
+        _ edit: NoteEditorFields, baseHash: String?, base: NoteRecord? = nil, heldAt: String, historyOnly: Bool,
+        key: SymmetricKey
     ) throws -> Bool {
         try db.dbPool.write { db in
             guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId) else { return false }
-            guard !historyOnly, let baseHash, stored.contentHash == baseHash,
-                  (try? decrypt(stored, key: key)) != nil else {
+            let isUnchanged = if let baseHash {
+                stored.contentHash == baseHash
+            } else {
+                stored.contentHash == nil && base.map {
+                    BodyComparison(key: key).difference(from: $0, to: stored) == .none
+                } == true
+            }
+            guard !historyOnly, isUnchanged, (try? decrypt(stored, key: key)) != nil else {
                 guard var edited = try editing(stored, with: edit, key: key, in: db) else { return true }
                 edited.modifiedAt = heldAt
                 try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)

@@ -1450,10 +1450,9 @@ final class AppState {
         let earlier = isLocked ? waitingEdits.last { $0.note.id == edit.id } : nil
         if let earlier, earlier.note.content.hasSameBytes(as: edit.content),
            NoteEditorFields(note: earlier.note) == NoteEditorFields(note: edit) { return }
+        let base = earlier == nil ? try? noteRepo?.getRaw(id: edit.id) : earlier?.base
         waitingEdits.append(WaitingEdit(
-            note: edit,
-            baseHash: earlier?.baseHash ?? (try? noteRepo?.getRaw(id: edit.id))?.contentHash,
-            heldAt: Date().iso8601
+            note: edit, baseHash: earlier == nil ? base?.contentHash : earlier?.baseHash, base: base, heldAt: Date().iso8601
         ))
     }
 
@@ -1464,9 +1463,11 @@ final class AppState {
         /// The note's content hash when the edit was handed over. Another by the
         /// time it's saved means the note has newer text.
         let baseHash: String?
+        /// The note at that time, as stored: one without a hash is known by its fields.
+        var base: NoteRecord?
         let heldAt: String
-        /// A conflict on the note has been resolved since, so it goes into history
-        /// whatever the note's hash says.
+        /// A conflict on the note has been resolved since, or a newer edit to it saved, so
+        /// it goes into history whatever the note's hash says.
         var historyOnly = false
     }
 
@@ -1478,11 +1479,18 @@ final class AppState {
         // Newest first: it goes on the note, and an older one then into history. So
         // if it can't be saved, the older ones wait as well, or one would go on the
         // note in its place.
-        for waiting in waitingEdits.reversed()
-        where (noteId == nil || waiting.note.id == noteId) && !failedNoteIds.contains(waiting.note.id) {
+        for id in waitingEdits.reversed().map(\.id) {
+            // As it is by now: saving a newer one marks it
+            guard let waiting = waitingEdits.first(where: { $0.id == id }), noteId == nil || waiting.note.id == noteId,
+                  !failedNoteIds.contains(waiting.note.id) else { continue }
             do {
                 try save(waiting)
                 waitingEdits.removeAll { $0.id == waiting.id }
+                // The note needn't show it: the newest edit can have been to undo the older
+                // ones, and then it changes nothing. They may have to wait for another time.
+                for index in waitingEdits.indices where waitingEdits[index].note.id == waiting.note.id {
+                    waitingEdits[index].historyOnly = true
+                }
             } catch {
                 Log.debug("[Editor] an edit is still waiting: \(error)")
                 failure = failure ?? error
@@ -1498,7 +1506,7 @@ final class AppState {
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
         let edit = waiting.note
         let found = try noteRepo.saveWaitingEdit(
-            NoteEditorFields(note: edit), baseHash: waiting.baseHash, heldAt: waiting.heldAt,
+            NoteEditorFields(note: edit), baseHash: waiting.baseHash, base: waiting.base, heldAt: waiting.heldAt,
             historyOnly: waiting.historyOnly || pendingEditorNote?.id == edit.id, key: key
         )
         if found {

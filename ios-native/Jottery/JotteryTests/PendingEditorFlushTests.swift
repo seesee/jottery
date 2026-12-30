@@ -165,6 +165,83 @@ struct PendingEditorFlushTests {
         #expect(try repo.getRaw(id: noteId)?.contentHash == "another")
     }
 
+    // Whether a note without a hash has changed since the lock, its fields say.
+
+    private func unhashed(_ state: AppState) throws -> DecryptedNote? {
+        let note = try #require(try state.createNote(content: "as saved"))
+        var stored = try #require(try state.noteRepo?.getRaw(id: note.id))
+        stored.contentHash = nil
+        try state.noteRepo?.updateRaw(stored)
+        return note
+    }
+
+    @Test func aLateEditGoesOnANoteWithoutAHashThatIsAsItWas() async throws {
+        let (state, noteId) = try await lockedWithAnEdit(of: unhashed)
+        var fields = NoteEditorFields(note: try #require(state.waitingEdits.first).note)
+        fields.content = "the edit, and more"
+        #expect(!state.saveEditorEdit(fields))
+        try allowWrites(in: state)
+
+        try await state.unlock(password: Self.password)
+
+        #expect(try text(of: noteId, in: state) == "the edit, and more")
+        #expect(try history(of: noteId, in: state).sorted() == ["as saved", "the edit"])
+    }
+
+    @Test(arguments: ["content", "color"])
+    func aLateEditStaysOffANoteWithoutAHashThatHasChanged(_ field: String) async throws {
+        let (state, noteId) = try await lockedWithAnEdit(of: unhashed)
+        try allowWrites(in: state)
+        let newer = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(
+            "newer", key: #require(try await key(of: state))
+        ))
+        try TestVaults.execute(
+            state, "UPDATE notes SET \(field) = ? WHERE id = ?", [field == "content" ? newer : "red", noteId]
+        )
+
+        try await state.unlock(password: Self.password)
+
+        #expect(try text(of: noteId, in: state) == (field == "content" ? "newer" : "as saved"))
+        #expect(try history(of: noteId, in: state) == ["the edit"])
+    }
+
+    /// Unlocks the vault from another place, as a sync still storing a page would have its key.
+    private func key(of locked: AppState) async throws -> SymmetricKey? {
+        let other = AppState()
+        try other.initialise(database: #require(locked.db))
+        try await other.unlock(password: Self.password)
+        return other.keyManager.masterKey
+    }
+
+    /// Once joined, an edit that alters nothing leaves the note's hash as it was.
+    @Test func anOlderEditIsHistoryOnceTheNewestIsSettled() async throws {
+        let state = try makeUnlockedState()
+        let note = try #require(try state.createNote(content: "as saved"))
+        let key = try #require(state.keyManager.masterKey)
+        let syncKey = Data(repeating: 3, count: 32)
+        try SyncRepository(db: #require(state.db)).join(
+            syncKey: syncKey, generation: 1, keyId: SyncKeys(syncKey: syncKey).keyId, key: key
+        )
+        let base = try #require(try state.noteRepo?.getRaw(id: note.id)?.contentHash)
+        var older = note
+        older.content = "older"
+        state.waitingEdits = [older, note].map { .init(note: $0, baseHash: base, heldAt: "2026-11-05T09:00:00Z") }
+        // The older one can't even go into history yet
+        try TestVaults.execute(
+            state, "CREATE TRIGGER no_history BEFORE INSERT ON note_versions BEGIN SELECT RAISE(ABORT, 'disk full'); END", []
+        )
+        #expect(!state.flushPendingEditorNote())
+        #expect(try text(of: note.id, in: state) == "as saved")
+        #expect(state.waitingEdits.map(\.note.content) == ["older"])
+        try TestVaults.execute(state, "DROP TRIGGER no_history", [])
+
+        #expect(state.flushPendingEditorNote())
+
+        #expect(try text(of: note.id, in: state) == "as saved")
+        #expect(try state.noteRepo?.getRaw(id: note.id)?.contentHash == base)
+        #expect(try history(of: note.id, in: state) == ["older"])
+    }
+
     /// The editor has one place for what is typed, and clears it when a note is left as it was.
     @Test func aLateEditOutlastsWhatIsDoneInTheEditor() async throws {
         let (state, noteId) = try await lockedWithAnEdit()
