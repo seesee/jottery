@@ -1,6 +1,6 @@
 # Sealed sync: design
 
-Status: draft for the owner's approval. Nothing here is built.
+Status: approved by the owner on 2026-12-30. Stage 1 of the rollout, the format and the rules, is built, but it is unreleased and no client uses it yet. Stage 2, the server, is in progress.
 
 Covers `jottery-wnu3`, `jottery-y2lk`, `jottery-qx44`, `jottery-4i4i`, and with them `jottery-uy5r`, `jottery-h2kq` and `jottery-kwlc`.
 
@@ -166,7 +166,7 @@ The table under "Applying a pulled note" still holds, with these changes:
 - **An item that doesn't open or validate is never applied.** The local copy stays. The client carries on, remembers the id, and tells the user that some items from the server couldn't be verified. Vault health lists them, and can fetch each again or, if the user agrees, replace it with this device's copy. To replace it, the client adds the bad head's `rev` to the `ancestors` it sends. Until then an edit to that note stays unsent, and the note says so.
 - **Newer is tested first**: a pulled revision whose chain holds the local one is newer, even if the local chain holds it too, as chains from before the upgrade can.
 - **An older revision than the local one is never taken**, even with nothing unsent. The local copy is marked unsent, so a server restored from a backup is brought up to date. If neither chain holds the other and nothing is unsent, the pulled one is taken, as now.
-- **A note held only because another device deleted it** isn't sent back, even if the server lacks the deletion, unless it has an unsent edit. The device that deleted it sends the deletion again.
+- **A note held only because another device deleted it** isn't sent back, even if the server lacks the deletion, unless it has an unsent edit. The device that deleted it sends the deletion again, but only if the note turns up on the server.
 - **A note this device deleted for good** isn't brought back by a revision its deletion already covers. The deletion is sent again.
 - **Only a sealed deletion deletes.** A missing item means nothing.
 
@@ -219,7 +219,9 @@ One procedure serves both the upgrade (from `legacy` to generation 1) and replac
 
 **Items that can't be opened** can't be converted. The move finishes the rest, then shows how many there are, and commits only if the user agrees to leave them behind. A file the server lost already is not an obstacle; a device that has it sends it later.
 
-**Items without a hash.** Old saved searches, deletions, and some old notes and versions have none. The converter gives each the first 16 bytes of HMAC-SHA256 under the `rev` key over `legacy`, `kind`, `id` and the item's `modifiedAt` (`deletedAt` for a deletion, `createdAt` for a version), joined by line feeds, with an empty chain. A move that is resumed therefore gives the same result. The fixture covers it.
+**Items without a hash.** Old saved searches, deletions, and some old notes and versions have none. The converter gives each the first 16 bytes of HMAC-SHA256 under the `rev` key over `legacy`, `kind`, `id` and the item's `modifiedAt` (`deletedAt` for a deletion, `createdAt` for a version), joined by line feeds. A move that is resumed therefore gives the same result. The item's chain then holds just that token: the next edit puts its own token on top of the chain, so with an empty one the converted token would be lost, and the edit would look like a conflict. The format fixture covers the token, but not the chain.
+
+**Items whose chain lacks their hash.** An item with a hash but no chain, or whose chain doesn't start with its own hash, gets its hash put first. A device that joins does the same to its own copies before step 3 below.
 
 **The old copy** is kept for 30 days after the upgrade, for recovery by the operator, and doesn't count towards the quota. Replacing the key deletes every earlier copy and its wrapped key at once, including one from before the upgrade, so the 30 days end early. Old copies in the operator's own backups are beyond reach, and the interface says so.
 
@@ -235,7 +237,7 @@ A device that finds a higher generation than its own:
 4. Compares by `contentHash`, which conversion doesn't change. If the hashes are equal and nothing is unsent, the server's copy is taken, because a bin, pin or flag from before the upgrade may differ under the same hash. An unsent edit is pushed on top, or becomes an ordinary conflict. A note without a hash is taken from the server if nothing in it is unsent, and is otherwise a conflict.
 5. For a deletion waiting from before the upgrade: if the note's `modifiedAt` isn't later than the deletion, it is sent on top of the server's copy; otherwise the note stays.
 6. Keeps files it already holds.
-7. **Uploads what the server lacks**: any note, saved search, version or file it holds that the full pull didn't bring, unless the server has a deletion for it, or this device holds it only because it was deleted elsewhere. The server may have lost it, or the move left it behind. This can bring back a note whose deletion was never recorded, which is better than losing one silently.
+7. **Uploads what the server lacks**: any note, saved search, version or file it holds that the full pull didn't bring, unless the server has a deletion for it, or this device holds it only because it was deleted elsewhere. The server may have lost it, or the move left it behind. This can bring back a note whose deletion was never recorded, which is better than losing one silently. An item without a hash is first given the token that conversion would give it, so that two devices holding the same old note agree.
 
 Until then it works offline and nothing is lost by waiting.
 
@@ -279,7 +281,7 @@ To go into SECURITY.md in place of today's list:
 ## Testing
 
 - **`docs/sealed-item-fixture.json`**: fixed keys, nonces and inputs with exact outputs for key derivation, wrapped keys, revisions, items and files, and cases that must be refused: a wrong id, kind, revision, generation or byte. Web, iOS and the TUI all run it.
-- **`docs/sync-rules-fixture.json`**: local state, pulled item and expected action, for every rule under "How a client applies a pull" and "Joining". The same three run it.
+- **`docs/sync-rules-fixture.json`**: local state, pulled item and expected action, for the rules under "How a client applies a pull" and "Joining" that decide what to do with one item. The same three run it. It doesn't cover new tokens for unsent notes, settling an old deletion by date, or a version whose old key collides; those get shared cases when they are built.
 - **Server**: acceptance rules, generation checks, old routes refused, staging and commit, including two devices racing and a push landing during a move.
 - **Moving**: from a real old-format account, with history, conflicts, missing files, unreadable items and notes without hashes. Interrupted at every step, then continued.
 - **Between clients**: each of the three converts an account that the other two then read.

@@ -18,6 +18,17 @@ Plans 1 and 2 don't depend on each other and can be built at the same time. Plan
 
 So that nothing in the spec is lost between plans:
 
-- **3:** a random token at every change, bin and restore included; the bin-only flag; unknown body fields kept; `showPreview` per device on iOS; saved-search tokens and chains; version UUIDs and colliding old keys; web's unique `noteId-version` index removed; the sync key stored under the local key and left out of the web backup's `sync_metadata`; validation of opened bodies; purges after 30 days pushed as deletions; the hostile-server suite; the two-device tests. Also `jottery-ghdk`, which the new conflict path replaces.
-- **4:** interrupted and resumed moves; taking over a move; unreadable items; tokens given to unsent notes before joining; pending old deletions; uploading what the server lacks; a lower generation; an empty account; an old server; the warning on a device that never synced a legacy account; `jottery upgrade-sync` and `jottery replace-key`; each client converting an account that the others read.
+- **3:** a random token at every change, bin and restore included; the bin-only flag; unknown body fields kept; `showPreview` per device on iOS; saved-search tokens and chains; version UUIDs and colliding old keys; web's unique `noteId-version` index removed; the sync key stored under the local key and left out of the web backup's `sync_metadata`; validation of opened bodies; purges after 30 days pushed as deletions; the hostile-server suite; the two-device tests. Also `jottery-ghdk`, which the new conflict path replaces. And, from building plan 1:
+  - shared cases for a version whose old key collides;
+  - `rev` recomputed from the opened body's `contentHash` (with its `noteId` for a version), and a mismatch refused;
+  - the common ancestor the server returns checked: the right `noteId`, and its `contentHash` in both chains;
+  - when each client sets and clears `deletedElsewhere`, and that `unsent` includes unsettled conflicts and notes never accepted;
+  - joining gives new tokens to unsent notes and settles old deletions (steps 3 and 5) before `decidePull`;
+  - a note held as deleted elsewhere since before the upgrade, which has no deletion token; `delete` on a note already in the bin does no harm;
+  - `take` checks that nothing is unsent and stores in one step, and never overwrites unsaved text in the editor, since row 10 fires on every echo of a device's own push;
+  - a pending deletion rejected because another deletion is the head is dropped;
+  - joining on iOS and the TUI honours the backup's unsent marks;
+  - the 30-day purge applies to notes held as deleted elsewhere too;
+  - the old `decide_pull` and `PullAction` in `tui/src/ui/operations/sync.rs` removed or renamed when the new ones are wired in.
+- **4:** shared cases for new tokens on unsent notes and for settling an old deletion by date; one spelling of the date in a legacy token that a device makes, as the clients write the same time differently; interrupted and resumed moves; taking over a move; unreadable items; tokens given to unsent notes before joining; pending old deletions; uploading what the server lacks; a lower generation; an empty account; an old server; the warning on a device that never synced a legacy account; `jottery upgrade-sync` and `jottery replace-key`; each client converting an account that the others read.
 - **5:** both switches; 426 for everyone; `POST /user/change-password` without a wrapped key; dashboards saying their count includes the bin; `sync-protocol.md`, `SYNC-SPEC.md`, `SECURITY.md`, `ARCHITECTURE.md`, `CLAUDE.md`, the READMEs; release notes telling operators to back up and to have disk space for a second copy; closing `wnu3`, `y2lk`, `qx44`, `4i4i`, `uy5r`, `h2kq`, `kwlc`.
