@@ -6171,6 +6171,18 @@ mod tests {
         assert_eq!(history(&app, &note.id), expected);
     }
 
+    #[test]
+    fn an_accepted_note_is_in_the_history_though_its_number_is_taken() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, "Mine");
+        add_version(&app, &note, &format!("{}:{}", note.id, note.version), note.version, "Theirs");
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(history(&app, &note.id), ["Mine", "Theirs"]);
+    }
+
     /// For a vault without versions like that, what goes to the server is what always went.
     #[test]
     fn a_version_named_by_its_number_goes_as_it_always_has() {

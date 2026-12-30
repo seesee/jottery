@@ -81,17 +81,12 @@ fn write_open_note(app: &mut App) -> Result<()> {
 
             // Before editing, create a version snapshot if one doesn't exist
             // This ensures we can revert to the pre-edit state
-            let version_repo = NoteVersionRepository::new(db.connection());
-            let version_key = format!("{}:{}", note.id, note.version);
-            if version_repo.get_version_by_key(&version_key)?.is_none() {
-                // No snapshot exists for current version, create one
-                version_repo.create_version(
-                    note,
-                    note.synced_at.unwrap_or_else(chrono::Utc::now),
-                    VersionReason::ManualSync,
-                    key,
-                )?;
-            }
+            NoteVersionRepository::new(db.connection()).create_version(
+                note,
+                note.synced_at.unwrap_or_else(chrono::Utc::now),
+                VersionReason::ManualSync,
+                key,
+            )?;
 
             let mut edited = note.clone();
             edited.content = app.note_input.clone();
@@ -890,6 +885,27 @@ mod tests {
         save_edit(&mut app, "My edit".to_string());
 
         assert!(!app.save_failed);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_text_before_it_though_its_number_is_taken() {
+        let mut app = unlocked_app();
+        let (id, before) = (app.notes[0].id.clone(), app.notes[0].content.clone());
+        let key = app.key.unwrap();
+        {
+            let repo = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+            let other = Note { content: "From another device".to_string(), ..app.notes[0].clone() };
+            repo.create_version(&other, chrono::Utc::now(), VersionReason::Sync, &key).unwrap();
+        }
+
+        save_edit(&mut app, "My edit".to_string());
+
+        load_versions_for_note(&mut app, &id).unwrap();
+        let mut history: Vec<&str> = app.loaded_versions.iter().map(|version| version.content.as_str()).collect();
+        history.sort();
+        let mut expected = ["From another device", before.as_str()];
+        expected.sort();
+        assert_eq!(history, expected);
     }
 
     /// Two devices can each make a version 2, and the list shows both.
