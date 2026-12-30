@@ -298,9 +298,17 @@ const wrongly = (name, from, change) => {
   return { name, password, userId, generation, blob };
 };
 
-// The ciphertext is left good, so that a client that skips the check opens it.
-const altered = (name, field, value) =>
-  wrongly(name, ascii, { blob: JSON.stringify({ ...JSON.parse(ascii.blob), [field]: value }) });
+// Changes one field of a wrapped blob and nothing else. For `v` and `kdf` that
+// leaves a good ciphertext, so a client that skips the check opens it. For a bad
+// count it doesn't: the key was not derived with that number.
+const altered = (name, field, value, from = ascii) =>
+  wrongly(name, from, { blob: JSON.stringify({ ...JSON.parse(from.blob), [field]: value }) });
+
+// Truly wrapped at this count, so only the lower limit can refuse it.
+const belowMinimum = wrappedCase('iterations 99999', ascii.password, USER_ID, 1, 99_999);
+// Wrapped at 1 iteration, so a client that cuts 1.5 down to 1 and skips the
+// limit opens it. Made after the case above to keep the order of the nonces.
+const onceWrapped = wrappedCase('', ascii.password, USER_ID, 1, 1);
 
 const wrappedRefused = [
   wrongly('wrong password', ascii, { password: 'correct horse battery stapler' }),
@@ -311,9 +319,8 @@ const wrappedRefused = [
   altered('kdf argon2id', 'kdf', 'argon2id'),
   altered('iterations 0', 'iterations', 0),
   altered('iterations -1', 'iterations', -1),
-  altered('iterations 1.5', 'iterations', 1.5),
-  // Truly wrapped at this count, so only the lower limit can refuse it.
-  wrappedCase('iterations 99999', ascii.password, USER_ID, 1, 99_999),
+  altered('iterations 1.5', 'iterations', 1.5, onceWrapped),
+  belowMinimum,
   altered('iterations 4000000000', 'iterations', 4_000_000_000),
   wrongly('a blob that is not JSON', ascii, { blob: 'not JSON' }),
 ];
@@ -322,7 +329,7 @@ const wrappedRefused = [
 
 const fixture = {
   description:
-    'The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note\'s id, the version\'s token), not of its own kind and id.',
+    'The sealed sync format: keys, items, files, revision ids, wrapped sync keys, and what must be refused. Written by scripts/sealed-item-fixture.mjs; change that and run it, never this file. The format is set out in docs/superpowers/specs/2026-12-30-sealed-sync-design.md. `body` and `blob` are exact text. In `refused` and `wrappedRefused` every field but `name` and the sealed value is what the reader is told; kind `blob` means a file, which has no rev. The `rev` of a version is that of the note state it holds (kind `note`, the note\'s id, the version\'s token), not of its own kind and id. The note\'s id is `noteId` in the body; do not split it out of the item\'s id.',
   syncKey: b64(syncKey),
   sealKey: b64(sealKey),
   revKey: b64(revKey),
