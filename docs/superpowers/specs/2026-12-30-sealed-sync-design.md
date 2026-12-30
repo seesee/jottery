@@ -1,6 +1,6 @@
 # Sealed sync: design
 
-Status: approved by the owner on 2026-12-30. Stage 1 of the rollout, the format and the rules, is built, but it is unreleased and no client uses it yet. Stage 2, the server, is in progress.
+Status: approved by the owner on 2026-12-30. Stages 1 and 2 of the rollout, the format with its rules and the server, are built, but unreleased, and no client uses them yet. For the server's routes, fields and limits, `docs/sync-protocol.md` is the reference, and is right where this differs.
 
 Covers `jottery-wnu3`, `jottery-y2lk`, `jottery-qx44`, `jottery-4i4i`, and with them `jottery-uy5r`, `jottery-h2kq` and `jottery-kwlc`.
 
@@ -87,7 +87,7 @@ There is one accepted text: these six fields in this order, no others, no whites
 
 The salt is random and new at every wrap, not the user id. The additional data is `jottery/2/key`, the user id and the generation, joined by line feeds, so the server can't pass an old key off as a newer one. Clients always wrap with their own iteration count and accept 100,000 to 10,000,000 when unwrapping.
 
-It is wrapped with the notes password. The rules for first upload, repair and password change (`If-Match`, `replace`) stay as they are in `docs/sync-protocol.md`.
+It is wrapped with the notes password. The rules for first upload, repair and password change (`If-Match`, `replace`) stay as they are in `docs/sync-protocol.md`, except that a write that names none of the three is refused instead of overwriting.
 
 ## Sealed items
 
@@ -95,7 +95,7 @@ Everything synced is an **item**:
 
 | Field | Seen by the server | Meaning |
 |---|---|---|
-| `kind` | yes | `note`, `version`, `search`. 1–20 lower-case letters; the server doesn't check against a list, and clients ignore kinds they don't know |
+| `kind` | yes | `note`, `version`, `search`. 1–20 lower-case letters; the server doesn't check against a list, and clients ignore kinds they don't know when they pull. A move stops at one (below) |
 | `id` | yes | For notes and searches, their UUID. For versions, see below |
 | `noteId` | yes | Versions only: the note it belongs to, so both can be removed together |
 | `rev` | yes | Which state this is |
@@ -151,9 +151,9 @@ For each pushed item, against its current copy (the **head**):
 1. No head: accept.
 2. The head's `rev` equals the pushed `rev`: accept, change nothing.
 3. The head's `rev` is in the pushed `ancestors`: accept.
-4. Otherwise: reject, returning the head and, if one is stored, the newest version whose `rev` is in both chains.
+4. Otherwise: reject, returning the head and, if one is stored, the newest version whose `rev` is in both chains. If the reply would get too large, both are left out, and the client pushes that item again by itself.
 
-Versions are accepted if their note is, or already exists and isn't `gone`. No clocks are involved.
+Versions are accepted if their note is, or already exists and isn't `gone`. For a version it already has, the server answers with the `rev` it holds, so that a client can tell that its own wasn't stored. No clocks are involved.
 
 **Deletions follow the same rules**, because a deletion is a revision. "An unsent edit beats a deletion" becomes: the edit is rejected, the client opens the sealed deletion, places its edit on top of it and pushes again. A deletion rejected because the note has changed since is dropped, and the note stays. The re-dating rules in `docs/sync-protocol.md` go.
 
@@ -178,7 +178,7 @@ The server can't see the bin, so it no longer empties it. Clients do after 30 da
 
 ### Routes
 
-Accounts, devices, sign-in, the inbox and live events stay under `/api/v1`. These are new. All use the device's API key, and all but the first name a `generation` and key id; if either isn't the account's, the answer is 409 with `code: "vault_changed"`.
+Accounts, devices, sign-in, the inbox and live events stay under `/api/v1`. These are new. All use the device's API key. All but the first and those under `vault/next`, which name the move, name a `generation` and key id; if either isn't the account's, the answer is 409 with `code: "vault_changed"`.
 
 | Route | Purpose |
 |---|---|
@@ -186,38 +186,38 @@ Accounts, devices, sign-in, the inbox and live events stay under `/api/v1`. Thes
 | `PUT /api/v2/vault/key` | First key, repair or password change |
 | `POST /api/v2/sync/push`, `POST /api/v2/sync/pull` | Items. Pull is by cursor only, with today's cursor rules |
 | `GET /api/v2/items/{kind}/{id}` | One item again |
-| `PUT`, `GET /api/v2/blobs/{id}` | One file, as binary. A `PUT` of an id already held changes nothing |
+| `PUT`, `GET /api/v2/blobs/{id}` | One file, as binary. A `PUT` of an id already held keeps the file that is there |
 | `POST`, `GET`, `DELETE /api/v2/vault/next` | Start, inspect or abandon a move |
 | `PUT /api/v2/vault/next/items`, `…/next/blobs/{id}` | Add to the new copy |
 | `POST /api/v2/vault/next/commit` | Switch |
 
-A push stays one transaction. The upload limit applies to each request, so a file now has the whole limit to itself. Files may arrive before or after the note that uses them; unused ones go after seven days, as now.
+A push stays one transaction. The upload limit applies to each request, so a file now has the whole limit to itself, and a single item is let through even if it is over. A move has higher limits, so that a lowered one can't leave anything behind. Files may arrive before or after the note that uses them; unused ones go after seven days, as now. When one arrives after its items, those are sent to every device again.
 
 ### Old clients
 
-From this release, `/api/v1/sync/push`, `/pull`, `/sync/attachments`, `DELETE /sync/notes/{id}` and `/auth/wrapped-key` (and the session version) answer 426 with `code: "update_required"` and an `error` telling the user to update Jottery. The one exception is **reading**, for an account still in state `legacy`, with the header `Jottery-Format: 2`: that is how a new client fetches the old copy. Nothing can write the old format, so an old copy can't change while it is being converted.
+From this release, `/api/v1/sync/push`, `/pull`, `/sync/attachments`, `DELETE /sync/notes/{id}` and `/auth/wrapped-key` (and the session version) answer 426 with `code: "update_required"` and an `error` telling the user to update Jottery. Until stage 5 that holds only for accounts with a sealed vault. The one exception is **reading**, for an account still in state `legacy`, with the header `Jottery-Format: 2`: that is how a new client fetches the old copy. Nothing can write the old format, so an old copy can't change while it is being converted.
 
-`POST /user/change-password` stops accepting a wrapped key.
+`POST /user/change-password` stops accepting a wrapped key, at the same time.
 
 ### Storage
 
-New tables: `vaults` (one per account: generation, state, key id, wrapped key), `items`, `item_blobs` and `blobs`, the last three keyed by user and generation. A copy being prepared is simply the next generation, so the switch is one small update. Old tables stay until their data is removed (below).
+New tables: `vaults` (one per account: generation, state, key id, wrapped key), `items`, `item_blobs` and `blobs`, the last three keyed by user and generation. A copy being prepared is simply a later generation, so the switch is one small update. Old tables stay until their data is removed (below).
 
 Dashboards count notes that aren't `gone`, which now includes the bin, and say so. Storage is measured from stored sizes.
 
 ## Moving a vault
 
-One procedure serves both the upgrade (from `legacy` to generation 1) and replacing the key (from generation N to N+1). It converts **the server's copy**, not the device's, so unsent edits play no part in it.
+One procedure serves both the upgrade (from `legacy` to its first generation) and replacing the key (from generation N to a higher one, which the server names). It converts **the server's copy**, not the device's, so unsent edits play no part in it.
 
 1. **Start.** The server allows one move per account. Another device sees which device is at work, and may take over, starting afresh, after 15 minutes without activity.
 2. Make the new sync key. Save it on the device, encrypted under the local key and marked as pending.
-3. Read the current copy page by page, open each item, seal it under the new key and upload it. Do the same for files, one at a time.
-4. **Commit**, sending the new wrapped key, the number of items and files, and the cursor the copy was read up to. In one transaction the server checks that this device still holds the move, that the counts match and that nothing has changed since that cursor, then switches. If something has changed, the client converts the changes and commits again.
+3. Read the current copy page by page, open each item, seal it under the new key and upload it. Do the same for files, one at a time. Save the cursor of a page, with the ids read so far, only once all of it has been uploaded.
+4. **Commit**, sending the new wrapped key and its key id, the time of the wrapped key it replaces, the number of items and files, the cursor the copy was read up to, and the ids of what is left behind. In one transaction the server checks that this device still holds the move, that the password hasn't been changed meanwhile, that nothing has changed since that cursor, that the counts match and that the new copy has everything the current one has, apart from what is left behind. Then it switches. If something has changed or is missing, the client converts that and commits again.
 5. The device marks its pending key as current, and joins as below.
 
-**If interrupted** before the commit, the account is untouched. The same device can carry on, using its pending key and the server's list of what has arrived. An abandoned copy is removed after seven days without activity. If the reply to the commit is lost, the device asks for the vault's generation and tries its pending key on the wrapped copy.
+**If interrupted** before the commit, the account is untouched. The same device can carry on, using its pending key and the server's list of what has arrived. An abandoned copy is removed after seven days without activity. If the reply to the commit is lost, the device looks for its pending key's id in the vault, or sends the commit again.
 
-**Items that can't be opened** can't be converted. The move finishes the rest, then shows how many there are, and commits only if the user agrees to leave them behind. A file the server lost already is not an obstacle; a device that has it sends it later.
+**Items that can't be opened** can't be converted. The move finishes the rest, then shows how many there are, and commits only if the user agrees to leave them behind. An item or file over a limit by itself is treated the same, an item once its `ancestors` have been cut to the newest that fit. A kind the client doesn't know can't be converted either, but there the move stops, and the user is told to update. A file the server lost already is not an obstacle; a device that has it sends it later.
 
 **Items without a hash.** Old saved searches, deletions, and some old notes and versions have none. The converter gives each the first 16 bytes of HMAC-SHA256 under the `rev` key over `legacy`, `kind`, `id` and the item's `modifiedAt` (`deletedAt` for a deletion, `createdAt` for a version), joined by line feeds. A move that is resumed therefore gives the same result. The item's chain then holds just that token: the next edit puts its own token on top of the chain, so with an empty one the converted token would be lost, and the edit would look like a conflict. The format fixture covers the token, but not the chain.
 
@@ -245,7 +245,7 @@ Until then it works offline and nothing is lost by waiting.
 
 ### Deleting the server's notes
 
-"Delete server notes" now clears everything synced: items, files, saved searches, deletions, the wrapped key and any old copy. The state becomes `empty` and the generation goes up by one, or to one above the highest the asking device has seen, whichever is more.
+"Delete server notes" now clears everything synced (until stage 5 only for an account that has had a sealed vault; for the others it does what it does today): items, files, saved searches, deletions, the wrapped key and any old copy. The state becomes `empty` and the generation goes up by one, or to one above the highest the asking device has seen, whichever is more.
 
 Today the devices aren't told, their notes stay marked as synced, and only later edits go up. Instead, a device that finds the account empty after having synced pauses and asks: "The notes on the server were deleted. Upload this device's notes?" [Keep sync paused] [Upload]. Uploading makes a new sync key and sends everything the device holds, except notes it holds only because another device deleted them. If two devices do it at once, the second finds a key already there and joins instead.
 
@@ -294,7 +294,7 @@ To go into SECURITY.md in place of today's list:
 2. The server's new routes. Old ones keep working, so `main` stays releasable.
 3. Sync in web, iOS and the TUI, behind a build-time switch that is off.
 4. Moving, joining and the interface.
-5. One final change turns it on everywhere and refuses the old routes. Documentation goes with it: `sync-protocol.md`, `SYNC-SPEC.md`, `SECURITY.md`, `ARCHITECTURE.md`, the READMEs.
+5. One final change turns it on everywhere, the server's `SEALED_SYNC` setting included, which until then refuses a move and a first key, and refuses the old routes. Documentation goes with it: `sync-protocol.md`, `SYNC-SPEC.md`, `SECURITY.md`, `ARCHITECTURE.md`, the READMEs.
 
 The release is 2.0.0. Its notes tell operators to back up first and to have free disk space for a second copy of their users' data, and tell users to update every device and sync each one beforehand, which avoids conflicts but isn't required.
 

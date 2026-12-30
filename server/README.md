@@ -255,18 +255,20 @@ To add another device without the password, `POST /api/v1/auth/clone-device` wit
 
 The second version of the sync protocol, under `/api/v2`. Everything synced is a sealed item that the server stores and can't read, and an account moves over in one switch. [docs/sync-protocol.md](../docs/sync-protocol.md#version-2-not-yet-in-use) describes the fields, limits and refusals.
 
+**Don't turn it on yet.** `SEALED_SYNC` is `false` by default, and then no account can move: a first key and the start of a move get 403 with `code: "sealed_sync_off"`. No released client can use version 2, every other client of an account that has moved is refused, and there is [no way back](#going-back-to-a-version-before-sealed-sync) for it. The setting is there for developing the clients, on a server without real notes. Turning it off again leaves accounts that have moved working, but they can't replace their key, or take a new one after their notes were deleted from the server.
+
 All of these take a device's API key:
 
 | Route | What it does | Answers |
 |---|---|---|
 | `GET /api/v2/vault` | The account's state (`legacy`, `empty` or `ready`), generation, wrapped key, and any move in progress | 200 |
-| `PUT /api/v2/vault/key` | Stores the first key, or a new wrapping of the present one | 200; 400; 409; 413; 415; 422 |
+| `PUT /api/v2/vault/key` | Stores the first key, or a new wrapping of the present one | 200; 400; 403; 409; 413 |
 | `POST /api/v2/sync/push` | Up to 1,000 items | 200; 400; 409; 413; 507 |
 | `POST /api/v2/sync/pull` | What has changed since a cursor, in pages of up to 16 MiB | 200; 400; 409 |
 | `GET /api/v2/items/{kind}/{id}` | One item | 200; 400; 404; 409 |
 | `PUT /api/v2/blobs/{id}` | Stores one file, as raw bytes | 201 new, 200 held already; 400; 409; 413; 507 |
 | `GET /api/v2/blobs/{id}` | One file | 200; 400; 404; 409 |
-| `POST /api/v2/vault/next` | Starts a move to a new copy under a new key, or carries on with it | 201; 400; 409 |
+| `POST /api/v2/vault/next` | Starts a move to a new copy under a new key, or carries on with it | 201; 400; 403; 409 |
 | `GET /api/v2/vault/next` | What has arrived of the new copy, 2,000 entries to a page | 200; 400; 404 |
 | `PUT /api/v2/vault/next/items` | Adds up to 1,000 items to the new copy | 204; 400; 409; 413; 507 |
 | `PUT /api/v2/vault/next/blobs/{id}` | Adds one file to it | 201 new, 200 held already; 400; 409; 413; 507 |
@@ -510,7 +512,7 @@ When an account moves to sealed sync, its data in the old format, wrapped key in
 
 - **Your backups made before that still hold it**, with the old wrapped key, and so do those made during the 30 days. A user who replaces a key because their old password leaked is protected only once those backups are gone too, so delete them when you no longer need them.
 - **Leave room for a second copy.** During a move, and for 30 days after an upgrade, an account's data is there twice.
-- **Deleted data leaves the database file later than its tables.** SQLite keeps the freed space for new data, so the file doesn't shrink, and what was deleted can be read from the file until it is overwritten. `VACUUM` clears it, and needs free disk space for a second copy of the database while it runs. Stop the server first.
+- **The database file doesn't shrink by itself.** SQLite keeps the freed space for new data, until you run `VACUUM`. The server overwrites what it deletes (`PRAGMA secure_delete`), so it can't be read from the database file afterwards. Three things are outside that: what an older version of the server deleted, which stays readable until the space is used again or you run `VACUUM`; the blocks of SQLite's rollback journal, a temporary file that holds the old content during a write and is then removed but not overwritten; and your backups. `VACUUM` needs free disk space for a second copy of the database while it runs. Stop the server first.
 
 ### Storage Figures
 
@@ -616,6 +618,39 @@ Some migrations rebuild tables, and SQLite's `DROP TABLE` deletes through `ON DE
 A failed migration rolls back and the server exits, leaving the database as it was.
 
 Servers older than migration 004 that were already upgraded with an earlier release lost their child rows at that point, and that can't be repaired here. A full sync from a device that still holds the notes restores them.
+
+### Going Back to a Version Before Sealed Sync
+
+Migration 022 adds tables beside the old ones and changes none of them. An older server still refuses to start on the database, because it doesn't know the migration. To go back:
+
+1. Stop the server and take a backup.
+2. Check that no account has moved. This must print `0`:
+
+   ```bash
+   sqlite3 /opt/jottery/jottery.db "SELECT count(*) FROM vaults;"
+   ```
+
+   **If it prints anything else, you can't go back.** An account counted there has its notes only in the new tables, which an older server can't read, or has deleted them. With [`SEALED_SYNC`](#sealed-sync) off, as it is by default, no account gets there. Restoring a backup from before the first of them moved is then the only way, and loses everything synced since.
+3. Remove what the migration added. If an account has moved after all, the first statements stop with an error and nothing is changed:
+
+   ```bash
+   sqlite3 -bail /opt/jottery/jottery.db <<'SQL'
+   BEGIN IMMEDIATE;
+   CREATE TEMP TABLE moved (accounts INTEGER CHECK (accounts = 0));
+   INSERT INTO moved SELECT count(*) FROM vaults;
+   DROP TABLE unused_blobs;
+   DROP TABLE blobs;
+   DROP TABLE item_blobs;
+   DROP TABLE items;
+   DROP TABLE vault_moves;
+   DROP TABLE vaults;
+   DROP INDEX idx_notes_binned;
+   DELETE FROM _sqlx_migrations WHERE version = 22;
+   COMMIT;
+   SQL
+   ```
+
+4. Start the older server. Everything synced through the newer one is still there. The migration runs again if you upgrade later.
 
 ### Migration Failures
 
