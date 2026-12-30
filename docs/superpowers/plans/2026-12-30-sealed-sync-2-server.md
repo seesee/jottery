@@ -93,8 +93,9 @@ vault_moves(user_id PRIMARY KEY, move_id TEXT, client_id TEXT, generation INTEGE
 items(user_id, generation, kind, id, note_id, rev, ancestors TEXT, gone INTEGER, data BLOB, seq INTEGER,
       client_id, received_at, PRIMARY KEY (user_id, generation, kind, id))
 item_blobs(user_id, generation, kind, item_id, blob_id, PRIMARY KEY (all five)) WITHOUT ROWID
-blobs(user_id, generation, id, data BLOB, received_at, unreferenced_at, PRIMARY KEY (user_id, generation, id))
--- indexes: items(user_id, generation, seq), items(user_id, generation, note_id), item_blobs(user_id, generation, blob_id)
+blobs(user_id, generation, id, data BLOB, received_at, PRIMARY KEY (user_id, generation, id))   -- rows are never updated: SQLite would rewrite the whole file
+unused_blobs(user_id, generation, blob_id, since, PRIMARY KEY (user_id, generation, blob_id)) WITHOUT ROWID   -- held files that no live item names
+-- indexes: items(user_id, generation, seq), items(user_id, generation, note_id), item_blobs(user_id, generation, blob_id), items(client_id), unused_blobs(since)
 ```
 
 An account with no `vaults` row is `legacy` at generation 0 if it has any row in `notes`, `note_versions`, `saved_searches`, `note_deletions` or `wrapped_keys`, and otherwise `empty` at 0.
@@ -172,9 +173,9 @@ Acceptance is the spec's four rules. A `version` whose id exists is accepted and
 
 **Interfaces:**
 - Consumes: `VaultRepository::require`, `ItemRepository::put`.
-- Produces: `PUT /api/v2/blobs/{id}?generation=&keyId=`, body `application/octet-stream` → 201, or 200 if already held; `GET` of the same → the bytes, `application/octet-stream`, `Cache-Control: no-store`, or 404. `BlobRepository::put(conn, user_id, generation, id, &[u8], now) -> Result<bool, sqlx::Error>`, true when new. `BlobRepository::refresh_references(conn, user_id, generation)`, which sets or clears `unreferenced_at`.
+- Produces: `PUT /api/v2/blobs/{id}?generation=&keyId=`, body `application/octet-stream` → 201, or 200 if already held; `GET` of the same → the bytes, `application/octet-stream`, `Cache-Control: no-store`, or 404. `BlobRepository::put(conn, user_id, generation, id, &[u8], now) -> Result<bool, sqlx::Error>`, true when new. `BlobRepository::refresh_references(conn, user_id, generation)`, which adds and removes rows of `unused_blobs` and never updates `blobs`.
 
-A file nothing names yet starts with `unreferenced_at` set to its arrival. A link from any item that isn't `gone`, versions included, clears it.
+A file nothing names yet starts with a row in `unused_blobs`, `since` its arrival. A link from any item that isn't `gone`, versions included, removes the row. A row that stays keeps its `since`.
 
 - [ ] **Step 1: Write the failing tests**: exact bytes back, for the 256 byte values; a second `PUT` with other bytes gets 200 and leaves the first; under 29 bytes gets 400; over the account's limit gets 413; over quota gets 507; wrong generation gets `vault_changed`; another account's file gets 404; `a_late_file_tells_the_other_devices`: when a live note already names it, that note gets a new `seq`, so a device that found the file missing hears of it.
 - [ ] **Step 2: Run.** Expected: FAIL.
