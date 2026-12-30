@@ -227,3 +227,62 @@ async fn blobs_the_client_already_has_do_not_count() {
     assert_eq!(page["notes"].as_array().unwrap().len(), 3);
     assert_eq!(page["hasMore"], json!(false));
 }
+
+#[tokio::test]
+async fn an_edit_during_a_pull_that_is_cut_short_hides_no_other_note() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    // A pool opens a connection only when it first needs one, and by the time the
+    // push had its own, the pull would be over
+    drop((db.pool.acquire().await.unwrap(), db.pool.acquire().await.unwrap()));
+
+    // Many times over, as the edit has to land between two reads of the pull
+    for round in 0..30 {
+        let user =
+            create_user(&db.pool, &format!("{}@example.com", new_id()), &random_password()).await;
+        let (_, key) = create_device(&db.pool, &user).await;
+        let (first, left_out, large) = (new_id(), new_id(), new_id());
+        let small = new_id();
+        let mut notes = vec![
+            note_with_attachments(&first, "text", TIME, &[&small]),
+            note_with_attachments(&left_out, "text", TIME, &[&large]),
+        ];
+        notes.extend((0..100).map(|_| note(&new_id(), "text", TIME)));
+        let mut all: Vec<String> =
+            notes.iter().map(|n| n["id"].as_str().unwrap().to_string()).collect();
+        all.sort();
+        push(&app, &key, json!({ "notes": notes })).await;
+        store_blob(&db.pool, &small, 1).await;
+        store_blob(&db.pool, &large, PULL_BLOB_BUDGET_BYTES).await;
+
+        let edits = async {
+            for edit in 0..5 {
+                let edited = note(&left_out, &format!("edit {edit}"), TIME);
+                push(&app, &key, json!({ "notes": [edited] })).await;
+            }
+        };
+        let (mut page, ()) =
+            tokio::join!(pull(&app, &key, json!({ "cursor": "", "limit": 500 })), edits);
+
+        // By the cursor alone, until there is nothing new, so that an edit after the
+        // last page counts too. The large file is named as known, which keeps the
+        // test quick
+        let mut seen = std::collections::HashMap::new();
+        while page["hasMore"] == json!(true) || page["notes"] != json!([]) {
+            for note in page["notes"].as_array().unwrap() {
+                let field = |name: &str| note[name].as_str().unwrap().to_string();
+                seen.insert(field("id"), field("content"));
+            }
+            let next = json!({
+                "cursor": page["nextCursor"], "limit": 500, "knownAttachmentIds": [large],
+            });
+            page = pull(&app, &key, next).await;
+        }
+
+        assert_eq!(seen[&left_out], "edit 4", "round {round}");
+        let mut seen: Vec<String> = seen.into_keys().collect();
+        seen.sort();
+        assert_eq!(seen.len(), all.len(), "round {round}: notes were skipped");
+        assert_eq!(seen, all);
+    }
+}
