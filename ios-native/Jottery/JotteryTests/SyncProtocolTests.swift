@@ -237,6 +237,31 @@ struct SyncProtocolTests {
         #expect(try fixture.syncRepo.getMetadata()?.pullCursor == "c2")
     }
 
+    /// The cursor has moved past the pages that arrived, so no later sync brings them. A
+    /// save from the list's old copy would then overwrite the other device's edit.
+    @Test(arguments: [false, true])
+    @MainActor func whatArrivedBeforeASyncFailedIsInTheList(full: Bool) async throws {
+        let (state, fixture) = try makeSyncingState()
+        let service = fixture.service
+        await service.setPostSyncHandler { [weak state] in await state?.handlePostSyncCompletion($0, from: service) }
+        let old = try synced(fixture.repo, content: "old")
+        try fixture.syncRepo.updateLastSync(at: hasSyncedBefore)
+        try await state.loadNotes()
+        let oldHash = try #require(old.contentHash)
+        ScriptedServerProtocol.pullReplies = [
+            page(notes: [try remoteNote(
+                id: old.id, content: "edited elsewhere", contentHash: "new", parentHash: oldHash, hashChain: ["new", oldHash]
+            )], hasMore: true, nextCursor: "c1"),
+            .init(status: 500),
+        ]
+
+        if full { await state.forceFullSync() } else { await state.triggerSync() }
+
+        #expect(state.notes.map(\.content) == ["edited elsewhere"])
+        #expect(state.syncError != nil)
+        #expect(state.lastSyncAt == nil, "it didn't finish")
+    }
+
     @Test func theNextPullStartsFromTheStoredCursor() async throws {
         let fixture = try makeFixture()
         try fixture.syncRepo.updatePullCursor("stored")
@@ -3472,6 +3497,46 @@ struct SyncProtocolTests {
         #expect(Date.isLater(try #require(server.note).modifiedAt, than: Self.deletedElsewhereAt))
         let copies = try fixture.repo.listActive(key: key).filter { $0.id != server.id }
         #expect(copies.map(\.content) == (strategy == .keepBoth ? ["mine"] : []))
+    }
+
+    /// The conflict isn't kept when the app closes, and neither is news of the deletion.
+    @Test(arguments: [DeletionNews.push, .pull])
+    func aNoteWithAWaitingConflictOutlivesARelaunchAndADeletionElsewhere(news: DeletionNews) async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none)
+        server.reportsSkipped = news == .push
+        if news == .pull { ScriptedServerProtocol.pullReplies = [deletionPage(server.id)] }
+        let relaunched = SyncService(
+            syncClient: scriptedClient(), noteRepo: fixture.repo, syncRepo: fixture.syncRepo,
+            versionRepo: fixture.versionRepo, attachmentRepo: fixture.attachmentRepo,
+            savedSearchRepo: SavedSearchRepository(db: fixture.db), key: key
+        )
+
+        try await relaunched.sync()
+        try await relaunched.sync()
+
+        let kept = try #require(try fixture.repo.getRaw(id: server.id))
+        #expect(!kept.deleted)
+        #expect(try fixture.repo.decrypt(kept, key: key).content == "mine")
+        #expect(server.note?.contentHash == kept.contentHash, "and the other devices get it back")
+    }
+
+    /// With the server's copy gone, it takes an edit later than the deletion without
+    /// asking. The user hadn't chosen yet, so what the conflict held stays in history.
+    @Test func theServersTextStaysInHistoryWhenADeletionSettlesItsConflict() async throws {
+        let (fixture, server) = try await conflictThenDeletedElsewhere(news: .none)
+        server.tombstone = "2026-11-05T07:00:00Z"
+
+        try await fixture.service.sync()
+        let accepted = try #require(server.note)
+        ScriptedServerProtocol.pullReplies = [page(notes: [accepted])]
+        try await fixture.service.sync()
+
+        #expect(await fixture.service.pendingConflicts.isEmpty, "both sides would say the same")
+        #expect(try fixture.repo.get(id: server.id, key: key)?.content == "mine")
+        let history = try fixture.versionRepo.getVersions(noteId: server.id).map {
+            try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0.content), key: key)
+        }
+        #expect(history.contains("theirs"))
     }
 
     /// Keep Mine always sends the note, so it needn't have heard.
