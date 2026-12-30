@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub mod blobs;
+pub mod moves;
 pub mod sync;
 pub mod vault;
 
@@ -41,6 +42,9 @@ pub const MAX_MISSING_BLOBS: usize = 1000;
 /// How much one page of a pull may carry, by `counted_size`; the first item always
 /// goes. Also how much the server's copies in one push's reply may take.
 pub const PAGE_BYTES: i64 = 16 * 1024 * 1024;
+
+/// How long a move may go without activity before another device can take it over.
+pub const MOVE_IDLE_MINUTES: i64 = 15;
 
 /// The most sealed data one item may hold: a note's content, and room for all that
 /// is sealed with it.

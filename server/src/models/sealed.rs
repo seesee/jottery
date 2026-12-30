@@ -72,6 +72,14 @@ pub struct SealedItem {
     pub data: String,
 }
 
+/// An item in a copy being prepared, for the device to see that it has arrived.
+#[derive(Serialize, sqlx::FromRow)]
+pub struct PreparedItem {
+    pub kind: String,
+    pub id: String,
+    pub rev: String,
+}
+
 /// Which vault a request means. It is refused unless both are the account's.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]

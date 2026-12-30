@@ -65,7 +65,7 @@ impl VaultRepository {
         Err(Self::changed())
     }
 
-    fn changed() -> AppError {
+    pub fn changed() -> AppError {
         AppError::Coded {
             status: StatusCode::CONFLICT,
             code: "vault_changed",

@@ -28,7 +28,8 @@ CREATE TABLE vault_moves (
     client_id TEXT REFERENCES clients(id) ON DELETE SET NULL,
     generation INTEGER NOT NULL,            -- The one being prepared
     started_at TEXT NOT NULL,
-    active_at TEXT NOT NULL
+    active_at TEXT NOT NULL,
+    prepared_bytes INTEGER NOT NULL DEFAULT 0 -- What the new copy takes, for the quota
 );
 
 CREATE TABLE items (

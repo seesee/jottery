@@ -22,24 +22,28 @@ use crate::{
 
 const BYTES: &str = "application/octet-stream";
 
-fn check_id(id: &str) -> AppResult<()> {
+pub(super) fn check_id(id: &str) -> AppResult<()> {
     if !is_id(id) {
         return Err(AppError::BadRequest("Invalid file id".to_string()));
     }
     Ok(())
 }
 
-/// The body, read no further than `limit` bytes.
-async fn read_file(mut request: Request, limit: usize) -> AppResult<Bytes> {
+/// The body, read no further than `limit` bytes, if it can be a sealed file.
+pub(super) async fn read_file(mut request: Request, limit: usize) -> AppResult<Bytes> {
     // In place of the app's limit, which is far smaller than a file's
     DefaultBodyLimit::max(limit).apply(&mut request);
-    Bytes::from_request(request, &()).await.map_err(|rejection| {
+    let data = Bytes::from_request(request, &()).await.map_err(|rejection| {
         if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
             AppError::PayloadTooLarge("The file is over the upload limit".to_string())
         } else {
             AppError::BadRequest("The file can't be read".to_string())
         }
-    })
+    })?;
+    if data.len() < MIN_SEALED_BYTES {
+        return Err(AppError::BadRequest("The file is too short to be sealed".to_string()));
+    }
+    Ok(data)
 }
 
 /// Store one file: 201 if it is new, and 200 if one is held under its id, which
@@ -60,14 +64,9 @@ pub async fn put_blob(
     let limit = {
         let mut conn = state.pool.acquire().await?;
         VaultRepository::require(&mut conn, user_id, vault.generation, &vault.key_id).await?;
-        let allowance = Allowance::read(&mut conn, user_id, &state.config).await?;
-        let account = usize::try_from(allowance.max_upload_mb).unwrap_or(0);
-        account.saturating_mul(1024 * 1024).min(state.config.max_payload_size)
+        Allowance::read(&mut conn, user_id, &state.config).await?.file_limit(&state.config)
     };
     let data = read_file(request, limit).await?;
-    if data.len() < MIN_SEALED_BYTES {
-        return Err(AppError::BadRequest("The file is too short to be sealed".to_string()));
-    }
 
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     VaultRepository::require(&mut tx, user_id, vault.generation, &vault.key_id).await?;

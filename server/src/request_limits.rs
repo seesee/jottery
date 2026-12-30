@@ -32,8 +32,13 @@ const BULK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 fn is_bulk(path: &str) -> bool {
     matches!(
         path,
-        "/api/v1/sync/push" | "/api/v1/sync/pull" | "/api/v2/sync/push" | "/api/v2/sync/pull"
+        "/api/v1/sync/push"
+            | "/api/v1/sync/pull"
+            | "/api/v2/sync/push"
+            | "/api/v2/sync/pull"
+            | "/api/v2/vault/next/items"
     ) || path.starts_with("/api/v2/blobs/")
+        || path.starts_with("/api/v2/vault/next/blobs/")
 }
 
 #[derive(Clone)]

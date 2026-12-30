@@ -541,6 +541,36 @@ async fn a_stale_if_match_gets_key_changed() {
 }
 
 #[tokio::test]
+async fn of_two_rewraps_sent_at_once_one_wins() {
+    let f = setup().await;
+
+    // Many times over, as one race can come out right by luck
+    for _ in 0..20 {
+        let (_, _, api_key) = account(&f.db).await;
+        let (_, key_id) = ready_vault(&f.app, &api_key).await;
+        let read = vault(&f.app, &api_key).await["keyUpdatedAt"].clone();
+        let read = read.as_str();
+
+        let (first, second) = race(
+            &f.db.pool,
+            put_key(&f.app, &api_key, key_body(1, &key_id, "mine"), read),
+            put_key(&f.app, &api_key, key_body(1, &key_id, "yours"), read),
+        )
+        .await;
+
+        let (wrapped_key, loser) = if first.0 == StatusCode::OK {
+            ("mine", second)
+        } else {
+            assert_eq!(second.0, StatusCode::OK, "neither won: {} {}", first.1, second.1);
+            ("yours", first)
+        };
+        assert_eq!(loser.0, StatusCode::CONFLICT, "{}", loser.1);
+        assert_eq!(loser.1["code"], "key_changed");
+        assert_eq!(vault(&f.app, &api_key).await["wrappedKey"], json!(wrapped_key));
+    }
+}
+
+#[tokio::test]
 async fn a_put_without_a_condition_is_refused() {
     let f = setup().await;
     let key_id = new_key_id();

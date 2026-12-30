@@ -12,7 +12,7 @@ use crate::{
         auth::{validate_wrapped_blob, write_condition, WriteCondition},
         extractors::AuthClient,
     },
-    db::VaultRepository,
+    db::{MoveRepository, VaultRepository},
     error::{AppError, AppResult},
     models::{VaultResponse, VaultState},
     AppState,
@@ -95,6 +95,13 @@ pub async fn put_key(
         // An account emptied at some generation doesn't go back below it
         && generation >= vault.generation
     {
+        // An account can be emptied during a move. What is being prepared is sealed
+        // under a key of its own, and may be at the very generation named here
+        let in_progress =
+            VaultRepository::current_move(&mut tx, &client.user_id, &client.client_id).await?;
+        if let Some(found) = in_progress {
+            return Err(MoveRepository::in_progress(found));
+        }
         VaultRepository::put_first_key(
             &mut tx,
             &client.user_id,

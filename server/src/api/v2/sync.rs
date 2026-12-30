@@ -92,14 +92,21 @@ pub fn validate_item(item: &SealedItem, config: &Config) -> AppResult<Vec<u8>> {
     Ok(data)
 }
 
-/// Check every item of a push, and pair each with its counted size.
-fn validate_push<'a>(
+/// Check every item of one request, and pair each with its counted size. The other
+/// number is the size of them all.
+pub(super) fn validate_items<'a>(
     items: &'a [SealedItem],
     user_id: &str,
     config: &Config,
-) -> AppResult<Vec<(&'a SealedItem, i64)>> {
+) -> AppResult<(Vec<(&'a SealedItem, i64)>, i64)> {
+    if items.len() > MAX_PUSH_ITEMS {
+        return Err(AppError::PayloadTooLarge(format!(
+            "A request holds at most {MAX_PUSH_ITEMS} items"
+        )));
+    }
+
     let mut seen = HashSet::new();
-    items
+    let sized: Vec<_> = items
         .iter()
         .map(|item| {
             let data = validate_item(item, config)?;
@@ -109,13 +116,15 @@ fn validate_push<'a>(
             }
             Ok((item, counted_size(user_id, item, data.len())))
         })
-        .collect()
+        .collect::<AppResult<_>>()?;
+    let size = sized.iter().map(|(_, size)| size).sum();
+    Ok((sized, size))
 }
 
 /// What an account may still store. It is read inside the push's transaction, so
 /// that two pushes can't both take the last of it.
 pub(super) struct Allowance {
-    pub(super) max_upload_mb: i64,
+    max_upload_mb: i64,
     used: i64,
     /// In bytes; `None` when quotas aren't enforced.
     quota: Option<i64>,
@@ -147,12 +156,26 @@ impl Allowance {
     }
 
     /// The limit on one request, whatever becomes of its items.
-    fn check_upload(&self, size: i64) -> AppResult<()> {
+    pub(super) fn check_upload(&self, size: i64) -> AppResult<()> {
         if size > self.max_upload_mb * 1024 * 1024 {
             return Err(AppError::PayloadTooLarge(format!(
                 "The upload is over your limit of {}MB",
                 self.max_upload_mb
             )));
+        }
+        Ok(())
+    }
+
+    /// The limit on one file, in bytes: the account's, up to the server's own.
+    pub(super) fn file_limit(&self, config: &Config) -> usize {
+        let account = usize::try_from(self.max_upload_mb).unwrap_or(0);
+        account.saturating_mul(1024 * 1024).min(config.max_payload_size)
+    }
+
+    /// The limit on one copy of the vault, by its whole size.
+    pub(super) fn check_quota(&self, total: i64) -> AppResult<()> {
+        if self.quota.is_some_and(|quota| total > quota) {
+            return Err(AppError::StorageQuotaExceeded);
         }
         Ok(())
     }
@@ -169,10 +192,7 @@ impl Allowance {
     /// Count what is about to be stored against the quota.
     pub(super) fn add(&mut self, size: i64) -> AppResult<()> {
         self.growth += size;
-        if self.quota.is_some_and(|quota| self.used + self.growth > quota) {
-            return Err(AppError::StorageQuotaExceeded);
-        }
-        Ok(())
+        self.check_quota(self.used + self.growth)
     }
 
     /// Housekeeping corrects this to what is really stored, every hour.
@@ -315,15 +335,9 @@ pub async fn push(
     body: Result<Json<SealedPushRequest>, JsonRejection>,
 ) -> AppResult<Json<SealedPushResponse>> {
     let SealedPushRequest { generation, key_id, items } = read_body(body)?;
-    if items.len() > MAX_PUSH_ITEMS {
-        return Err(AppError::PayloadTooLarge(format!(
-            "A push holds at most {MAX_PUSH_ITEMS} items"
-        )));
-    }
     // All that can fail on the input alone, before taking the write lock
     let user_id = client.user_id.as_str();
-    let sized = validate_push(&items, user_id, &state.config)?;
-    let size = sized.iter().map(|(_, size)| size).sum();
+    let (sized, size) = validate_items(&items, user_id, &state.config)?;
 
     // One transaction, with the write lock from the start: the vault and the heads
     // can't change between being read and being written over, and a pull never sees
