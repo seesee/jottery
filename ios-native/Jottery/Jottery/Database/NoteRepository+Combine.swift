@@ -38,23 +38,7 @@ extension NoteRepository {
         var record = NoteRecord.new(encryptedContent: contentJSON, encryptedTags: tagsJSON)
         record.attachments = String(decoding: try JSONEncoder().encode(copies), as: UTF8.self)
 
-        let contentHash = HashChainService.computeContentHash(
-            encryptedContent: contentJSON,
-            encryptedTags: try tags.map { try CryptoService.encryptTagForSync($0, key: key) },
-            attachmentIds: copies.map(\.id).sorted(),
-            pinned: record.pinned,
-            archived: record.archived,
-            locked: record.locked,
-            syntaxLanguage: record.syntaxLanguage,
-            wordWrap: record.wordWrap,
-            showPreview: record.showPreview,
-            color: record.color
-        )
-        record.contentHash = contentHash
-        let hashChain = HashChainService.updateHashChain(currentHash: contentHash, parentChain: [])
-        record.hashChain = String(decoding: try JSONEncoder().encode(hashChain), as: UTF8.self)
-
-        let finished = record
+        let combined = record
         try db.dbPool.write { db in
             for (original, copy) in zip(originals, copies) {
                 // Copied inside the database, so a large file never passes through
@@ -65,9 +49,9 @@ extension NoteRepository {
                 """, arguments: [copy.id, original.data])
                 guard db.changesCount > 0 else { throw NoteCombining.Failure.attachmentNotOnDevice }
             }
-            try finished.insert(db)
-            try Self.softDelete(ids: notes.map(\.id), at: Date().iso8601, in: db)
+            try recordNew(combined, key: key, in: db)
+            try softDelete(ids: notes.map(\.id), at: Date().iso8601, key: key, in: db)
         }
-        return finished.id
+        return combined.id
     }
 }

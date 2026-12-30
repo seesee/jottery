@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -8,10 +9,10 @@ struct VersionRepository: Sendable {
 
     // MARK: - Create
 
-    /// Put a note's state into its history. See `createVersion(from:reason:in:)`.
-    func createVersion(from record: NoteRecord, reason: String) throws {
+    /// Put a note's state into its history. See `createVersion(from:reason:key:in:)`.
+    func createVersion(from record: NoteRecord, reason: String, key: SymmetricKey? = nil) throws {
         try db.dbPool.write { db in
-            try Self.createVersion(from: record, reason: reason, in: db)
+            try Self.createVersion(from: record, reason: reason, key: key, in: db)
         }
     }
 
@@ -23,8 +24,24 @@ struct VersionRepository: Sendable {
     /// to go up, `record.version` is still the number of an earlier state. Once
     /// the server takes that state, its version is given the number too, so that
     /// it's sent like any other.
-    static func createVersion(from record: NoteRecord, reason: String, in db: Database) throws {
+    ///
+    /// Once this device has joined a sealed account, every version has a UUID and may go
+    /// up, whether or not the server has had that state. One that's this device's alone
+    /// stays so: it gets no number, and its state isn't stored again under a UUID. `key`
+    /// is for a note from before there were hashes, which has its token as one then.
+    static func createVersion(from record: NoteRecord, reason: String, key: SymmetricKey?, in db: Database) throws {
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
+        guard try !SyncRepository.isJoined(in: db) else {
+            guard !history.contains(where: { $0.isSameState(as: record) }) else { return }
+            var version = NoteVersionRecord.from(record, reason: reason)
+            version.versionKey = CryptoService.generateUUID()
+            version.extra = record.extra
+            if key != nil { version.contentHash = try record.ownToken(key: key, in: db) }
+            guard !history.contains(where: { $0.contentHash != nil && $0.contentHash == version.contentHash
+                && $0.hasSameAttachments(as: record) }) else { return }
+            try version.insert(db)
+            return
+        }
         let sameState = history.filter { $0.isSameState(as: record) }
         guard sameState.allSatisfy(\.isDeviceLocal) else { return }
 
@@ -89,7 +106,4 @@ struct VersionRepository: Sendable {
             try record.insert(db, onConflict: .ignore)
         }
     }
-
-    // MARK: - Delete
-
 }

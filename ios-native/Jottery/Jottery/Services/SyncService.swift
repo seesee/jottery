@@ -548,7 +548,7 @@ actor SyncService {
                 changes.updatedIds.insert(accepted.id)
                 // Create a version snapshot of the accepted state
                 if let record = try noteRepo.getRaw(id: accepted.id) {
-                    try versionRepo.createVersion(from: record, reason: "sync")
+                    try versionRepo.createVersion(from: record, reason: "sync", key: key)
                 }
             } catch {
                 Log.debug("[Sync] push: failed to mark accepted note \(accepted.id): \(error)")
@@ -1250,6 +1250,7 @@ actor SyncService {
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
             try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
+                let isJoined = try SyncRepository.isJoined(in: db)
                 try keepServerSideInHistory(of: conflict, over: record, syncedAt: now, in: db)
                 var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 if strategy == .keepBothDrawings {
@@ -1257,6 +1258,11 @@ actor SyncService {
                     // would show its pages as lines.
                     if stored == nil { local.syntaxLanguage = conflict.serverSyntaxLanguage ?? local.syntaxLanguage }
                     local = try withDrawingsOfBothSides(local, conflict: conflict)
+                    if !isJoined { try noteRepo.stampEdit(&local, key: key) }
+                }
+                if isJoined {
+                    local.version = conflict.serverVersion.oneMoreOrMost
+                    return [try noteRepo.settled(local, over: stored, onto: conflict, at: date, in: db)]
                 }
                 if stored == nil { local = try bringingBack(local, at: date, in: db) }
                 // The choice is an edit made now. With its old time the note would
@@ -1274,8 +1280,11 @@ actor SyncService {
             try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
                 try keepInHistory(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
-                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
-                try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", in: db)
+                let updated = try applyingServerCopy(from: conflict, to: record, syncedAt: now, in: db)
+                try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", key: key, in: db)
+                if try SyncRepository.isJoined(in: db) {
+                    return [try takingServerSide(updated, of: conflict, over: stored, at: date, in: db)]
+                }
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [isGone ? try bringingBack(updated, at: date, in: db) : updated]
             }
@@ -1290,7 +1299,13 @@ actor SyncService {
             try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
                 let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
-                let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key)
+                let updated = try applyingServerCopy(from: conflict, to: record, syncedAt: now, in: db)
+                if try SyncRepository.isJoined(in: db) {
+                    var copy = try Self.copyOfLocalSide(local, key: key, in: db)
+                    copy.extra = local.extra
+                    try NoteRepository.giveFirstToken(&copy, in: db)
+                    return [try noteRepo.settled(updated, over: stored, onto: conflict, at: date, in: db), copy]
+                }
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
                 return [
                     isGone ? try bringingBack(updated, at: date, in: db) : updated,
@@ -1327,7 +1342,6 @@ actor SyncService {
         var merged = record
         merged.content = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(text, key: key))
         merged.attachments = Self.encodeAttachments(attachments)
-        try noteRepo.stampEdit(&merged, key: key)
         return merged
     }
 
@@ -1375,6 +1389,32 @@ actor SyncService {
     /// back into every other device's.
     private static func isGoneFromServer(_ updated: NoteRecord, conflict: ConflictInfo) -> Bool {
         conflict.serverDeletedForGoodAt != nil && !updated.deleted
+    }
+
+    /// Joined, for Keep Server: `updated`, which is the server's side of `conflict`, with
+    /// the server's token. It gets none of its own and has nothing to send, or two devices
+    /// that both choose this would be in conflict again, over the same text. If the note has
+    /// been deleted for good elsewhere, that's the server's side, and is carried out as a
+    /// pulled deletion is, by way of the bin.
+    private func takingServerSide(
+        _ updated: NoteRecord, of conflict: ConflictInfo, over stored: NoteRecord?, at date: String, in db: Database
+    ) throws -> NoteRecord {
+        if stored == nil {
+            let isSent = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": updated.id])?.sent == true
+            // What the server has is this device's own deletion by now
+            if isSent { return try noteRepo.settled(updated, over: nil, onto: conflict, at: date, in: db) }
+            try SyncRepository.cancelDeletion(id: updated.id, in: db)
+        }
+        guard conflict.serverDeletedForGoodAt != nil else { return updated }
+        var held = updated
+        if !held.deleted {
+            let now = Date().iso8601
+            held.deleted = true
+            held.deletedAt = now
+            held.localDeletedAt = now
+        }
+        held.deletedElsewhere = true
+        return held
     }
 
     /// `record` set to outlast its own deletion: the note had been deleted for good
@@ -1436,23 +1476,21 @@ actor SyncService {
     ) throws {
         // A version nobody can open would only stop `VaultReKeyService`.
         guard !conflict.serverUnreadable else { return }
-        var server = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: syncedAt, key: key)
+        var server = try applyingServerCopy(from: conflict, to: record, syncedAt: syncedAt, in: db)
         server.modifiedAt = SyncValidation.isTimestamp(conflict.serverModifiedAt) ? conflict.serverModifiedAt : syncedAt
-        try VersionRepository.createVersion(from: server, reason: "pre-overwrite", in: db)
+        try VersionRepository.createVersion(from: server, reason: "pre-overwrite", key: key, in: db)
     }
 
     /// `record` as the server has it. Later pulls skip a note whose hash matches,
-    /// so anything left out here would stay different for good.
-    private static func applyingServerCopy(
-        from conflict: ConflictInfo,
-        to record: NoteRecord,
-        syncedAt: String,
-        key: SymmetricKey
+    /// so anything left out here would stay different for good. Joined, that's its dates
+    /// and its whole chain as well.
+    private func applyingServerCopy(
+        from conflict: ConflictInfo, to record: NoteRecord, syncedAt: String, in db: Database
     ) throws -> NoteRecord {
         var updated = record
         updated.content = conflict.serverEncryptedContent
-        updated.tags = try syncTagsToStorageTags(conflict.serverEncryptedTags, key: key)
-        updated.attachments = encodeAttachments(conflict.serverAttachments)
+        updated.tags = try Self.syncTagsToStorageTags(conflict.serverEncryptedTags, key: key)
+        updated.attachments = Self.encodeAttachments(conflict.serverAttachments)
         updated.version = conflict.serverVersion
         updated.pinned = conflict.serverPinned
         // An older server's conflicts don't carry these. One that sends
@@ -1485,6 +1523,13 @@ actor SyncService {
         updated.deletedElsewhere = false
         updated.extra = try ExtraFields.seal(conflict.serverExtra ?? [:], key: key)
         updated.syncedAt = syncedAt
+        if try SyncRepository.isJoined(in: db) {
+            updated.hashChain = try NoteRecord.encoded(conflict.repairedServerChain)
+            if let createdAt = conflict.serverCreatedAt, SyncValidation.isTimestamp(createdAt) {
+                updated.createdAt = createdAt
+            }
+            if SyncValidation.isTimestamp(conflict.serverModifiedAt) { updated.modifiedAt = conflict.serverModifiedAt }
+        }
         return updated
     }
 
@@ -1506,9 +1551,9 @@ actor SyncService {
         let local = try readableLocalSide(record, conflict: conflict)
         guard let unsavedEdit else { return record }
         if local != nil {
-            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", key: key, in: db)
         }
-        return try noteRepo.applying(unsavedEdit, to: record, key: key)
+        return try noteRepo.editing(record, with: unsavedEdit, key: key, in: db) ?? record
     }
 
     /// Put the local side into history, before Keep Server replaces it.
@@ -1520,13 +1565,12 @@ actor SyncService {
         // them all.
         let local = try readableLocalSide(record, conflict: conflict)
         if local != nil {
-            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", in: db)
+            try VersionRepository.createVersion(from: record, reason: "pre-overwrite", key: key, in: db)
         }
 
         guard let unsavedEdit, unsavedEdit.content != local?.content || unsavedEdit.tags != local?.tags else { return }
-        try VersionRepository.createVersion(
-            from: noteRepo.applying(unsavedEdit, to: record, key: key), reason: "pre-overwrite", in: db
-        )
+        guard let edited = try noteRepo.editing(record, with: unsavedEdit, key: key, in: db) else { return }
+        try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)
     }
 
     /// A new note holding what `record` says, for Keep Both. Its attachments are

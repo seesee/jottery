@@ -40,7 +40,10 @@ struct ChangeVault: Sendable {
 
     private var key: SymmetricKey { Self.key }
 
-    init(_ start: Start) throws {
+    /// Every item of a joined vault has fields that this client doesn't know.
+    static let extra = #"{"from":"later"}"#
+
+    init(_ start: Start, joined: Bool = false) throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-change-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -68,6 +71,14 @@ struct ChangeVault: Sendable {
             try note.insert(db)
             for search in searches { try search.insert(db) }
         }
+        if joined {
+            try join()
+            for table in ["notes", "saved_searches"] { try set("extra = ?", [try Self.sealed(Self.extra)], on: table) }
+        }
+    }
+
+    func join() throws {
+        try sync.join(syncKey: Self.syncKey, generation: 1, keyId: SyncKeys(syncKey: Self.syncKey).keyId, key: key)
     }
 
     private static func record(_ start: Start) throws -> NoteRecord {
@@ -195,12 +206,15 @@ struct ChangeVault: Sendable {
     private static func known(_ text: String) -> String {
         if knownNames.contains(text) || text.hasPrefix("2026-01-") { return text }
         if text == fileId { return "file" }
-        if text == legacyToken { return "legacy" }
-        return "new"
+        if text == legacyToken || text == legacySearchToken { return "legacy" }
+        // 16 random bytes, where a hash of the contents has 64 digits
+        return text.utf8.count == 22 ? "token" : "new"
     }
 
     /// The token that every device makes for the note as `unhashed` has it.
     static let legacyToken = try! SyncKeys(syncKey: syncKey).legacyToken(kind: "note", id: noteId, date: modifiedAt)
+    static let legacySearchToken = try! SyncKeys(syncKey: syncKey)
+        .legacyToken(kind: "search", id: searchId, date: modifiedAt)
     static let syncKey = Data(repeating: 9, count: 32)
 
     // MARK: - A Conflict
@@ -241,6 +255,8 @@ struct Change: Sendable, CustomTestStringConvertible {
     var unjoined = Unjoined.hashed
     /// What is different about the note afterwards, apart from what every change does.
     var fields: [String: String] = [:]
+    /// Likewise on a joined device, where that differs.
+    var joinedFields: [String: String]?
     /// The versions it makes, as `storedVersions` has them. `OWN` is where the note was.
     var versions: [String] = []
     var setUp: @Sendable (ChangeVault) async throws -> Void = { _ in }
@@ -271,6 +287,7 @@ extension Change {
         Change(
             name: "text of a note archived and locked elsewhere",
             fields: ["content": "after", "archived_at": "2026-01-05T00:00:00.000Z", "locked_at": "2026-01-04T00:00:00.000Z"],
+            joinedFields: ["content": "after"],
             setUp: {
                 try $0.set("archived = 1, archived_at = '2026-01-05T00:00:00Z', locked = 1, locked_at = '2026-01-04T00:00:00Z'")
             }
@@ -341,44 +358,44 @@ extension Change {
     private static let inBin = "deleted = 1, deleted_at = '2026-01-05T00:00:00.000Z', local_deleted_at = '2026-01-05T00:00:00.000Z'"
 
     static let flags: [Change] = [
-        Change(name: "pin", unjoined: .marked, fields: ["pinned": "1"]) { try $0.notes.togglePin(id: noteId) },
+        Change(name: "pin", unjoined: .marked, fields: ["pinned": "1"]) { try $0.notes.togglePin(id: noteId, key: key) },
         Change(name: "unpin", unjoined: .marked, fields: ["pinned": "0"], setUp: { try $0.set("pinned = 1") }) {
-            try $0.notes.togglePin(id: noteId)
+            try $0.notes.togglePin(id: noteId, key: key)
         },
         Change(name: "lock", unjoined: .marked, fields: ["locked": "1", "locked_at": "new"]) {
-            try $0.notes.toggleLock(id: noteId)
+            try $0.notes.toggleLock(id: noteId, key: key)
         },
         Change(
             name: "unlock", unjoined: .marked, fields: ["locked": "0", "locked_at": "-"],
             setUp: { try $0.set("locked = 1, locked_at = '2026-01-04T00:00:00.000Z'") }
-        ) { try $0.notes.toggleLock(id: noteId) },
+        ) { try $0.notes.toggleLock(id: noteId, key: key) },
         Change(name: "archive", unjoined: .marked, fields: ["archived": "1", "archived_at": "new"]) {
-            let date = try $0.notes.archive(id: noteId)
+            let date = try $0.notes.archive(id: noteId, key: key)
             #expect(try $0.notes.getRaw(id: noteId)?.archivedAt == date.iso8601)
         },
         Change(name: "archive many", unjoined: .marked, fields: ["archived": "1", "archived_at": "new"]) {
-            try $0.notes.archive(ids: [noteId])
+            try $0.notes.archive(ids: [noteId], key: key)
         },
         Change(
             name: "unarchive", unjoined: .marked, fields: ["archived": "0", "archived_at": "-"],
             setUp: { try $0.set("archived = 1, archived_at = '2026-01-04T00:00:00.000Z'") }
-        ) { try $0.notes.unarchive(id: noteId) },
+        ) { try $0.notes.unarchive(id: noteId, key: key) },
         Change(
             name: "restore from the bin", unjoined: .marked,
             fields: ["deleted": "0", "deleted_at": "-", "local_deleted_at": "-"], setUp: { try $0.set(inBin) }
-        ) { try $0.notes.restore(id: noteId) },
+        ) { try $0.notes.restore(id: noteId, key: key) },
         Change(
             name: "restore one that another device deleted", starts: [.clean, .unhashed], unjoined: .marked,
             fields: ["deleted": "0", "deleted_at": "-", "local_deleted_at": "-"],
             setUp: { try $0.set("\(inBin), deleted_elsewhere = 1") }
-        ) { try $0.notes.restore(id: noteId) },
+        ) { try $0.notes.restore(id: noteId, key: key) },
     ]
 
     private static let binned = ["deleted": "1", "deleted_at": "new", "local_deleted_at": "new"]
 
     static let binnings: [Change] = [
-        Change(name: "bin", unjoined: .binned, fields: binned) { try $0.notes.softDelete(id: noteId) },
-        Change(name: "bin many", unjoined: .binned, fields: binned) { try $0.notes.softDelete(ids: [noteId]) },
+        Change(name: "bin", unjoined: .binned, fields: binned) { try $0.notes.softDelete(id: noteId, key: key) },
+        Change(name: "bin many", unjoined: .binned, fields: binned) { try $0.notes.softDelete(ids: [noteId], key: key) },
         Change(name: "bin, by combining", unjoined: .binned, fields: binned) {
             _ = try $0.notes.combine([try $0.note()], mergeTags: false, key: key)
         },
@@ -410,13 +427,13 @@ extension Change {
         Change(
             name: "archive what is archived", unjoined: .marked, fields: ["archived_at": "new"],
             setUp: { try $0.set("archived = 1, archived_at = '2026-01-04T00:00:00.000Z'") }
-        ) { try $0.notes.archive(id: noteId) },
-        Change(name: "unarchive what isn't", unjoined: .marked) { try $0.notes.unarchive(id: noteId) },
+        ) { try $0.notes.archive(id: noteId, key: key) },
+        Change(name: "unarchive what isn't", unjoined: .marked) { try $0.notes.unarchive(id: noteId, key: key) },
         Change(
             name: "bin what is in the bin", unjoined: .binned, fields: ["deleted_at": "new", "local_deleted_at": "new"],
             setUp: { try $0.set(inBin) }
-        ) { try $0.notes.softDelete(id: noteId) },
-        Change(name: "restore what isn't in the bin", unjoined: .marked) { try $0.notes.restore(id: noteId) },
+        ) { try $0.notes.softDelete(id: noteId, key: key) },
+        Change(name: "restore what isn't in the bin", unjoined: .marked) { try $0.notes.restore(id: noteId, key: key) },
     ]
 
     static let previews: [Change] = [
@@ -440,11 +457,11 @@ struct SearchChange: Sendable, CustomTestStringConvertible {
             try $0.searches.update(id: ChangeVault.searchId, name: "renamed", query: "#two", key: key)
         },
         SearchChange(name: "delete", fields: ["deleted": "1", "deleted_at": "new"]) {
-            try $0.searches.delete(id: ChangeVault.searchId)
+            try $0.searches.delete(id: ChangeVault.searchId, key: key)
         },
         SearchChange(name: "move", fields: ["display_order": "2"]) {
             let searches = try $0.searches.listAll(key: key)
-            _ = try $0.searches.reorder(searches.reversed())
+            _ = try $0.searches.reorder(searches.reversed(), key: key)
         },
     ]
 }

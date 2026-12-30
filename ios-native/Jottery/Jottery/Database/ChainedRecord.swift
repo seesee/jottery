@@ -1,0 +1,164 @@
+import CryptoKit
+import Foundation
+import GRDB
+
+/// A synced item as it's stored, by what its chain is made from (`Chain`).
+protocol ChainedRecord {
+    /// Its kind in sealed sync.
+    static var kind: String { get }
+    var id: String { get }
+    var modifiedAt: String { get }
+    var contentHash: String? { get set }
+    var parentHash: String? { get set }
+    /// A JSON array.
+    var hashChain: String? { get set }
+    var syncHash: String? { get set }
+    var needsSync: Bool { get set }
+}
+
+extension NoteRecord: ChainedRecord {
+    static let kind = "note"
+}
+
+extension SavedSearchRepository.SavedSearchRecord: ChainedRecord {
+    static let kind = "search"
+}
+
+enum RecordChangeError: Error, Equatable {
+    /// The item is from before there were hashes, and only the vault's key can say
+    /// what its token is.
+    case keyNeeded
+}
+
+/// Only for a device that has joined a sealed account.
+extension ChainedRecord {
+
+    /// The token of this state: its hash or, from before there were any, the token that
+    /// every device makes for it from its date.
+    func ownToken(key: SymmetricKey?, in db: Database) throws -> String {
+        if let contentHash, !contentHash.isEmpty { return contentHash }
+        guard let key, let syncKey = try SyncRepository.syncKey(key: key, in: db) else {
+            throw RecordChangeError.keyNeeded
+        }
+        return try SyncKeys(syncKey: syncKey).legacyToken(kind: Self.kind, id: id, date: modifiedAt)
+    }
+
+    func chainItem(isUnsent: Bool, key: SymmetricKey?, in db: Database) throws -> ChainItem {
+        let token = try ownToken(key: key, in: db)
+        return ChainItem(
+            contentHash: token,
+            parentHash: parentHash,
+            hashChain: hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) },
+            // With nothing unsent, the server has the item as it is
+            acceptedToken: isUnsent ? syncHash : token
+        )
+    }
+
+    /// Give the item a new token, which no server has. `accepted` is the last that one had.
+    mutating func revise(to revision: Revision, accepted: String?) throws {
+        contentHash = revision.contentHash
+        parentHash = revision.parentHash
+        hashChain = try Self.encoded(revision.hashChain)
+        syncHash = accepted
+        needsSync = true
+    }
+
+    static func encoded(_ chain: [String]) throws -> String {
+        String(decoding: try JSONEncoder().encode(chain), as: UTF8.self)
+    }
+}
+
+/// Whether two states of an item differ in what a sealed body holds, going by what the
+/// fields say: encrypting the same text again gives another ciphertext.
+///
+/// Equal ciphertext isn't decrypted, so a flag costs nothing to compare. A text that
+/// can't be read counts as different.
+struct BodyComparison {
+    let key: SymmetricKey?
+
+    enum Difference {
+        case none
+        /// It was put in the bin, and that is all.
+        case binned
+        case other
+    }
+
+    /// The fields of `NoteBody`, but for those that say which state it is and when it was
+    /// made. The preview isn't in a body: every device has its own.
+    ///
+    /// The text comes last, so that it's only decrypted if nothing else says it already.
+    func difference(from before: NoteRecord, to after: NoteRecord) -> Difference {
+        let isSame = before.pinned == after.pinned
+            && before.archived == after.archived && sameDate(before.archivedAt, after.archivedAt)
+            && before.locked == after.locked && sameDate(before.lockedAt, after.lockedAt)
+            && before.wordWrap == after.wordWrap
+            && before.syntaxLanguage == after.syntaxLanguage
+            && sameName(before.color, after.color)
+            && sameDate(before.createdAt, after.createdAt)
+            && sameAttachments(before.attachments, after.attachments)
+            && sameText(before.extra, after.extra)
+            && same(before.tags, after.tags) { try NoteRepository.decryptTags($0, key: $1) }
+            && sameText(before.content, after.content)
+        return binDifference(
+            isSame, before: (before.deleted, before.deletedAt), after: (after.deleted, after.deletedAt)
+        )
+    }
+
+    /// The fields of `SearchBody`, likewise.
+    func difference(
+        from before: SavedSearchRepository.SavedSearchRecord, to after: SavedSearchRepository.SavedSearchRecord
+    ) -> Difference {
+        let isSame = before.displayOrder == after.displayOrder
+            && sameDate(before.createdAt, after.createdAt)
+            && sameText(before.extra, after.extra)
+            && sameText(before.name, after.name)
+            && sameText(before.query, after.query)
+        return binDifference(
+            isSame, before: (before.deleted, before.deletedAt), after: (after.deleted, after.deletedAt)
+        )
+    }
+
+    private func binDifference(
+        _ isOtherwiseSame: Bool, before: (deleted: Bool, at: String?), after: (deleted: Bool, at: String?)
+    ) -> Difference {
+        guard isOtherwiseSame else { return .other }
+        if before.deleted == after.deleted { return sameDate(before.at, after.at) ? .none : .other }
+        return after.deleted ? .binned : .other
+    }
+
+    /// Clients don't format their dates alike.
+    private func sameDate(_ before: String?, _ after: String?) -> Bool {
+        if before == after { return true }
+        guard let before, let after, let was = Date(iso8601: before) else { return false }
+        return was == Date(iso8601: after)
+    }
+
+    /// An empty name isn't written into a body.
+    private func sameName(_ before: String?, _ after: String?) -> Bool {
+        (before ?? "") == (after ?? "")
+    }
+
+    private func sameText(_ before: String?, _ after: String?) -> Bool {
+        same(before, after) { try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0), key: $1) }
+    }
+
+    private func same<Value: Equatable>(
+        _ before: String?, _ after: String?, opened: (String, SymmetricKey) throws -> Value
+    ) -> Bool {
+        if before == after { return true }
+        guard let before, let after, let key,
+              let was = try? opened(before, key), let `is` = try? opened(after, key) else { return false }
+        return was == `is`
+    }
+
+    private func sameAttachments(_ before: String, _ after: String) -> Bool {
+        if before == after { return true }
+        guard let was = try? JSONDecoder().decode([AttachmentRef].self, from: Data(before.utf8)),
+              let now = try? JSONDecoder().decode([AttachmentRef].self, from: Data(after.utf8)),
+              was.count == now.count else { return false }
+        return zip(was, now).allSatisfy {
+            $0.id == $1.id && $0.mimeType == $1.mimeType && $0.size == $1.size
+                && sameText($0.filename, $1.filename) && sameText($0.extra, $1.extra)
+        }
+    }
+}

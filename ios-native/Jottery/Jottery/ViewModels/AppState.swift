@@ -725,7 +725,7 @@ final class AppState {
         isLocked = false
 
         // Auto-purge deleted notes older than 30 days
-        let purged = (try? noteRepo?.purgeOldDeletedNotes()) ?? 0
+        let purged = (try? noteRepo?.purgeOldDeletedNotes(key: key)) ?? 0
         if purged > 0 {
             Log.debug("[Purge] Removed \(purged) deleted note(s) older than 30 days")
         }
@@ -1495,7 +1495,7 @@ final class AppState {
     /// Put the note as stored into version history, before an edit overwrites it.
     func keepCurrentVersion(ofNote id: String) throws {
         guard let noteRepo, let versionRepo, let record = try noteRepo.getRaw(id: id) else { return }
-        try versionRepo.createVersion(from: record, reason: "pre-overwrite")
+        try versionRepo.createVersion(from: record, reason: "pre-overwrite", key: keyManager.masterKey)
     }
 
     /// Make a new note from this one: its type, colour and attachments too, or a
@@ -1538,7 +1538,7 @@ final class AppState {
 
     func deleteNote(id: String) throws {
         guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
-        try noteRepo.softDelete(id: id)
+        try noteRepo.softDelete(id: id, key: keyManager.masterKey)
         changeLists {
             notes.removeAll { $0.id == id }
             archivedNotes.removeAll { $0.id == id }
@@ -1552,7 +1552,7 @@ final class AppState {
     /// Delete a note from the bin for good, on every device.
     func permanentlyDeleteNote(id: String) throws {
         guard let noteRepo else { return }
-        try noteRepo.permanentlyDelete(id: id)
+        try noteRepo.permanentlyDelete(id: id, key: keyManager.masterKey)
         scheduleAutoSync()
     }
 
@@ -1563,7 +1563,7 @@ final class AppState {
         notesRemovedByServer = []
         guard let noteRepo else { return }
         do {
-            for id in ids { try noteRepo.restore(id: id) }
+            for id in ids { try noteRepo.restore(id: id, key: keyManager.masterKey) }
             try await loadNotes()
             scheduleAutoSync()
         } catch {
@@ -1576,7 +1576,8 @@ final class AppState {
     /// Move notes to the bin: one transaction and one reload, however many.
     func deleteNotes(ids: Set<String>) async throws {
         guard let noteRepo else { return }
-        try await Task.detached(priority: .userInitiated) { try noteRepo.softDelete(ids: Array(ids)) }.value
+        let key = keyManager.masterKey
+        try await Task.detached(priority: .userInitiated) { try noteRepo.softDelete(ids: Array(ids), key: key) }.value
         if let selected = selectedNoteId, ids.contains(selected) { selectedNoteId = nil }
         try await loadNotes()
         scheduleAutoSync()
@@ -1584,7 +1585,8 @@ final class AppState {
 
     func archiveNotes(ids: Set<String>) async throws {
         guard let noteRepo else { return }
-        try await Task.detached(priority: .userInitiated) { try noteRepo.archive(ids: Array(ids)) }.value
+        let key = keyManager.masterKey
+        try await Task.detached(priority: .userInitiated) { try noteRepo.archive(ids: Array(ids), key: key) }.value
         if let selected = selectedNoteId, ids.contains(selected) { selectedNoteId = nil }
         try await loadNotes()
         scheduleAutoSync()
@@ -1617,14 +1619,14 @@ final class AppState {
 
     func restoreNote(id: String) async throws {
         guard let noteRepo else { return }
-        try noteRepo.restore(id: id)
+        try noteRepo.restore(id: id, key: keyManager.masterKey)
         try await loadNotes()
         scheduleAutoSync()
     }
 
     func togglePin(id: String) throws {
         guard let noteRepo else { return }
-        try noteRepo.togglePin(id: id)
+        try noteRepo.togglePin(id: id, key: keyManager.masterKey)
         changeNoteInLists(id: id) { $0.pinned.toggle() }
         scheduleSearch()
         scheduleAutoSync()
@@ -1632,7 +1634,7 @@ final class AppState {
 
     func archiveNote(id: String) throws {
         guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
-        let archivedAt = try noteRepo.archive(id: id)
+        let archivedAt = try noteRepo.archive(id: id, key: keyManager.masterKey)
         if var note = notes.first(where: { $0.id == id }) {
             // Moved across, as the store now has it. Reloading the archive
             // would decrypt every note in it, on the main actor, to add one.
@@ -1653,7 +1655,7 @@ final class AppState {
 
     func unarchiveNote(id: String) async throws {
         guard let noteRepo else { return }
-        try noteRepo.unarchive(id: id)
+        try noteRepo.unarchive(id: id, key: keyManager.masterKey)
         changeLists { archivedNotes.removeAll { $0.id == id } }
         if selectedNoteId == id { selectedNoteId = nil }
         try await loadNotes()
@@ -1662,7 +1664,7 @@ final class AppState {
 
     func toggleLock(id: String) throws {
         guard let noteRepo else { return }
-        try noteRepo.toggleLock(id: id)
+        try noteRepo.toggleLock(id: id, key: keyManager.masterKey)
         changeNoteInLists(id: id) {
             $0.locked.toggle()
             $0.lockedAt = $0.locked ? Date() : nil
@@ -1687,7 +1689,7 @@ final class AppState {
 
     func deleteSavedSearch(id: String) throws {
         guard let savedSearchRepo else { return }
-        try savedSearchRepo.delete(id: id)
+        try savedSearchRepo.delete(id: id, key: keyManager.masterKey)
         savedSearches.removeAll { $0.id == id }
     }
 

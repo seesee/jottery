@@ -128,7 +128,7 @@ extension AppState {
         guard let savedSearchRepo else { return }
         var moved = savedSearches
         moved.move(fromOffsets: source, toOffset: destination)
-        savedSearches = try savedSearchRepo.reorder(moved)
+        savedSearches = try savedSearchRepo.reorder(moved, key: keyManager.masterKey)
         scheduleAutoSync()
     }
 

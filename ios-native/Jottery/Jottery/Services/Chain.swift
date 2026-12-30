@@ -24,7 +24,8 @@ struct Revision: Sendable, Equatable {
 /// it with `SyncKeys.newToken()`. Tokens are ASCII, so `==` compares them as
 /// they are written.
 ///
-/// Nothing calls this until sealed sync is switched on
+/// Changes go through it on a device that has joined a sealed account
+/// (`NoteRepository.recordChange`), which none can yet
 /// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
 enum Chain {
     /// The most entries a stored chain has, the item's own token included.

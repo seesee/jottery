@@ -200,7 +200,7 @@ struct UnjoinedChangeTests {
         try vault.write { try Change.oldVersion().insert($0) }
         try vault.set("deleted = 1, deleted_at = '2026-01-05T00:00:00.000Z', deleted_elsewhere = ?", [elsewhere])
 
-        try vault.notes.permanentlyDelete(id: noteId, deletedAt: "2026-01-06T00:00:00.000Z")
+        try vault.notes.permanentlyDelete(id: noteId, deletedAt: "2026-01-06T00:00:00.000Z", key: key)
 
         #expect(try vault.sync.deletions() == [
             DeletionRecord(kind: "note", id: noteId, deletedAt: "2026-01-06T00:00:00.000Z"),

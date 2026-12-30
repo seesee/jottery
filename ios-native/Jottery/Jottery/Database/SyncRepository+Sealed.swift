@@ -97,7 +97,11 @@ extension SyncRepository {
 
     /// The sync key, nil unless joined. Throws if `key` isn't the vault's.
     func syncKey(key: SymmetricKey) throws -> Data? {
-        let stored = try db.dbPool.read { try String.fetchOne($0, sql: "SELECT sync_key FROM sealed_sync") }
+        try db.dbPool.read { try Self.syncKey(key: key, in: $0) }
+    }
+
+    static func syncKey(key: SymmetricKey, in db: Database) throws -> Data? {
+        let stored = try String.fetchOne(db, sql: "SELECT sync_key FROM sealed_sync")
         return try stored.map { try CryptoService.decrypt(CryptoService.parseEncryptedJSON($0), key: key) }
     }
 
