@@ -1289,6 +1289,15 @@ impl Fixture {
         counts
     }
 
+    /// Every file in the old tables, whoever's: one whose metadata went without it
+    /// would have no owner, and `old_rows_of` wouldn't see it.
+    async fn old_files(&self) -> i64 {
+        sqlx::query_scalar("SELECT COUNT(*) FROM attachments_data")
+            .fetch_one(&self.db.pool)
+            .await
+            .unwrap()
+    }
+
     async fn old_rows(&self) -> [i64; 8] {
         self.old_rows_of(&self.user).await
     }
@@ -1817,8 +1826,9 @@ async fn replacing_the_key_deletes_every_earlier_copy() {
     assert_eq!(f.rows(2).await, [1, 1, 1, 0]);
     // None is kept any more, so there is nothing for housekeeping to look for
     assert_eq!(f.old_copy_expires_at().await, None);
-    // The same ids in another account
+    // The same ids in another account, whose file is the only one left
     assert_eq!(f.old_rows_of(&stranger).await, OLD_COPY);
+    assert_eq!(f.old_files().await, 1);
     assert_eq!(f.rows_of(&stranger, 1).await, [1, 1, 1, 0]);
 }
 
@@ -1847,7 +1857,36 @@ async fn a_cleanup_cut_short_is_finished_when_the_commit_is_sent_again() {
     sqlx::query("DROP TRIGGER stop").execute(&f.db.pool).await.unwrap();
     assert_eq!(f.committed(&f.key, &body).await["generation"], generation);
     assert_eq!(f.old_rows().await, [0; 8]);
+    assert_eq!(f.old_files().await, 0);
     assert_eq!(f.rows(1).await, [0; 4]);
+}
+
+#[tokio::test]
+async fn a_clock_put_back_during_the_commit_keeps_no_old_copy() {
+    let f = setup().await;
+    fill_old_copy(&f, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    f.committed(&f.key, &f.commit_of(&f.key, &move_id, 1, 1).await).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    // As if the clock had been an hour ahead at the switch, and right again after it
+    sqlx::query(
+        "CREATE TRIGGER ahead AFTER UPDATE OF old_copy_expires_at ON vaults
+         WHEN NEW.old_copy_expires_at IS NOT NULL BEGIN
+             UPDATE vaults SET old_copy_expires_at =
+                 strftime('%Y-%m-%dT%H:%M:%S+00:00', NEW.old_copy_expires_at, '+1 hour')
+             WHERE user_id = NEW.user_id;
+         END",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+
+    f.committed(&f.key, &body).await;
+
+    assert_eq!(f.old_rows().await, [0; 8]);
+    assert_eq!(f.old_files().await, 0);
+    assert_eq!(f.old_copy_expires_at().await, None);
 }
 
 #[tokio::test]
@@ -2048,6 +2087,7 @@ async fn an_old_copy_goes_only_when_it_has_expired() {
 
     // Nothing that isn't part of it: the new vault goes on using the sequence
     assert_eq!(f.old_rows_of(&stranger).await, OLD_COPY);
+    assert_eq!(f.old_files().await, 1);
     let still: i64 =
         sqlx::query_scalar(sequence).bind(&f.user).fetch_one(&f.db.pool).await.unwrap();
     assert_eq!(still, last_seq);
@@ -2089,6 +2129,57 @@ async fn a_large_old_copy_goes_whole() {
     VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
 
     assert_eq!(f.old_rows().await, [0; 8]);
+    assert_eq!(f.old_files().await, 0);
+}
+
+/// Run this once, as part of the last batch, when every other table is finished.
+async fn after_the_last_batch(f: &Fixture, sql: &str) {
+    let trigger = format!(
+        "CREATE TRIGGER late AFTER DELETE ON wrapped_keys WHEN OLD.wrapped_blob = 'old wrapped'
+         BEGIN {sql}; END"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(trigger)).execute(&f.db.pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn what_arrives_in_a_finished_table_goes_too() {
+    // Versions and links have no case of their own: neither can be without its note
+    for late in [
+        "INSERT INTO notes (id, user_id, created_at, modified_at, server_modified_at, content, tags)
+         VALUES ('late', OLD.user_id, '', '', '', 'x', '[]')",
+        "INSERT INTO attachments_meta (id, attachment_id, user_id, filename, mime_type, size,
+                                       created_at)
+         VALUES ('late', 'late', OLD.user_id, 'x', 'x', 1, '')",
+        "INSERT INTO saved_searches (id, user_id, name, query, \"order\", created_at, modified_at)
+         VALUES ('late', OLD.user_id, 'x', 'x', 0, '', '')",
+        "INSERT INTO note_deletions (id, user_id, deleted_at, expires_at)
+         VALUES ('late', OLD.user_id, '', '')",
+        "INSERT INTO wrapped_keys (user_id, wrapped_blob, kdf_iterations, created_at, updated_at)
+         VALUES (OLD.user_id, 'late', 1, '', '')",
+    ] {
+        let f = setup().await;
+        fill_expired_old_copy(&f).await;
+        after_the_last_batch(&f, late).await;
+
+        VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+
+        assert_eq!(f.old_rows().await, [0; 8], "{late}");
+        assert_eq!(f.old_copy_expires_at().await, None, "{late}");
+    }
+}
+
+#[tokio::test]
+async fn a_time_that_is_no_longer_due_is_not_cleared() {
+    for change in ["old_copy_expires_at = '9999-01-01T00:00:00+00:00'", "state = 'empty'"] {
+        let f = setup().await;
+        fill_expired_old_copy(&f).await;
+        let sql = format!("UPDATE vaults SET {change} WHERE user_id = OLD.user_id");
+        after_the_last_batch(&f, &sql).await;
+
+        VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+
+        assert!(f.old_copy_expires_at().await.is_some(), "{change}");
+    }
 }
 
 #[tokio::test]

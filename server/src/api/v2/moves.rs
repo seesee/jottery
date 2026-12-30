@@ -340,8 +340,9 @@ pub async fn put_blob(
 /// Make the copy the account's vault, if it is still a copy of all there is.
 ///
 /// Everything is checked and changed in one transaction that has the write lock from
-/// the start, so any other write is either before it, and seen here, or after it, and
-/// refused for naming the old vault.
+/// the start, so any other write is either before it, and seen here, or after it. A
+/// later one of this version of the API is refused for naming the old vault. One in
+/// the old format names none, and needs a check of its own in its own transaction.
 pub async fn commit(
     State(state): State<Arc<AppState>>,
     AuthClient(client): AuthClient,
@@ -395,8 +396,8 @@ pub async fn commit(
 
     let now = chrono::Utc::now();
     let is_upgrade = vault.state == VaultState::Legacy;
-    let keep_old_copy = chrono::Duration::days(if is_upgrade { OLD_COPY_RETENTION_DAYS } else { 0 });
-    let old_copy_expires_at = (now + keep_old_copy).to_rfc3339();
+    let keep_old_copy_until = is_upgrade
+        .then(|| (now + chrono::Duration::days(OLD_COPY_RETENTION_DAYS)).to_rfc3339());
     let now = now.to_rfc3339();
 
     let dropped =
@@ -410,7 +411,7 @@ pub async fn commit(
         wrapped_key: &req.wrapped_key,
         bytes,
     };
-    VaultRepository::switch(&mut tx, user_id, &copy, &now, &old_copy_expires_at).await?;
+    VaultRepository::switch(&mut tx, user_id, &copy, &now, keep_old_copy_until.as_deref()).await?;
     if !is_upgrade {
         // A device's old route still reads it, so it doesn't wait for the rest
         VaultRepository::delete_old_key(&mut tx, user_id).await?;

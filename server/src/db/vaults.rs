@@ -7,6 +7,10 @@ use crate::{
     models::{MoveInfo, Vault, VaultState},
 };
 
+/// The expiry of an old copy that is to go at once: a time long past rather than the
+/// current one, which a clock put back a moment later would make seem still to come.
+const ALREADY_EXPIRED: &str = "1970-01-01T00:00:00+00:00";
+
 /// A copy that a move has prepared, and the key it is sealed under.
 ///
 /// Deliberately not `Debug`, so that a `{:?}` can't log the wrapped key or key id.
@@ -229,13 +233,13 @@ impl VaultRepository {
 
     /// Make a prepared copy the account's vault, in place of whatever it has. The
     /// caller has checked in the same transaction that it may, and ends the move.
-    /// What is in the old tables may go at `old_copy_expires_at`.
+    /// What is in the old tables is kept until `keep_old_copy_until`, or may go at once.
     pub async fn switch(
         conn: &mut SqliteConnection,
         user_id: &str,
         copy: &PreparedCopy<'_>,
         now: &str,
-        old_copy_expires_at: &str,
+        keep_old_copy_until: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         sqlx::query(
             "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key, key_updated_at,
@@ -253,7 +257,7 @@ impl VaultRepository {
         .bind(copy.key_id)
         .bind(copy.wrapped_key)
         .bind(now)
-        .bind(old_copy_expires_at)
+        .bind(keep_old_copy_until.unwrap_or(ALREADY_EXPIRED))
         .execute(&mut *conn)
         .await?;
 
@@ -301,14 +305,29 @@ impl VaultRepository {
     /// included, if the time it is kept until has passed.
     pub async fn delete_old_copy(pool: &SqlitePool, user_id: &str) -> Result<(), sqlx::Error> {
         let now = chrono::Utc::now().to_rfc3339();
-        if !delete_in_batches(pool, user_id, Doomed::Old { now: &now }).await? {
-            return Ok(());
-        }
-        // Last, so that a deletion cut short is still seen as due
-        sqlx::query("UPDATE vaults SET old_copy_expires_at = NULL WHERE user_id = ?")
+        while delete_in_batches(pool, user_id, Doomed::Old { now: &now }).await? {
+            // One statement, so that nothing can arrive between the check and the write.
+            // If something has arrived in a table already finished, the copy stays due
+            // and is gone over again. Versions and links can't be there without a note,
+            // nor a file without its metadata
+            let cleared = sqlx::query(
+                "UPDATE vaults SET old_copy_expires_at = NULL
+                 WHERE user_id = ?1 AND state = 'ready' AND old_copy_expires_at <= ?2
+                   AND NOT EXISTS (SELECT 1 FROM notes WHERE user_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM attachments_meta WHERE user_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM saved_searches WHERE user_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM note_deletions WHERE user_id = ?1)
+                   AND NOT EXISTS (SELECT 1 FROM wrapped_keys WHERE user_id = ?1)",
+            )
             .bind(user_id)
+            .bind(&now)
             .execute(pool)
-            .await?;
+            .await?
+            .rows_affected();
+            if cleared > 0 {
+                break;
+            }
+        }
         Ok(())
     }
 }
