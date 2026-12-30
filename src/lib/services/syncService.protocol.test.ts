@@ -31,6 +31,7 @@ import { keyManager } from './keyManager';
 import { getDB, STORES } from './db';
 import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
+import { openInTab } from '../../test/editorTab';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
 import { inboxItems, isLocked, isLocking, notes as appNotes, settings } from '../stores/appStore';
 import { registerPendingSave } from '../utils/pendingSave';
@@ -213,6 +214,79 @@ describe('sync protocol', () => {
       reply.push = accepts;
       await syncService.syncNow();
       expect(await accepted(id)).toBe(await hashOf(id));
+    });
+  });
+
+  describe('a note typed in from two tabs', () => {
+    const accepts = (request: SyncPushRequest) => ({ accepted: request.notes.map(({ id }) => ({ id, syncedAt: NOW })), rejected: [] });
+    const stored = async (id: string) => (await noteRepository.getById(id))!;
+    const textOf = async (id: string) => (await noteService.getNote(id))?.content;
+
+    /** What the second tab typed is saved over the first's, which becomes the other side of a conflict */
+    async function twoTabs(id: string) {
+      const loaded = (await noteService.getNote(id))!;
+      const [first, second] = [openInTab(loaded), openInTab(loaded)];
+      await first.save('typed in the first');
+      const { contentHash } = await stored(id);
+      expect(await second.save('typed in the second')).toMatchObject({ conflict: true });
+      return contentHash!;
+    }
+
+    it.each([['a server had', true], ['no server had', false]])('sends the first\'s text if that is the one kept, in a note %s', async (_what, isSent) => {
+      serve(() => ({}), accepts);
+      const { id } = await noteService.createNote('base', []);
+      if (isSent) await syncService.syncNow();
+      const { contentHash: base } = await stored(id);
+      const firstHash = await twoTabs(id);
+
+      await resolveKeepServer(id);
+
+      const kept = await stored(id);
+      expect(kept).toMatchObject({ needsSync: true, contentHash: firstHash, serverHash: isSent ? base : undefined });
+      expect((await syncRepository.getNoteSyncMetadata(id))).toMatchObject({ lastSyncStatus: 'pending', conflictData: undefined });
+      pushes = [];
+      await syncService.syncNow();
+      expect(pushes.flatMap(push => push.notes)).toMatchObject([{ id, content: kept.content, contentHash: firstHash, hashChain: expect.arrayContaining([base]) }]);
+      expect([await textOf(id), (await stored(id)).needsSync]).toEqual(['typed in the first', false]);
+    });
+
+    it('does not lose the first\'s text to a change made on another device', async () => {
+      serve(() => ({}), accepts);
+      const { id } = await noteService.createNote('base', []);
+      await syncService.syncNow();
+      const { contentHash: base } = await stored(id);
+      await twoTabs(id);
+      await resolveKeepServer(id);
+
+      const theirs = { ...await remoteNote(1, { hashChain: [HASH('b'), base] }), id };
+      serve(() => ({ notes: [theirs] }), () => ({ rejected: [{
+        id, reason: 'conflict', serverModifiedAt: LATER, serverContent: theirs.content, serverTags: [], serverVersion: 2, serverAttachments: [],
+        serverPinned: false, serverContentHash: HASH('b'), serverHashChain: [HASH('b'), base!], ancestorHash: base,
+      }] }));
+      await syncService.syncNow();
+
+      expect(await textOf(id)).toBe('typed in the first');
+      expect((await syncRepository.getNoteSyncMetadata(id))?.lastSyncStatus).toBe('conflict');
+    });
+
+    it('has nothing to send if a pulled copy is the one kept', async () => {
+      serve(() => ({}), accepts);
+      const { id } = await noteService.createNote('base', []);
+      await syncService.syncNow();
+      const tab = openInTab((await noteService.getNote(id))!);
+      const theirs = { ...await remoteNote(1, { hashChain: [HASH('b'), (await stored(id)).contentHash] }), id };
+      serve(() => ({ notes: [theirs] }), accepts);
+      await syncService.syncNow();
+      expect(await tab.save('typed')).toMatchObject({ conflict: true });
+
+      await resolveKeepServer(id);
+      pushes = [];
+      serve(() => ({}), accepts);
+      await syncService.syncNow();
+
+      expect(await textOf(id)).toBe('remote 1');
+      expect((await stored(id)).needsSync).toBe(false);
+      expect(pushes.flatMap(push => push.notes)).toEqual([]);
     });
   });
 

@@ -11,7 +11,7 @@
 import type { Note, ConflictData, Attachment, NoteSyncMetadata } from '../types';
 import { repairChain } from './chain';
 import { STORES, writeTogether } from './db';
-import { dateToOutlast, isSameValue, noteRepository } from './noteRepository';
+import { acceptedTokenOf, dateToOutlast, isSameValue, isUnsent, noteRepository } from './noteRepository';
 import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
 import { syncRepository } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
@@ -460,6 +460,10 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     // what was chosen: see `takenFromServer`.
     const goneFromServer = !joined && conflict.serverDeletedAt !== undefined && !note.deleted;
 
+    // A copy that another tab had stored is still to be sent, or the next change made
+    // elsewhere would replace it
+    const isStillToSend = !joined && conflict.serverAcceptedHash !== undefined;
+
     // Otherwise the note now matches the server, so it keeps the server's time and isn't
     // marked for sync
     return {
@@ -467,11 +471,12 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
       changes: {
         ...await serverSide(conflict, masterKey.key, joined),
         modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
-        needsSync: goneFromServer,
+        needsSync: goneFromServer || isStillToSend,
         hashChain: conflict.serverHashChain || [],
+        ...(isStillToSend && { serverHash: conflict.serverAcceptedHash ?? undefined }),
         ...(joined && takenFromServer(conflict)),
       },
-      syncState: {
+      syncState: isStillToSend ? TO_BE_PUSHED : {
         syncedAt: new Date().toISOString(),
         syncHash: conflict.serverContentHash || '',
         serverVersion: conflict.serverVersion,
@@ -672,9 +677,9 @@ export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
 }
 
 /**
- * Record a conflict with the copy of a note now in storage. For a pull that lands
- * while the editor holds unsaved text: the text is about to be saved over the pulled
- * note, so this keeps the pulled copy as the version the user can choose instead.
+ * Record a conflict with the copy of a note now in storage. For a pull that lands, or
+ * another tab that saves, while the editor holds unsaved text: the text is about to be
+ * saved over that copy, so this keeps it as the version the user can choose instead.
  */
 export async function raiseConflictWithStoredNote(noteId: string): Promise<void> {
   const masterKey = keyManager.getMasterKey();
@@ -685,7 +690,10 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
   // Joining before this is stored does no harm: a conflict without the fields of a sealed
   // account is one from before it
   const joined = await syncRepository.isJoined();
-  const note = await noteRepository.getById(noteId);
+  const { note, syncState } = await writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => ({
+    note: await tx.objectStore(STORES.NOTES).get(noteId),
+    syncState: await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined,
+  }));
   if (!note) {
     return;
   }
@@ -702,6 +710,8 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     serverContentHash: note.contentHash,
     serverParentHash: note.parentHash,
     serverHashChain: note.hashChain,
+    // Then it isn't a pulled copy, but one that another tab or window saved
+    ...(isUnsent(note, syncState) && { serverAcceptedHash: acceptedTokenOf(note, syncState) }),
     ...(joined && {
       serverContentHash: await ownTokenOf('note', note),
       serverCreatedAt: note.createdAt,
