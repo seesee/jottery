@@ -45,10 +45,12 @@ ALTER TABLE saved_searches ADD COLUMN hash_chain TEXT;
 ALTER TABLE saved_searches ADD COLUMN sync_hash TEXT;
 ALTER TABLE saved_searches ADD COLUMN extra TEXT;
 
--- A deletion is a revision of its own
+-- A deletion is a revision of its own. accepted_token is what the item had, as on notes:
+-- once the deletion is sent, that is its own token.
 ALTER TABLE note_deletions ADD COLUMN kind TEXT NOT NULL DEFAULT 'note';
 ALTER TABLE note_deletions ADD COLUMN token TEXT;
 ALTER TABLE note_deletions ADD COLUMN hash_chain TEXT;
+ALTER TABLE note_deletions ADD COLUMN accepted_token TEXT;
 
 -- There is a row while this device has joined a sealed account. sync_key is ciphertext
 -- under the vault's master key. A table of its own, because sync_metadata is rewritten

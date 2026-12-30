@@ -645,6 +645,8 @@ fn conflict_from_rejection(rejected: crate::models::sync::SyncRejected) -> Confl
         server_in_bin: None,
         server_binned_at: None,
         server_extra: None,
+        server_key_id: None,
+        server_generation: None,
         // Hash chain fields for git-like conflict detection
         server_content_hash: rejected.server_content_hash,
         server_parent_hash: rejected.server_parent_hash,
@@ -685,6 +687,8 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
         server_in_bin: None,
         server_binned_at: None,
         server_extra: None,
+        server_key_id: None,
+        server_generation: None,
         server_content_hash: remote.content_hash.clone(),
         server_parent_hash: remote.parent_hash.clone(),
         server_hash_chain: remote.hash_chain.clone(),

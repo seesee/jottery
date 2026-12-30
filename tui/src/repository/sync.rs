@@ -292,6 +292,8 @@ mod tests {
             server_in_bin: Some(true),
             server_binned_at: Some(at),
             server_extra: Some("ciphertext".to_string()),
+            server_key_id: None,
+            server_generation: None,
             ..serde_json::from_str(TODAYS_CONFLICT).unwrap()
         };
 

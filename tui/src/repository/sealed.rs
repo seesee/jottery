@@ -69,6 +69,8 @@ pub struct StoredDeletion {
     /// The deletion's own token. One from before the device joined has none.
     pub token: Option<String>,
     pub hash_chain: Option<Vec<String>>,
+    /// The last token of the item that a server accepted, before the deletion
+    pub accepted_token: Option<String>,
     pub sent: bool,
 }
 
@@ -244,8 +246,8 @@ impl<'a> SealedSyncRepository<'a> {
     pub fn record_deletion(&self, deletion: &StoredDeletion) -> Result<()> {
         let chain = deletion.hash_chain.as_ref().map(serde_json::to_string).transpose()?;
         self.conn.execute(
-            "INSERT OR REPLACE INTO note_deletions (id, deleted_at, synced, kind, token, hash_chain)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR REPLACE INTO note_deletions (id, deleted_at, synced, kind, token, hash_chain, accepted_token)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 &deletion.id,
                 deletion.deleted_at.to_rfc3339(),
@@ -253,6 +255,7 @@ impl<'a> SealedSyncRepository<'a> {
                 deletion.kind.as_str(),
                 &deletion.token,
                 chain,
+                &deletion.accepted_token,
             ],
         )?;
         Ok(())
@@ -261,7 +264,7 @@ impl<'a> SealedSyncRepository<'a> {
     /// Every deletion this device made, sent or not.
     pub fn deletions(&self) -> Result<Vec<StoredDeletion>> {
         let mut stmt = self.conn.prepare(
-            "SELECT kind, id, deleted_at, token, hash_chain, synced FROM note_deletions ORDER BY id",
+            "SELECT kind, id, deleted_at, token, hash_chain, synced, accepted_token FROM note_deletions ORDER BY id",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(StoredDeletion {
@@ -271,6 +274,7 @@ impl<'a> SealedSyncRepository<'a> {
                 token: row.get(3)?,
                 hash_chain: row.get::<_, Option<String>>(4)?.and_then(|json| serde_json::from_str(&json).ok()),
                 sent: row.get::<_, i32>(5)? != 0,
+                accepted_token: row.get(6)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -378,6 +382,7 @@ mod tests {
             deleted_at: date("2026-01-01T00:00:00Z"),
             token: Some("token".to_string()),
             hash_chain: Some(vec!["token".to_string(), "before".to_string()]),
+            accepted_token: Some("before".to_string()),
             sent,
         }
     }

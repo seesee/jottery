@@ -328,6 +328,12 @@ pub struct ConflictData {
     /// Its unknown fields, encrypted as in a note's row
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_extra: Option<String>,
+    /// The account it came from: the id of its sync key, and the generation. None if today's
+    /// sync brought it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_generation: Option<u64>,
     // Hash chain fields for git-like conflict detection
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_content_hash: Option<String>,
@@ -633,6 +639,8 @@ mod tests {
             server_in_bin: None,
             server_binned_at: None,
             server_extra: None,
+            server_key_id: None,
+            server_generation: None,
             // Hash chain fields for git-like conflict detection
             server_content_hash: None,
             server_parent_hash: None,

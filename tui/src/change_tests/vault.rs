@@ -242,6 +242,8 @@ impl Vault {
             server_in_bin: None,
             server_binned_at: None,
             server_extra: None,
+            server_key_id: None,
+            server_generation: None,
             server_content_hash: (!bare).then(|| token("server")),
             server_parent_hash: (!bare).then(|| token("server-old")),
             server_hash_chain: if bare { None } else { tokens(&["server", "server-old"]) },
@@ -262,7 +264,7 @@ impl Vault {
 
     fn table(&self, table: &str, id_column: &str) -> Vec<(String, Vec<(String, String)>)> {
         let mut statement = self.conn().prepare(&format!("SELECT * FROM {table}")).unwrap();
-        let columns: Vec<String> = statement.column_names().into_iter().map(String::from).collect();
+        let columns: Vec<String> = statement.column_names().map(String::from).collect();
         let id_index = columns.iter().position(|column| column == id_column).unwrap();
         let mut rows = statement.query([]).unwrap();
         let mut read = Vec::new();
@@ -474,6 +476,7 @@ pub enum Choice {
 }
 
 type Change = (&'static str, fn(&mut Vault, &str));
+type OtherChange = (&'static str, &'static str, fn(&mut Vault, &str));
 
 /// What can be done to a note that is in the list, each making it another state.
 pub const EDITS: &[Change] = &[
@@ -548,7 +551,7 @@ pub const NO_CHANGES: &[Change] = &[
 ];
 
 /// The rest, each for the note it's about.
-pub const OTHERS: &[(&str, &str, fn(&mut Vault, &str))] = &[
+pub const OTHERS: &[OtherChange] = &[
     ("delete a file", PLAIN, |vault, id| {
         vault.select(id);
         attachments::delete_current_attachment(&mut vault.app).unwrap();
