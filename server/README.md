@@ -422,7 +422,28 @@ server {
     ssl_ciphers HIGH:!aNULL:!MD5;
     ssl_prefer_server_ciphers on;
 
-    # Proxy to Jottery server
+    # Proxy to Jottery server: sync, which can be large
+    location ~ ^/api/(v1/sync|v2)/ {
+        proxy_pass http://127.0.0.1:3030;
+        proxy_http_version 1.1;
+
+        # Headers
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Timeouts (for large attachments)
+        proxy_connect_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_read_timeout 60s;
+
+        # As MAX_PAYLOAD_SIZE. Nginx refuses anything larger itself, with a page
+        # that isn't the server's JSON
+        client_max_body_size 100M;
+    }
+
+    # Everything else, sign-in included
     location / {
         proxy_pass http://127.0.0.1:3030;
         proxy_http_version 1.1;
@@ -438,11 +459,14 @@ server {
         proxy_send_timeout 60s;
         proxy_read_timeout 60s;
 
-        # Buffer settings
-        client_max_body_size 10M;
+        # Nginx writes a body to disk before the server sees it, whoever sends it.
+        # The largest here is an inbox item: twice MAX_INBOX_CONTENT_SIZE and 64 KB
+        client_max_body_size 3M;
     }
 }
 ```
+
+Whatever proxy you use, let it send `X-Forwarded-For`, as here. A proxy can drop its client as soon as it has an answer, even if the client is still sending. When the server refuses an upload that comes with this header, it therefore waits for the rest of it, within limits, before it answers.
 
 Enable and reload:
 
