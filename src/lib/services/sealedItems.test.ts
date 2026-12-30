@@ -260,25 +260,34 @@ describe('a note', () => {
   describe('that an import or a backup left unchecked', () => {
     const anyDate = (value: unknown) => value as string;
 
-    it.each<[string, unknown]>([
-      ['without a timezone', '2025-01-01T14:30:00'],
-      ['with a space', '2025-01-01 14:30'],
-      ['of a day', '2025-01-01'],
-      ['in small letters', '2025-01-01t14:30:00z'],
-      ['with ten decimals', '2025-01-01T14:30:00.1234567891Z'],
-      ['in words', 'Wed, 01 Jan 2025 14:30:00 GMT'],
-      ['in milliseconds', 1735741800000],
-    ])('gets a date %s written as one that every client reads, of the same instant', async (_name, value) => {
-      const at = new Date(value as string | number).getTime();
-      expect(at).not.toBeNaN();
+    it.each<[string, unknown, string]>([
+      ['without a timezone', '2025-01-01T14:30:00', '14:30:00.000'],
+      ['without a timezone, with decimals', '2025-01-01T14:30:00.1239', '14:30:00.123'],
+      ['without a timezone or seconds', '2025-01-01T14:30', '14:30:00.000'],
+      ['with a space', '2025-01-01 14:30', '14:30:00.000'],
+      ['with a space and an offset', '2025-01-01 14:30:00+01:00', '13:30:00.000'],
+      ['of a day', '2025-01-01', '00:00:00.000'],
+      ['in small letters', '2025-01-01t14:30:00z', '14:30:00.000'],
+      ['with ten decimals', '2025-01-01T14:30:00.1234567891Z', '14:30:00.123'],
+      ['in words', 'Wed, 01 Jan 2025 14:30:00 GMT', '14:30:00.000'],
+      ['in words without a timezone', 'Jan 1, 2025 14:30:00', '14:30:00.000'],
+      ['in words of a day', 'Jan 1, 2025', '00:00:00.000'],
+      ['as JavaScript prints it', 'Wed Jan 01 2025 14:30:00 GMT+0530 (India Standard Time)', '09:00:00.000'],
+      ['with the name of a timezone', 'Jan 1, 2025 14:30:00 EST', '19:30:00.000'],
+      ['in milliseconds', 1735741800000, '14:30:00.000'],
+    ])('gets a date %s written as one that every client reads, wherever this device is', async (_name, value, time) => {
       const dates = { createdAt: anyDate(value), modifiedAt: anyDate(value), archivedAt: anyDate(value), lockedAt: anyDate(value), deletedAt: anyDate(value) };
-
-      const body = await received(await sealNote(await fullNote(dates)));
-
-      for (const field of Object.keys(dates)) {
-        const written = (body as unknown as Record<string, string>)[field];
-        expect(written, field).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
-        expect(new Date(written).getTime(), field).toBe(at);
+      const home = process.env.TZ;
+      try {
+        for (const zone of ['UTC', 'America/New_York', 'Asia/Kolkata']) {
+          process.env.TZ = zone;
+          expect(new Date('2025-01-01T00:00:00').toISOString() === '2025-01-01T00:00:00.000Z').toBe(zone === 'UTC');
+          const body = await received(await sealNote(await fullNote(dates))) as unknown as Record<string, string>;
+          for (const field of Object.keys(dates)) expect(body[field], `${field} in ${zone}`).toBe(`2025-01-01T${time}Z`);
+        }
+      } finally {
+        if (home === undefined) delete process.env.TZ;
+        else process.env.TZ = home;
       }
     });
 
@@ -313,9 +322,10 @@ describe('a note', () => {
         expect(await received(await sealNote(note))).toMatchObject({ createdAt: '2025-01-02T09:15:00.000Z', modifiedAt: '2025-01-02T09:15:00.000Z' });
       });
 
-    // Date.parse makes the first or the second of March of these
-    it.each(['2025-02-30T10:00:00Z', '2025-02-29T10:00:00.000Z', '2025-04-31T10:00:00+01:00', '2025-02-30T10:00:00', '2025-02-30 10:00Z', '2025-02-30'])(
-      'isn\'t moved to another day if the one it has, as in %s, doesn\'t exist', async date => {
+    // Date.parse makes the first or the second of March of these, and the next day of 24 o'clock
+    it.each(['2025-02-30T10:00:00Z', '2025-02-29T10:00:00.000Z', '2025-04-31T10:00:00+01:00', '2025-02-30T10:00:00', '2025-02-30 10:00Z', '2025-02-30',
+      '2025-01-01T24:00:00Z', '2025-01-01T24:00:00', '2025-01-01 24:00', '2025-01-01T24:00:00.000+01:00', 'Jan 1, 2025 24:00:00 GMT'])(
+      'isn\'t moved to another day if the time it has, as in %s, doesn\'t exist', async date => {
         for (const field of ['modifiedAt', 'archivedAt', 'lockedAt', 'deletedAt']) {
           expect(await failure(sealNote(await fullNote({ [field]: date })))).toMatchObject({ field });
         }

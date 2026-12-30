@@ -76,20 +76,34 @@ const encryptTags = async (tags: string[], key: CryptoKey): Promise<string[]> =>
 
 // ---------------------------------------------------------------- From what is stored to a body
 
+const DATE_AND_TIME = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)$/i;
+const HAS_TIMEZONE = /(?:\d:\d\d.*[+-]\d\d:?\d\d(?:\s*\(.*\))?|\d\s*Z|\b(?:UTC?|GMT|[ECMP][SD]T))\s*$/i;
+
+/**
+ * The text of a date for Date.parse, which reads one without a timezone in this device's own.
+ * Two devices that import one file have to get one time, so it is read in UTC.
+ */
+function inUtc(stored: string): string {
+  const [, day, time] = DATE_AND_TIME.exec(stored) ?? [];
+  if (day) return `${day}T${time}Z`;
+  // A day by itself is in UTC already
+  return HAS_TIMEZONE.test(stored) || /^\d{4}-\d\d-\d\d$/.test(stored) ? stored : `${stored} UTC`;
+}
+
 /**
  * A stored date as every client reads it. An import or a backup can have left any spelling that
- * this client understands. One that is no date, or of a day that doesn't exist, stays as it is,
- * and writeBody refuses it.
+ * this client understands. One that is no date, or of a day or an hour that doesn't exist, stays
+ * as it is, and writeBody refuses it.
  */
 function writtenDate(stored: string): string;
 function writtenDate(stored: string | undefined): string | undefined;
 function writtenDate(stored: string | undefined): string | undefined {
   if (stored === undefined || stored === null) return undefined;
-  if (typeof stored === 'string') {
-    const day = /^\d{4}-\d\d-\d\d/.exec(stored)?.[0];
-    if (isBodyDate(stored) || (day && !dayExists(day))) return stored;
-  }
-  return toIsoTimestamp(stored) ?? stored;
+  if (typeof stored !== 'string') return toIsoTimestamp(stored) ?? stored;
+  const day = /^\d{4}-\d\d-\d\d/.exec(stored)?.[0];
+  // Date.parse makes the next day of 24 o'clock
+  if (isBodyDate(stored) || (day && !dayExists(day)) || /(?:^|[^\d:])24:\d\d/.test(stored)) return stored;
+  return toIsoTimestamp(inUtc(stored)) ?? stored;
 }
 
 /** When a note was made. Unlike its other dates no edit mends this one, so if it can't be read, when it was changed stands in */
