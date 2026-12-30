@@ -107,16 +107,11 @@ extension NoteRepository {
     /// deleted for good here, and it then goes on from the deletion.
     static func giveFirstToken(_ note: inout NoteRecord, in db: Database) throws {
         let deletion = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": note.id])
-        let chain = deletion?.decodedChain ?? []
-        let isSent = deletion?.sent == true
+        let accepted = deletion?.sent == true ? deletion?.token : deletion?.acceptedToken
         let item = ChainItem(
-            contentHash: deletion?.token,
-            hashChain: chain,
-            // What a server accepted before an unsent one isn't recorded. If the chain was
-            // ever cut, it's last there
-            acceptedToken: isSent ? deletion?.token : chain.last
+            contentHash: deletion?.token, hashChain: deletion?.decodedChain, acceptedToken: accepted
         )
-        try note.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: isSent ? deletion?.token : nil)
+        try note.revise(to: Chain.extend(item, with: SyncKeys.newToken()), accepted: accepted)
         try SyncRepository.cancelDeletion(id: note.id, in: db)
     }
 

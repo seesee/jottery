@@ -34,6 +34,9 @@ struct DeletionRecord: Codable, FetchableRecord, PersistableRecord, Equatable, S
     var token: String?
     var chain: String?
     var sent = false
+    /// The last token of the item that a server accepted. Once this is sent, the
+    /// deletion's own is.
+    var acceptedToken: String?
 
     enum CodingKeys: String, CodingKey {
         case kind
@@ -42,6 +45,7 @@ struct DeletionRecord: Codable, FetchableRecord, PersistableRecord, Equatable, S
         case token
         case chain
         case sent
+        case acceptedToken = "accepted_token"
     }
 }
 

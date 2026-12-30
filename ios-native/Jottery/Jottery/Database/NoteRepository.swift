@@ -409,6 +409,7 @@ struct NoteRepository: Sendable {
             let revision = Chain.extend(item, with: SyncKeys.newToken())
             deletion.token = revision.contentHash
             deletion.chain = try NoteRecord.encoded(revision.hashChain)
+            deletion.acceptedToken = item.acceptedToken
         }
         let versions = try String.fetchAll(
             db, sql: "SELECT attachments FROM note_versions WHERE note_id = ?", arguments: [id]

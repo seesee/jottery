@@ -320,8 +320,23 @@ struct JoinedChangeTests {
         let stored = try #require(try vault.notes.getRaw(id: noteId))
         #expect(stored.parentHash == deletion.token)
         #expect(stored.hashChain == (try NoteRecord.encoded([#require(stored.contentHash)] + deletion.decodedChain)))
-        #expect(stored.syncHash == (isSent ? deletion.token : nil))
+        #expect(stored.syncHash == (isSent ? deletion.token : "own"))
         #expect(try vault.sync.deletions().isEmpty)
+    }
+
+    /// Else the server would find nothing it knows in the chain, and call it a conflict.
+    @Test func aFullChainOfADeletedNoteKeepsWhatTheServerHas() throws {
+        let vault = try ChangeVault(.unsent, joined: true)
+        let chain = ["own"] + (1..<47).map { "h\($0)" } + ["accepted", "older-1", "older-2"]
+        try vault.set("parent_hash = 'h1', hash_chain = ?", [NoteRecord.encoded(chain)])
+        try vault.notes.permanentlyDelete(id: noteId, key: key)
+
+        try importing(exported(id: noteId), .replace, into: vault)
+        try vault.edit { $0.content = "after" }
+
+        let stored = try #require(try vault.notes.getRaw(id: noteId))
+        #expect(stored.syncHash == "accepted")
+        #expect(try #require(stored.hashChain).contains("\"accepted\""))
     }
 
     // MARK: - Deleting for good
@@ -341,7 +356,8 @@ struct JoinedChangeTests {
         let chain = revision(of: start).chain.replacingOccurrences(of: "legacy", with: ChangeVault.legacyToken)
         #expect(deletion == DeletionRecord(
             kind: "note", id: noteId, deletedAt: "2026-01-06T00:00:00.000Z", token: token,
-            chain: try NoteRecord.encoded([token] + chain.components(separatedBy: ","))
+            chain: try NoteRecord.encoded([token] + chain.components(separatedBy: ",")),
+            acceptedToken: revision(of: start).accepted.replacingOccurrences(of: "legacy", with: ChangeVault.legacyToken)
         ))
         #expect(try vault.notes.allNoteIds().isEmpty)
         #expect(try vault.storedVersions().isEmpty)

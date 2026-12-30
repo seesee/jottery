@@ -395,6 +395,7 @@ final class DatabaseManager: Sendable {
                 token TEXT,
                 chain TEXT,
                 sent INTEGER NOT NULL DEFAULT 0,
+                accepted_token TEXT,
                 PRIMARY KEY (kind, id)
             );
             INSERT INTO new_note_deletions (id, deleted_at) SELECT id, deleted_at FROM note_deletions ORDER BY rowid;

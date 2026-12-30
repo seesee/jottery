@@ -132,7 +132,7 @@ struct SealedStateMigrationTests {
         let syncRepo = SyncRepository(db: db)
         let deletions = try syncRepo.deletions()
         #expect(deletions.count == 3)
-        #expect(deletions.allSatisfy { $0.kind == "note" && $0.token == nil && $0.chain == nil && !$0.sent })
+        #expect(deletions.allSatisfy { $0.kind == "note" && $0.token == nil && $0.chain == nil && !$0.sent && $0.acceptedToken == nil })
         // "plain" is held here again, so its deletion waits
         #expect(Set(try syncRepo.getPendingDeletions().map(\.id)) == ["gone", "gone-too"])
         #expect(try !syncRepo.isJoined())
