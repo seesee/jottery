@@ -450,8 +450,8 @@ impl Vault {
     pub fn settle(&mut self, id: &str, choice: Choice) {
         sync::open_conflict_resolution(&mut self.app, id).unwrap();
         match choice {
-            Choice::Mine => sync::resolve_keep_local(&mut self.app).unwrap(),
-            Choice::Servers => sync::resolve_keep_server(&mut self.app).unwrap(),
+            Choice::Mine => sync::resolve_keep_local(&mut self.app).map(|_| ()).unwrap(),
+            Choice::Servers => sync::resolve_keep_server(&mut self.app).map(|_| ()).unwrap(),
             Choice::Both => sync::resolve_keep_both(&mut self.app).map(|_| ()).unwrap(),
         }
     }

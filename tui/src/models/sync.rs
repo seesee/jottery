@@ -350,6 +350,42 @@ pub struct ConflictData {
     pub ancestor_tags: Option<Vec<String>>, // Encrypted tags of common ancestor
 }
 
+impl ConflictData {
+    /// Whether the server's side is no note at all, but its deletion for good as a sealed
+    /// account has it. Today's sync only adds the date to the note it found, so there the
+    /// text is the server's last.
+    pub fn is_deletion(&self) -> bool {
+        self.server_deleted_at.is_some()
+            && self.server_key_id.is_some()
+            && self.server_created_at.is_none()
+            && self.server_in_bin.is_none()
+    }
+
+    /// Whether this and `other` have the same server's side, so that who has seen one has
+    /// seen the other. A token says so. Today's hash leaves out the flags, so without a token
+    /// everything has to be the same.
+    pub fn has_same_servers_side(&self, other: &Self) -> bool {
+        let token = |conflict: &Self| {
+            conflict.server_content_hash.clone().filter(|hash| !hash.is_empty() && conflict.server_key_id.is_some())
+        };
+        if let (Some(one), Some(another)) = (token(self), token(other)) {
+            return one == another
+                && self.server_deleted_at == other.server_deleted_at
+                && self.is_deletion() == other.is_deletion();
+        }
+        let side = |conflict: &Self| {
+            serde_json::to_value(Self {
+                detected_at: DateTime::UNIX_EPOCH,
+                ancestor_hash: None,
+                ancestor_content: None,
+                ancestor_tags: None,
+                ..conflict.clone()
+            }).ok()
+        };
+        side(self) == side(other)
+    }
+}
+
 /// Pull request payload
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

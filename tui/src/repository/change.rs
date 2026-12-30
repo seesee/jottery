@@ -14,7 +14,7 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, ToSql};
 
-use super::sealed::{decrypt_extra, ItemKind, SealedSyncRepository, StoredDeletion};
+use super::sealed::{read_extra, ItemKind, SealedSyncRepository, StoredDeletion};
 use super::sync::SyncRepository;
 use super::{atomically, NoteRepository, NoteVersionRepository, VersionReason};
 use crate::chain::{extend_chain, place_on, repair_chain, ChainItem, Revision};
@@ -114,6 +114,19 @@ pub struct ServersSide {
     pub content: String,
     pub tags: Vec<String>,
     pub attachments: Vec<Attachment>,
+    /// None if today's sync brought it, which has no idea of these
+    pub extra: Option<UnknownFields>,
+}
+
+/// What became of the user's choice in a conflict.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Settled<T = ()> {
+    Done(T),
+    /// The conflict or the note was gone. Nothing was stored.
+    Gone,
+    /// The server's side is another than the one the user chose about. Nothing was stored,
+    /// and the user has to see it first.
+    Changed,
 }
 
 impl NoteRepository<'_> {
@@ -375,9 +388,23 @@ impl NoteRepository<'_> {
 
     // ------------------------------------------------------------ Settling a conflict
 
+    /// Joined: keep the local side of a conflict, on top of the server's.
+    pub fn settle_for_mine(&self, mine: Note, conflict: &ConflictData, key: &[u8; 32]) -> Result<()> {
+        self.require_unknown_fields(&mine.id, key)?;
+        self.settle(mine, conflict, key)
+    }
+
+    /// A note reads as one without unknown fields if they can't be read. As the side that's
+    /// kept in a conflict it would take them away everywhere, so then it's an error.
+    fn require_unknown_fields(&self, id: &str, key: &[u8; 32]) -> Result<()> {
+        let stored: Option<String> =
+            self.conn.query_row("SELECT extra FROM notes WHERE id = ?1", params![id], |row| row.get(0))?;
+        read_extra(&self.crypto, stored.as_deref(), key).map(|_| ())
+    }
+
     /// Joined: store what the user kept of a conflict, as a revision on top of the server's
     /// copy. `kept` is the note as it should be, but for its date, number and tokens.
-    pub fn settle(&self, mut kept: Note, conflict: &ConflictData, key: &[u8; 32]) -> Result<()> {
+    fn settle(&self, mut kept: Note, conflict: &ConflictData, key: &[u8; 32]) -> Result<()> {
         let mine = self.standing(&kept.id, key)?.accepted_token;
         let server_chain = repair_chain(&ChainItem {
             content_hash: conflict.server_content_hash.as_deref(),
@@ -397,6 +424,26 @@ impl NoteRepository<'_> {
         self.send_history_again_if_dropped(&kept.id)
     }
 
+    /// Joined: give up a note for its deletion on the server. It goes into the bin with the
+    /// text it has here, so that it can be got back for as long as anything in there. The
+    /// deletion has no text of its own, and is never taken for an empty note.
+    pub fn settle_for_deletion(&self, local: Note, conflict: &ConflictData, key: &[u8; 32]) -> Result<()> {
+        let id = local.id.clone();
+        let mut gone = local;
+        gone.deleted = true;
+        gone.deleted_at = Some(Utc::now());
+        gone.deleted_elsewhere = true;
+        if self.holds_servers_side_whole(conflict)? {
+            take_tokens(&mut gone, conflict);
+            self.store_as_given(&gone, key)?;
+        } else {
+            self.require_unknown_fields(&id, key)?;
+            self.settle(gone, conflict, key)?;
+        }
+        self.start_days_in_bin(&id)?;
+        self.forget_held_deletion(&id)
+    }
+
     /// Joined: give up the local side of a conflict for the server's, which the caller has
     /// put into history.
     ///
@@ -410,19 +457,6 @@ impl NoteRepository<'_> {
         conflict: &ConflictData,
         key: &[u8; 32],
     ) -> Result<()> {
-        let is_whole = self.holds_servers_side_whole(conflict)?;
-        if let (true, Some(_)) = (is_whole, conflict.server_deleted_at) {
-            // The text stays, so that it can be got back for as long as anything in the bin
-            let mut gone = local.clone();
-            gone.deleted = true;
-            gone.deleted_at = Some(Utc::now());
-            take_tokens(&mut gone, conflict);
-            gone.deleted_elsewhere = true;
-            self.store_as_given(&gone, key)?;
-            self.mark_arrived_in_bin(&gone.id)?;
-            return self.forget_held_deletion(&gone.id);
-        }
-
         let mut taken = local.clone();
         taken.content = side.content;
         taken.tags = side.tags;
@@ -443,12 +477,14 @@ impl NoteRepository<'_> {
             taken.deleted = in_bin;
             taken.deleted_at = conflict.server_binned_at.filter(|_| in_bin);
         }
-        if conflict.server_key_id.is_some() {
-            taken.extra = self.servers_unknown_fields(conflict, key);
+        if let Some(extra) = side.extra {
+            taken.extra = extra;
         }
 
-        if !is_whole {
-            return self.settle(taken, conflict, key);
+        if !self.holds_servers_side_whole(conflict)? {
+            let id = taken.id.clone();
+            self.settle(taken, conflict, key)?;
+            return self.start_days_in_bin(&id);
         }
         taken.modified_at = conflict.server_modified_at;
         taken.version = conflict.server_version;
@@ -456,12 +492,18 @@ impl NoteRepository<'_> {
         taken.deleted_elsewhere = false;
         self.store_as_given(&taken, key)?;
         self.set_created_at(&taken)?;
-        self.mark_arrived_in_bin(&taken.id)?;
+        self.start_days_in_bin(&taken.id)?;
         self.forget_held_deletion(&taken.id)
     }
 
-    pub fn servers_unknown_fields(&self, conflict: &ConflictData, key: &[u8; 32]) -> UnknownFields {
-        decrypt_extra(&self.crypto, conflict.server_extra.as_deref(), key)
+    /// If a choice left a note in the bin, its 30 days are from now, whatever date the note
+    /// had here or the server's copy has.
+    fn start_days_in_bin(&self, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE notes SET remote_deleted_at = ?1 WHERE id = ?2 AND deleted = 1",
+            params![Utc::now().to_rfc3339(), id],
+        )?;
+        Ok(())
     }
 
     /// Whether a conflict's other side is all of what the server has, of the account and
@@ -477,7 +519,7 @@ impl NoteRepository<'_> {
             && conflict.server_hash_chain.is_some();
         // A note's own parts with a deletion's date means that the tokens are the note's still
         let is_one_thing = match conflict.server_deleted_at {
-            Some(_) => conflict.server_created_at.is_none() && conflict.server_in_bin.is_none(),
+            Some(_) => conflict.is_deletion(),
             None => conflict.server_created_at.is_some() && conflict.server_in_bin.is_some(),
         };
         Ok(is_from_here && has_tokens && is_one_thing)
@@ -492,26 +534,31 @@ impl NoteRepository<'_> {
         Ok(())
     }
 
-    /// Settle a note's conflict in one transaction, once the device has joined. `settle` is
-    /// given the stored note and the conflict as it is by now: a sync can bring a later side
-    /// while the user looks at this one, or settle it, and then there's nothing left to do.
+    /// Settle a note's conflict in one transaction, once the device has joined. `shown` is
+    /// the conflict as the user saw it. A sync can bring a later side meanwhile, or settle it.
+    /// `settle` is only called if the server's side is still the one that was shown: on top of
+    /// another, the server would take a note that replaces a text nobody has seen.
     pub fn settle_conflict<T>(
         &self,
         id: &str,
+        shown: &ConflictData,
         key: &[u8; 32],
         settle: impl FnOnce(Note, ConflictData) -> Result<T>,
-    ) -> Result<Option<T>> {
+    ) -> Result<Settled<T>> {
         atomically(self.conn, || {
             let sync_repo = SyncRepository::new(self.conn);
             let conflict = sync_repo.get_note_sync(id)?
                 .filter(|sync| sync.last_sync_status == SyncStatus::Conflict)
                 .and_then(|sync| sync.conflict_data);
             let (Some(conflict), Some(note)) = (conflict, self.get(id, key)?) else {
-                return Ok(None);
+                return Ok(Settled::Gone);
             };
+            if !conflict.has_same_servers_side(shown) {
+                return Ok(Settled::Changed);
+            }
             let settled = settle(note, conflict)?;
             sync_repo.clear_conflict(id)?;
-            Ok(Some(settled))
+            Ok(Settled::Done(settled))
         })
     }
 }

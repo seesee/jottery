@@ -183,11 +183,26 @@ impl<'a> NoteRepository<'a> {
         }
     }
 
-    /// Create a new note (encrypted).
+    /// Create a note that was made on this device (encrypted).
     ///
-    /// A note written here starts its hash chain, so the server can tell later copies
-    /// apart. One that already has a hash came from somewhere that gave it one.
+    /// Once it has joined a sealed account, the note's state is always a new one, also if
+    /// it's a copy of a note that has a token.
     pub fn create(&self, note: &Note, key: &[u8; 32]) -> Result<()> {
+        atomically(self.conn, || {
+            if !self.is_joined()? {
+                return self.create_as_given(note, key);
+            }
+            let mut made = Note { synced_at: None, sync_hash: None, deleted_elsewhere: false, ..note.clone() };
+            self.give_first_token(&mut made)?;
+            self.insert(&made, key)
+        })
+    }
+
+    /// Add a note as it comes: from a server, a backup, or this device if it hasn't joined.
+    ///
+    /// An unsent one without a hash starts its hash chain, so the server can tell later
+    /// copies apart. One that already has a hash came from somewhere that gave it one.
+    pub fn create_as_given(&self, note: &Note, key: &[u8; 32]) -> Result<()> {
         if !note.needs_sync || note.content_hash.is_some() {
             return self.insert(note, key);
         }

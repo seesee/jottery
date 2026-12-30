@@ -12,7 +12,7 @@ pub mod rekey;
 pub mod saved_search;
 pub mod sealed;
 
-pub use change::{History, ServersSide};
+pub use change::{History, ServersSide, Settled};
 pub use note::NoteRepository;
 pub use note_version::{NoteVersionRepository, NoteVersion, VersionReason};
 pub use settings::SettingsRepository;

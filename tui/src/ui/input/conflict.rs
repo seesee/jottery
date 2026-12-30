@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use rust_i18n::t;
 use std::time::Instant;
 
+use crate::repository::Settled;
 use crate::ui::app::App;
 use crate::ui::operations::sync;
 use crate::ui::state::ViewMode;
@@ -14,6 +15,25 @@ fn sync_resolution(app: &mut App) {
     if app.settings.sync_enabled {
         app.trigger_sync();
     }
+}
+
+/// Say what became of a choice.
+fn show_outcome<T>(app: &mut App, settled: Result<Settled<T>>, done: String) {
+    let message = match settled {
+        Ok(Settled::Done(_)) => {
+            sync_resolution(app);
+            done
+        }
+        Ok(Settled::Gone) => t!("conflict.no_conflict").to_string(),
+        // The screen shows the conflict as it is now, for another choice
+        Ok(Settled::Changed) => return,
+        Err(e) => {
+            app.error = Some(format!("{}: {}", t!("conflict.resolve_failed"), e));
+            return;
+        }
+    };
+    app.sync_status = Some(message);
+    app.sync_status_set_at = Some(Instant::now());
 }
 
 /// Handle key events in conflict resolution modal
@@ -35,44 +55,25 @@ pub fn handle_conflict_key(app: &mut App, key: KeyEvent) -> Result<()> {
 
         // Keep Mine (local version)
         KeyCode::Char('1') => {
-            match sync::resolve_keep_local(app) {
-                Ok(()) => {
-                    sync_resolution(app);
-                    app.sync_status = Some(t!("conflict.resolved_mine").to_string());
-                    app.sync_status_set_at = Some(Instant::now());
-                }
-                Err(e) => {
-                    app.error = Some(format!("{}: {}", t!("conflict.resolve_failed"), e));
-                }
-            }
+            let settled = sync::resolve_keep_local(app);
+            show_outcome(app, settled, t!("conflict.resolved_mine").to_string());
         }
 
         // Keep Server (remote version)
         KeyCode::Char('2') => {
-            match sync::resolve_keep_server(app) {
-                Ok(()) => {
-                    sync_resolution(app);
-                    app.sync_status = Some(t!("conflict.resolved_server").to_string());
-                    app.sync_status_set_at = Some(Instant::now());
-                }
-                Err(e) => {
-                    app.error = Some(format!("{}: {}", t!("conflict.resolve_failed"), e));
-                }
-            }
+            let settled = sync::resolve_keep_server(app);
+            show_outcome(app, settled, t!("conflict.resolved_server").to_string());
         }
 
         // Keep Both (create duplicate from server)
         KeyCode::Char('3') => {
-            match sync::resolve_keep_both(app) {
-                Ok(_new_note_id) => {
-                    sync_resolution(app);
-                    app.sync_status = Some(t!("conflict.resolved_both").to_string());
-                    app.sync_status_set_at = Some(Instant::now());
-                }
-                Err(e) => {
-                    app.error = Some(format!("{}: {}", t!("conflict.resolve_failed"), e));
-                }
-            }
+            let settled = sync::resolve_keep_both(app);
+            let message = match settled {
+                // The server had deleted the note, so there was nothing to copy
+                Ok(Settled::Done(None)) => t!("conflict.resolved_mine"),
+                _ => t!("conflict.resolved_both"),
+            };
+            show_outcome(app, settled, message.to_string());
         }
 
         // Switch between panes

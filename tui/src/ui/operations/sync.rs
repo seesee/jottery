@@ -31,7 +31,7 @@ use crate::{
     },
     repository::{
         atomically, attachment::AttachmentRepository, note::date_to_outlast, sync::SyncRepository, NoteRepository,
-        NoteVersionRepository, SavedSearchRepository, ServersSide, VersionReason,
+        NoteVersionRepository, SavedSearchRepository, ServersSide, Settled, VersionReason,
     },
 };
 
@@ -340,29 +340,20 @@ fn attachment_refs(crypto: &CryptoService, attachments: &[Attachment], key: &[u8
 /// the server, so every reader takes both.
 fn decrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Vec<String> {
     tags.iter()
-        .flat_map(|tag_json| {
-            let encrypted_tag: EncryptedData = serde_json::from_str(tag_json).ok()?;
-            let tag_json_str = crypto.decrypt_text(&encrypted_tag, key).ok()?;
-
-            if let Ok(tag) = serde_json::from_str::<String>(&tag_json_str) {
-                if !tag.trim().is_empty() {
-                    return Some(vec![tag]);
-                }
-            }
-
-            if let Ok(tags) = serde_json::from_str::<Vec<String>>(&tag_json_str) {
-                let valid_tags: Vec<String> = tags.into_iter()
-                    .filter(|t| !t.trim().is_empty())
-                    .collect();
-                if !valid_tags.is_empty() {
-                    return Some(valid_tags);
-                }
-            }
-
-            None
-        })
+        .filter_map(|tag| read_tags(crypto, key, tag).ok())
         .flatten()
         .collect()
+}
+
+/// The tags in one entry. Blank ones say nothing and are left out.
+fn read_tags(crypto: &CryptoService, key: &[u8; 32], entry: &str) -> Result<Vec<String>> {
+    let encrypted: EncryptedData = serde_json::from_str(entry)?;
+    let json = crypto.decrypt_text(&encrypted, key)?;
+    let tags = match serde_json::from_str::<String>(&json) {
+        Ok(tag) => vec![tag],
+        Err(_) => serde_json::from_str::<Vec<String>>(&json)?,
+    };
+    Ok(tags.into_iter().filter(|tag| !tag.trim().is_empty()).collect())
 }
 
 /// Tags as they go to the server: one ciphertext each, the form notes use.
@@ -1287,7 +1278,7 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
     new_note.needs_sync = false;
     new_note.accepted_token = remote_note.content_hash.clone();
 
-    run.note_repo().create(&new_note, run.key)?;
+    run.note_repo().create_as_given(&new_note, run.key)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -2243,8 +2234,11 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
     // Decrypt server content
-    let encrypted_content: crate::crypto::EncryptedData = serde_json::from_str(&conflict_data.server_content)?;
-    let server_content = app.crypto.decrypt_text(&encrypted_content, key)?;
+    let server_content = if conflict_data.is_deletion() {
+        String::new()
+    } else {
+        app.crypto.decrypt_text(&serde_json::from_str(&conflict_data.server_content)?, key)?
+    };
 
     // Decrypt server tags
     let server_tags = decrypt_tags(&app.crypto, key, &conflict_data.server_tags);
@@ -2319,16 +2313,27 @@ fn server_attachments(crypto: &CryptoService, key: &[u8; 32], conflict: &Conflic
     (attachments, complete)
 }
 
-/// The server's side of a conflict as it's stored by now, once this device has joined a
-/// sealed account. A part that can't be read is an error: a token on what's left would take
-/// the rest away everywhere.
-fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Result<ServersSide> {
+/// The server's side of a conflict, once this device has joined a sealed account, or None
+/// if the note was deleted for good there. A part that can't be read is an error: a token on
+/// what's left would take the rest away everywhere.
+fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Result<Option<ServersSide>> {
+    if conflict.is_deletion() {
+        return Ok(None);
+    }
     let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content)?, key)?;
+    let tags = conflict.server_tags.iter()
+        .map(|entry| read_tags(crypto, key, entry))
+        .collect::<Result<Vec<_>>>()
+        .context("Some of the server's tags can't be read")?
+        .concat();
     let (attachments, complete) = server_attachments(crypto, key, conflict);
     if !complete {
         anyhow::bail!("Some of the server's attachments can't be read");
     }
-    Ok(ServersSide { content, tags: decrypt_tags(crypto, key, &conflict.server_tags), attachments })
+    let extra = conflict.server_key_id.is_some()
+        .then(|| crate::repository::sealed::read_extra(crypto, conflict.server_extra.as_deref(), key))
+        .transpose()?;
+    Ok(Some(ServersSide { content, tags, attachments, extra }))
 }
 
 /// When the server deleted a note in conflict, if it has. A sync can hear of that while
@@ -2341,7 +2346,7 @@ fn stored_server_deletion(sync_repo: &SyncRepository<'_>, note_id: &str) -> Resu
 
 /// Resolve conflict by keeping local version
 /// Clears conflict status and marks note for sync
-pub fn resolve_keep_local(app: &mut App) -> Result<()> {
+pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2354,29 +2359,28 @@ pub fn resolve_keep_local(app: &mut App) -> Result<()> {
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
 
-    atomically(db.connection(), || {
+    let settled = atomically(db.connection(), || {
         if note_repo.is_joined()? {
-            note_repo.settle_conflict(&note_id, key, |note, conflict| note_repo.settle(note, &conflict, key))?;
-            return Ok(());
+            return note_repo.settle_conflict(&note_id, &conflict_data, key, |note, conflict| {
+                note_repo.settle_for_mine(note, &conflict, key)
+            });
         }
         conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
         if let Some(mut note) = note_repo.get(&note_id, key)? {
             build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
             note_repo.store_as_given(&note, key)?;
         }
-        sync_repo.clear_conflict(&note_id)
+        sync_repo.clear_conflict(&note_id)?;
+        Ok(Settled::Done(()))
     })?;
 
-    // Clear conflict state in app
-    clear_conflict_state(app);
-    super::notes::load_notes(app)?;
-
-    Ok(())
+    leave_conflict(app, &note_id, &settled)?;
+    Ok(settled)
 }
 
 /// Resolve conflict by keeping server version
 /// Replaces local content with server version and clears conflict
-pub fn resolve_keep_server(app: &mut App) -> Result<()> {
+pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2390,14 +2394,21 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
     let sync_repo = SyncRepository::new(db.connection());
     let version_repo = NoteVersionRepository::new(db.connection());
 
-    atomically(db.connection(), || {
+    let settled = atomically(db.connection(), || {
         if note_repo.is_joined()? {
-            note_repo.settle_conflict(&note_id, key, |local_note, conflict| {
+            return note_repo.settle_conflict(&note_id, &conflict_data, key, |local_note, conflict| {
                 version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
-                let side = servers_side(&app.crypto, key, &conflict)?;
-                note_repo.settle_for_servers_side(&local_note, side, &conflict, key)
-            })?;
-            return Ok(());
+                match servers_side(&app.crypto, key, &conflict)? {
+                    Some(side) => note_repo.settle_for_servers_side(&local_note, side, &conflict, key),
+                    None => note_repo.settle_for_deletion(local_note, &conflict, key),
+                }
+            });
+        }
+        if conflict_data.is_deletion() {
+            // From an account this device has left. There's no text to keep
+            note_repo.delete(&note_id, key)?;
+            sync_repo.clear_conflict(&note_id)?;
+            return Ok(Settled::Done(()));
         }
         conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
         let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
@@ -2450,22 +2461,20 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
         }
 
         // Clear conflict status
-        sync_repo.clear_conflict(&note_id)
+        sync_repo.clear_conflict(&note_id)?;
+        Ok(Settled::Done(()))
     })?;
 
-    // Clear conflict state in app and reload notes
-    clear_conflict_state(app);
-    super::notes::load_notes(app)?;
-
-    Ok(())
+    leave_conflict(app, &note_id, &settled)?;
+    Ok(settled)
 }
 
 /// Resolve conflict by keeping both versions.
 ///
 /// The server's version becomes a new note and the local edit stays where it is, on top
-/// of what the server has. Both are pending, so both reach every device. Returns the new
-/// note's id, or None if a sync had settled the conflict by then.
-pub fn resolve_keep_both(app: &mut App) -> Result<Option<String>> {
+/// of what the server has. Both are pending, so both reach every device. The outcome has the
+/// new note's id, or None if there's nothing to copy because the server deleted the note.
+pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2478,28 +2487,35 @@ pub fn resolve_keep_both(app: &mut App) -> Result<Option<String>> {
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
 
-    let new_note_id = atomically(db.connection(), || {
+    let settled = atomically(db.connection(), || {
         if note_repo.is_joined()? {
-            return note_repo.settle_conflict(&note_id, key, |local_note, conflict| {
-                let side = servers_side(&app.crypto, key, &conflict)?;
-                let mut new_note = copy_of_servers_side(&conflict, side);
-                new_note.extra = note_repo.servers_unknown_fields(&conflict, key);
-                note_repo.create(&new_note, key)?;
-                note_repo.settle(local_note, &conflict, key)?;
-                Ok(new_note.id)
+            return note_repo.settle_conflict(&note_id, &conflict_data, key, |local_note, conflict| {
+                let copy = servers_side(&app.crypto, key, &conflict)?
+                    .map(|side| copy_of_servers_side(&conflict, side));
+                if let Some(copy) = &copy {
+                    note_repo.create(copy, key)?;
+                }
+                note_repo.settle_for_mine(local_note, &conflict, key)?;
+                Ok(copy.map(|copy| copy.id))
             });
         }
         conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-        // Create a new note from the server version
-        let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
-        let mut new_note = copy_of_servers_side(&conflict_data, ServersSide {
-            content: app.conflict_server_content.clone(),
-            tags: app.conflict_server_tags.clone(),
-            attachments,
-        });
-        new_note.attachments_complete = complete;
-        note_repo.create(&new_note, key)?;
+        // Create a new note from the server version, if there is one: an account this device
+        // has left can have found a deletion
+        let mut copy_id = None;
+        if !conflict_data.is_deletion() {
+            let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
+            let mut new_note = copy_of_servers_side(&conflict_data, ServersSide {
+                content: app.conflict_server_content.clone(),
+                tags: app.conflict_server_tags.clone(),
+                attachments,
+                extra: None,
+            });
+            new_note.attachments_complete = complete;
+            note_repo.create(&new_note, key)?;
+            copy_id = Some(new_note.id);
+        }
 
         if let Some(mut local_note) = note_repo.get(&note_id, key)? {
             build_on_server_version(&app.crypto, key, &mut local_note, &conflict_data);
@@ -2508,14 +2524,21 @@ pub fn resolve_keep_both(app: &mut App) -> Result<Option<String>> {
 
         // Clear conflict status on the original note
         sync_repo.clear_conflict(&note_id)?;
-        Ok(Some(new_note.id))
+        Ok(Settled::Done(copy_id))
     })?;
 
-    // Clear conflict state in app and reload notes
+    leave_conflict(app, &note_id, &settled)?;
+    Ok(settled)
+}
+
+/// Close the conflict screen, or show the conflict as it is by now if it changed.
+fn leave_conflict<T>(app: &mut App, note_id: &str, settled: &Settled<T>) -> Result<()> {
     clear_conflict_state(app);
     super::notes::load_notes(app)?;
-
-    Ok(new_note_id)
+    if matches!(settled, Settled::Changed) {
+        open_conflict_resolution(app, note_id)?;
+    }
+    Ok(())
 }
 
 /// A new note that says what the server's side of a conflict does
@@ -2523,6 +2546,7 @@ fn copy_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
     let mut copy = Note::new(side.content);
     copy.tags = side.tags;
     copy.attachments = side.attachments;
+    copy.extra = side.extra.unwrap_or_default();
     copy.pinned = conflict.server_pinned;
     copy.archived = conflict.server_archived;
     copy.archived_at = conflict.server_archived_at;
@@ -4323,8 +4347,8 @@ mod tests {
     fn keeping_either_side_of_a_conflict_over_a_note_deleted_elsewhere_brings_it_back() {
         type Resolve = fn(&mut App) -> Result<()>;
         let choices: [(Resolve, &str); 3] = [
-            (resolve_keep_server, "The server's text"),
-            (resolve_keep_local, "My edit"),
+            (|app| resolve_keep_server(app).map(|_| ()), "The server's text"),
+            (|app| resolve_keep_local(app).map(|_| ()), "My edit"),
             (|app| resolve_keep_both(app).map(|_| ()), "My edit"),
         ];
         for (resolve, text) in choices {
@@ -6091,7 +6115,11 @@ mod tests {
     #[test]
     fn settling_a_conflict_takes_the_servers_token_and_ends_being_only_binned() {
         type Resolve = fn(&mut App) -> Result<()>;
-        let choices: [Resolve; 3] = [resolve_keep_local, resolve_keep_server, |app| resolve_keep_both(app).map(|_| ())];
+        let choices: [Resolve; 3] = [
+            |app| resolve_keep_local(app).map(|_| ()),
+            |app| resolve_keep_server(app).map(|_| ()),
+            |app| resolve_keep_both(app).map(|_| ()),
+        ];
         for resolve in choices {
             let mut note = Note::new("My edit".to_string());
             note.only_binned = true;
@@ -6582,7 +6610,9 @@ mod tests {
             data: ATTACHMENT_ID.to_string(),
         }];
 
-        let copy_id = resolve_keep_both(&mut app).unwrap().unwrap();
+        let Settled::Done(Some(copy_id)) = resolve_keep_both(&mut app).unwrap() else {
+            panic!("There's a copy");
+        };
         perform_sync(&mut app, false).unwrap();
 
         let pushed = server.last_push();

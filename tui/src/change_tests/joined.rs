@@ -16,7 +16,9 @@ use crate::models::{wire_date, Note, SyntaxLanguage, UnknownFields};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use crate::repository::sync::SyncRepository;
 use crate::repository::{NoteVersion, SavedSearch, SavedSearchRepository, VersionReason};
+use crate::ui::app::App;
 use crate::ui::operations::sync;
+use crate::ui::state::ViewMode;
 
 /// The hash or token a note has before a change
 fn own_token(note: &Note, keys: &SyncKeys) -> String {
@@ -280,6 +282,47 @@ fn a_state_that_is_in_the_history_goes_in_once() {
     assert_eq!(texts(&vault).len(), 3, "{:?}", texts(&vault));
 }
 
+/// It's in no other device's history, nor in a backup.
+#[test]
+fn a_snapshot_that_stays_on_this_device_does_not_stand_in_for_a_version() {
+    for (id, choice) in [(PLAIN, None), (CONFLICT, Some(Choice::Servers))] {
+        let (mut vault, keys) = Vault::joined();
+        let before = vault.note(id);
+        vault.conn().execute("DELETE FROM note_versions WHERE note_id = ?1", params![id]).unwrap();
+        vault.versions().insert_version_from_sync(&NoteVersion {
+            version_key: format!("{id}:local:00000000-0000-4000-8000-000000000001"),
+            note_id: id.to_string(),
+            version: before.version,
+            created_at: before.created_at,
+            synced_at: before.created_at,
+            content: before.content.clone(),
+            tags: before.tags.clone(),
+            attachments: before.attachments.clone(),
+            syntax_language: Some(before.syntax_language),
+            word_wrap: Some(before.word_wrap),
+            show_preview: before.show_preview,
+            color: before.color.clone(),
+            reason: VersionReason::Sync,
+            content_hash: before.content_hash.clone(),
+            parent_hash: None,
+            extra: Default::default(),
+        }, &vault.key).unwrap();
+
+        match choice {
+            Some(choice) => {
+                set_conflict(&vault, &sealed_conflict(&vault, id, &keys));
+                vault.settle(id, choice);
+            }
+            None => vault.save(id, "Typed", &["Work"]),
+        }
+
+        let versions = vault.versions().get_versions_for_note(id, &vault.key).unwrap();
+        let sent: Vec<_> = versions.iter().filter(|version| !version.version_key.contains(":local:")).collect();
+        assert_eq!((versions.len(), sent.len()), (2, 1), "{}", name_of(id));
+        assert_eq!((&sent[0].content, &sent[0].content_hash), (&before.content, &before.content_hash));
+    }
+}
+
 // ------------------------------------------------------------ Coming and going
 
 fn run(vault: &mut Vault, change: &str, id: &str) {
@@ -306,6 +349,24 @@ fn a_new_note_starts_a_chain_and_no_server_has_it() {
         assert_eq!((note.parent_hash, note.accepted_token), (None, None), "{change}");
         assert!(note.needs_sync && !note.only_binned && !note.deleted_elsewhere, "{change}");
     }
+}
+
+/// With the original's token it would never sync, or be taken for the original's.
+#[test]
+fn a_new_note_made_from_another_has_a_token_of_its_own() {
+    let (vault, _) = Vault::joined();
+    let original = vault.note(PLAIN);
+    assert!(!original.needs_sync);
+    let copy = Note { id: uuid::Uuid::new_v4().to_string(), ..original.clone() };
+
+    vault.notes().create(&copy, &vault.key).unwrap();
+
+    let made = vault.note(&copy.id);
+    assert_is_new_token(made.content_hash.as_deref(), "a copy");
+    assert_ne!(made.content_hash, original.content_hash);
+    assert_eq!(made.hash_chain, Some(vec![made.content_hash.unwrap()]));
+    assert_eq!((made.parent_hash, made.accepted_token, made.synced_at), (None, None, None));
+    assert!(made.needs_sync && vault.notes().is_unsent(&copy.id).unwrap());
 }
 
 fn all_ids(vault: &Vault) -> Vec<String> {
@@ -756,32 +817,287 @@ fn the_copy_of_the_servers_side_has_its_unknown_fields() {
     assert_eq!(vault.note(&made).extra.fields, unknown().fields);
 }
 
-/// A sync can settle a conflict, or bring a later side, while it's open on screen.
-#[test]
-fn a_conflict_is_settled_as_it_is_by_then() {
-    let (mut vault, keys) = Vault::joined();
-    sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
-    set_conflict(&vault, &ConflictData {
-        server_content: vault.encrypted("Later"), server_content_hash: Some(token("later")),
-        server_hash_chain: Some(vec![token("later"), token("server")]), ..sealed_conflict(&vault, CONFLICT, &keys)
-    });
-    sync::resolve_keep_server(&mut vault.app).unwrap();
-    let after = vault.note(CONFLICT);
-    assert_eq!((after.content.as_str(), after.content_hash), ("Later", Some(token("later"))));
+type Resolve = fn(&mut App) -> anyhow::Result<()>;
 
-    for resolve in [
-        (|app| sync::resolve_keep_local(app)) as fn(&mut crate::ui::app::App) -> anyhow::Result<()>,
-        |app| sync::resolve_keep_server(app),
-        |app| sync::resolve_keep_both(app).map(|_| ()),
-    ] {
+const CHOICES: [(&str, Resolve); 3] = [
+    ("keep mine", |app| sync::resolve_keep_local(app).map(|_| ())),
+    ("keep the server's", |app| sync::resolve_keep_server(app).map(|_| ())),
+    ("keep both", |app| sync::resolve_keep_both(app).map(|_| ())),
+];
+
+fn stored_conflict(vault: &Vault, id: &str) -> Option<ConflictData> {
+    SyncRepository::new(vault.conn()).get_note_sync(id).unwrap().and_then(|sync| sync.conflict_data)
+}
+
+/// A sync can bring a later side while the user looks at this one.
+#[test]
+fn a_conflict_that_changed_on_screen_is_shown_again_and_nothing_is_stored() {
+    type Later = fn(&Vault, ConflictData) -> ConflictData;
+    let changes: [(&str, bool, Later); 4] = [
+        ("another token", true, |vault, conflict| ConflictData {
+            server_content: vault.encrypted("Later"),
+            server_content_hash: Some(token("later")),
+            server_hash_chain: Some(vec![token("later"), token("server")]),
+            ..conflict
+        }),
+        ("no token to go by", false, |vault, conflict| ConflictData {
+            server_content: vault.encrypted("Later"), server_content_hash: None, ..conflict
+        }),
+        ("a flag, which today's hash leaves out", false, |vault, conflict| ConflictData {
+            server_content: vault.encrypted("Later"), server_pinned: !conflict.server_pinned, ..conflict
+        }),
+        ("the deletion of the note", true, |_, conflict| ConflictData {
+            server_deleted_at: Some(date("2020-03-01T00:00:00Z")), ..conflict
+        }),
+    ];
+    for (change, is_sealed, later) in changes {
+        for (choice, resolve) in CHOICES {
+            let about = format!("{choice}, {change}");
+            let (mut vault, keys) = Vault::joined();
+            let shown = if is_sealed { sealed_conflict(&vault, CONFLICT, &keys) } else { vault.conflict(CONFLICT) };
+            set_conflict(&vault, &shown);
+            sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+            set_conflict(&vault, &later(&vault, shown));
+            let before = vault.rows();
+
+            resolve(&mut vault.app).unwrap();
+
+            assert_eq!(vault.rows(), before, "{about}");
+            assert_eq!(vault.app.conflict_note_id.as_deref(), Some(CONFLICT), "{about}");
+            assert!(matches!(vault.app.view_mode, ViewMode::ConflictResolution), "{about}");
+            let stored = stored_conflict(&vault, CONFLICT).unwrap();
+            let on_screen = vault.app.conflict_data.as_ref().unwrap();
+            assert_eq!(on_screen.server_content_hash, stored.server_content_hash, "{about}");
+            assert_eq!(on_screen.server_deleted_at, stored.server_deleted_at, "{about}");
+            if change != "the deletion of the note" {
+                assert_eq!(vault.app.conflict_server_content, "Later", "{about}");
+            }
+
+            // Now the user has seen it
+            resolve(&mut vault.app).unwrap();
+            assert_settled(&vault, CONFLICT);
+        }
+    }
+}
+
+/// The same side can be stored again, encrypted anew.
+#[test]
+fn a_conflict_that_only_came_again_is_settled() {
+    for (choice, resolve) in CHOICES {
+        let (mut vault, keys) = Vault::joined();
+        set_conflict(&vault, &sealed_conflict(&vault, CONFLICT, &keys));
+        sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+        set_conflict(&vault, &ConflictData {
+            detected_at: date("2021-01-01T00:00:00Z"), ..sealed_conflict(&vault, CONFLICT, &keys)
+        });
+
+        resolve(&mut vault.app).unwrap();
+
+        assert_settled(&vault, CONFLICT);
+        assert_eq!(vault.note(CONFLICT).needs_sync, choice != "keep the server's", "{choice}");
+    }
+}
+
+#[test]
+fn only_a_settled_conflict_is_reported_as_one() {
+    let (mut vault, keys) = Vault::joined();
+    let shown = sealed_conflict(&vault, CONFLICT, &keys);
+    set_conflict(&vault, &shown);
+    sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+    set_conflict(&vault, &ConflictData { server_content_hash: Some(token("later")), ..shown });
+    let mut press = |key| {
+        let key = crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char(key));
+        crate::ui::input::conflict::handle_conflict_key(&mut vault.app, key).unwrap();
+        vault.app.sync_status.take()
+    };
+
+    assert_eq!(press('1'), None);
+    assert!(press('1').is_some());
+}
+
+#[test]
+fn a_conflict_that_is_settled_already_stores_nothing() {
+    for (choice, resolve) in CHOICES {
+        let (mut vault, _) = Vault::joined();
         sync::open_conflict_resolution(&mut vault.app, BARE_CONFLICT).unwrap();
         SyncRepository::new(vault.conn()).clear_conflict(BARE_CONFLICT).unwrap();
         let before = vault.rows();
         resolve(&mut vault.app).unwrap();
-        assert_eq!(vault.rows(), before);
-        assert_eq!(vault.app.conflict_note_id, None);
-        set_conflict(&vault, &vault.conflict(BARE_CONFLICT));
+        assert_eq!(vault.rows(), before, "{choice}");
+        assert_eq!(vault.app.conflict_note_id, None, "{choice}");
     }
+}
+
+/// A note deleted for good on the server, as a sealed account's sync stores it. There's no
+/// text, no tags and no files.
+fn sealed_deletion(vault: &Vault, id: &str, keys: &SyncKeys) -> ConflictData {
+    ConflictData {
+        server_content: vault.encrypted(""),
+        server_tags: vec![],
+        server_attachments: vec![],
+        server_deleted_at: Some(date("2020-03-01T00:00:00Z")),
+        server_created_at: None,
+        server_in_bin: None,
+        server_extra: None,
+        ..sealed_conflict(vault, id, keys)
+    }
+}
+
+#[test]
+fn a_deletion_is_never_taken_for_an_empty_note() {
+    type Alter = fn(&mut ConflictData);
+    let sides: [(&str, Alter); 4] = [
+        ("whole", |_| {}),
+        ("another generation", |conflict| conflict.server_generation = Some(GENERATION - 1)),
+        ("no chain", |conflict| conflict.server_hash_chain = None),
+        ("nothing where the text goes", |conflict| conflict.server_content = String::new()),
+    ];
+    for (side, alter) in sides {
+        for (choice, resolve) in CHOICES {
+            let about = format!("{choice}, {side}");
+            let (mut vault, keys) = Vault::joined();
+            let mut deletion = sealed_deletion(&vault, CONFLICT, &keys);
+            alter(&mut deletion);
+            set_conflict(&vault, &deletion);
+            let (before, known) = (vault.note(CONFLICT), all_ids(&vault));
+
+            sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+            resolve(&mut vault.app).unwrap();
+
+            let after = vault.note(CONFLICT);
+            assert_eq!((&after.content, &after.tags), (&before.content, &before.tags), "{about}");
+            assert_eq!(after.attachments.len(), before.attachments.len(), "{about}");
+            assert_eq!((after.pinned, &after.color), (before.pinned, &before.color), "{about}");
+            assert_eq!(all_ids(&vault), known, "{about}");
+            assert_settled(&vault, CONFLICT);
+
+            let takes_it = choice == "keep the server's";
+            let is_whole = !["another generation", "no chain"].contains(&side);
+            assert_eq!(after.deleted, takes_it, "{about}");
+            assert!(after.deleted_elsewhere && !after.only_binned, "{about}");
+            if takes_it && is_whole {
+                assert_eq!(after.content_hash, Some(token("server")), "{about}");
+                assert!(!vault.notes().is_unsent(CONFLICT).unwrap(), "{about}");
+            } else {
+                assert_is_new_token(after.content_hash.as_deref(), &about);
+                assert_eq!(after.parent_hash, Some(token("server")), "{about}");
+                assert!(vault.notes().is_unsent(CONFLICT).unwrap(), "{about}");
+            }
+            if takes_it {
+                vault.purge_expired_bin(date("2025-01-01T00:00:00Z"));
+                vault.purge_remote_deletions(date("2025-01-01T00:00:00Z"));
+                assert!(vault.notes().exists(CONFLICT).unwrap(), "{about}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_deletion_that_still_waits_after_leaving_is_no_empty_note_either() {
+    for (choice, resolve) in CHOICES {
+        let (mut vault, keys) = Vault::joined();
+        set_conflict(&vault, &sealed_deletion(&vault, CONFLICT, &keys));
+        SealedSyncRepository::new(vault.conn()).leave().unwrap();
+        let (before, known) = (vault.note(CONFLICT), all_ids(&vault));
+
+        sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+        resolve(&mut vault.app).unwrap();
+
+        let after = vault.note(CONFLICT);
+        assert_eq!((&after.content, &after.tags), (&before.content, &before.tags), "{choice}");
+        assert_eq!(after.deleted, choice == "keep the server's", "{choice}");
+        assert_eq!(all_ids(&vault), known, "{choice}");
+        assert!(after.needs_sync, "{choice}");
+        assert_settled(&vault, CONFLICT);
+    }
+}
+
+/// Whatever date the note or the server's copy has, the user chose this now.
+#[test]
+fn a_note_that_a_choice_leaves_in_the_bin_has_its_30_days_from_then() {
+    for is_whole in [true, false] {
+        for is_deletion in [true, false] {
+            let about = format!("whole: {is_whole}, deletion: {is_deletion}");
+            let (mut vault, keys) = Vault::joined();
+            let mut conflict = if is_deletion {
+                sealed_deletion(&vault, BINNED_CONFLICT, &keys)
+            } else {
+                ConflictData {
+                    server_in_bin: Some(true), server_binned_at: Some(date("2020-02-01T12:00:00Z")),
+                    ..sealed_conflict(&vault, BINNED_CONFLICT, &keys)
+                }
+            };
+            if !is_whole {
+                conflict.server_generation = Some(GENERATION - 1);
+            }
+            set_conflict(&vault, &conflict);
+            for came_from_elsewhere in [true, false] {
+                let since = came_from_elsewhere.then_some("2020-02-01T00:00:00+00:00");
+                vault.conn().execute(
+                    "UPDATE notes SET remote_deleted_at = ?1 WHERE id = ?2", params![since, BINNED_CONFLICT],
+                ).unwrap();
+                set_conflict(&vault, &conflict);
+
+                vault.settle(BINNED_CONFLICT, Choice::Servers);
+
+                assert!(vault.note(BINNED_CONFLICT).deleted, "{about}");
+                vault.purge_expired_bin(date("2025-01-01T00:00:00Z"));
+                vault.purge_remote_deletions(date("2025-01-01T00:00:00Z"));
+                assert!(vault.notes().exists(BINNED_CONFLICT).unwrap(), "{about}, from elsewhere: {came_from_elsewhere}");
+            }
+        }
+    }
+}
+
+/// A new token on what's left would take the rest away from every device.
+#[test]
+fn a_side_that_cannot_all_be_read_is_not_kept() {
+    type Damage = fn(&Vault, &mut ConflictData);
+    fn nonsense() -> String {
+        "{\"ciphertext\":\"AAAA\",\"iv\":\"AAAA\"}".to_string()
+    }
+    let damages: [(&str, bool, Damage); 5] = [
+        ("a tag", false, |vault, conflict| conflict.server_tags = vec![vault.encrypted("\"Read\""), "nonsense".to_string()]),
+        ("a tag that isn't one", false, |vault, conflict| conflict.server_tags = vec![vault.encrypted("7")]),
+        ("unknown fields", false, |_, conflict| conflict.server_extra = Some("nonsense".to_string())),
+        ("a file", false, |_, conflict| conflict.server_attachments[0].filename = nonsense()),
+        ("unknown fields here", true, |_, _| {}),
+    ];
+    for (what, is_mine, damage) in damages {
+        for (choice, resolve) in CHOICES {
+            let about = format!("{choice}, {what}");
+            let (mut vault, keys) = Vault::joined();
+            let mut conflict = sealed_conflict(&vault, CONFLICT, &keys);
+            damage(&vault, &mut conflict);
+            set_conflict(&vault, &conflict);
+            if is_mine {
+                vault.conn().execute("UPDATE notes SET extra = ?1 WHERE id = ?2", params![nonsense(), CONFLICT]).unwrap();
+            }
+            let before = vault.rows();
+            sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+
+            let settled = resolve(&mut vault.app);
+
+            let not_kept = if is_mine { "keep the server's" } else { "keep mine" };
+            assert_eq!(settled.is_ok(), choice == not_kept, "{about}");
+            if choice != not_kept {
+                assert_eq!(vault.rows(), before, "{about}");
+                assert!(stored_conflict(&vault, CONFLICT).is_some(), "{about}");
+            }
+        }
+    }
+}
+
+/// Tags that say nothing are no damage: a pull leaves them out too.
+#[test]
+fn blank_tags_are_readable() {
+    let (mut vault, keys) = Vault::joined();
+    set_conflict(&vault, &ConflictData {
+        server_tags: vec![vault.encrypted("[]"), vault.encrypted("\" \""), vault.encrypted("[\"One\", \"\"]")],
+        ..sealed_conflict(&vault, CONFLICT, &keys)
+    });
+    vault.settle(CONFLICT, Choice::Servers);
+    assert_eq!(vault.note(CONFLICT).tags, ["One"]);
 }
 
 // ------------------------------------------------------------ Searches

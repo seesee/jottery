@@ -140,16 +140,21 @@ pub fn encrypt_extra(
 /// The unknown fields out of a row. Ones that won't open are no reason to lose the item, so
 /// they read as none.
 pub fn decrypt_extra(crypto: &CryptoService, stored: Option<&str>, key: &[u8; 32]) -> UnknownFields {
+    read_extra(crypto, stored, key).unwrap_or_else(|e| {
+        warn!("[SealedSyncRepository] {e:#}");
+        UnknownFields::default()
+    })
+}
+
+/// The same where losing them would lose them everywhere.
+pub fn read_extra(crypto: &CryptoService, stored: Option<&str>, key: &[u8; 32]) -> Result<UnknownFields> {
     let Some(stored) = stored else {
-        return UnknownFields::default();
+        return Ok(UnknownFields::default());
     };
     serde_json::from_str::<EncryptedData>(stored)
         .map_err(anyhow::Error::from)
         .and_then(|encrypted| crypto.decrypt_json(&encrypted, key))
-        .unwrap_or_else(|e| {
-            warn!("[SealedSyncRepository] Unknown fields can't be read: {e}");
-            UnknownFields::default()
-        })
+        .context("Unknown fields can't be read")
 }
 
 pub struct SealedSyncRepository<'a> {
@@ -533,7 +538,7 @@ mod tests {
         note.hash_chain = Some(vec!["token".to_string(), "before".to_string()]);
         note.sync_hash = Some("before".to_string());
         let notes = NoteRepository::new(db.connection());
-        notes.create(&note, &key).unwrap();
+        notes.create_as_given(&note, &key).unwrap();
         repo.set_cursor(Some("v2.3.40")).unwrap();
         repo.report_unverified(ItemKind::Note, "n", "rev", "it didn't open").unwrap();
         repo.hold_back(ItemKind::File, "f", None, "too large", date("2026-12-30T10:00:00Z")).unwrap();

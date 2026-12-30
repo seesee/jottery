@@ -1285,7 +1285,7 @@ pub fn restore_backup(
                 }
                 references.extend(note.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
-                let stored = note_repo.create(&note, &keys.vault_key)
+                let stored = note_repo.create_as_given(&note, &keys.vault_key)
                     .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key));
                 // A backup can be old, and a note in its bin shouldn't vanish at the next
                 // unlock, with a tombstone behind it, because of a date from back then

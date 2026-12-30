@@ -16,6 +16,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/change.rs", "record_deletions", 1),
     ("repository/change.rs", "refuse_held_deletions", 2),
     ("repository/change.rs", "set_created_at", 1),
+    ("repository/change.rs", "start_days_in_bin", 1),
     ("repository/saved_search.rs", "insert", 1),
     ("repository/saved_search.rs", "revise", 1),
     ("repository/saved_search.rs", "delete", 1),
@@ -62,9 +63,12 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("repository/change.rs", "give_first_token", 1),
     ("repository/change.rs", "record_deletions", 1),
     ("repository/change.rs", "settle", 1),
-    ("repository/change.rs", "settle_for_servers_side", 2),
+    ("repository/change.rs", "settle_for_servers_side", 1),
+    ("repository/change.rs", "settle_for_deletion", 1),
+    ("repository/note.rs", "create", 1),
     // From a server
     ("ui/operations/sync.rs", "take_remote_note", 1),
+    ("ui/operations/sync.rs", "create_remote_note", 1),
     ("ui/operations/sync.rs", "apply_remote_note", 1),
     ("ui/operations/sync.rs", "apply_remote_version", 1),
     ("ui/operations/sync.rs", "apply_remote_saved_searches", 1),
@@ -75,14 +79,14 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("ui/input/note_list.rs", "handle_note_list_key", 1),
     ("ui/operations/sync.rs", "with_hash", 1),
     // From a backup
-    ("backup.rs", "restore_backup", 4),
+    ("backup.rs", "restore_backup", 5),
     // A conflict settled on a device that hasn't joined
     ("ui/operations/sync.rs", "resolve_keep_local", 1),
     ("ui/operations/sync.rs", "resolve_keep_server", 1),
     ("ui/operations/sync.rs", "resolve_keep_both", 1),
 ];
 
-const STORING_AS_GIVEN: &str = r"(store_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash)";
+const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash)";
 
 /// Rust source as its code, without strings and comments, and its strings. Both keep their
 /// place, so that a string can be told to be in a function.
