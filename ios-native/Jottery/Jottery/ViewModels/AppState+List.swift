@@ -13,6 +13,7 @@ extension AppState {
     @discardableResult
     func saveEditorEdits(toNotes ids: Set<String>) -> Bool {
         guard let pending = pendingEditorNote, ids.contains(pending.id) else { return true }
+        guard keyManager.masterKey != nil else { return saveEditorEdit(NoteEditorFields(note: pending)) }
         // Staged before the note became read-only, so it's no longer wanted.
         guard let latest = displayedNote(id: pending.id), !latest.locked, !latest.archived else {
             pendingEditorNote = nil

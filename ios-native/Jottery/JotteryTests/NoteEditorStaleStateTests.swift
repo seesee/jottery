@@ -188,6 +188,49 @@ struct NoteEditorStaleStateTests {
         #expect(stored.contains("start"))
     }
 
+    /// The lock takes the editor away, which mustn't take the only copy with it.
+    @Test func typedTextThatALockCouldNotSaveWaitsForTheUnlock() async throws {
+        let state = try await makeVault()
+        let note = try editableNote(in: state)
+
+        let editor = await open(note.id, in: state)
+        try await editor.typeText("typed ")
+        try TestVaults.execute(state, "CREATE TRIGGER no_writes BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+        var edited = note
+        edited.content = "typed start"
+        state.pendingEditorNote = edited
+        state.lock()
+        await editor.leave()
+        #expect(state.pendingEditorNote?.content == "typed start")
+
+        try TestVaults.execute(state, "DROP TRIGGER no_writes", [])
+        try await state.unlock(password: "correct-horse-battery-staple")
+        #expect(try storedContent(of: note.id, in: state) == "typed start")
+    }
+
+    /// With the vault locked there's no key, and no note on show either.
+    @Test func anEditThatComesAfterALockWaitsForTheUnlock() async throws {
+        let password = "correct-horse-battery-staple"
+        let state = try await makeVault()
+        let note = try #require(try state.createNote(content: "before"))
+        var fields = NoteEditorFields(note: note)
+        fields.content = "the edit"
+        state.lock()
+        state.pendingEditorNote = fields.applied(to: note)
+
+        #expect(throws: AppStateError.self) { try state.saveNote(note) }
+        #expect(!state.saveEditorEdits(toNotes: [note.id]))
+        fields.content = "the later edit"
+        #expect(!state.saveEditorEdit(fields))
+        #expect(state.pendingEditorNote?.content == "the later edit")
+        #expect(state.userErrorMessage == L.errorCouldntSaveNote)
+
+        try await state.unlock(password: password)
+        let key = try #require(state.keyManager.masterKey)
+        #expect(try state.noteRepo?.get(id: note.id, key: key)?.content == "the later edit")
+        #expect(state.pendingEditorNote == nil)
+    }
+
     /// The text view exists, and can be typed into, a moment before the note's text
     /// is put into it. What is typed then must not become the whole note.
     @Test func typingBeforeTheTextHasLoadedDoesNotReplaceTheNote() async throws {

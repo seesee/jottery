@@ -1396,7 +1396,7 @@ final class AppState {
 
     func saveNote(_ note: DecryptedNote) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
-        guard let noteRepo, let key = keyManager.masterKey else { return }
+        guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
         try noteRepo.update(note, key: key)
 
         // Update in-memory
@@ -1412,6 +1412,8 @@ final class AppState {
     /// Save what the editor holds onto the note as it stands now, so a pin, a lock
     /// or new attachments that landed since the editor loaded it aren't undone.
     func saveEditorFields(_ fields: NoteEditorFields) throws {
+        // While locked, no note is on show, which doesn't mean that it's gone.
+        guard keyManager.masterKey != nil else { throw AppStateError.notInitialised }
         guard let latest = displayedNote(id: fields.noteId) else { return }
         try saveNote(fields.applied(to: latest))
     }
@@ -1428,7 +1430,7 @@ final class AppState {
             return true
         } catch {
             Log.debug("[Editor] save failed: \(error)")
-            if let latest = displayedNote(id: fields.noteId) {
+            if let latest = displayedNote(id: fields.noteId) ?? pendingEditorNote.flatMap({ $0.id == fields.noteId ? $0 : nil }) {
                 pendingEditorNote = fields.applied(to: latest)
             }
             reportError(L.errorCouldntSaveNote)

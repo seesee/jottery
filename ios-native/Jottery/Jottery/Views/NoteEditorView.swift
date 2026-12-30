@@ -627,8 +627,10 @@ struct NoteEditorView: View {
 
     /// Clears `appState.pendingEditorNote` only if it still refers to the
     /// given note id — never clobbers a pending snapshot staged for a
-    /// different (e.g. newly-selected) note.
+    /// different (e.g. newly-selected) note. While the app is locked, no note is on
+    /// show, so nothing says that this one is stale: a lock keeps what it couldn't save.
     private func clearStalePendingNote(id: String) {
+        guard !appState.isLocked else { return }
         if appState.pendingEditorNote?.id == id {
             appState.pendingEditorNote = nil
         }
