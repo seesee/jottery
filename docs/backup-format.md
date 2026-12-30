@@ -149,11 +149,16 @@ Lists are JSON arrays, not strings holding JSON.
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
 `showPreview`, `color`, `needsSync`.
 
-The TUI writes `needsSync` on every note, and while it is `true`, `syncHash` is the last hash
-or token the server accepted, if the TUI knows it. It writes `onlyBinned` (putting the note
-in the bin is its only unsent change) and `deletionHeld` (the note is there only because
-another device deleted it) where they are true. TUIs up to 1.6.2 write none of these but
-`syncHash`.
+The TUI writes `needsSync` on every note, and `serverHash` (the last hash or token a server
+accepted) whenever it knows it, not only while something is unsent. `onlyBinned` (putting the
+note in the bin is its only unsent change) and `deletionHeld` are there where they are true.
+In a TUI's backup `deletionHeld` can be on a note outside the bin: another device deleted it,
+the user kept it, and no server has accepted that yet.
+
+`syncHash`, which only the TUI writes, is the hash a note had when it was last put in the bin
+with nothing else unsent. It can be older than what the server has. TUIs up to 1.6.2 write it
+and none of the fields above. Without `serverHash`, the TUI takes it for the accepted hash
+only if it equals `contentHash`.
 
 When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note stays unsent,
 so that a deletion made on another device doesn't take the change with it. Any other note
