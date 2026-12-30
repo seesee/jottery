@@ -5,8 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { closeVault, ID, joinedVault, noteBody, NOW, pushes, searchBody, sealed, sealedDeletion, serverBody, synced, token, versionBody, type JoinedVault } from '../../test/sealedVault';
 import VaultHealthPanel from '../components/settings/VaultHealthPanel.svelte';
-import { settings } from '../stores/appStore';
+import { isLocked, settings } from '../stores/appStore';
 import type { ConflictData, Note } from '../types';
+import { registerPendingSave } from '../utils/pendingSave';
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import * as savedSearches from './savedSearchRepository';
@@ -139,6 +140,17 @@ describe('fetching one again', () => {
     expect((await fetchAgain('note', note.id)).result).toBe('not-on-server');
     expect(await syncRepository.getUnverified()).toEqual([]);
     expect(await noteOf(note.id)).toEqual(note);
+  });
+
+  it('counts what is being typed', async () => {
+    const note = await spoiled();
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id })));
+    isLocked.set(false);
+    const release = registerPendingSave(async () => { await noteService.updateNote(note.id, { content: 'typed' }); });
+    const { outcome } = await fetchAgain('note', note.id);
+    release();
+    expect(await textOf(note.id)).toBe('typed');
+    expect(outcome?.conflictNoteIds).toEqual([note.id]);
   });
 
   it('goes by the same rules as a pull', async () => {

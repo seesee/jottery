@@ -178,7 +178,10 @@ async function* sealNotes(run: SealedRun, work: Work): AsyncGenerator<Outgoing> 
       }
     }
     // A version whose note the server doesn't have is only skipped there
-    const isThere = acceptedTokenOf(note, state) !== null && !note.deletionHeld && state?.conflictData?.serverDeletedAt === undefined;
+    const theirs = isWaiting ? state?.conflictData : undefined;
+    const isServers = theirs?.serverCreatedAt !== undefined && theirs.serverAcceptedHash === undefined;
+    const isGone = !!note.deletionHeld || theirs?.serverDeletedAt !== undefined;
+    const isThere = !isGone && (isServers || acceptedTokenOf(note, state) !== null);
     if (!goes && !isThere) continue;
     for (const stored of versions) {
       yield* sealed(run, work, { kind: 'version', id: stored.versionKey }, stored.contentHash, async () => {

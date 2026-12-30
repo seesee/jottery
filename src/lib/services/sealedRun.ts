@@ -141,6 +141,8 @@ export interface SealedRun {
   hasMoreToPush: boolean;
   /** Files the server says it lacks, though items that it has name them */
   missing: Set<string>;
+  /** Files sent in this sync. A server that lacks one of them all the same gets it from the next */
+  sentFiles: Set<string>;
   /** What was taken by an answer that had no room for all the files that are missing. Sent again, it says the rest */
   askAgain: Outgoing[];
   /** Items the server called bad, by themselves. They are only to blame if it takes something else */
@@ -164,6 +166,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     givenUp: new Set(),
     hasMoreToPush: false,
     missing: new Set(),
+    sentFiles: new Set(),
     askAgain: [],
     accused: [],
     makesSense: false,

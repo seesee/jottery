@@ -16,6 +16,7 @@ import { noteService } from './noteService';
 import { alone, syncSealed } from './sealedSync';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
+import { serverMissingAttachments } from './vaultHealthService';
 
 vi.mock('svelte-i18n', async importOriginal => ({
   ...await importOriginal<typeof import('svelte-i18n')>(),
@@ -139,6 +140,7 @@ describe('two syncs at once', () => {
       if (path !== '/api/v2/vault') return undefined;
       vi.setSystemTime(new Date(Date.parse(NOW) + 60 * 60 * 1000));
       outcomes.push((await syncSealed(vault.account)).stopped, await syncService.syncNow());
+      expect(get(isSyncing)).toBe(true); // It isn't taken for one that got stuck
       return undefined;
     };
     settings.set({ ...get(settings), syncEnabled: true });
@@ -266,6 +268,26 @@ describe('syncNow', () => {
     expect(paths().includes('POST /api/v2/sync/pull')).toBe(status === 507);
   });
 
+  it('tells how many notes it put in the bin instead of deleting them', async () => {
+    const error = vi.spyOn(toast, 'error');
+    const made = [];
+    for (let n = 0; n < 11; n++) made.push(await noteService.createNote(`note ${n}`));
+    await synced(vault);
+    for (const { id, contentHash } of made) vault.server.plant(vault.account, await sealedDeletion(vault.keys, id, [token('gone'), contentHash!]));
+    await syncService.syncNow();
+    expect(error.mock.calls.map(([text]) => text)).toEqual(['sync.massDeletionHeld']);
+  });
+
+  it('lists the files that nobody has, until somebody has', async () => {
+    const attachment = { id: ID(60), filename: 'a.txt', mimeType: 'text/plain', size: 5, createdAt: EARLIER, extra: {} };
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ attachments: [attachment] })));
+    await syncService.syncNow();
+    expect(get(serverMissingAttachments)).toEqual([{ noteId: ID(1), attachmentIds: [ID(60)] }]);
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ hashChain: [token('without'), token('theirs')] })));
+    await syncService.syncNow();
+    expect(get(serverMissingAttachments)).toEqual([]);
+  });
+
   it('waits as long as a busy server asks', async () => {
     vault.server.before = async () => json({}, 503, { 'Retry-After': '30' });
     await syncService.syncNow();
@@ -287,6 +309,7 @@ describe('syncNow', () => {
     vault.server.before = async ({ method }) => method === 'DELETE' ? json({}, 500) : undefined;
     expect(await syncService.syncNow()).toEqual({ success: true });
     expect(get(inboxItems).map(({ id }) => id)).toEqual([ID(70)]);
+    expect(paths()).toContain(`DELETE /api/v1/inbox/${ID(71)}`); // Tried again, as it wasn't told yet
 
     vault.server.vaultOf(vault.account).inbox = [];
     vault.server.requests = [];

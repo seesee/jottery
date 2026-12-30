@@ -179,6 +179,20 @@ describe('a pulled note', () => {
     expect(vault.server.held(vault.account, 'version', version.versionKey)).toBeDefined();
   });
 
+  it('that was lost while there was more to send is followed by all of it, versions included', async () => {
+    const [note] = await shared('one');
+    const old = vault.server.held(vault.account, 'note', note.id)!;
+    await noteService.updateNote(note.id, { content: 'two' });
+    await synced(vault);
+    const [version] = await versionsOf(note.id);
+    vault.server.vaultOf(vault.account).items.delete(`version ${version.versionKey}`);
+    await plant(old);
+    duringPull(() => noteService.updateNote(note.id, { content: 'three' }));
+    await synced(vault);
+    expect(await serverBody(vault, 'note', note.id)).toMatchObject({ content: 'three' });
+    expect(vault.server.held(vault.account, 'version', version.versionKey)).toBeDefined();
+  });
+
   it('of a kind that is not known is passed over, and is no fault', async () => {
     await plant({ ...await sealed(vault.keys, noteBody()), kind: 'board' });
     await plantNote({ id: ID(2) });
@@ -214,6 +228,11 @@ describe('a conflict that waits', () => {
     await plantNote({ id: note.id, content: 'second', hashChain: [token('second')] });
     await synced(vault);
     expect((await versionsOf(note.id)).map(({ contentHash }) => contentHash)).toContain(token('first'));
+    // Which goes up in the same sync
+    expect(pushes(vault).flat().filter(name => name.startsWith('version'))).not.toEqual([]);
+    vault.server.requests = [];
+    await synced(vault);
+    expect(pushes(vault)).toEqual([]);
   });
 
   it('is with the deletion, if the server\'s side is deleted since', async () => {
@@ -312,6 +331,10 @@ describe('a deletion that comes', () => {
 
   it('that takes more than ten notes at once puts them in the bin instead, by the page', async () => {
     const notes = await shared(...Array.from({ length: 12 }, (_, n) => `note ${n}`));
+    // The versions of a deleted note are gone there, and don't go up without it
+    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(40), noteId: notes[3].id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('old'), tags: [], attachments: [], reason: 'sync', contentHash: token('old') } as NoteVersion);
+    await synced(vault);
+    vault.server.requests = [];
     for (const note of notes) await deletedThere(note);
     const outcome = await synced(vault);
     expect(outcome.heldDeletions).toBe(12);
@@ -325,6 +348,11 @@ describe('a deletion that comes', () => {
     expect(await getDB().count(STORES.NOTES)).toBe(12);
     expect(await noteOf(notes[0].id)).toMatchObject({ deletedAt: NOW });
     expect(pushes(vault)).toEqual([]);
+
+    // Nor another deletion, of a device that emptied its own bin
+    await plant(sealedDeletion(vault.keys, notes[2].id, [token('again'), ...(await noteOf(notes[2].id))!.hashChain!]));
+    expect(await synced(vault)).toMatchObject({ heldDeletions: 0 });
+    expect(await noteOf(notes[2].id)).toMatchObject({ deleted: true, deletionHeld: true, deletedAt: NOW, contentHash: token('again') });
 
     // Restored, a note goes up on top of the deletion, with its versions
     await noteService.restoreNote(notes[0].id);
@@ -390,9 +418,16 @@ describe('a pulled version', () => {
     expect(own.versionKey).not.toBe(ID(30));
     expect(await versionsOf(note.id)).toHaveLength(2);
     expect(await syncRepository.getSent('version')).toEqual(new Set([ID(30)]));
-    vault.server.before = undefined;
+  });
+
+  it('under the id of another has that one follow in the same sync', async () => {
+    const [note] = await shared('mine');
+    const own = { versionKey: ID(30), noteId: note.id, version: 4, createdAt: NOW, syncedAt: NOW, content: await encrypt('own'), tags: [], attachments: [], reason: 'sync', contentHash: token('own') };
+    duringPull(() => getDB().put(STORES.NOTE_VERSIONS, own as NoteVersion));
+    await plant(sealed(vault.keys, versionBody({ noteId: note.id })));
     await synced(vault);
-    expect(await serverBody<'version'>(vault, 'version', own.versionKey)).toMatchObject({ content: 'own' });
+    const renamed = (await versionsOf(note.id)).find(({ contentHash }) => contentHash === token('own'))!;
+    expect(await serverBody<'version'>(vault, 'version', renamed.versionKey)).toMatchObject({ content: 'own' });
   });
 
   it('that comes back for a deleted note goes with the deletion', async () => {
@@ -421,6 +456,16 @@ describe('a pulled search', () => {
     vault.server.requests = [];
     await synced(vault);
     expect(pushes(vault)).toEqual([]);
+  });
+
+  it('that is as it is here changes nothing', async () => {
+    await plant(sealed(vault.keys, searchBody()));
+    await synced(vault);
+    const before = await getDB().get(STORES.SAVED_SEARCHES, ID(20));
+    vi.setSystemTime(new Date(Date.parse(NOW) + DAY));
+    await plant(vault.server.held(vault.account, 'search', ID(20))!);
+    expect(await synced(vault)).toMatchObject({ pulled: 0 });
+    expect(await getDB().get(STORES.SAVED_SEARCHES, ID(20))).toEqual(before);
   });
 
   it('comes back over a deletion', async () => {

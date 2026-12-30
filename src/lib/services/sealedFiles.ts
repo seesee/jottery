@@ -56,7 +56,7 @@ export async function filesToSend(run: SealedRun): Promise<Files> {
 export async function sendFiles(run: SealedRun, files: Files): Promise<number> {
   let sent = 0;
   for (const [id, key] of files) {
-    if (run.givenUp.has(nameOf({ kind: 'file', id }))) continue;
+    if (run.sentFiles.has(id) || run.givenUp.has(nameOf({ kind: 'file', id }))) continue;
     const held = await getDB().get(STORES.SEALED_SYNC, heldKey('file', id));
     if (isHeldNow(held as Parameters<typeof isHeldNow>[0])) continue;
     if (await sendFile(run, id, key)) sent++;
@@ -76,6 +76,7 @@ async function sendFile(run: SealedRun, id: string, key: string): Promise<boolea
     }
     return handleRefusal(run, id, error);
   }
+  run.sentFiles.add(id);
   await storeIn(run, async tx => {
     await clearRecordsIn(tx, 'file', id);
     await putRecords(tx, { [sentKey('file', id)]: { sent: true }, [lostUploadsKey(id)]: undefined });

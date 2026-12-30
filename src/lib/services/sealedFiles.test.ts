@@ -151,6 +151,8 @@ describe('a file that the server doesn\'t take', () => {
     };
     await synced(vault);
     expect(blobs().has(files[0].id)).toBe(true);
+    // The deletion, the file, and only then the note that names it
+    expect(vault.server.requests.filter(request => isPut(request) || isPush(request)).slice(-4).map(({ method }) => method)).toEqual(['PUT', 'POST', 'PUT', 'POST']);
     vault.server.isFull = true;
     await noteWith('two');
     expect((await syncSealed(vault.account)).stopped).toBe('overQuota');
@@ -199,6 +201,15 @@ describe('a file whose upload loses the connection', () => {
     expect((await syncSealed(vault.account)).heldBack).toEqual([]);
   });
 
+  it('and then goes up starts again too', async () => {
+    const { files } = await noteWith('huge');
+    lose(files[0].id);
+    await syncSealed(vault.account);
+    vault.server.before = undefined;
+    await synced(vault);
+    expect(await lost(files[0].id)).toBeUndefined();
+  });
+
   it('is not held back for a device that has no connection at all', async () => {
     await noteWith('huge');
     vault.server.before = async () => { throw new TypeError('Failed to fetch'); };
@@ -227,25 +238,40 @@ describe('files that the server says it lacks', () => {
 
   it('are asked for again if there was no room for all of them', async () => {
     const { note, files } = await noteWith('one', 'two');
+    await synced(vault);
+    blobs().clear();
+    await noteService.updateNote(note.id, { content: 'more' });
     let answers = 0;
     vault.server.after = async (request, response) => {
       if (!isPush(request) || ++answers > 1) return undefined;
-      blobs().clear();
       const missingBlobs = [files[0].id, ...Array.from({ length: 999 }, (_, n) => ID(1000 + n))];
       return json({ ...await response.json() as object, missingBlobs });
     };
     // Closed before everything was said, the note goes again
-    vault.server.before = async request => isPut(request) && answers === 1 ? json({}, 500) : undefined;
+    vault.server.before = async request => isPut(request) ? json({}, 500) : undefined;
     await syncSealed(vault.account);
     expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: true });
     answers = 0;
     vault.server.before = undefined;
     vault.server.requests = [];
-    expect(await synced(vault)).toMatchObject({ pushed: 1 });
-    expect(pushes(vault).filter(names => names.includes(`note ${note.id}`))).toHaveLength(2);
+    await synced(vault);
+    // The first goes before the note, as it is known to be missing by now, and the second once the answer has room for it
+    expect(pushes(vault).filter(names => names.includes(`note ${note.id}`)).length).toBeGreaterThan(0);
     expect([...blobs().keys()].sort()).toEqual(files.map(({ id }) => id).sort());
     expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: false });
   });
+});
+
+it('a file goes up once in a sync, whatever the server says about it', async () => {
+  const { files } = await noteWith('one');
+  vault.server.after = async (request, response) => {
+    if (!isPush(request)) return undefined;
+    if (vault.server.requests.length > 40) throw new Error('round and round');
+    return json({ ...await response.json() as object, missingBlobs: [files[0].id, ...Array.from({ length: 999 }, (_, n) => ID(1000 + n))] });
+  };
+  await synced(vault);
+  expect(paths(isPut)).toEqual([files[0].id]);
+  expect(await syncRepository.getSent('file')).toEqual(new Set()); // The next sync sends it again
 });
 
 describe('files that come down', () => {

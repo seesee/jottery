@@ -122,6 +122,15 @@ describe('what goes up', () => {
     await synced(vault);
     expect(pushes(vault).map(({ length }) => length)).toEqual([2, 2]);
   });
+
+  it('is read and sealed only when its turn comes', async () => {
+    const big = 'x'.repeat(1_500_000);
+    for (let n = 0; n < 4; n++) await noteService.createNote(big, [], { id: ID(n + 1) });
+    afterPush(() => noteService.updateNote(ID(4), { content: 'changed before its turn' }));
+    await synced(vault);
+    expect(await serverBody(vault, 'note', ID(4))).toMatchObject({ content: 'changed before its turn' });
+    expect(await noteOf(ID(4))).toMatchObject({ needsSync: false });
+  });
 });
 
 describe('versions', () => {
@@ -174,11 +183,24 @@ describe('versions', () => {
     expect(pushes(vault)).toEqual([]);
   });
 
+  it('under an id that another device took are known for that by the answer alone', async () => {
+    const note = await sharedNote();
+    await addVersion({ versionKey: ID(30), noteId: note.id });
+    vault.server.plant(vault.account, await sealed(vault.keys, versionBody({ versionKey: ID(30), noteId: note.id, contentHash: token('another') })));
+    vault.server.before = async ({ path }) => path === '/api/v2/sync/pull' ? json({}, 500) : undefined;
+    await syncSealed(vault.account);
+    const [own] = await versionsOf(note.id);
+    expect(own).toMatchObject({ contentHash: token('was') });
+    expect(own.versionKey).not.toBe(ID(30));
+    expect(await syncRepository.getSent('version')).toEqual(new Set());
+  });
+
   it('under an id that another device took go up under a new one', async () => {
     const note = await sharedNote();
     await addVersion({ versionKey: `${note.id}:1`, noteId: note.id });
     vault.server.plant(vault.account, await sealed(vault.keys, versionBody({ versionKey: `${note.id}:1`, noteId: note.id, content: 'another', contentHash: token('another') })));
-    await synced(vault);
+    await syncSealed(vault.account);
+    // Both in the same sync
 
     const versions = await versionsOf(note.id);
     const text = async ({ content }: NoteVersion) => cryptoService.decryptText(JSON.parse(content), requireMasterKey());
@@ -243,6 +265,20 @@ describe('a note that is changed while it goes up', () => {
     expect((await stateOf(note.id))?.conflictData).toMatchObject({ serverContentHash: pushed });
     expect((await stateOf(note.id))?.conflictData).not.toHaveProperty('serverAcceptedHash');
   });
+});
+
+it('a conflict with what another tab saved after the push is known to follow what was pushed', async () => {
+  const note = await sharedNote();
+  await noteService.updateNote(note.id, { content: 'pushed' });
+  const pushed = (await noteOf(note.id))!.contentHash;
+  afterPush(async () => {
+    await noteService.updateNote(note.id, { content: 'the other tab\'s' });
+    await raiseConflictWithStoredNote(note.id);
+    await noteService.updateNote(note.id, { content: 'this tab\'s' });
+  });
+  await synced(vault);
+  expect(isInConflict(await stateOf(note.id))).toBe(true);
+  expect((await stateOf(note.id))?.conflictData).toMatchObject({ serverAcceptedHash: pushed });
 });
 
 it('text that the editor is about to save over stays in the history, if a sync comes in between', async () => {
@@ -372,6 +408,41 @@ describe('a push that is refused for what the server has', () => {
     expect(isInConflict(await stateOf(note.id))).toBe(true);
   });
 
+  it('counts what was typed since even if the server went on from what was pushed', async () => {
+    const { registerPendingSave } = await import('../utils/pendingSave');
+    const { isLocked } = await import('../stores/appStore');
+    isLocked.set(false);
+    const note = await sharedNote();
+    await noteService.updateNote(note.id, { content: 'mine' });
+    // An earlier push arrived, though its answer was lost
+    vault.server.after = async request => { if (isPush(request)) throw new TypeError('Failed to fetch'); return undefined; };
+    await syncSealed(vault.account);
+    await changedElsewhere(note.id);
+    let typed: string | undefined;
+    const release = registerPendingSave(async () => {
+      if (typed) await noteService.updateNote(note.id, { content: typed });
+      typed = undefined;
+    });
+    afterPush(() => { typed = 'mine, and more'; });
+    await synced(vault);
+    release();
+    expect(await textOf(note.id)).toBe('mine, and more');
+    expect(await getConflictInfo(note.id)).toMatchObject({ serverContent: 'theirs' });
+  });
+
+  it('shows what both were built on as the server has it, if the history here hasn\'t', async () => {
+    const note = await sharedNote('base');
+    vault.server.plant(vault.account, await sealed(vault.keys, versionBody({ noteId: note.id, content: 'base', contentHash: note.contentHash })));
+    await changedElsewhere(note.id);
+    await noteService.updateNote(note.id, { content: 'mine' });
+    await getDB().clear(STORES.NOTE_VERSIONS);
+    let isPulled = false;
+    vault.server.before = async ({ path }) => { isPulled ||= path === '/api/v2/sync/pull'; return isPulled ? json({}, 500) : undefined; };
+    await syncSealed(vault.account);
+    const { conflictData } = (await stateOf(note.id))!;
+    expect(await cryptoService.decryptText(JSON.parse(conflictData!.ancestorContent!), requireMasterKey())).toBe('base');
+  });
+
   it('brings a note back that was deleted elsewhere, with its versions', async () => {
     const note = await sharedNote();
     await addVersion({ versionKey: ID(30), noteId: note.id });
@@ -441,6 +512,31 @@ describe('a push that is refused for what the server has', () => {
     expect(pushes(vault).filter(names => names.includes(`note ${note.id}`))).toHaveLength(1);
   });
 
+  it('for no reason that holds is still told of if the pull finds nothing wrong', async () => {
+    const note = await sharedNote();
+    await noteService.updateNote(note.id, { content: 'mine' });
+    withoutHeads(() => true);
+    await synced(vault);
+    // The next pull brings the note as this device knows it
+    vault.server.plant(vault.account, vault.server.held(vault.account, 'note', note.id)!);
+    expect((await synced(vault)).unverified).toMatchObject([{ id: note.id, reason: 'noHead' }]);
+  });
+
+  it('isn\'t tried again in the rounds that follow in the same sync', async () => {
+    const [stuck, other] = [await sharedNote('stuck'), await sharedNote('other')];
+    await noteService.updateNote(stuck.id, { content: 'mine' });
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, other.id, [token('gone'), other.contentHash!]));
+    vault.server.before = async request => hasNote(request) && itemsOf(request).some(({ id }) => id === stuck.id) ? refusing(request) : undefined;
+    // A change made during the pull has to go up in another round
+    vault.server.after = async ({ path }) => {
+      if (path === '/api/v2/sync/pull') await noteService.updateNote(other.id, { content: 'wanted' });
+      return undefined;
+    };
+    await synced(vault);
+    expect(await serverBody(vault, 'note', other.id)).toMatchObject({ content: 'wanted' });
+    expect(pushes(vault).filter(names => names.includes(`note ${stuck.id}`))).toHaveLength(2);
+  });
+
   it('shows no ancestor that belongs to another note', async () => {
     const note = await sharedNote();
     const other = await sealed(vault.keys, versionBody({ noteId: ID(2), content: 'of another', contentHash: note.contentHash }));
@@ -472,6 +568,29 @@ describe('a search changed on both sides', () => {
     expect(head?.name).toBe(winner);
     if (winner === 'mine') expect(head?.hashChain[1]).toBe(token('theirs'));
     expect(await getDB().get(STORES.SAVED_SEARCHES, search.id)).toMatchObject({ needsSync: false, contentHash: head?.contentHash });
+  });
+
+  it('keeps the whole chain of the side that it is put on', async () => {
+    const search = await savedSearches.create('Work', '#work');
+    await synced(vault);
+    const { contentHash } = (await getDB().get(STORES.SAVED_SEARCHES, search.id)) as SavedSearch;
+    vault.server.plant(vault.account, await sealed(vault.keys, searchBody({ id: search.id, hashChain: [token('theirs'), token('between'), contentHash!] })));
+    await savedSearches.update(search.id, { name: 'mine' });
+    await synced(vault);
+    expect((await serverBody<'search'>(vault, 'search', search.id))?.hashChain).toEqual(expect.arrayContaining([token('theirs'), token('between'), contentHash]));
+  });
+
+  it('deleted on both sides is over', async () => {
+    const search = await savedSearches.create('Work', '#work');
+    await synced(vault);
+    const { contentHash } = (await getDB().get(STORES.SAVED_SEARCHES, search.id)) as SavedSearch;
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, search.id, [token('gone there'), contentHash!], 'search'));
+    await savedSearches.permanentDelete(search.id);
+    await synced(vault);
+    expect(await deletionOf(search.id)).toMatchObject({ synced: true, token: token('gone there') });
+    vault.server.requests = [];
+    await synced(vault);
+    expect(pushes(vault)).toEqual([]);
   });
 
   it('stays if it was deleted elsewhere and changed here', async () => {
