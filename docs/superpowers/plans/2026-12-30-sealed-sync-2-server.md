@@ -199,16 +199,16 @@ A file nothing names yet starts with a row in `unused_blobs`, `since` its arriva
 | Route | Body → reply |
 |---|---|
 | `POST /api/v2/vault/next` | `{ takeOver?: bool }` → 201 `{ moveId, generation }` |
-| `GET /api/v2/vault/next` | → `{ moveId, generation, items: [{kind, id, rev}], blobs: [id] }` for the device that holds it, otherwise 404 |
+| `GET /api/v2/vault/next?after=` | → `{ moveId, generation, items: [{kind, id, rev}], blobs: [id], after }` for the device that holds it, otherwise 404. At most 2,000 entries a page, items by kind and id, then files by id. `after` is null on the last page; otherwise the client sends it back as it is |
 | `DELETE /api/v2/vault/next?moveId=` | → 204; the copy goes |
 | `PUT /api/v2/vault/next/items` | `{ moveId, items }` → 204, replacing any already there |
 | `PUT /api/v2/vault/next/blobs/{id}?moveId=` | bytes → 201 or 200 |
 
 - `MoveRepository::hold(conn, user_id, client_id, move_id) -> AppResult<i64>`: the generation being prepared, with `active_at` refreshed; `move_lost` otherwise.
 
-`generation` is one more than the highest the account uses: its current one (0 for `legacy`), or that of any item, link, file or mark still stored. So what an abandoned move left, sealed under another key, can never mix with a new one, however slowly it is deleted. Copies are deleted in batches of 500 rows (of 20 files), each its own transaction, which first checks that the generation is neither the current one nor held by a move. While a move exists, a first key is refused with `move_in_progress`. A move whose device was removed can be taken over at once. An `empty` account gets `vault_changed`: it has nothing to move.
+`generation` is one more than the highest the account uses: its current one (0 for `legacy`), or that of any item, link, file or mark still stored. So what an abandoned move left, sealed under another key, can never mix with a new one, however slowly it is deleted. Copies are deleted in batches of 500 rows (of 20 files), each its own transaction, which first checks that the generation is neither the current one nor held by a move. While a move exists, a first key is refused with `move_in_progress`; storing one first deletes, in the same transaction, any rows left at its generation, so that nothing sealed under a lost key comes alive. A move whose device was removed can be taken over at once. An `empty` account gets `vault_changed`: it has nothing to move.
 
-- [ ] **Step 1: Write the failing tests**: starting from `legacy` and from `ready`; a second device gets `move_in_progress` with the first's name; `takeOver` within 15 minutes still does; after 15 minutes (age `active_at` by SQL) it gets a new `moveId`, the old copy is gone, and the first device gets `move_lost`; the same device starting again gets its existing move back; `what_is_prepared_is_invisible`, to pull, `GET /items`, blobs and storage used; ordinary pushes still work during a move; staging isn't counted against the quota, but by itself may not pass it (507), so an account at its quota can upgrade; another account's `moveId` gets `move_lost`.
+- [ ] **Step 1: Write the failing tests**: starting from `legacy` and from `ready`; a second device gets `move_in_progress` with the first's name; `takeOver` within 15 minutes still does; after 15 minutes (age `active_at` by SQL) it gets a new `moveId`, the old copy is gone, and the first device gets `move_lost`; the same device starting again gets its existing move back; `what_is_prepared_is_invisible`, to pull, `GET /items`, blobs and storage used; ordinary pushes still work during a move; staging isn't counted against the quota, but by itself may not pass the larger of the quota and twice what the live copy uses (507), so an account at or over its quota can still upgrade; another account's `moveId` gets `move_lost`.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement**, with the upload limit per request as in Tasks 3 and 4. **Run.** Expected: PASS.
 - [ ] **Step 4: Commit** `feat(server): prepare a second copy of a vault`
@@ -234,6 +234,8 @@ A file nothing names yet starts with a row in `unused_blobs`, `since` its arriva
   - `an_upgrade_keeps_the_old_copy_for_thirty_days`: `old_copy_expires_at` is set and the old rows are still there.
   - `replacing_the_key_deletes_every_earlier_copy`: items, files, the old tables and `wrapped_keys`, even inside those 30 days.
   - Every other device gets the live event.
+  - `an_emptied_account_is_not_brought_back`: an account that became `empty` during the move gets `vault_changed`, and stays empty.
+  - `versions_of_a_deleted_note_are_left_out`: the counts are of everything sent; once they match, versions of notes that are `gone` are dropped in the same transaction.
 - [ ] **Step 2: Run.** Expected: FAIL.
 - [ ] **Step 3: Implement.** One transaction checks everything, updates `vaults`, removes the move, and, when replacing a key, deletes `wrapped_keys` and sets `old_copy_expires_at` to now. The handler then calls `delete_generations_below`, and `delete_old_copy` when replacing a key; housekeeping finishes whatever a crash leaves, which no route can read. **Run.** Expected: PASS.
 - [ ] **Step 4: Commit** `feat(server): switch a vault to its new copy in one step`
