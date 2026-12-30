@@ -363,15 +363,23 @@ enum SealedSamples {
         }
     }
 
-    /// The same on every device, so from what each of them stored of it, before anything is
-    /// put right in it for the body.
-    @Test func theTokenIsMadeFromTheDateAsStored() throws {
+    /// The clients spell one time in different ways, and each makes the token by itself.
+    @Test(arguments: [
+        "2026-01-01T12:00:00.123Z", "2026-01-01T12:00:00.123999999Z", "2026-01-01T13:30:00.1239+01:30",
+        "2026-01-01 12:00:00.123",
+    ])
+    func theTokenIsMadeFromTheTimeAndNotItsSpelling(_ date: String) throws {
         var version = try S.version(key: "\(S.noteId):11")
-        (version.contentHash, version.createdAt) = (nil, "2026-01-01 12:00:00")
+        (version.contentHash, version.createdAt) = (nil, date)
         #expect(try S.items.outgoing(version).token == S.keys.legacyToken(
-            kind: "version", id: "\(S.noteId):11", date: "2026-01-01 12:00:00"
+            kind: "version", id: "\(S.noteId):11", date: "2026-01-01T12:00:00.123Z"
         ))
-        #expect(try versionBody(version).createdAt == "2026-01-01T12:00:00.000Z")
+    }
+
+    @Test func whatIsNoDateGoesIntoTheTokenAsItIs() throws {
+        let date = "2026-02-30T00:00:00Z"
+        #expect(try S.keys.legacyToken(kind: "note", id: S.noteId, stored: date)
+            == S.keys.legacyToken(kind: "note", id: S.noteId, date: date))
     }
 
     // MARK: - What has to be put right
@@ -399,9 +407,50 @@ enum SealedSamples {
         #expect(try noteBody(note).createdAt == sent)
     }
 
-    @Test(arguments: ["", "yesterday", "2026-13-01T00:00:00Z", "2026-02-30", "02/01/2026"])
+    @Test(arguments: [
+        "", "yesterday", "2026-13-01T00:00:00Z", "2026-02-30", "2026-02-30T00:00:00Z", "2025-02-29T00:00:00.000Z",
+        "2026-02-30 10:00", "2026-01-02T24:00:01Z", "2026-01-02T03:04:05+25:00", "02/01/2026",
+    ])
     func whatIsNoDateIsntGuessed(_ stored: String) {
         #expect(FieldRules.date(from: stored) == nil)
+    }
+
+    @Test(arguments: [
+        ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000Z"),
+        ("2026-01-02T03:04:05.6Z", "2026-01-02T03:04:05.600Z"),
+        // Cut and not rounded, and the same before 1970
+        ("2026-01-02T03:04:05.9999Z", "2026-01-02T03:04:05.999Z"),
+        ("1960-01-02T03:04:05.0019Z", "1960-01-02T03:04:05.001Z"),
+        ("2026-01-01T00:30:00+01:00", "2025-12-31T23:30:00.000Z"),
+        ("2025-12-31T23:30:00-01:00", "2026-01-01T00:30:00.000Z"),
+        ("2024-03-01T00:00:00.5+00:01", "2024-02-29T23:59:00.500Z"),
+        ("1500-03-01T00:00:00+00:01", "1500-02-28T23:59:00.000Z"),
+        ("2026-02-28T20:00:00-08:00", "2026-03-01T04:00:00.000Z"),
+        ("2026-01-02T03:04:05.678Z", "2026-01-02T03:04:05.678Z"),
+    ])
+    func aTimeHasOneSpelling(_ date: String, _ canonical: String) {
+        #expect(FieldRules.canonicalDate(from: date) == canonical)
+    }
+
+    /// No edit would ever change it, so it doesn't hold the note back.
+    @Test func aCreationDateThatIsNoneIsTheLastChange() throws {
+        var note = try S.note()
+        note.createdAt = "unknown"
+        #expect(try noteBody(note).createdAt == note.modifiedAt)
+    }
+
+    @Test func aCountOutOfReachIsTheNearest() throws {
+        for (stored, sent) in [(-1, 0), (Int.max, Int(Int32.max)), (7, 7)] {
+            var note = try S.note(), version = try S.version(), search = try S.search()
+            (note.version, version.version, search.version) = (stored, stored, stored)
+            #expect(try noteBody(note).version == sent && versionBody(version).version == sent)
+            #expect(try searchBody(search).version == sent)
+        }
+        for (stored, sent) in [(-1, 0), (Int.max, (1 << 53) - 1)] {
+            var note = try S.note()
+            note.attachments = note.attachments.replacingOccurrences(of: #""size":7"#, with: #""size":\#(stored)"#)
+            #expect(try noteBody(note).attachments.map(\.size) == [sent])
+        }
     }
 
     @Test func aPlaceOutOfReachIsNone() throws {
@@ -483,12 +532,10 @@ enum SealedSamples {
             $0.attachments = "[{\"id\":\"\(S.fileId)\",\"filename\":\"\(secret)\"}]"
         }
         try refused("attachments") { $0.attachments = try S.attachments(["\(secret)\n"]) }
-        try refused("createdAt") { $0.createdAt = secret }
         try refused("modifiedAt") { $0.modifiedAt = secret }
         try refused("archivedAt") { $0.archivedAt = secret }
         try refused("lockedAt") { $0.lockedAt = secret }
         try refused("deletedAt") { $0.deletedAt = secret }
-        try refused("version") { $0.version = -1 }
         try refused("id") { $0.id = "no uuid" }
         try refused("contentHash") { $0.contentHash = secret }
     }
@@ -512,7 +559,9 @@ enum SealedSamples {
             kind: "search", id: S.searchId, field: "query"
         ))
         #expect(fields { try S.items.outgoing(S.deletion(kind: "version")) }?.field == "kind")
-        #expect(fields { try S.items.outgoing(S.deletion(of: "no uuid")) }?.field == "id")
+        for id in ["no uuid", "\(S.noteId)\n", ""] {
+            #expect(fields { try S.items.outgoing(S.deletion(of: id)) }?.field == "id")
+        }
         var deletion = S.deletion()
         deletion.deletedAt = "x"
         #expect(fields { try S.items.outgoing(deletion) }?.field == "deletedAt")

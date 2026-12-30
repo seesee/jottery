@@ -1,0 +1,448 @@
+import Foundation
+import os
+
+/// A client for version 2 of the sync protocol, for one vault: every request names its
+/// generation and key id. docs/sync-protocol.md is the contract.
+///
+/// It sends each request once and leaves it to the sync to try again. The one exception is a
+/// push that is refused for something in it, which goes again in halves. Everything it
+/// throws is a `SealedSyncError`, but for what its caller's own closures throw.
+///
+/// It makes its requests as `SyncClient` does: the same address, TLS rules and lack of a
+/// cache and cookies. Only the time limits differ, and that no redirect is followed.
+///
+/// Nothing calls this until sealed sync is switched on
+/// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+actor SealedClient {
+
+    /// How long a request may take. URLSession counts these from the last byte either way, so a
+    /// slow line that still moves isn't cut off, and a connection that has died is.
+    enum TimeLimit {
+        /// For the vault and the status.
+        static let small: TimeInterval = 30
+        /// With items or a file. The server handles only so many of those at once, and says nothing
+        /// while one waits its turn.
+        static let bulk: TimeInterval = 2 * 60
+        /// In all, however well it goes, so that a server can't hold a sync by a byte a minute. The
+        /// server gives up on a request after 15 minutes, with a 408 that this leaves the time to
+        /// come, and an hour is for the reply.
+        static let whole: TimeInterval = 76 * 60
+    }
+
+    /// The most that is read of a reply, and so held in memory.
+    enum ReplyLimit {
+        static let small = 64 * 1024
+        /// A page is 16 MiB as the server counts, which is a third more as JSON, or one item by
+        /// itself. Of a push, the reply has as much, or the first rejection's two copies, of 11 MiB
+        /// each unless the operator allows more: 30 MiB as JSON. This leaves room for that.
+        static let items = 64 * 1024 * 1024
+        /// The largest that a server takes, unless its operator has raised `MAX_PAYLOAD_SIZE`.
+        static let file = 100 * 1024 * 1024
+    }
+
+    /// What a push starts at, as the server counts: an account's upload limit is 5 MB unless its
+    /// operator changed it, and no reply says what it is.
+    static let firstPushBytes = 4 * 1024 * 1024
+    /// Halving stops lowering the limit here, so that one refusal after another can't end in a
+    /// request for each item.
+    static let leastPushBytes = 64 * 1024
+
+    private let endpoint: String
+    private let apiKey: String
+    private let generation: Int
+    private let keys: SyncKeys
+    private let session: URLSession
+    /// Whether `stop` was called.
+    private let isStopped = OSAllocatedUnfairLock(initialState: false)
+    /// The size that a push is cut at, which goes down as the server refuses.
+    private(set) var pushBytes = SealedClient.firstPushBytes
+
+    /// `configuration` is only for tests, as `SyncClient`'s is.
+    init(
+        endpoint: String, apiKey: String, generation: Int, keys: SyncKeys,
+        configuration: URLSessionConfiguration = SealedClient.defaultConfiguration
+    ) {
+        self.endpoint = endpoint.hasSuffix("/") ? String(endpoint.dropLast()) : endpoint
+        self.apiKey = apiKey
+        self.generation = generation
+        self.keys = keys
+        session = URLSession(configuration: configuration)
+    }
+
+    deinit {
+        session.finishTasksAndInvalidate()
+    }
+
+    static var defaultConfiguration: URLSessionConfiguration {
+        let config = SyncClient.defaultConfiguration
+        config.timeoutIntervalForRequest = TimeLimit.bulk
+        config.timeoutIntervalForResource = TimeLimit.whole
+        return config
+    }
+
+    /// End every request, now, and make no more: the app is locking, or this device leaves the
+    /// account. They throw `cancelled`.
+    nonisolated func stop() {
+        isStopped.withLock { isStopped in
+            isStopped = true
+            session.invalidateAndCancel()
+        }
+    }
+
+    // MARK: - The vault
+
+    /// Where the account stands, whatever this client's own generation and key.
+    func vault() async throws -> SealedVault {
+        try decoded(await send("GET", "vault", idle: TimeLimit.small, maxBytes: ReplyLimit.small))
+    }
+
+    /// All that is needed to know the server's reply from a proxy's page.
+    private struct Status: Decodable { let clientId: String }
+
+    /// Why version 2 doesn't take this device: a server from before it answers its paths with
+    /// 401, even to a key that works.
+    private func reasonForNoVersion2(otherwise: SealedSyncError) async -> SealedSyncError {
+        do {
+            let reply = try await reply(
+                to: request("GET", version: "v1", "sync/status", idle: TimeLimit.small), maxBytes: ReplyLimit.small
+            )
+            switch reply.status {
+            case 200:
+                let _: Status = try decoded(reply)
+                return .oldServer
+            case 401: return .revoked
+            case 404: return otherwise
+            // Not the server's verdict on what was sent
+            case 400, 413: return .unexpected(status: reply.status)
+            default: return Self.refusal(reply)
+            }
+        } catch {
+            return error as? SealedSyncError ?? .connectionLost
+        }
+    }
+
+    // MARK: - Items
+
+    private struct PushRequest: Encodable {
+        let generation: Int
+        let keyId: String
+        let items: [SealedItem]
+    }
+
+    private struct PullRequest: Encodable {
+        let generation: Int
+        let keyId, cursor: String
+        let limit: Int
+    }
+
+    /// Push any number of items, in as many requests as it takes, and hand over the answer to
+    /// each as it comes: a later one may fail. `items` is only read as far as the next request
+    /// needs. Versions that follow their note go in the same request, if they fit.
+    ///
+    /// An item that the server refuses by itself has that for its result. Anything else that goes
+    /// wrong is thrown, and the items without a result may or may not have arrived.
+    func pushItems(
+        _ items: some Sequence<OutgoingItem> & Sendable, answered: @Sendable (PushAnswer) async throws -> Void
+    ) async throws {
+        var parts = PushParts(items.makeIterator())
+        while let part = parts.next(maxBytes: pushBytes) {
+            _ = try await push(part, answered)
+        }
+    }
+
+    /// Returns whether no item was refused by itself.
+    private func push(
+        _ part: [OutgoingItem], _ answered: @Sendable (PushAnswer) async throws -> Void
+    ) async throws -> Bool {
+        let answer: PushAnswer
+        let refusal: PushResult.Refusal
+        do {
+            answer = try await pushOnce(part)
+            try await answered(answer)
+            return true
+        } catch PartRefused.tooLarge {
+            refusal = .tooLarge
+        } catch PartRefused.badRequest {
+            refusal = .badRequest
+        }
+
+        if part.count == 1 {
+            let results = part.map {
+                PushResult(kind: $0.item.kind, id: $0.item.id, token: $0.token, rev: $0.item.rev, outcome: .refused(refusal))
+            }
+            try await answered(PushAnswer(results: results, missingBlobs: []))
+            return false
+        }
+
+        let size = part.reduce(0) { $0 + SealedRules.countedSize(of: $1.item) }
+        let middle = refusal == .tooLarge ? Self.middle(of: part, size: size) : part.count / 2
+        let first = try await push(Array(part[..<middle]), answered)
+        let second = try await push(Array(part[middle...]), answered)
+        // If one item was the reason, the others can go as they did
+        if refusal == .tooLarge, first, second {
+            pushBytes = max(min(pushBytes, size / 2), Self.leastPushBytes)
+        }
+        return first && second
+    }
+
+    /// Where to cut a part so that both halves have something, and about the same size.
+    private static func middle(of part: [OutgoingItem], size: Int) -> Int {
+        var before = 0
+        for (index, item) in part.enumerated().dropLast() {
+            before += SealedRules.countedSize(of: item.item)
+            if before >= size / 2 { return index + 1 }
+        }
+        return part.count - 1
+    }
+
+    /// A refusal that isn't the whole push's: which item it's about, halving finds out.
+    private enum PartRefused: Error { case tooLarge, badRequest }
+
+    private func pushOnce(_ part: [OutgoingItem]) async throws -> PushAnswer {
+        let reply: PushReply
+        do {
+            reply = try await post(
+                "sync/push", PushRequest(generation: generation, keyId: keys.keyId, items: part.map(\.item))
+            )
+        } catch SealedSyncError.tooLarge {
+            throw PartRefused.tooLarge
+        } catch SealedSyncError.badRequest {
+            throw PartRefused.badRequest
+        }
+        guard let answer = reply.answer(to: part) else { throw SealedSyncError.unreadableReply }
+        return answer
+    }
+
+    /// The items stored since `cursor`, `""` being the beginning. `limit` is 1 to 500.
+    func pull(cursor: String, limit: Int = 100) async throws -> SealedPage {
+        let limit = min(max(limit, 1), SealedRules.maxPageItems)
+        let page: SealedPage = try await post(
+            "sync/pull", PullRequest(generation: generation, keyId: keys.keyId, cursor: cursor, limit: limit)
+        )
+        guard page.answers(cursor: cursor, limit: limit) else { throw SealedSyncError.unreadableReply }
+        return page
+    }
+
+    /// One item again, if its copy didn't open.
+    func item(kind: String, id: String) async throws -> SealedItem {
+        guard SealedRules.isKind(kind) else { throw SealedSyncError.notSendable }
+        let path = try path("items/\(kind)", id)
+        let item: SealedItem = try decoded(await send("GET", path, findsOne: true, maxBytes: ReplyLimit.items))
+        guard item.kind == kind, item.id.hasSameBytes(as: id) else { throw SealedSyncError.unreadableReply }
+        return item
+    }
+
+    // MARK: - Files
+
+    /// Seal a file and send it. Once this returns, the server has a file under `id`: this one, or
+    /// one it was sent before. `contents` is asked for the file here so that it can go from
+    /// memory once it's sealed.
+    func putFile(id: String, contents: @Sendable () throws -> Data) async throws {
+        try await putFile(id: id, sealed: seal(id, contents))
+    }
+
+    private func seal(_ id: String, _ contents: () throws -> Data) throws -> Data {
+        let contents = try contents()
+        // Only an id with a line feed in it, or a file far too long
+        do { return try keys.sealBlob(id: id, contents) } catch { throw SealedSyncError.notSendable }
+    }
+
+    /// For `putFile(id:contents:)`, and for tests, which fix the nonce.
+    func putFile(id: String, sealed: Data) async throws {
+        let reply = try await send(
+            "PUT", path("blobs", id), body: sealed, type: "application/octet-stream", findsOne: true,
+            maxBytes: ReplyLimit.small
+        )
+        guard [200, 201].contains(reply.status) else { throw SealedSyncError.unreadableReply }
+    }
+
+    /// Fetch a file and open it. `notFound` means that the server hasn't got it, perhaps yet, and
+    /// `unverifiedFile` that what it sent isn't the file.
+    func file(id: String) async throws -> Data {
+        let reply = try await send("GET", path("blobs", id), findsOne: true, maxBytes: ReplyLimit.file)
+        guard reply.status == 200 else { throw SealedSyncError.unreadableReply }
+        do { return try keys.openBlob(id: id, reply.body) } catch { throw SealedSyncError.unverifiedFile }
+    }
+
+    /// An address drops `.` and `..` even when they're escaped, so those can't be asked for.
+    private func path(_ route: String, _ id: String) throws -> String {
+        guard SealedRules.isId(id), id != ".", id != ".." else { throw SealedSyncError.notSendable }
+        return "\(route)/\(SyncEndpoint.encodeComponent(id))"
+            + "?generation=\(generation)&keyId=\(SyncEndpoint.encodeComponent(keys.keyId))"
+    }
+
+    // MARK: - Requests
+
+    private func post<Body: Encodable, Reply: Decodable>(_ path: String, _ body: Body) async throws -> Reply {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let json = try? encoder.encode(body) else { throw SealedSyncError.notSendable }
+        return try decoded(await send("POST", path, body: json, type: "application/json", maxBytes: ReplyLimit.items))
+    }
+
+    /// Send a request to version 2. Throws unless it succeeds. `findsOne`: a 404 only says that
+    /// there's no such item or file. Elsewhere it says that there's no version 2, as a proxy in front
+    /// of an older server may, where the server itself says 401.
+    private func send(
+        _ method: String, _ path: String, body: Data? = nil, type: String? = nil,
+        findsOne: Bool = false, idle: TimeInterval = TimeLimit.bulk, maxBytes: Int
+    ) async throws -> BoundedTransfer.Reply {
+        var request = try request(method, version: "v2", path, idle: idle)
+        request.httpBody = body
+        if let type { request.setValue(type, forHTTPHeaderField: "Content-Type") }
+        let reply = try await reply(to: request, maxBytes: maxBytes)
+        guard !(200...299).contains(reply.status) else { return reply }
+        if reply.status == 401 { throw await reasonForNoVersion2(otherwise: .revoked) }
+        if reply.status == 404, !findsOne { throw await reasonForNoVersion2(otherwise: .unexpected(status: 404)) }
+        throw Self.refusal(reply)
+    }
+
+    private func request(_ method: String, version: String, _ path: String, idle: TimeInterval) throws -> URLRequest {
+        guard let url = try? SyncEndpoint.apiURL(endpoint: endpoint, apiVersion: version, path: path) else {
+            throw SealedSyncError.badAddress
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = idle
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    private func reply(to request: URLRequest, maxBytes: Int) async throws -> BoundedTransfer.Reply {
+        do {
+            return try await BoundedTransfer.reply(maxBytes: maxBytes) { [isStopped, session] start in
+                // Under the lock, as a session that has ended stops the app if it's asked for a task
+                isStopped.withLock { isStopped in
+                    if !isStopped { start(session.dataTask(with: request)) }
+                    return !isStopped
+                }
+            }
+        } catch let error as SealedSyncError {
+            throw error
+        } catch {
+            throw Self.failure(error)
+        }
+    }
+
+    private func decoded<Value: Decodable>(_ reply: BoundedTransfer.Reply) throws -> Value {
+        // The decoder's own error can quote the reply
+        guard reply.status == 200, ReplyShape.isParsable(reply.body),
+              let value = try? JSONDecoder().decode(Value.self, from: reply.body) else {
+            throw SealedSyncError.unreadableReply
+        }
+        return value
+    }
+
+    // MARK: - What went wrong
+
+    private struct Refusal: Decodable { let code: String? }
+
+    private static func refusal(_ reply: BoundedTransfer.Reply) -> SealedSyncError {
+        let code = (try? JSONDecoder().decode(Refusal.self, from: reply.body))?.code
+        func wait() -> TimeInterval { SyncClient.retryWait(header: reply.retryAfter, body: nil) }
+        switch (reply.status, code) {
+        case (400, _): return .badRequest
+        case (403, "sealed_sync_off"): return .sealedSyncOff
+        case (403, _): return .disabled
+        case (404, _): return .notFound
+        case (408, _): return .timedOut(retryAfter: wait())
+        case (409, "vault_changed"): return .vaultChanged
+        case (409, "key_changed"): return .keyChanged
+        case (413, _): return .tooLarge
+        case (429, _), (503, _): return .busy(retryAfter: wait())
+        case (507, _): return .storageQuotaExceeded
+        case (500...599, _): return .serverFault(status: reply.status)
+        default: return .unexpected(status: reply.status)
+        }
+    }
+
+    /// URLSession's own errors name the address, with an item's id in it.
+    private static func failure(_ error: any Error) -> SealedSyncError {
+        guard let code = (error as? URLError)?.code else { return .connectionLost }
+        switch code {
+        case .cancelled: return .cancelled
+        case .timedOut: return .timedOut(retryAfter: nil)
+        case .notConnectedToInternet, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost,
+             .dataNotAllowed, .internationalRoamingOff, .callIsActive:
+            return .offline
+        case .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+             .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+             .clientCertificateRequired, .appTransportSecurityRequiresSecureConnection:
+            return .insecureConnection
+        case .badURL, .unsupportedURL: return .badAddress
+        default: return .connectionLost
+        }
+    }
+}
+
+/// Cuts what is to be pushed into requests: at most 1,000 items and so many bytes as the
+/// server counts them, but always one item.
+private struct PushParts<Items: IteratorProtocol<OutgoingItem>> {
+    private var items: Items
+    /// Taken from `items`, but not yet in a request.
+    private var ahead: OutgoingItem?
+
+    init(_ items: Items) {
+        self.items = items
+        ahead = self.items.next()
+    }
+
+    private struct Part {
+        var items: [OutgoingItem] = []
+        var bytes = 0
+        var names: Set<ItemKey> = []
+
+        /// One request can't name an item twice.
+        func hasRoom(for other: Part, maxBytes: Int) -> Bool {
+            items.count + other.items.count <= SealedRules.maxPushItems
+                && bytes + other.bytes <= maxBytes && names.isDisjoint(with: other.names)
+        }
+
+        mutating func add(_ other: Part) {
+            items += other.items
+            bytes += other.bytes
+            names.formUnion(other.names)
+        }
+
+        init() {}
+
+        init(_ item: OutgoingItem) {
+            items = [item]
+            bytes = SealedRules.countedSize(of: item.item)
+            names = [ItemKey(kind: item.item.kind, id: item.item.id)]
+        }
+    }
+
+    /// What didn't fit in the last request.
+    private var waiting: Part?
+
+    mutating func next(maxBytes: Int) -> [OutgoingItem]? {
+        guard var part = waiting ?? nextGroup(maxBytes: maxBytes) else { return nil }
+        waiting = nil
+        while let group = nextGroup(maxBytes: maxBytes) {
+            guard part.hasRoom(for: group, maxBytes: maxBytes) else {
+                waiting = group
+                break
+            }
+            part.add(group)
+        }
+        return part.items
+    }
+
+    /// The next item, and the versions of the same note that follow it, as far as one request
+    /// can hold them.
+    private mutating func nextGroup(maxBytes: Int) -> Part? {
+        guard let first = ahead else { return nil }
+        var group = Part(first)
+        ahead = items.next()
+        let noteId = first.item.noteId ?? (first.item.kind == BodyItem.Kind.note.rawValue ? first.item.id : nil)
+        while let noteId, let next = ahead, next.item.kind == BodyItem.Kind.version.rawValue,
+              next.item.noteId?.hasSameBytes(as: noteId) == true {
+            let version = Part(next)
+            guard group.hasRoom(for: version, maxBytes: maxBytes) else { break }
+            group.add(version)
+            ahead = items.next()
+        }
+        return group
+    }
+}

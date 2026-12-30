@@ -60,7 +60,8 @@ struct SealedItems: Sendable {
             let token = try read("contentHash") { try note.ownToken(keys: keys) }
             return NoteBody(
                 id: note.id,
-                createdAt: try read.date("createdAt", note.createdAt),
+                // No edit would mend it, so an unreadable one mustn't hold the note back for ever
+                createdAt: try FieldRules.date(from: note.createdAt) ?? read.date("modifiedAt", note.modifiedAt),
                 modifiedAt: try read.date("modifiedAt", note.modifiedAt),
                 content: try read("content") { try text(note.content) },
                 tags: try read("tags") { try tags(note.tags) },
@@ -72,7 +73,7 @@ struct SealedItems: Sendable {
                 lockedAt: try read.date("lockedAt", note.lockedAt),
                 deleted: note.deleted,
                 deletedAt: try read.date("deletedAt", note.deletedAt),
-                version: note.version,
+                version: Self.within(FieldRules.maxVersion, note.version),
                 wordWrap: note.wordWrap,
                 syntaxLanguage: ifAny(note.syntaxLanguage),
                 color: ifAny(note.color),
@@ -89,7 +90,7 @@ struct SealedItems: Sendable {
             VersionBody(
                 versionKey: version.versionKey,
                 noteId: version.noteId,
-                version: version.version,
+                version: Self.within(FieldRules.maxVersion, version.version),
                 createdAt: try read.date("createdAt", version.createdAt),
                 syncedAt: try read.date("syncedAt", version.syncedAt),
                 content: try read("content") { try text(version.content) },
@@ -120,7 +121,7 @@ struct SealedItems: Sendable {
                 modifiedAt: try read.date("modifiedAt", search.modifiedAt),
                 deleted: search.deleted,
                 deletedAt: try read.date("deletedAt", search.deletedAt),
-                version: search.version,
+                version: Self.within(FieldRules.maxVersion, search.version),
                 contentHash: token,
                 hashChain: chain(search.chainItem(token: token)),
                 extra: try read("extra") { try ExtraFields.open(search.extra, key: key) }
@@ -130,11 +131,15 @@ struct SealedItems: Sendable {
 
     func body(of deletion: DeletionRecord) throws -> DeletionBody {
         let kind = try kind(of: deletion)
+        // The body doesn't say whose it is, so nothing else would refuse it
+        guard FieldRules.isUUID(deletion.id) else {
+            throw UnsendableItem(kind: deletion.kind, id: deletion.id, field: "id")
+        }
         return try naming(deletion.id, kind) { read in
             // One from before this device joined has none
             let token = try read("contentHash") {
                 if let token = deletion.token, !token.isEmpty { return token }
-                return try keys.legacyToken(kind: deletion.kind, id: deletion.id, date: deletion.deletedAt)
+                return try keys.legacyToken(kind: deletion.kind, id: deletion.id, stored: deletion.deletedAt)
             }
             return DeletionBody(
                 deletedAt: try read.date("deletedAt", deletion.deletedAt),
@@ -148,12 +153,11 @@ struct SealedItems: Sendable {
     }
 
     /// The token of the state a version holds. One from before there were hashes has the
-    /// token that every device makes for it, from its date **as today's sync sends it**:
-    /// as stored, not as the body has it.
+    /// token that every device makes for it, from its id and date.
     func token(of version: NoteVersionRecord) throws -> String {
         if let contentHash = version.contentHash, !contentHash.isEmpty { return contentHash }
         return try keys.legacyToken(
-            kind: BodyItem.Kind.version.rawValue, id: version.versionKey, date: version.createdAt
+            kind: BodyItem.Kind.version.rawValue, id: version.versionKey, stored: version.createdAt
         )
     }
 
@@ -187,11 +191,7 @@ struct SealedItems: Sendable {
     }
 
     func outgoing(_ deletion: DeletionRecord, nonceForTesting nonce: AES.GCM.Nonce? = nil) throws -> OutgoingItem {
-        // The one body that doesn't say whose it is
-        guard FieldRules.isUUID(deletion.id) else {
-            throw UnsendableItem(kind: deletion.kind, id: deletion.id, field: "id")
-        }
-        return try seal(.deletion(body(of: deletion)), kind: kind(of: deletion), id: deletion.id, nonce)
+        try seal(.deletion(body(of: deletion)), kind: kind(of: deletion), id: deletion.id, nonce)
     }
 
     /// The only place that works out what the server is told about an item, all of it from
@@ -371,6 +371,9 @@ struct SealedItems: Sendable {
         try make(Reading(kind: kind, id: id))
     }
 
+    /// A count that no reader would take is the nearest that it does.
+    private static func within(_ most: Int64, _ count: Int) -> Int { min(max(count, 0), Int(most)) }
+
     /// An empty name or hash is none.
     private func ifAny(_ text: String?) -> String? { text?.isEmpty == true ? nil : text }
 
@@ -406,7 +409,7 @@ struct SealedItems: Sendable {
                 // Older builds stored names in the clear
                 filename: AttachmentFilename.isEncrypted(ref.filename) ? try text(ref.filename) : ref.filename,
                 mimeType: ref.mimeType,
-                size: ref.size,
+                size: Self.within(FieldRules.maxWhole, ref.size),
                 extra: try ExtraFields.open(ref.extra, key: key)
             )
         }
@@ -441,5 +444,14 @@ struct SealedItems: Sendable {
             )
         }
         return String(decoding: try JSONEncoder().encode(refs), as: UTF8.self)
+    }
+}
+
+extension SyncKeys {
+    /// The token of a state from before there were hashes, from its date as this device has it.
+    /// The clients write one time in different ways, so its canonical spelling goes in, or the
+    /// text itself if it's no date.
+    func legacyToken(kind: String, id: String, stored date: String) throws -> String {
+        try legacyToken(kind: kind, id: id, date: FieldRules.canonicalDate(from: date) ?? date)
     }
 }

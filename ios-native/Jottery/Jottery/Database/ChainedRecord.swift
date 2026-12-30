@@ -46,7 +46,7 @@ extension ChainedRecord {
 
     func ownToken(keys: SyncKeys) throws -> String {
         if let contentHash, !contentHash.isEmpty { return contentHash }
-        return try keys.legacyToken(kind: Self.kind, id: id, date: modifiedAt)
+        return try keys.legacyToken(kind: Self.kind, id: id, stored: modifiedAt)
     }
 
     /// Whether this holds something that no server has accepted: it's marked as changed, or
