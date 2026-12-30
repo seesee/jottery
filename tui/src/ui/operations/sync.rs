@@ -1203,11 +1203,11 @@ fn take_remote_note(
     }
     let complete = attachments.len() == remote_note.attachments.len();
 
-    // Capture local version BEFORE overwriting with remote. A text that came from a server
-    // is only kept if its number is free: the web app sends a note many times under one
+    // Capture local version BEFORE overwriting with remote. A text that a server has is only
+    // kept if its number is free: the web app sends a note many times under one
     // number while it's being written, and those drafts would fill the history.
     let version_repo = run.version_repo();
-    if local_note.needs_sync {
+    if run.note_repo().is_unsent(&local_note.id)? {
         version_repo.create_version(&local_note, page.synced_at, VersionReason::Sync, run.key)?;
     } else if !version_repo.is_number_taken(&local_note)? {
         let _ = version_repo.create_version(&local_note, page.synced_at, VersionReason::Sync, run.key);
@@ -6226,6 +6226,21 @@ mod tests {
             "CREATE TRIGGER no_snapshots BEFORE INSERT ON note_versions
              BEGIN SELECT RAISE(ABORT, 'No room'); END",
         ).unwrap();
+    }
+
+    /// A restored note isn't marked as unsent, though no server may have its text.
+    #[test]
+    fn a_text_no_server_accepted_is_kept_when_a_pull_replaces_it() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_with_a_taken_number(&server);
+        app.db.as_ref().unwrap().connection().execute("UPDATE notes SET synced_at = NULL", []).unwrap();
+        assert!(!stored_note(&app, &note_id(0)).needs_sync);
+
+        server.script(vec![cursor_page(vec![web_note("Elsewhere", 1, 5)], "c2", false)]);
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(stored_note(&app, &note_id(0)).content, "Elsewhere");
+        assert_eq!(history(&app, &note_id(0)), ["Here", "Theirs"]);
     }
 
     /// The web app sends a note after each pause in the typing, always with one number. When

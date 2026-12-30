@@ -605,7 +605,6 @@ impl<'a> NoteRepository<'a> {
     /// Whether this note has something no server has accepted: it's marked as changed, or in a
     /// conflict nobody has settled, or was never accepted at all. Being in the bin counts,
     /// unlike for `has_unsent_change`.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn is_unsent(&self, id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             &format!(

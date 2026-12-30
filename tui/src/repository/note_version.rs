@@ -194,7 +194,10 @@ impl<'a> NoteVersionRepository<'a> {
                 .chain(latest)
                 .any(|version| version.content == note.content && version.tags == note.tags)
         } else {
-            latest.is_some_and(|latest| latest.content == note.content)
+            // One that only this device has is never sent, so the text needs one that is
+            versions.iter()
+                .find(|version| !version.is_device_only())
+                .is_some_and(|latest| latest.content == note.content)
         };
         if is_kept {
             debug!("Skipping duplicate version for note {}", note.id);
@@ -501,6 +504,24 @@ mod tests {
         let duplicate = version_repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap();
         // Should be None due to deduplication
         assert!(duplicate.is_none());
+    }
+
+    /// Nothing sends a version that stays on this device, so its text still needs one that goes.
+    #[test]
+    fn a_text_kept_on_this_device_alone_still_gets_its_numbered_version() {
+        let (db, key) = setup_test_db();
+        let repo = NoteVersionRepository::new(db.connection());
+        let mut note = Note { version: 2, ..Note::new("Mine".to_string()) };
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
+        repo.insert_version_from_sync(&pulled_version(&note, &format!("{}:2", note.id), 2, "2026-01-01T00:00:00Z", "Theirs"), &key).unwrap();
+        let snapshot = |note: &Note| repo.create_version(note, Utc::now(), VersionReason::Sync, &key).unwrap();
+        assert!(snapshot(&note).unwrap().contains(":local:"));
+
+        note.version = 3;
+
+        assert_eq!(snapshot(&note), Some(format!("{}:3", note.id)));
+        note.version = 4;
+        assert_eq!(snapshot(&note), None);
     }
 
     /// The web app can choose a number that this device then reaches by itself, and gives one
