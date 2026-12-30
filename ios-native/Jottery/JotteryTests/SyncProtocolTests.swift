@@ -1550,6 +1550,49 @@ struct SyncProtocolTests {
         #expect(try fixture.versionRepo.getVersions(noteId: noteId).isEmpty)
     }
 
+    // MARK: - Versions that today's sync has no name for
+
+    /// From a backup, or from when this device was in a sealed account. Any number made up
+    /// for one could be another device's own, which would lose its version over it.
+    @Test func onlyAVersionNamedByItsNumberIsSent() async throws {
+        let fixture = try makeFixture()
+        let note = try fixture.repo.create(content: "the note", key: key)
+        let uuid = "77777777-7777-4777-8777-777777777777"
+        let keys = ["\(note.id):2", uuid, "\(note.id):1", "\(note.id):9", "\(note.id):local:x", "\(uuid):2"]
+        for (index, versionKey) in keys.enumerated() {
+            let id = "file-\(index)"
+            try fixture.attachmentRepo.storeBlob(id: id, mimeType: "text/plain", size: 1, data: Data("x".utf8), uploaded: true)
+            try fixture.attachmentRepo.markOwed(ids: [id])
+            try fixture.versionRepo.insertIfAbsent(NoteVersionRecord(
+                versionKey: versionKey, noteId: note.id, version: index == 2 ? 1 : 2,
+                createdAt: "2026-11-05T09:0\(index):00Z", syncedAt: "2026-11-05T09:00:00Z",
+                content: try serverCopy(), tags: try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray([], key: key)),
+                attachments: String(decoding: try JSONEncoder().encode([
+                    AttachmentRef(id: id, filename: "f", mimeType: "text/plain", size: 1, data: id),
+                ]), as: UTF8.self),
+                reason: "sync", contentHash: "hash-\(index)"
+            ))
+        }
+        ScriptedServerProtocol.pushHandler = { ScriptedServerProtocol.acceptEverything($0) }
+        // One that another device came to by itself, under the number that this one's have
+        let theirs = SyncNoteVersion(
+            versionKey: "\(note.id):3", noteId: note.id, version: 2, createdAt: "2026-11-05T09:30:00Z",
+            syncedAt: "2026-11-05T09:30:00Z", content: try serverCopy(), tags: [], attachments: [], reason: "sync"
+        )
+        ScriptedServerProtocol.pullReplies = [.init(body: try JSONEncoder().encode(
+            SyncPullResponse(notes: [], attachments: [], versions: [theirs])
+        ))]
+
+        try await fixture.service.sync()
+
+        let sent = ScriptedServerProtocol.pushRequests
+        #expect(sent.flatMap(\.versions).map(\.versionKey) == ["\(note.id):1", "\(note.id):2"])
+        #expect(Set(sent.flatMap(\.attachments).map(\.id)) == ["file-0", "file-2"])
+        let held = try fixture.versionRepo.getVersions(noteId: note.id)
+        #expect(Set(held.map(\.versionKey)).isSuperset(of: keys + ["\(note.id):3"]))
+        #expect(held.allSatisfy { !$0.sent })
+    }
+
     // MARK: - Keep Server takes all of the server's copy (jottery-2xeq)
 
     private func conflict(on record: NoteRecord, archived: Bool?, locked: Bool?, color: String?) throws -> ConflictInfo {

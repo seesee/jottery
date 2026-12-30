@@ -85,13 +85,15 @@ struct VersionRepository: Sendable {
             .map(\.version)
     }
 
-    /// The versions of a note that may go to the server: those with a server
-    /// number, in its order.
+    /// The versions of a note that today's sync sends: those with a server number, in its
+    /// order. One with a UUID, or that shares another's number, waits for sealed sync. Any
+    /// number made up for it could be one that another device comes to by itself, and
+    /// would then lose a version over.
     func getVersionsToPush(noteId: String) throws -> [NoteVersionRecord] {
         try db.dbPool.read { db in
             try NoteVersionRecord
                 .filter(Column("note_id") == noteId)
-                .filter(sql: "NOT \(NoteVersionRecord.isDeviceLocalSQL)")
+                .filter(sql: NoteVersionRecord.isNumberedSQL)
                 .order(Column("version").asc)
                 .fetchAll(db)
         }

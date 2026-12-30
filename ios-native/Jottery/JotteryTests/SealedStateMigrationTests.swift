@@ -208,6 +208,5 @@ struct SealedStateMigrationTests {
         let repo = VersionRepository(db: try DatabaseManager(path: path))
 
         #expect(try repo.getVersions(noteId: "note").map(\.versionKey) == ["note:b", "note:a", "note:c"])
-        #expect(try repo.getVersionsToPush(noteId: "note").map(\.versionKey) == ["note:b", "note:a", "note:c"])
     }
 }

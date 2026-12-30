@@ -130,8 +130,8 @@ struct AttachmentRepository: Sendable {
     }
 
     /// The attachments of every note that isn't in the recycle bin, then, if
-    /// `includingHistory`, those in the history of such a note. A version only
-    /// this device has doesn't count: no other device can restore it.
+    /// `includingHistory`, those in the history of such a note. A version that today's
+    /// sync doesn't send doesn't count: no other device can restore it.
     func liveReferences(includingHistory: Bool = true) throws -> [AttachmentRef] {
         let lists = try db.dbPool.read { db in
             let current = try String.fetchAll(
@@ -140,7 +140,7 @@ struct AttachmentRepository: Sendable {
             guard includingHistory else { return current }
             return try current + String.fetchAll(db, sql: """
                 SELECT attachments FROM note_versions
-                WHERE attachments != '[]' AND NOT \(NoteVersionRecord.isDeviceLocalSQL)
+                WHERE attachments != '[]' AND \(NoteVersionRecord.isNumberedSQL)
                     AND note_id IN (SELECT id FROM notes WHERE deleted = 0)
             """)
         }

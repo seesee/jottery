@@ -89,6 +89,9 @@ struct NoteVersionRecord: Codable, FetchableRecord, PersistableRecord, Identifia
     /// `isDeviceLocal`, for a query on `note_versions`.
     static let isDeviceLocalSQL = "substr(version_key, length(note_id) + 1, 7) = ':local:'"
 
+    /// Whether the key is the one that today's sync goes by, `<noteId>:<version>`.
+    static let isNumberedSQL = "version_key = note_id || ':' || version"
+
     /// Whether `key` can be that of a version of the note: a UUID, or from before
     /// those, the note's id and a colon followed by anything. That's what a sealed
     /// body may say, and 200 bytes without control characters is all the protocol takes.
