@@ -26,7 +26,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// How long a push, pull or file gets, including the wait for its turn. A real
 /// sync can be large and on a slow connection.
-pub(crate) const BULK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const BULK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// The routes that carry a vault's worth of data.
 fn is_bulk(path: &str) -> bool {

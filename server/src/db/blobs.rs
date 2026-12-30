@@ -51,22 +51,6 @@ impl BlobRepository {
             .await
     }
 
-    pub async fn holds(
-        conn: &mut SqliteConnection,
-        user_id: &str,
-        generation: i64,
-        id: &str,
-    ) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM blobs WHERE user_id = ? AND generation = ? AND id = ?)",
-        )
-        .bind(user_id)
-        .bind(generation)
-        .bind(id)
-        .fetch_one(conn)
-        .await
-    }
-
     /// Start a held file's unused time again, if nothing names it: the one case
     /// where a mark doesn't keep its time. A device that uploads it again is about
     /// to push what names it, and housekeeping mustn't remove it first.
