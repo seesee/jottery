@@ -51,9 +51,16 @@ async function guarded<T>(failure: string, step: () => Promise<T>): Promise<T> {
   }
 }
 
+/** TextEncoder writes U+FFFD for half a surrogate pair, so what opened would differ from what was sealed */
+function checkWellFormed(text: string): void {
+  // With the u flag a whole pair is one character, so this finds only halves
+  if (/\p{Surrogate}/u.test(text)) throw new SealedDataError('Text holds half a surrogate pair');
+}
+
 /** A line feed inside a part would let one set of names pass for another */
 function joined(...parts: string[]): Uint8Array<ArrayBuffer> {
   if (parts.some(part => part.includes('\n'))) throw new SealedDataError('A name holds a line feed');
+  parts.forEach(checkWellFormed);
   return encoder.encode(parts.join('\n'));
 }
 
@@ -153,9 +160,10 @@ const blobData = (id: string) => joined(FORMAT, 'blob', id);
 
 /** Pass a nonce only in tests: using one twice under a key gives the text away */
 export function sealItem(keys: SyncKeys, name: ItemName, body: string, nonce?: Uint8Array): Promise<Uint8Array> {
-  return guarded('Could not seal the item', () =>
-    sealEnvelope(keys, itemData(name), encoder.encode(body), nonce ?? randomBytes(NONCE_BYTES))
-  );
+  return guarded('Could not seal the item', () => {
+    checkWellFormed(body);
+    return sealEnvelope(keys, itemData(name), encoder.encode(body), nonce ?? randomBytes(NONCE_BYTES));
+  });
 }
 
 export function openItem(keys: SyncKeys, name: ItemName, sealed: Uint8Array): Promise<string> {
@@ -180,6 +188,16 @@ export function openBlob(keys: SyncKeys, id: string, sealed: Uint8Array): Promis
 function wrapData(userId: string, generation: number): Uint8Array<ArrayBuffer> {
   if (!Number.isSafeInteger(generation) || generation < 0) throw new SealedDataError('Not a key generation');
   return joined(`${FORMAT}/key`, userId, String(generation));
+}
+
+/**
+ * The format allows one spelling of base64, padded. atob takes others, and a client that took them
+ * would accept what another refuses
+ */
+function strictBase64(text: string): Uint8Array {
+  const bytes = base64ToUint8Array(text);
+  if (arrayBufferToBase64(bytes) !== text) throw new SealedDataError('Not standard base64');
+  return bytes;
 }
 
 /** The password is used exactly as typed: normalising it would lock out the other clients */
@@ -243,9 +261,9 @@ export function unwrapSyncKey(blob: string, password: string, userId: string, ge
     }
 
     const additionalData = wrapData(userId, generation);
-    const saltBytes = base64ToUint8Array(salt);
-    const ivBytes = base64ToUint8Array(iv);
-    const sealedKey = base64ToUint8Array(ciphertext);
+    const saltBytes = strictBase64(salt);
+    const ivBytes = strictBase64(iv);
+    const sealedKey = strictBase64(ciphertext);
     // AES-GCM would take other lengths here, which the other clients would not
     if (ivBytes.length !== NONCE_BYTES) throw new SealedDataError('Not a wrapped sync key');
 

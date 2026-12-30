@@ -45,8 +45,10 @@ export function toBase64Url(bytes: Uint8Array): string {
 
 /** Read what toBase64Url writes, and nothing else: atob alone would let the standard form through */
 export function fromBase64Url(text: string): Uint8Array {
-  if (!/^[A-Za-z0-9_-]*$/.test(text)) throw new Error('Not base64url');
-  return base64ToUint8Array(text.replace(/-/g, '+').replace(/_/g, '/'));
+  const bytes = base64ToUint8Array(text.replace(/-/g, '+').replace(/_/g, '/'));
+  // atob also takes "+", "/", padding, whitespace and spare bits that are set
+  if (toBase64Url(bytes) !== text) throw new Error('Not base64url');
+  return bytes;
 }
 
 const GCM_TAG_BYTES = 16;

@@ -26,7 +26,7 @@ describe('base64url', () => {
     expect(toBase64Url(new Uint8Array([1, 0xfb, 0xff, 2]).subarray(1, 3))).toBe('-_8');
   });
 
-  it.each(['+w', '/w', '-w==', '-w\n', 'a', '!!'])('refuses %j', text => {
+  it.each(['+w', '/w', '-w==', '-x', '-w\n', 'a', '!!'])('refuses %j', text => {
     expect(() => fromBase64Url(text)).toThrow();
   });
 });

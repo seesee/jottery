@@ -28,6 +28,7 @@ interface Item {
   name: string;
   kind: string;
   id: string;
+  token: string;
   rev: string;
   nonce: string;
   body: string;
@@ -137,6 +138,12 @@ describe('items', () => {
     expect(await openItem(keys, item, base64ToUint8Array(item.sealed))).toBe(item.body);
   });
 
+  // A version's rev is that of the note state it holds, not of its own name
+  it.each(fixture.items)('gives $name the rev of its token', async ({ kind, id, token, rev, body }) => {
+    const [revKind, revOf] = kind === 'version' ? ['note', (JSON.parse(body) as { noteId: string }).noteId] : [kind, id];
+    expect(await revisionId(keys, revKind as RevisionKind, revOf, token)).toBe(rev);
+  });
+
   const name = { kind: 'note', id: fixture.items[0].id, rev: fixture.items[0].rev };
 
   it('opens from, and seals with, views into larger buffers', async () => {
@@ -164,6 +171,24 @@ describe('items', () => {
     await expect(sealItem(keys, bad, 'x')).rejects.toThrow(SealedDataError);
     // Sealed around the very same additional data, so only the check can refuse it
     await expect(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78])))).rejects.toThrow(SealedDataError);
+  });
+
+  // TextEncoder would write U+FFFD for half a pair, so something else than this would open
+  it.each([
+    ['a high surrogate alone', 'a\ud800b'],
+    ['a low surrogate alone', '\udc00'],
+    ['a pair the wrong way round', '\udc00\ud800'],
+  ])('refuses %s, in the body or a name', async (_name, text) => {
+    await expect(sealItem(keys, name, text)).rejects.toThrow(SealedDataError);
+    for (const field of ['kind', 'id', 'rev'] as const) {
+      const bad = { ...name, [field]: text };
+      await expect(sealItem(keys, bad, 'x')).rejects.toThrow(SealedDataError);
+      await expect(openItem(keys, bad, await sealRaw(bad, new Uint8Array([0x78])))).rejects.toThrow(SealedDataError);
+    }
+    await expect(sealBlob(keys, text, new Uint8Array(1))).rejects.toThrow(SealedDataError);
+    await expect(revisionId(keys, 'note', text, 't')).rejects.toThrow(SealedDataError);
+    await expect(revisionId(keys, 'note', 'i', text)).rejects.toThrow(SealedDataError);
+    await expect(legacyToken(keys, 'note', 'i', text)).rejects.toThrow(SealedDataError);
   });
 
   it.each([0, 11, 13])('refuses a nonce of %i bytes', async length => {
@@ -301,6 +326,8 @@ describe('the wrapped sync key', () => {
     ['an iv that is not base64', JSON.stringify({ ...fields, iv: '!!!' })],
     ['a ciphertext that is not base64', JSON.stringify({ ...fields, ciphertext: '!!!' })],
     ['an iv of 16 bytes', JSON.stringify({ ...fields, iv: arrayBufferToBase64(new Uint8Array(16)) })],
+    ['an iv with whitespace in it', JSON.stringify({ ...fields, iv: ` ${fields.iv}` })],
+    ['a ciphertext with whitespace in it', JSON.stringify({ ...fields, ciphertext: `${fields.ciphertext}\n` })],
   ])('refuses %s without deriving', async (_name, blob) => {
     const spies = derivations();
     await expect(unwrap(blob)).rejects.toThrow(SealedDataError);

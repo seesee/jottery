@@ -310,6 +310,12 @@ const belowMinimum = wrappedCase('iterations 99999', ascii.password, USER_ID, 1,
 // limit opens it. Made after the case above to keep the order of the nonces.
 const onceWrapped = wrappedCase('', ascii.password, USER_ID, 1, 1);
 
+// The same bytes, spelt as a lenient decoder would still read them, so that only
+// a check of the spelling can refuse them. The salt is the field to change: 32
+// bytes need a `=` and leave two bits over in the last character.
+const spelt = (name, respell) =>
+  altered(name, 'salt', respell(JSON.parse(ascii.blob).salt));
+
 const wrappedRefused = [
   wrongly('wrong password', ascii, { password: 'correct horse battery stapler' }),
   wrongly('the same password, decomposed', accented, { password: DECOMPOSED }),
@@ -323,6 +329,10 @@ const wrappedRefused = [
   belowMinimum,
   altered('iterations 4000000000', 'iterations', 4_000_000_000),
   wrongly('a blob that is not JSON', ascii, { blob: 'not JSON' }),
+  spelt('base64 with its padding missing', (text) => text.replace(/=+$/, '')),
+  spelt('base64 with a line feed inside', (text) => `${text.slice(0, 20)}\n${text.slice(20)}`),
+  // `p` differs from the `o` it replaces only in the bits that are thrown away.
+  spelt('base64 with a spare bit set', (text) => text.replace(/o=$/, 'p=')),
 ];
 
 // ---------------------------------------------------------------- Output
