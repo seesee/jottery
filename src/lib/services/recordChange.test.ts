@@ -16,7 +16,7 @@ vi.mock('svelte-i18n', async original => ({
 
 import { cleanupTestDB } from '../../test/db-utils';
 import {
-  BEFORE, BINNED, differences, fillVault, fixRandomness, HELD, ID, MAIN, NOTE_CHANGES, NOW, openVault, readRows, SEARCH,
+  BEFORE, BINNED, differences, fillVault, fixRandomness, FRESH, HELD, ID, MAIN, NOTE_CHANGES, NOW, openVault, readRows, SEARCH,
   SEARCH_CHANGES, sealedFields, type Change, type Sealed, type Start,
 } from '../../test/changedVault';
 import bodyFixture from '../../../docs/sealed-body-fixture.json';
@@ -51,7 +51,7 @@ const encrypt = async (text: string) => JSON.stringify(await cryptoService.encry
 
 beforeEach(async () => {
   fixRandomness();
-  // It counts saves in the background, and would take what is meant for the next decryption
+  // It counts saves in the background, and would take what is meant for the next decryption (jottery-7ej3)
   vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
   await openVault();
 });
@@ -149,6 +149,15 @@ describe('joined, a change to a note is recorded with a new token:', () => {
         expect([isUnsent(note, await syncState(id)), !!note.onlyBinned]).toEqual([true, false]);
         expect(await getConflicts()).toEqual([]);
         break;
+      case 'the server\'s':
+        expect(note).toMatchObject({
+          contentHash: 'server', parentHash: 'main old', hashChain: ['server', 'main old'], modifiedAt: BEFORE, syncedAt: NOW,
+        });
+        expect(acceptedTokenOf(note, await syncState(id))).toBe('server');
+        expect([isUnsent(note, await syncState(id)), !!note.onlyBinned, !!note.deletionHeld]).toEqual([false, false, false]);
+        expect(await syncState(id)).toMatchObject({ lastSyncStatus: 'synced' });
+        expect((await syncState(id))?.conflictData).toBeUndefined();
+        break;
       case 'nothing':
         expect(note).toStrictEqual(was);
         break;
@@ -159,7 +168,7 @@ describe('joined, a change to a note is recorded with a new token:', () => {
       case 'gone': {
         expect(note).toBeNull();
         const { token, chain: stack, ...rest } = (await deletion(id))!;
-        expect(rest).toEqual({ id, deletedAt: NOW, synced: false, kind: 'note' });
+        expect(rest).toEqual({ id, deletedAt: NOW, synced: false, kind: 'note', acceptedToken: accepted });
         expect(token).toMatch(TOKEN);
         expect(stack).toEqual([token, ...chain]);
         expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
@@ -312,6 +321,16 @@ describe('joined, a change to a note is recorded with a new token:', () => {
       await joinedVault('in conflict');
       await noteService.deleteNote(MAIN);
       expect(await isOnlyBinned()).toBe(false);
+    });
+
+    it('and being held end with a change made after leaving, once the note is out of the bin', async () => {
+      await joinedVault();
+      await noteService.restoreNote(HELD);
+      await syncRepository.leave();
+      await noteService.togglePin(HELD);
+      expect((await stored(HELD)).deletionHeld).toBeFalsy();
+      await noteService.deleteNote(HELD);
+      expect((await stored(HELD)).deletionHeld).toBeFalsy();
     });
 
     it('ends with a change made after leaving', async () => {
@@ -482,8 +501,40 @@ describe('joined, settling a conflict', () => {
     const state = (await syncState(MAIN))!;
     await syncRepository.updateNoteSyncMetadata(MAIN, { conflictData: { ...state.conflictData!, serverDeleted: true, serverBinnedAt: BEFORE } });
     await resolveKeepServer(MAIN);
-    expect(await stored(MAIN)).toMatchObject({ deleted: true, deletedAt: BEFORE });
+    expect(await stored(MAIN)).toMatchObject({ deleted: true, deletedAt: BEFORE, contentHash: 'server', needsSync: false });
     expect((await stored(MAIN)).onlyBinned).toBeFalsy();
+  });
+
+  it.each(['live', 'in the bin'])('by keeping the server\'s holds a note that was %s here in the bin, if it was deleted there', async where => {
+    await joinedVault('in conflict');
+    if (where === 'in the bin') await noteService.deleteNote(MAIN);
+    const conflict = (await syncState(MAIN))!.conflictData!;
+    await syncRepository.updateNoteSyncMetadata(MAIN, { conflictData: {
+      ...conflict, serverDeletedAt: BEFORE, serverContentHash: 'deletion', serverParentHash: 'server', serverHashChain: ['deletion', 'server', 'main old'],
+    } });
+
+    await resolveKeepServer(MAIN);
+
+    const note = await stored(MAIN);
+    expect(note).toMatchObject({
+      deleted: true, deletedAt: NOW, deletionHeld: true, contentHash: 'deletion', hashChain: ['deletion', 'server', 'main old'], color: 'green',
+    });
+    expect([isUnsent(note, await syncState(MAIN)), !!note.onlyBinned]).toEqual([false, false]);
+    expect(await deletion(MAIN)).toBeUndefined();
+    expect((await versionsMade()).map(version => version.color)).toEqual(['blue']);
+
+    await noteService.purgeOldDeletedNotes();
+    expect(await noteRepository.getById(MAIN)).not.toBeNull(); // 30 days start here
+    await noteService.restoreNote(MAIN);
+    expect((await stored(MAIN)).hashChain?.slice(1)).toEqual(['deletion', 'server', 'main old']);
+  });
+
+  it('by keeping the server\'s leaves nothing unsent of a note no server ever took', async () => {
+    await joinedVault('in conflict');
+    await getDB().put(STORES.NOTES, { ...await stored(MAIN), syncedAt: undefined, needsSync: true, onlyBinned: true, deletionHeld: true });
+    await resolveKeepServer(MAIN);
+    const note = await stored(MAIN);
+    expect([isUnsent(note, await syncState(MAIN)), !!note.onlyBinned, !!note.deletionHeld]).toEqual([false, false, false]);
   });
 
   it('leaves alone what a conflict from before joining doesn\'t say', async () => {
@@ -511,7 +562,7 @@ describe('joined, settling a conflict', () => {
     await joinedVault('in conflict');
     const state = (await syncState(MAIN))!;
     const newer: ConflictData = { ...state.conflictData!, serverContent: await encrypt('newer'), serverContentHash: 'server 2', serverHashChain: ['server 2', 'server'] };
-    const files = await getDB().count(STORES.ATTACHMENTS);
+    const [files, notes] = [await getDB().count(STORES.ATTACHMENTS), await getDB().count(STORES.NOTES)];
     const store = getDB().put.bind(getDB());
     let ran = false;
     vi.spyOn(getDB(), 'put').mockImplementation((async (...args: Parameters<typeof store>) => {
@@ -527,7 +578,7 @@ describe('joined, settling a conflict', () => {
     expect(ran).toBe(true);
     expect(await textOf(copy)).toBe('newer');
     expect((await stored(MAIN)).parentHash).toBe('server 2');
-    expect(await noteRepository.getAll()).toHaveLength(6);
+    expect(await noteRepository.getAll()).toHaveLength(notes + 1);
     // One for the copy, and none for the attempt that came to nothing
     expect(await getDB().count(STORES.ATTACHMENTS)).toBe(files + 1);
   });
@@ -618,6 +669,21 @@ describe('joined, importing', () => {
     expect(note.parentHash).toBe(gone.token);
     expect(await deletion(MAIN)).toBeUndefined();
   });
+
+  it.each(['unsent', 'sent'])('a note over its %s deletion keeps what the server accepted, however many changes follow', async state => {
+    await joinedVault();
+    const { contentHash: before } = await stored(MAIN);
+    await noteService.permanentlyDeleteNote(MAIN);
+    if (state === 'sent') await noteRepository.markDeletionsSynced([MAIN]);
+    const accepted = state === 'sent' ? (await deletion(MAIN))!.token : before;
+    await importOver({}, 'skip');
+    expect(acceptedTokenOf(await stored(MAIN))).toBe(accepted);
+
+    for (let i = 0; i < 55; i++) await noteService.togglePin(MAIN);
+
+    const { hashChain } = await stored(MAIN);
+    expect([hashChain!.length, hashChain!.at(-1)]).toEqual([50, accepted]);
+  });
 });
 
 describe('joined, deleting for good', () => {
@@ -654,6 +720,45 @@ describe('joined, versions', () => {
     expect(await textOf(MAIN)).toBe('first text');
   });
 
+  it('of another device with the number of the first do not stop the note as made from being kept', async () => {
+    await joinedVault();
+    const theirs: NoteVersion = {
+      ...(await versionRepository.getByKey(`${MAIN}:0`))!, versionKey: ID(71), noteId: FRESH, content: await encrypt('theirs'), contentHash: 'their token',
+    };
+    await getDB().put(STORES.NOTE_VERSIONS, theirs);
+    const { contentHash, content } = await stored(FRESH);
+
+    await noteService.updateNote(FRESH, { content: 'typed' });
+
+    const kept = (await versionRepository.getVersionsForNote(FRESH)).filter(({ versionKey }) => versionKey !== ID(71));
+    expect(kept.map(version => [version.contentHash, version.content])).toEqual([[contentHash, content]]);
+    await noteService.updateNote(FRESH, { content: 'more' });
+    expect(await versionRepository.getVersionsForNote(FRESH)).toHaveLength(2);
+  });
+
+  it('left over from an account do not make the note as made look like the current one', async () => {
+    await joinedVault();
+    const theirs = { ...(await versionRepository.getByKey(`${MAIN}:0`))!, versionKey: ID(71), noteId: FRESH, content: await encrypt('theirs') };
+    await getDB().put(STORES.NOTE_VERSIONS, theirs);
+    await syncRepository.leave();
+    const { content } = await stored(FRESH);
+
+    await noteService.updateNote(FRESH, { content: 'typed' });
+
+    expect((await versionRepository.getByKey(`${FRESH}:1`))?.content).toBe(content);
+    expect((await stored(FRESH)).version).toBe(2);
+  });
+
+  it('of another device with the number of one that holds the same do not get it kept twice', async () => {
+    await joinedVault();
+    const note = await stored(MAIN);
+    const same = (await versionRepository.createVersion(note, { syncedAt: NOW, reason: 'manual-sync' }))!;
+    // The first in the order of keys, and one with a later number, so that neither is the latest with this text
+    await getDB().put(STORES.NOTE_VERSIONS, { ...same, versionKey: ID(72), content: await encrypt('theirs') });
+    await getDB().put(STORES.NOTE_VERSIONS, { ...same, versionKey: ID(73), version: 9, content: await encrypt('later') });
+    expect(await versionRepository.createVersion(note, { syncedAt: NOW, reason: 'manual-sync' })).toBeNull();
+  });
+
   it('of another note are not restored', async () => {
     await joinedVault();
     await expect(noteService.restoreNoteVersion(ID(2), `${MAIN}:0`)).rejects.toThrow();
@@ -682,7 +787,9 @@ describe('joined, a change to a saved search is recorded with a new token:', () 
         if (name === 'delete a search for good' && id === SEARCH) {
           expect(search).toBeUndefined();
           const { token, chain, ...rest } = (await deletion(id))!;
-          expect(rest).toEqual({ id, deletedAt: NOW, synced: false, kind: 'search' });
+          expect(rest).toEqual({
+            id, deletedAt: NOW, synced: false, kind: 'search', acceptedToken: start === 'clean' ? await legacy('search', id) : undefined,
+          });
           expect(chain).toEqual([token, await legacy('search', id)]);
         } else if (changed.includes(id)) {
           const own = await legacy('search', id);
@@ -736,29 +843,48 @@ describe('joined, a change to a saved search is recorded with a new token:', () 
   });
 });
 
-it('an old search edited while it is being encrypted keeps the edit', async () => {
+it.each<[string, Partial<SavedSearch>, string]>([
+  ['in its name', { name: 'mine' }, 'mine'],
+  ['in nothing but its place', { order: 7 }, 'plain'],
+])('an old search edited %s while it is being encrypted keeps the edit, and is encrypted', async (_what, updates, name) => {
+  await joinedVault();
+  await getDB().put(STORES.SAVED_SEARCHES, { ...(await savedSearchRepository.getStoredById(SEARCH))!, name: 'plain', query: 'cat' });
+  const encryptText = cryptoService.encryptText.bind(cryptoService);
+  vi.spyOn(cryptoService, 'encryptText').mockImplementationOnce(async (...args) => {
+    await savedSearchRepository.update(SEARCH, updates);
+    return encryptText(...args);
+  });
+
+  expect(await savedSearchRepository.encryptLegacyRows()).toBe(1);
+
+  const row = (await savedSearchRepository.getStoredById(SEARCH))!;
+  for (const field of [row.name, row.query]) expect(field).toMatch(/^\{"ciphertext"/);
+  expect(await savedSearchRepository.getById(SEARCH)).toMatchObject({ query: 'cat', order: 1, ...updates, name });
+});
+
+it('an old search deleted while it is being encrypted stays gone', async () => {
   await joinedVault();
   await getDB().put(STORES.SAVED_SEARCHES, { ...(await savedSearchRepository.getStoredById(SEARCH))!, name: 'plain' });
   const encryptText = cryptoService.encryptText.bind(cryptoService);
   vi.spyOn(cryptoService, 'encryptText').mockImplementationOnce(async (...args) => {
-    await savedSearchRepository.update(SEARCH, { name: 'mine' });
+    await savedSearchRepository.permanentDelete(SEARCH);
     return encryptText(...args);
   });
-
   expect(await savedSearchRepository.encryptLegacyRows()).toBe(0);
-
-  expect((await savedSearchRepository.getById(SEARCH))?.name).toBe('mine');
+  expect(await savedSearchRepository.getStoredById(SEARCH)).toBeUndefined();
 });
 
 describe('the code', () => {
   const STORE = String.raw`(?:STORES\.(?:NOTES|SAVED_SEARCHES)|'(?:notes|saved_searches)')`;
   /** A store of notes or searches with anything but a read done to it at once, one kept in a variable included */
   const USES = [
-    String.raw`objectStore\(${STORE}\)(?!\s*\.(?:get|getAll|getKey|getAllKeys|count|index)\()(?:\s*\.\w+)?`,
+    String.raw`objectStore\(${STORE}\)(?!\s*(?:\.index\([^)]*\)\s*)?\.(?:get|getAll|getKey|getAllKeys|count)\()(?:\s*\.\w+)?`,
     String.raw`\.(?:put|add|delete|clear)\(\s*${STORE}`,
     String.raw`\.transaction\([^)]*${STORE}[^)]*'readwrite'`,
     String.raw`\bnoteRepository\s*\.(?:create|update|delete|amend|replaceIfUnchanged|createUnlessDeleted|deleteUnlessUnsent|holdUnlessUnsent)\b`,
     String.raw`\bsavedSearchRepository\s*\.(?:putStored|markSynced)\b`,
+    // Of whatever store, as its name can be far from here
+    String.raw`\b\w*[cC]ursor(?:\.value)?\s*[?!]?\.(?:update|delete)\(`,
   ].join('|');
 
   const repeat = (use: string, times: number) => Array<string>(times).fill(use);
@@ -767,7 +893,9 @@ describe('the code', () => {
     // Restoring a backup into a new vault
     'backupService.ts': [...repeat('.put(STORES.NOTES', 2), ...repeat('.put(STORES.SAVED_SEARCHES', 2)],
     // Upgrading the database
-    'db.ts': repeat('objectStore(STORES.NOTES)', 3),
+    'db.ts': ['notesCursor.update(', ...repeat('objectStore(STORES.NOTES)', 3)],
+    // Deletions and a note's sync state, on leaving an account
+    'syncRepository.ts': ['cursor.delete(', 'cursor.update('],
     // create, delete and update, which nothing in the app calls. The rest is for the callers
     // below: createUnlessDeleted, deleteUnlessUnsent (twice), and in amend, replaceIfUnchanged and holdUnlessUnsent
     'noteRepository.ts': [
@@ -776,7 +904,7 @@ describe('the code', () => {
     ],
     // When this device first found a note in the bin, which only it keeps
     'noteService.ts': ['noteRepository.amend'],
-    // putStored and markSynced, called below, and encrypting old rows
+    // putStored and markSynced, called below, and encrypting an old row
     'savedSearchRepository.ts': [...repeat('.put(STORES.SAVED_SEARCHES', 2), 'objectStore(STORES.SAVED_SEARCHES).put'],
     // What a server of version 1 sent, and that it took what was pushed
     'syncService.ts': [

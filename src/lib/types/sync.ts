@@ -64,6 +64,8 @@ export interface DeletionRecord {
   /** The revision that the deletion itself is, and its chain, newest first */
   token?: string;
   chain?: string[];
+  /** The last token of the item that a server accepted. Once this is synced, the deletion's own is */
+  acceptedToken?: string;
 }
 
 /** A device that has joined a sealed account. It has joined for as long as this is stored */
@@ -254,7 +256,9 @@ export interface ConflictData {
   serverBinnedAt?: string;         // Since when: the copy's own deletedAt, which serverDeletedAt isn't
   serverColor?: string;
   serverExtra?: string;            // Encrypted JSON: fields of the copy that this client doesn't know
-  serverDeletedAt?: string;        // Set if the note was then permanently deleted elsewhere: that time, or an earlier one
+  // Set if the note was then permanently deleted elsewhere: that time, or an earlier one. In a
+  // sealed conflict the server's hash and chain are then the deletion's, and the rest is the last copy
+  serverDeletedAt?: string;
   // Hash chain fields for git-like conflict detection
   serverContentHash?: string;
   serverParentHash?: string | null;

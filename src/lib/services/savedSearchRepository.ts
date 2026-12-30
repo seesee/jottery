@@ -110,6 +110,39 @@ export async function isReadable(savedSearch: Pick<SavedSearch, 'name' | 'query'
 }
 
 /**
+ * Encrypt a row stored as plaintext. One that is edited meanwhile is looked at again until
+ * nothing of it is plaintext, as the caller never comes back.
+ * @returns Whether there was anything to encrypt
+ */
+async function encryptLegacyRow(id: string, key: CryptoKey): Promise<boolean> {
+  for (;;) {
+    const row = await getStoredById(id);
+    if (!row) return false;
+    const nameEncrypted = isEncryptedField(row.name);
+    const queryEncrypted = isEncryptedField(row.query);
+    if (nameEncrypted && queryEncrypted) return false;
+
+    const encrypted: SavedSearch = {
+      ...row,
+      name: nameEncrypted ? row.name : JSON.stringify(await cryptoService.encryptText(row.name, key)),
+      query: queryEncrypted ? row.query : JSON.stringify(await cryptoService.encryptText(row.query, key)),
+    };
+    const isStored = await writeTogether([STORES.SAVED_SEARCHES, STORES.SEALED_SYNC], async tx => {
+      if (!isSameValue(await tx.objectStore(STORES.SAVED_SEARCHES).get(id), row)) return false;
+      // Once this device has joined a sealed account, it is no change to send
+      await tx.objectStore(STORES.SAVED_SEARCHES).put(await isJoinedIn(tx) ? encrypted : {
+        ...encrypted,
+        modifiedAt: new Date().toISOString(),
+        version: row.version + 1,
+        needsSync: true,
+      });
+      return true;
+    });
+    if (isStored) return true;
+  }
+}
+
+/**
  * Encrypt rows stored as plaintext. markSynced used to write decrypted rows back,
  * so these exist on real devices, and a later reorder or delete could have pushed
  * them to the server.
@@ -127,32 +160,9 @@ export async function encryptLegacyRows(): Promise<number> {
     throw new ApplicationLockedError();
   }
 
-  const db = getDB();
-  const rows = await db.getAll(STORES.SAVED_SEARCHES);
   let changed = 0;
-
-  for (const row of rows) {
-    const nameEncrypted = isEncryptedField(row.name);
-    const queryEncrypted = isEncryptedField(row.query);
-    if (nameEncrypted && queryEncrypted) continue;
-
-    const encrypted: SavedSearch = {
-      ...row,
-      name: nameEncrypted ? row.name : JSON.stringify(await cryptoService.encryptText(row.name, masterKey.key)),
-      query: queryEncrypted ? row.query : JSON.stringify(await cryptoService.encryptText(row.query, masterKey.key)),
-    };
-    await writeTogether([STORES.SAVED_SEARCHES, STORES.SEALED_SYNC], async tx => {
-      // Edited meanwhile: the next look takes what is still to be encrypted
-      if (!isSameValue(await tx.objectStore(STORES.SAVED_SEARCHES).get(row.id), row)) return;
-      // Once this device has joined a sealed account, it is no change to send
-      await tx.objectStore(STORES.SAVED_SEARCHES).put(await isJoinedIn(tx) ? encrypted : {
-        ...encrypted,
-        modifiedAt: new Date().toISOString(),
-        version: row.version + 1,
-        needsSync: true,
-      });
-      changed++;
-    });
+  for (const { id } of await getAllStored()) {
+    if (await encryptLegacyRow(id, masterKey.key)) changed++;
   }
 
   return changed;

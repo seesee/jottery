@@ -22,7 +22,7 @@ let key: CryptoKey;
 beforeEach(async () => {
   ({ masterKey: key } = await initTestDB());
   vi.spyOn(keyManager, 'getMasterKey').mockReturnValue({ key, keyBytes: new Uint8Array(32), derivedAt: 0 });
-  // It counts saves in the background, and would take what is meant for the next decryption
+  // It counts saves in the background, and would take what is meant for the next decryption (jottery-7ej3)
   vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
 });
 

@@ -34,6 +34,8 @@ export const OTHER = ID(2);
 export const BINNED = ID(3);
 export const HELD = ID(4);
 export const FRESH = ID(5);
+export const ARCHIVED = ID(6);
+export const LOCKED = ID(7);
 export const SEARCH = ID(20);
 export const SEARCH_2 = ID(21);
 const FILE = ID(40);
@@ -118,7 +120,13 @@ export async function fillVault(start: Start, { drawing = false, sealed }: { dra
     // As it was made, so its first edit keeps it in history
     await hashed({ ...base, id: FRESH, version: 0, content: await encrypt('fresh'), tags: [] }, 'fresh'),
   ];
+  const { content } = stored[1];
+  stored.push(
+    await hashed({ ...base, id: ARCHIVED, content, tags: [], archived: true, archivedAt: BEFORE }, 'archived'),
+    await hashed({ ...base, id: LOCKED, content, tags: [], locked: true, lockedAt: BEFORE }, 'locked'),
+  );
   for (const note of stored) await db.put(STORES.NOTES, note);
+  await db.put(STORES.THUMBNAILS, new Uint8Array([1, 2, 3]).buffer, FILE);
 
   const old: NoteVersion = {
     versionKey: `${MAIN}:0`, noteId: MAIN, version: 0, createdAt: MADE, syncedAt: MADE, content: await encrypt('first text'),
@@ -169,8 +177,8 @@ const importing = (strategy: ImportStrategy, note: Record<string, unknown>) => a
 export interface Recorded {
   /** The note whose record is changed, if it isn't MAIN */
   note?: string;
-  /** A new token on its chain, a token on the server's, nothing, or only what this device keeps for itself */
-  record: 'extended' | 'on the server\'s' | 'nothing' | 'only here' | 'gone';
+  /** A new token on its chain, a token on the server's, the server's own, nothing, or only what this device keeps for itself */
+  record: 'extended' | 'on the server\'s' | 'the server\'s' | 'nothing' | 'only here' | 'gone';
   /** How many notes it makes */
   makes?: number;
   /** The kept versions it makes */
@@ -217,6 +225,8 @@ export const NOTE_CHANGES: Change[] = [
   { name: 'unarchive', run: () => noteService.unarchiveNote(MAIN), joined: nothing },
   { name: 'lock', run: () => noteService.lockNote(MAIN), joined: extended },
   { name: 'unlock', run: () => noteService.unlockNote(MAIN), joined: nothing },
+  { name: 'unarchive an archived note', run: () => noteService.unarchiveNote(ARCHIVED), joined: { ...extended, note: ARCHIVED } },
+  { name: 'unlock a locked note', run: () => noteService.unlockNote(LOCKED), joined: { ...extended, note: LOCKED } },
   { name: 'touch', run: () => noteRepository.touch(MAIN), joined: nothing },
   { name: 'put in the bin', run: () => noteService.deleteNote(MAIN), joined: { ...extended, binned: [MAIN] } },
   { name: 'put in the bin again', run: () => noteService.deleteNote(BINNED), joined: { ...nothing, note: BINNED } },
@@ -250,7 +260,7 @@ export const NOTE_CHANGES: Change[] = [
   },
   { name: 'find a pulled copy in the way', run: () => raiseConflictWithStoredNote(MAIN), joined: nothing },
   { name: 'keep mine', run: () => resolveKeepMine(MAIN), joined: { record: 'on the server\'s', versions: 1 }, start: 'in conflict' },
-  { name: 'keep the server\'s', run: () => resolveKeepServer(MAIN), joined: { record: 'on the server\'s', versions: 1 }, start: 'in conflict' },
+  { name: 'keep the server\'s', run: () => resolveKeepServer(MAIN), joined: { record: 'the server\'s', versions: 1 }, start: 'in conflict' },
   { name: 'keep both', run: () => resolveKeepBoth(MAIN), joined: { record: 'on the server\'s', makes: 1 }, start: 'in conflict' },
   { name: 'keep both drawings', run: () => resolveKeepBothDrawings(MAIN), joined: { record: 'on the server\'s', versions: 1 }, start: 'in conflict', drawing: true },
   { name: 'merge', run: () => resolveMerge(MAIN, 'merged', ['both']), joined: { record: 'on the server\'s', versions: 2 }, start: 'in conflict' },
@@ -285,6 +295,12 @@ export async function readRows(): Promise<Rows> {
   for (const store of SHOWN) {
     const [keys, values] = [await getDB().getAllKeys(store), await getDB().getAll(store)];
     keys.forEach((id, index) => rows.set(`${store} ${id}`, values[index] as unknown as Record<string, unknown>));
+  }
+  for (const store of [STORES.ATTACHMENTS, STORES.THUMBNAILS] as const) {
+    for (const id of await getDB().getAllKeys(store)) {
+      const bytes = new Uint8Array((await getDB().get(store, id))!);
+      rows.set(`${store} ${id}`, { bytes: btoa(String.fromCharCode(...bytes)) });
+    }
   }
   return rows;
 }

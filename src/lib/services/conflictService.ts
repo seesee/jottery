@@ -9,6 +9,7 @@
  */
 
 import type { Note, ConflictData, Attachment, NoteSyncMetadata } from '../types';
+import { repairChain } from './chain';
 import { STORES, writeTogether } from './db';
 import { dateToOutlast, isSameValue, noteRepository } from './noteRepository';
 import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
@@ -263,6 +264,8 @@ interface Resolution {
   syncState: Partial<NoteSyncMetadata>;
   /** What this replaces, which goes into the note's history */
   replaced: Note[];
+  /** Whether that is the server's side whole, which is nothing to send in a sealed account */
+  isServerSide?: boolean;
   /** A new note to store with it, as `buildNote` made it */
   copy?: Note;
 }
@@ -286,7 +289,7 @@ async function saveResolution(
       throw new NotFoundError('Note', noteId);
     }
     const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
-    const { changes, syncState, replaced, copy } = await resolve(read, conflict, joined);
+    const { changes, syncState, replaced, isServerSide = false, copy } = await resolve(read, conflict, joined);
     const prepared = await prepareChange(read, { ...read, ...changes }, { joined, rehash: false });
     const preparedCopy = copy && await prepareNew(copy, joined);
     // Settled already, with nothing of the note to change
@@ -310,7 +313,7 @@ async function saveResolution(
         updated.version = noteVersion;
       }
 
-      await recordSettled(tx, current, updated, prepared, conflict);
+      await recordSettled(tx, current, updated, prepared, conflict, isServerSide);
       if (copy && preparedCopy) await addNew(tx, copy, preparedCopy);
       await tx.objectStore(STORES.SYNC_METADATA).put({
         syncedAt: new Date().toISOString(),
@@ -369,6 +372,23 @@ function sealedServerSide(conflict: ConflictData, joined: boolean): Partial<Note
     binnedAt: undefined,
     color: conflict.serverColor,
     extra: conflict.serverExtra,
+  };
+}
+
+/**
+ * What makes the server's side, taken whole in a sealed account, leave nothing to send. If
+ * that side is a deletion, the note is held in the bin with the deletion's token, as one
+ * that another device deleted: the person can still have it back for 30 days.
+ */
+function takenFromServer(conflict: ConflictData): Partial<Note> {
+  const now = new Date().toISOString();
+  return {
+    syncedAt: now,
+    serverHash: conflict.serverContentHash,
+    hashChain: repairChain({ contentHash: conflict.serverContentHash, hashChain: conflict.serverHashChain }),
+    onlyBinned: false,
+    deletionHeld: undefined,
+    ...(conflict.serverDeletedAt !== undefined && { deleted: true, deletedAt: now, binnedAt: undefined, deletionHeld: true }),
   };
 }
 
@@ -436,19 +456,22 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
 
     // The server may have deleted the note since. The person chose to keep it, so it has to
     // go up again, dated to come back. Not from the bin, though: another device's bin
-    // needn't have it back.
-    const goneFromServer = conflict.serverDeletedAt !== undefined && !note.deleted;
+    // needn't have it back. In a sealed account the deletion is the server's side, and is
+    // what was chosen: see `takenFromServer`.
+    const goneFromServer = !joined && conflict.serverDeletedAt !== undefined && !note.deleted;
 
     // Otherwise the note now matches the server, so it keeps the server's time and isn't
-    // marked for sync. In a sealed account it is: settling a conflict is a change of its own
+    // marked for sync
     return {
+      isServerSide: true,
       changes: {
         ...await serverSide(conflict, masterKey.key, joined),
         modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
         needsSync: goneFromServer,
         hashChain: conflict.serverHashChain || [],
+        ...(joined && takenFromServer(conflict)),
       },
-      syncState: joined ? TO_BE_PUSHED : {
+      syncState: {
         syncedAt: new Date().toISOString(),
         syncHash: conflict.serverContentHash || '',
         serverVersion: conflict.serverVersion,

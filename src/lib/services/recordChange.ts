@@ -236,8 +236,7 @@ export async function recordChange(
   if (!prepared.joined) {
     if (prepared.contentHash !== undefined) applyContentHash(updated, prepared.contentHash);
     stampChange(updated);
-    // From when this device had joined. It would let a deletion made elsewhere take this change
-    if (updated.onlyBinned) updated.onlyBinned = false;
+    clearSealedMarks(updated);
   } else if (prepared.isChange) {
     const syncState = await syncStateOf(tx, current.id);
     Object.assign(updated, revise(current, prepared, syncState), {
@@ -255,25 +254,38 @@ export async function recordChange(
 }
 
 /**
+ * Not joined: end what was marked when this device was. With `onlyBinned` a deletion made
+ * elsewhere would take a change along, and with `deletionHeld` it would be ignored.
+ */
+function clearSealedMarks(note: Note): void {
+  if (note.onlyBinned) note.onlyBinned = false;
+  if (note.deletionHeld && !note.deleted) note.deletionHeld = undefined;
+}
+
+/**
  * Store what the settling of a conflict made of a note. Not joined, that is stored as it is
- * given. Joined, it gets a new token on top of the server's chain.
+ * given. Joined, it gets a new token on top of the server's chain, unless it is the
+ * server's side whole: that keeps its token, or two devices that both choose it would
+ * conflict again.
  */
 export async function recordSettled(
   tx: ChangeTransaction,
   current: Note,
   updated: Note,
   prepared: PreparedChange,
-  conflict: ConflictData | undefined
+  conflict: ConflictData | undefined,
+  isServerSide: boolean
 ): Promise<void> {
   if (prepared.joined && !conflict) {
     await recordChange(tx, current, updated, prepared);
     return;
   }
-  if (prepared.joined && conflict) {
+  if (!prepared.joined) {
+    clearSealedMarks(updated);
+  } else if (conflict && !isServerSide) {
     const serverChain = repairChain({ contentHash: conflict.serverContentHash, hashChain: conflict.serverHashChain });
-    Object.assign(updated, revise(current, prepared, await syncStateOf(tx, current.id), serverChain));
+    Object.assign(updated, revise(current, prepared, await syncStateOf(tx, current.id), serverChain), { onlyBinned: false });
   }
-  if (updated.onlyBinned) updated.onlyBinned = false;
   await tx.objectStore(STORES.NOTES).put(updated);
 }
 
@@ -330,17 +342,14 @@ export async function addNew(tx: Pick<IDBPTransaction<JotteryDB, typeof NEW_NOTE
   const deletions = tx.objectStore(STORES.DELETIONS);
   const deletion = await deletions.get(note.id);
   const isOver = !!deletion && deletion.kind !== 'search';
+  const acceptedToken = isOver ? (deletion.synced ? deletion.token : deletion.acceptedToken) : undefined;
   const revision = extendChain(isOver ? {
     contentHash: deletion.token,
     hashChain: deletion.chain,
-    // Of an unsent one it isn't recorded. If the chain was ever cut, it is last there
-    acceptedToken: deletion.synced ? deletion.token : deletion.chain?.at(-1),
+    acceptedToken,
   } : {}, prepared.token);
-  const made: Note = { ...note, ...revision, needsSync: true };
-  if (isOver) {
-    if (deletion.synced) made.serverHash = deletion.token;
-    await deletions.delete(note.id);
-  }
+  const made: Note = { ...note, ...revision, needsSync: true, ...(acceptedToken && { serverHash: acceptedToken }) };
+  if (isOver) await deletions.delete(note.id);
   await tx.objectStore(STORES.NOTES).add(made);
   return made;
 }
@@ -378,8 +387,10 @@ function deletionOf(
   prepared: PreparedChange,
   syncState?: NoteSyncMetadata
 ): DeletionRecord {
-  const { contentHash, hashChain } = revise(item, prepared, syncState);
-  return { id: item.id, deletedAt: new Date().toISOString(), synced: false, kind, token: contentHash, chain: hashChain };
+  const { contentHash, hashChain, serverHash } = revise(item, prepared, syncState);
+  return {
+    id: item.id, deletedAt: new Date().toISOString(), synced: false, kind, token: contentHash, chain: hashChain, acceptedToken: serverHash,
+  };
 }
 
 /** Delete a note for good, with its history and what is known about its sync, and record it */
