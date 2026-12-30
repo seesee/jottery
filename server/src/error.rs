@@ -154,6 +154,11 @@ impl IntoResponse for AppError {
         }
 
         if let AppError::Coded { status, code, message, extra } = self {
+            // Anything else has no field names to go under, and would be lost
+            debug_assert!(
+                extra.as_ref().is_none_or(serde_json::Value::is_object),
+                "extra must be an object"
+            );
             let mut body = json!({ "error": message, "code": code });
             if let (Some(fields), Some(serde_json::Value::Object(extra))) =
                 (body.as_object_mut(), extra)

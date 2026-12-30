@@ -16,7 +16,9 @@ pub enum VaultState {
 }
 
 /// An account's sealed vault. The key fields are all `None` until it is ready.
-#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+///
+/// Deliberately not `Debug`, so that a `{:?}` can't log the wrapped key or key id.
+#[derive(Clone, Serialize, sqlx::FromRow)]
 #[serde(rename_all = "camelCase")]
 pub struct Vault {
     pub state: VaultState,
@@ -39,7 +41,7 @@ pub struct MoveInfo {
 }
 
 /// The reply to `GET /api/v2/vault`.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 pub struct VaultResponse {
     #[serde(flatten)]
     pub vault: Vault,

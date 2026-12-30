@@ -574,7 +574,7 @@ async fn adding_the_sealed_tables_keeps_every_existing_row() {
 
     run_migrations(&db.pool).await.expect("migrate");
 
-    for table in ["vaults", "vault_moves", "items", "item_blobs", "blobs"] {
+    for table in ["vaults", "vault_moves", "items", "item_blobs", "blobs", "unused_blobs"] {
         expected.insert(table.to_string(), 0);
     }
     assert_eq!(row_counts(&db.pool).await, expected);
@@ -584,13 +584,15 @@ async fn adding_the_sealed_tables_keeps_every_existing_row() {
 /// One row in each sealed table, for `user`, written by `client`.
 async fn seed_sealed(pool: &SqlitePool, user: &str, client: &str) {
     for sql in [
-        "INSERT INTO vaults (user_id, state, generation) VALUES (?1, 'ready', 1)",
+        "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key)
+         VALUES (?1, 'ready', 1, 'key', 'wrapped')",
         "INSERT INTO vault_moves (user_id, move_id, client_id, generation, started_at, active_at)
          VALUES (?1, 'move', ?2, 2, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
         "INSERT INTO items (user_id, generation, kind, id, note_id, rev, ancestors, gone, data, seq, client_id, received_at)
          VALUES (?1, 1, 'note', 'id', 'id', 'rev', '[]', 0, x'00', 1, ?2, '2026-01-01T00:00:00Z')",
         "INSERT INTO item_blobs (user_id, generation, kind, item_id, blob_id) VALUES (?1, 1, 'note', 'id', 'blob')",
         "INSERT INTO blobs (user_id, generation, id, data, received_at) VALUES (?1, 1, 'blob', x'00', '2026-01-01T00:00:00Z')",
+        "INSERT INTO unused_blobs (user_id, generation, blob_id, since) VALUES (?1, 1, 'blob', '2026-01-01T00:00:00Z')",
     ] {
         // Not every statement names the device
         let binds: &[&str] = if sql.contains("?2") { &[user, client] } else { &[user] };
@@ -604,7 +606,8 @@ async fn sealed_rows_outlive_their_device_and_go_with_their_account() {
     let user = create_user(&db.pool, "carol@example.com", &random_password()).await;
     let (device, _) = create_device(&db.pool, &user).await;
     seed_sealed(&db.pool, &user, &device).await;
-    const TABLES: [&str; 5] = ["vaults", "vault_moves", "items", "item_blobs", "blobs"];
+    const TABLES: [&str; 6] =
+        ["vaults", "vault_moves", "items", "item_blobs", "blobs", "unused_blobs"];
 
     exec(&db.pool, "DELETE FROM clients WHERE id = ?", &[&device]).await;
     for table in TABLES {

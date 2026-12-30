@@ -211,6 +211,25 @@ async fn a_move_outlives_its_device() {
     assert_eq!(moving["mine"], false);
 }
 
+#[tokio::test]
+async fn the_database_refuses_a_ready_vault_without_its_key() {
+    let f = setup().await;
+
+    for (key_id, wrapped_key) in [(None, Some("wrapped")), (Some("key"), None), (None, None)] {
+        let error = sqlx::query(
+            "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key)
+             VALUES (?, 'ready', 1, ?, ?)",
+        )
+        .bind(&f.user)
+        .bind(key_id)
+        .bind(wrapped_key)
+        .execute(&f.db.pool)
+        .await
+        .expect_err("a ready vault must have its key");
+        assert!(error.to_string().contains("CHECK constraint failed"), "{error}");
+    }
+}
+
 /// The status and body a client would be sent.
 async fn reply(error: AppError) -> (StatusCode, Value) {
     let response = error.into_response();
@@ -274,4 +293,18 @@ async fn a_coded_error_sends_its_code_and_anything_extra() {
         body,
         json!({ "error": "Another device is at work", "code": "move_in_progress", "device": "laptop" })
     );
+}
+
+// Only where debug assertions are on, as they are for tests by default
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "extra must be an object")]
+fn a_coded_errors_extra_must_be_an_object() {
+    let _ = AppError::Coded {
+        status: StatusCode::CONFLICT,
+        code: "move_in_progress",
+        message: "Another device is at work".to_string(),
+        extra: Some(json!("laptop")),
+    }
+    .into_response();
 }

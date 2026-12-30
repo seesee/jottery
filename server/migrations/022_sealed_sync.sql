@@ -16,7 +16,9 @@ CREATE TABLE vaults (
     key_id TEXT,
     wrapped_key TEXT,                       -- Opaque: only a client can unwrap it
     key_updated_at TEXT,
-    old_copy_expires_at TEXT                -- When the kept old copy may be removed
+    old_copy_expires_at TEXT,               -- When the kept old copy may be removed
+    -- A device can only join a ready vault by unwrapping its key
+    CHECK (state != 'ready' OR (key_id IS NOT NULL AND wrapped_key IS NOT NULL))
 );
 
 -- One move at a time per account
@@ -63,12 +65,24 @@ CREATE TABLE item_blobs (
 
 CREATE INDEX idx_item_blobs_blob ON item_blobs(user_id, generation, blob_id);
 
+-- Rows are never updated: SQLite rewrites a whole row, file included, whenever
+-- any column of it changes. What changes about a file is kept in unused_blobs.
 CREATE TABLE blobs (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
     id TEXT NOT NULL,
     data BLOB NOT NULL,                     -- Sealed; the server never reads it
     received_at TEXT NOT NULL,
-    unreferenced_at TEXT,                   -- When no live item named it any more
     PRIMARY KEY (user_id, generation, id)
 );
+
+-- Held files that no live item names, so that they can be removed in time
+CREATE TABLE unused_blobs (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    generation INTEGER NOT NULL,
+    blob_id TEXT NOT NULL,
+    since TEXT NOT NULL,                    -- When it went unnamed, or arrived so
+    PRIMARY KEY (user_id, generation, blob_id)
+) WITHOUT ROWID;
+
+CREATE INDEX idx_unused_blobs_since ON unused_blobs(since);
