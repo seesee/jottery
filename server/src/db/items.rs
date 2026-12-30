@@ -229,13 +229,13 @@ impl ItemRepository {
         // in: a page of a pull ends at a number, so no two may share one
         let first = next_seq(&mut *conn, user_id).await?;
         let items = sqlx::query(TOUCH_ITEMS_NAMING)
-        .bind(first)
-        .bind(user_id)
-        .bind(generation)
-        .bind(blob_id)
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
+            .bind(first)
+            .bind(user_id)
+            .bind(generation)
+            .bind(blob_id)
+            .execute(&mut *conn)
+            .await?
+            .rows_affected();
 
         // `next_seq` counted one of them
         if items > 1 {
@@ -374,13 +374,13 @@ impl ItemRepository {
         in_head.insert(head_rev);
 
         let mut versions: HashMap<String, String> = sqlx::query_as(VERSIONS_OF_NOTE)
-        .bind(user_id)
-        .bind(generation)
-        .bind(&pushed.id)
-        .fetch_all(conn)
-        .await?
-        .into_iter()
-        .collect();
+            .bind(user_id)
+            .bind(generation)
+            .bind(&pushed.id)
+            .fetch_all(conn)
+            .await?
+            .into_iter()
+            .collect();
 
         Ok([&pushed.rev]
             .into_iter()
@@ -524,12 +524,12 @@ impl ItemRepository {
         .await?;
 
         let links: Vec<(String, String, String)> = sqlx::query_as(LINKS_OF_PAGE)
-        .bind(user_id)
-        .bind(generation)
-        .bind(from)
-        .bind(end)
-        .fetch_all(&mut *conn)
-        .await?;
+            .bind(user_id)
+            .bind(generation)
+            .bind(from)
+            .bind(end)
+            .fetch_all(&mut *conn)
+            .await?;
         let mut blobs: HashMap<(String, String), Vec<String>> = HashMap::new();
         for (kind, item_id, blob_id) in links {
             blobs.entry((kind, item_id)).or_default().push(blob_id);

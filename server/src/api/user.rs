@@ -314,8 +314,8 @@ pub async fn delete_all_notes(
     MaybeJson(request): MaybeJson<DeleteNotesRequest>,
 ) -> AppResult<StatusCode> {
     let DeleteNotesRequest { current_password, at_least_generation } = request.unwrap_or_default();
-    // Below the highest there can be, to leave one for the empty account
     let names_generation = at_least_generation.is_some();
+    // Below the highest there can be, to leave one for the empty account
     let seen = at_least_generation
         .map_or(Some(0), |seen| seen.as_i64())
         .filter(|seen| (0..MAX_GENERATION).contains(seen))
