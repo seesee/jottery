@@ -1,6 +1,6 @@
 //! Types for sealed sync, where the server stores what it can't read.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Where an account stands on sealed sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, sqlx::Type)]
@@ -47,4 +47,101 @@ pub struct VaultResponse {
     pub vault: Vault,
     #[serde(rename = "move")]
     pub in_progress: Option<MoveInfo>,
+}
+
+/// Anything synced, as it is pushed, stored and pulled. All but `data` is for the
+/// server's own use: a client believes only what is sealed.
+///
+/// Deliberately not `Debug`, so that a `{:?}` can't log the sealed data.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedItem {
+    /// `note`, `version`, `search`, or a kind this server has never heard of.
+    pub kind: String,
+    pub id: String,
+    /// The note a version belongs to.
+    pub note_id: Option<String>,
+    pub rev: String,
+    /// Earlier revisions, newest first.
+    pub ancestors: Vec<String>,
+    /// Ids of the files it refers to.
+    pub blobs: Vec<String>,
+    /// Deleted for good.
+    pub gone: bool,
+    /// Base64.
+    pub data: String,
+}
+
+/// Which vault a request means. It is refused unless both are the account's.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultQuery {
+    pub generation: i64,
+    pub key_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedPushRequest {
+    pub generation: i64,
+    pub key_id: String,
+    pub items: Vec<SealedItem>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedPushResponse {
+    /// Stored, or held already.
+    pub accepted: Vec<AcceptedItem>,
+    /// Not built on the server's copy.
+    pub rejected: Vec<RejectedItem>,
+    /// Versions of a note that the server lacks or that is deleted.
+    pub skipped: Vec<SkippedItem>,
+    /// Files that the accepted items name and the server doesn't hold.
+    pub missing_blobs: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct AcceptedItem {
+    pub kind: String,
+    pub id: String,
+    pub rev: String,
+}
+
+#[derive(Serialize)]
+pub struct RejectedItem {
+    pub kind: String,
+    pub id: String,
+    /// The server's copy.
+    pub head: SealedItem,
+    /// The newest stored version that both sides are built on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ancestor: Option<SealedItem>,
+}
+
+#[derive(Serialize)]
+pub struct SkippedItem {
+    pub kind: String,
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedPullRequest {
+    pub generation: i64,
+    pub key_id: String,
+    /// The last page's `nextCursor`, or an empty one to start from the beginning.
+    pub cursor: String,
+    pub limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedPullResponse {
+    pub items: Vec<SealedItem>,
+    pub next_cursor: String,
+    pub has_more: bool,
+    /// How many items are left after this page.
+    pub remaining: i64,
+    pub inbox_count: i64,
 }

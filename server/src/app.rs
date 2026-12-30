@@ -110,6 +110,12 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     let v2_routes = Router::new()
         .route("/api/v2/vault", get(api::v2::vault::get_vault))
         .route("/api/v2/vault/key", put(api::v2::vault::put_key))
+        .route(
+            "/api/v2/sync/push",
+            post(api::v2::sync::push).layer(DefaultBodyLimit::max(config.max_payload_size)),
+        )
+        .route("/api/v2/sync/pull", post(api::v2::sync::pull))
+        .route("/api/v2/items/{kind}/{id}", get(api::v2::sync::get_item))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::middleware::auth_middleware,

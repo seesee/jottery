@@ -24,11 +24,11 @@ use crate::{
 };
 
 /// Default page size for a pull.
-const DEFAULT_PULL_LIMIT: i64 = 100;
+pub(crate) const DEFAULT_PULL_LIMIT: i64 = 100;
 
 /// Largest page a pull will return. It also keeps the queries that list a page's
 /// notes well inside SQLite's limit on bound parameters.
-const MAX_PULL_LIMIT: i64 = 500;
+pub(crate) const MAX_PULL_LIMIT: i64 = 500;
 
 /// How many bytes of blobs one pull page may carry. A page holds them raw, as
 /// base64 and as JSON at once, and the real vault's notes average nearly 2 MB, so
@@ -121,11 +121,11 @@ fn edit_wins_over_deletion(edit: &str, deletion: &str) -> bool {
     }
 }
 
-fn encode_cursor(seq: i64) -> String {
+pub(crate) fn encode_cursor(seq: i64) -> String {
     format!("{CURSOR_PREFIX}{seq}")
 }
 
-fn decode_cursor(cursor: &str) -> Option<i64> {
+pub(crate) fn decode_cursor(cursor: &str) -> Option<i64> {
     cursor
         .strip_prefix(CURSOR_PREFIX)?
         .parse()
@@ -181,7 +181,7 @@ pub(crate) async fn record_tombstone(
 /// transaction holds the lock from here to its commit, which makes sequence
 /// order the same as commit order. That is what lets a pull trust that every
 /// row at or below a sequence it has seen is already visible.
-async fn next_seq(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
+pub(crate) async fn next_seq(conn: &mut SqliteConnection, user_id: &str) -> Result<i64, sqlx::Error> {
     sqlx::query_scalar!(
         "INSERT INTO sync_state (user_id, last_seq) VALUES (?, 1)
          ON CONFLICT(user_id) DO UPDATE SET last_seq = last_seq + 1
@@ -1138,7 +1138,7 @@ struct PullPage {
 /// ahead of its sequence because the database was restored from a backup, can't
 /// be trusted, so it restarts just as an empty cursor does. That can only send
 /// too much, never too little.
-async fn cursor_start(
+pub(crate) async fn cursor_start(
     conn: &mut SqliteConnection,
     user_id: &str,
     cursor: &str,

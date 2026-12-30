@@ -372,6 +372,72 @@ pub async fn ready_vault(app: &Router, api_key: &str) -> (i64, String) {
     (1, key_id)
 }
 
+/// A sealed item as a client pushes it. The server can't read `data`, so it is
+/// made of the kind, id and revision, which lets a test see whose came back.
+pub fn sealed(kind: &str, id: &str, rev: &str, ancestors: &[&str]) -> Value {
+    let body = format!("{kind} {id} {rev}");
+    sealed_with_data(kind, id, rev, ancestors, format!("\u{2}{body:<28}").as_bytes())
+}
+
+/// As `sealed`, with these bytes as its `data`.
+pub fn sealed_with_data(kind: &str, id: &str, rev: &str, ancestors: &[&str], data: &[u8]) -> Value {
+    use base64::Engine;
+    serde_json::json!({
+        "kind": kind,
+        "id": id,
+        "noteId": null,
+        "rev": rev,
+        "ancestors": ancestors,
+        "blobs": [],
+        "gone": false,
+        "data": base64::engine::general_purpose::STANDARD.encode(data),
+    })
+}
+
+/// Push sealed items to the vault that `ready_vault` returned, whatever the reply.
+pub async fn try_push_sealed(
+    app: &Router,
+    api_key: &str,
+    (generation, key_id): &(i64, String),
+    items: impl Into<Vec<Value>>,
+) -> (StatusCode, Value) {
+    let items: Vec<Value> = items.into();
+    let body = serde_json::json!({ "generation": generation, "keyId": key_id, "items": items });
+    call(app, "POST", "/api/v2/sync/push", Some(api_key), Some(body)).await
+}
+
+/// Push sealed items, asserting the request succeeded.
+pub async fn push_sealed(
+    app: &Router,
+    api_key: &str,
+    vault: &(i64, String),
+    items: impl Into<Vec<Value>>,
+) -> Value {
+    let (status, response) = try_push_sealed(app, api_key, vault, items).await;
+    assert_eq!(status, StatusCode::OK, "sealed push failed: {response}");
+    response
+}
+
+/// Pull sealed items after `cursor`, asserting the request succeeded. An empty
+/// cursor starts from the beginning.
+pub async fn pull_sealed(
+    app: &Router,
+    api_key: &str,
+    (generation, key_id): &(i64, String),
+    cursor: &str,
+    limit: Option<i64>,
+) -> Value {
+    let mut body =
+        serde_json::json!({ "generation": generation, "keyId": key_id, "cursor": cursor });
+    if let Some(limit) = limit {
+        body["limit"] = limit.into();
+    }
+    let (status, response) =
+        call(app, "POST", "/api/v2/sync/pull", Some(api_key), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "sealed pull failed: {response}");
+    response
+}
+
 /// Run two requests at once, so that each can get between the other's steps.
 ///
 /// A pool opens a connection only when it first needs one, so without two ready

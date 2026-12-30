@@ -1,3 +1,51 @@
 //! Version 2 of the API: sealed sync. Every route takes a device's API key.
 
+use axum::{extract::rejection::JsonRejection, http::StatusCode, Json};
+
+use crate::{
+    config::Config,
+    error::{AppError, AppResult},
+};
+
+pub mod sync;
 pub mod vault;
+
+/// The longest `kind`, which is made of `a` to `z`.
+pub const MAX_KIND_LENGTH: usize = 20;
+
+/// The longest id of an item, note or file, in bytes. An old version's id is its
+/// note's UUID and a number.
+pub const MAX_ID_LENGTH: usize = 200;
+
+/// The longest revision, in bytes of base64url.
+pub const MAX_REV_LENGTH: usize = 64;
+
+/// What sealing nothing takes: the format's byte, the nonce and the tag.
+pub const MIN_SEALED_BYTES: usize = 29;
+
+/// The most one item's ancestors may take, and the most its file ids may, in
+/// bytes. There is no limit on their number: a device keeps every revision since
+/// its last sync, so a long time offline makes a long list, and refusing that
+/// would keep the note from ever syncing again.
+pub const MAX_LIST_BYTES: usize = 1024 * 1024;
+
+/// How much sealed data one page of a pull may carry. The first item always goes.
+pub const PAGE_BYTES: i64 = 16 * 1024 * 1024;
+
+/// The most sealed data one item may hold: a note's content, and room for all that
+/// is sealed with it.
+pub fn max_item_bytes(config: &Config) -> usize {
+    config.max_note_content_size + 1024 * 1024
+}
+
+/// The body of a request, which may hold sealed data. The framework's own error
+/// for one it can't read quotes from it; this one doesn't.
+fn read_body<T>(body: Result<Json<T>, JsonRejection>) -> AppResult<T> {
+    match body {
+        Ok(Json(body)) => Ok(body),
+        Err(rejection) if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+            Err(AppError::PayloadTooLarge("The request is too large".to_string()))
+        }
+        Err(_) => Err(AppError::BadRequest("The request can't be read".to_string())),
+    }
+}

@@ -224,3 +224,31 @@ async fn an_id_in_a_push_cannot_forge_a_log_line() {
 
     assert!(!logs.text().lines().any(|line| line.starts_with("ERROR forged")));
 }
+
+#[tokio::test]
+async fn sealed_sync_logs_no_data_or_key_id_and_no_forged_line() {
+    let db = migrated_db().await;
+    let app = app(&db.pool);
+    let user = create_user(&db.pool, &format!("{}@example.com", new_id()), &random_password()).await;
+    let (_, key) = create_device(&db.pool, &user).await;
+    let vault = ready_vault(&app, &key).await;
+    let (logs, _guard) = capture_logs();
+    let item = sealed("note", &new_id(), "r1", &[]);
+
+    push_sealed(&app, &key, &vault, [item.clone()]).await;
+    pull_sealed(&app, &key, &vault, "x\nERROR forged line", None).await;
+    let (status, _) =
+        try_push_sealed(&app, &key, &vault, [sealed("note", "y\nERROR forged line", "r1", &[])])
+            .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        try_push_sealed(&app, &key, &(1, "another-key-id".to_string()), [item.clone()]).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let text = logs.text();
+    assert!(text.contains("Sealed push"), "{text}");
+    assert!(!text.lines().any(|line| line.starts_with("ERROR forged")), "{text}");
+    for secret in [item["data"].as_str().unwrap(), &vault.1, "another-key-id"] {
+        assert!(!text.contains(secret), "{text}");
+    }
+}

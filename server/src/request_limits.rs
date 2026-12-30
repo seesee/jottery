@@ -29,7 +29,10 @@ const BULK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// The routes that carry a vault's worth of data.
 fn is_bulk(path: &str) -> bool {
-    matches!(path, "/api/v1/sync/push" | "/api/v1/sync/pull")
+    matches!(
+        path,
+        "/api/v1/sync/push" | "/api/v1/sync/pull" | "/api/v2/sync/push" | "/api/v2/sync/pull"
+    )
 }
 
 #[derive(Clone)]
