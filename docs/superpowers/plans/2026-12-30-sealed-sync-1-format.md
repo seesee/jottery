@@ -273,9 +273,10 @@ The rules, first match wins. "L in R" means the local token is in the remote cha
 
 "An unsent edit" is `unsent` and not `onlyBinned`.
 
-- `unsent`: this device has something of this note that no server has accepted. That includes a note never accepted at all, and the local side of a conflict that isn't settled yet, whatever the client's own "needs sync" flag says. It doesn't include a vault restored on a device that has never synced.
+- `unsent`: this device has something of this note that no server has accepted. That includes a note never accepted at all, and the local side of a conflict that isn't settled yet, whatever the client's own "needs sync" flag says. Restoring a backup doesn't by itself make anything unsent, but a note the backup records as unsent stays so.
 - `onlyBinned`: the note is in the bin, and putting it there is the only unsent change. False for a note never accepted or in conflict, and for one taken out of the bin, which is an edit.
-- `deletedElsewhere`: this device carried out another device's deletion but still holds the note, in the bin. Its token and chain are then the deletion's. Cleared when the user restores the note, or a live revision is taken.
+- `deletedElsewhere`: this device carried out another device's deletion but still holds the note, in the bin. Its token and chain are then the deletion's. Cleared when the user restores the note, an edit to it is accepted by the server, or a live revision is taken.
+- When joining, every unsent note has been given a new token before it is compared, so an equal token with something unsent (row 11) means a push whose reply was lost.
 - Row 10 matters when joining: a bin, pin or flag from before the upgrade may differ under an equal hash. Later it changes nothing.
 - Row 15: whoever deleted the note sends the deletion again by row 6. This device may hold the note because its guard against mass deletion doubted it, so it does neither.
 - A deletion waiting from before the upgrade has no token. Joining settles it by date and never brings it here.
