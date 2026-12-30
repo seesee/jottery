@@ -29,6 +29,8 @@
 | `MAX_KIND_LENGTH` | 20, `a`–`z` only |
 | `MAX_ID_LENGTH` | 200 bytes, no control characters |
 | `REV_LENGTH` | exactly 22 of `A`–`Z a`–`z 0`–`9 - _`: 16 bytes as base64url |
+| `MAX_PUSH_ITEMS` | 1,000 items in one request; over it, 413 |
+| `MAX_MISSING_BLOBS` | 1,000 ids in one reply's `missingBlobs`. After uploading those, a client pushes the same items again to learn of any others |
 | `MAX_LIST_BYTES` | 1 MiB for one item's `ancestors`, and for its `blobs`; over it, 413 |
 | `MIN_SEALED_BYTES` | 29 |
 | `MAX_ITEM_BYTES` | `config.max_note_content_size` + 1 MiB, decoded |
