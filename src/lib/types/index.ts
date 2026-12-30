@@ -54,6 +54,13 @@ export type {
 export type {
   SyncMetadata,
   NoteSyncMetadata,
+  DeletionRecord,
+  SealedDevice,
+  SealedKind,
+  SealedSyncRecord,
+  SentKind,
+  UnverifiedItem,
+  HeldBackItem,
   SyncStatus,
   SyncPushRequest,
   SyncPushResponse,

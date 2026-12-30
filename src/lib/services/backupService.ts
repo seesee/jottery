@@ -315,7 +315,7 @@ export async function createBackup(onProgress?: BackupProgressCallback): Promise
   // Count total items first
   const notes = await noteRepository.getAll();
   const attachmentIds = await attachmentRepository.listAllIds();
-  const versions = await versionRepository.getAll();
+  const versions = withOwnNumbers(await versionRepository.getAll());
   let savedSearches: unknown[] = [];
   try {
     savedSearches = await savedSearchRepository.getAllStored();
@@ -405,6 +405,31 @@ export async function createBackup(onProgress?: BackupProgressCallback): Promise
   return backup;
 }
 
+/**
+ * A vault's versions for a backup, each with a number that no other version of its note has.
+ * Two can share one here, but released clients keep them apart by number: the web would give
+ * up the whole restore, and the TUI would leave one out. A version whose key is made from its
+ * number keeps it.
+ */
+function withOwnNumbers(versions: NoteVersion[]): NoteVersion[] {
+  const slot = (noteId: string, number: number) => `${noteId}:${number}`;
+  const taken = new Set(versions.map(version => slot(version.noteId, version.version)));
+  const holders = new Map<string, NoteVersion>();
+  for (const version of versions) {
+    const own = slot(version.noteId, version.version);
+    if (!holders.has(own) || version.versionKey === own) holders.set(own, version);
+  }
+
+  return versions.map(version => {
+    if (holders.get(slot(version.noteId, version.version)) === version) return version;
+
+    let number = version.version;
+    while (taken.has(slot(version.noteId, number))) number++;
+    taken.add(slot(version.noteId, number));
+    return { ...version, version: number };
+  });
+}
+
 /** The key and metadata a backup needs, which also means the app is unlocked */
 async function backupKeyAndMetadata(): Promise<{ keyBytes: Uint8Array; encryption: EncryptionMetadata }> {
   // Get master key (required - must be unlocked)
@@ -439,7 +464,7 @@ async function writeBatches(
   // Gather all data
   const notes = await noteRepository.getAll();
   const attachmentIds = await attachmentRepository.listAllIds();
-  const versions = await versionRepository.getAll();
+  const versions = withOwnNumbers(await versionRepository.getAll());
   let savedSearches: SavedSearch[] = [];
   try {
     savedSearches = await savedSearchRepository.getAllStored();
@@ -1297,7 +1322,8 @@ export async function restoreBackup(
 
   onProgress?.({ phase: 'validating' });
 
-  // 1. Restore encryption metadata first
+  // 1. Restore encryption metadata first. A sync key is under the key this replaces
+  await syncRepository.leave();
   await encryptionRepository.setMetadata(backup.encryption);
 
   onProgress?.({ phase: 'decrypting', current: 0, total });
@@ -1417,6 +1443,8 @@ export async function restoreBatchedBackup(
   // 1. Restore encryption metadata first
   console.log('[backupService] Restoring encryption metadata...');
   try {
+    // A sync key is under the key this replaces
+    await syncRepository.leave();
     await encryptionRepository.setMetadata(backup.encryption);
     console.log('[backupService] Encryption metadata restored');
   } catch (error) {

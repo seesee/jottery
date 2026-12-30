@@ -602,45 +602,9 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
  */
 export async function storeConflict(
   noteId: string,
-  rejected: {
-    serverContent: string;
-    serverTags: string[];
-    serverModifiedAt: string;
-    serverVersion: number;
-    serverAttachments: { id: string; filename: string; mimeType: string; size: number; data: string }[];
-    serverPinned: boolean;
-    serverSyntaxLanguage?: string;
-    serverWordWrap?: boolean;
-    // Hash chain fields for git-like conflict detection
-    serverContentHash?: string;
-    serverParentHash?: string | null;
-    serverHashChain?: string[];
-    // Ancestor data for 3-way merge
-    ancestorHash?: string;
-    ancestorContent?: string;
-    ancestorTags?: string[];
-  }
+  serverSide: Omit<ConflictData, 'noteId' | 'detectedAt'>
 ): Promise<void> {
-  const conflictData: ConflictData = {
-    noteId,
-    serverContent: rejected.serverContent,
-    serverTags: rejected.serverTags,
-    serverModifiedAt: rejected.serverModifiedAt,
-    serverVersion: rejected.serverVersion,
-    serverAttachments: rejected.serverAttachments,
-    serverPinned: rejected.serverPinned,
-    serverSyntaxLanguage: rejected.serverSyntaxLanguage,
-    serverWordWrap: rejected.serverWordWrap,
-    detectedAt: new Date().toISOString(),
-    // Hash chain fields
-    serverContentHash: rejected.serverContentHash,
-    serverParentHash: rejected.serverParentHash,
-    serverHashChain: rejected.serverHashChain,
-    // Ancestor data for 3-way merge
-    ancestorHash: rejected.ancestorHash,
-    ancestorContent: rejected.ancestorContent,
-    ancestorTags: rejected.ancestorTags,
-  };
+  const conflictData: ConflictData = { ...serverSide, noteId, detectedAt: new Date().toISOString() };
 
   await syncRepository.updateNoteSyncMetadata(noteId, {
     noteId,

@@ -2259,7 +2259,8 @@ class SyncService {
           syncedAt: version.syncedAt,
           content: version.content,
           tags,
-          attachments: version.attachments,
+          // Left over from a sealed account, if this device was in one. Not for version 1
+          attachments: version.attachments?.map(({ extra: _extra, ...attachment }) => attachment),
           syntaxLanguage: version.syntaxLanguage,
           wordWrap: version.wordWrap,
           showPreview: version.showPreview,

@@ -1,0 +1,699 @@
+/**
+ * What the vault keeps for sealed sync: the upgrade that makes room for it, joining and
+ * leaving, and what must never be in a backup or an export. Nothing in the app joins yet
+ * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
+ */
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+
+// The message key is what matters here, not its translation
+vi.mock('svelte-i18n', async importOriginal => ({
+  ...await importOriginal<object>(),
+  _: { subscribe: (run: (format: (key: string) => string) => void) => { run(key => key); return () => undefined; } },
+}));
+
+import { compactDecrypt } from 'jose';
+import pako from 'pako';
+import {
+  createBackup, createBatchedBackup, restoreFromBackup as restoreBackupData, type BackupData, type BackupDataV3,
+} from './backupService';
+import { resolveKeepMine, getConflicts, getConflictInfo, storeConflict } from './conflictService';
+import { cryptoService, decryptExtra, encryptExtra } from './crypto';
+import { clearAllStores, closeDB, deleteDB, getDB, initDB, STORES } from './db';
+import { exportAllNotes } from './exportService';
+import {
+  changePassword, deleteAllLocalData, initialize, lock, onboardFromServer, restoreFromBackup, unlock,
+} from './initService';
+import { authService } from './authService';
+import { keyManager } from './keyManager';
+import { acceptedTokenOf, isUnsent, noteRepository } from './noteRepository';
+import { noteService } from './noteService';
+import { savedSearchRepository } from './savedSearchRepository';
+import { syncRepository } from './syncRepository';
+import { syncService } from './syncService';
+import { versionRepository } from './versionRepository';
+import { closeVaultsV9, openVaultV9 } from '../../test/vaultV9';
+import { createTestNote } from '../../test/db-utils';
+import { ApplicationLockedError, CryptoError } from '../errors';
+import type { ConflictData, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
+
+const PASSWORD = 'notes-password-correct-horse';
+const NOW = '2026-12-01T10:00:00.000Z';
+const EARLIER = '2026-11-01T10:00:00.000Z';
+const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);
+const OTHER_KEY = Uint8Array.from({ length: 32 }, (_, index) => 255 - index);
+const KEY_ID = '9zKDgsQSvjsn5iAmQCwYcQ';
+const ACCOUNT = { syncEnabled: true, syncEndpoint: 'https://one.example', userId: ID(900), apiKey: 'encrypted', clientId: ID(901) };
+
+const version = (noteId: string, number: number, more: Partial<NoteVersion> = {}): NoteVersion => ({
+  versionKey: `${noteId}:${number}`, noteId, version: number, createdAt: NOW, syncedAt: NOW,
+  content: `text ${number}`, tags: [], attachments: [], reason: 'manual-sync', ...more,
+});
+
+async function wipe(): Promise<void> {
+  keyManager.clearMasterKey();
+  closeVaultsV9();
+  closeDB();
+  await deleteDB();
+}
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await wipe();
+});
+
+describe('opening a vault of version 9', () => {
+  const conflictData: ConflictData = {
+    noteId: ID(3), serverContent: 'theirs', serverTags: ['tag'], serverModifiedAt: NOW, serverVersion: 4,
+    serverAttachments: [], serverPinned: true, detectedAt: NOW, serverContentHash: 'server', serverHashChain: ['server', 'old'],
+  };
+  const hashed = { contentHash: 'h2', parentHash: 'h1', hashChain: ['h2', 'h1'], syncedAt: EARLIER };
+  const notes: Note[] = [
+    createTestNote({ id: ID(1), createdAt: EARLIER, modifiedAt: EARLIER, ...hashed, needsSync: false }),
+    createTestNote({ id: ID(2), createdAt: EARLIER, modifiedAt: NOW, ...hashed, needsSync: true, serverHash: 'h1' }),
+    createTestNote({ id: ID(3), createdAt: EARLIER, modifiedAt: NOW, ...hashed, needsSync: false }),
+    createTestNote({ id: ID(4), createdAt: EARLIER, modifiedAt: NOW, ...hashed, deleted: true, deletedAt: NOW, needsSync: true, serverHash: 'h2', binnedAt: NOW }),
+    createTestNote({ id: ID(5), createdAt: EARLIER, modifiedAt: NOW, ...hashed, deleted: true, deletedAt: NOW, needsSync: false, deletionHeld: true }),
+    createTestNote({ id: ID(6), createdAt: EARLIER, modifiedAt: EARLIER }), // from before there were hashes, or a server
+  ];
+  const versions = [version(ID(1), 1), version(ID(1), 2), version(ID(2), 1), version(ID(5), 1, { contentHash: 'h1', parentHash: null })];
+  const searches: SavedSearch[] = [
+    { id: ID(20), name: 'name', query: '#work', order: 1, createdAt: EARLIER, modifiedAt: EARLIER, syncedAt: NOW, deleted: false, version: 3, needsSync: false },
+    { id: ID(21), name: 'gone', query: 'dog', order: 2, createdAt: EARLIER, modifiedAt: NOW, deleted: true, deletedAt: NOW, version: 2, needsSync: true },
+  ];
+  const deletions = [
+    { id: ID(30), deletedAt: EARLIER, synced: true },
+    { id: ID(31), deletedAt: NOW, synced: false },
+  ];
+  const syncState: Record<string, unknown> = {
+    metadata: { ...ACCOUNT, lastSyncAt: NOW, pullCursor: 'v1-cursor', cursorFullPullDone: true },
+    [`note:${ID(1)}`]: { noteId: ID(1), syncedAt: NOW, syncHash: '', serverVersion: 1, lastSyncStatus: 'synced', uploadedAttachmentIds: [ID(40)] },
+    [`note:${ID(3)}`]: { noteId: ID(3), syncedAt: NOW, syncHash: '', serverVersion: 1, lastSyncStatus: 'conflict', conflictData },
+  };
+
+  async function fill({ synced = true } = {}): Promise<void> {
+    const db = await openVaultV9();
+    for (const note of notes) await db.put('notes', note);
+    for (const row of versions) await db.put('note_versions', row);
+    for (const row of searches) await db.put('saved_searches', row);
+    for (const row of deletions) await db.put('deletions', row);
+    await db.put('attachments', new Uint8Array([1, 2, 3]).buffer, ID(40));
+    if (synced) for (const [key, row] of Object.entries(syncState)) await db.put('sync_metadata', row, key);
+    db.close();
+  }
+
+  it('keeps every note, version, search, deletion, file and conflict as it was, while locked', async () => {
+    await fill();
+
+    const db = await initDB();
+
+    expect(db.version).toBe(10);
+    expect(await db.getAll(STORES.NOTES)).toStrictEqual(notes);
+    expect(await db.getAll(STORES.NOTE_VERSIONS)).toStrictEqual(versions);
+    expect(await db.getAll(STORES.SAVED_SEARCHES)).toStrictEqual(searches);
+    expect(await db.getAll(STORES.DELETIONS)).toStrictEqual(deletions);
+    expect(new Uint8Array((await db.get(STORES.ATTACHMENTS, ID(40)))!)).toEqual(new Uint8Array([1, 2, 3]));
+    for (const [key, row] of Object.entries(syncState)) {
+      expect(await db.get(STORES.SYNC_METADATA, key)).toStrictEqual(row);
+    }
+    expect(await getConflicts()).toEqual([ID(3)]);
+  });
+
+  it('has not joined, and holds nothing for a joined device', async () => {
+    await fill();
+    await initDB();
+
+    expect(await syncRepository.isJoined()).toBe(false);
+    expect(await syncRepository.getSealedDevice()).toBeNull();
+    expect(await syncRepository.getSyncKey()).toBeNull();
+    expect(await syncRepository.getUnverified()).toEqual([]);
+    expect(await syncRepository.getHeldBack()).toEqual([]);
+    expect(await syncRepository.getSent('version')).toEqual(new Set());
+    expect(await syncRepository.getSent('file')).toEqual(new Set());
+    for (const note of await noteRepository.getAll()) {
+      expect([!!note.onlyBinned, !!note.deletionHeld, note.extra]).toEqual([false, note.id === ID(5), undefined]);
+    }
+  });
+
+  it('opens a vault that has never had a server', async () => {
+    await fill({ synced: false });
+    await initDB();
+
+    expect(await syncRepository.getMetadata()).toBeNull();
+    expect(await syncRepository.isJoined()).toBe(false);
+    expect(await noteRepository.getAll()).toStrictEqual(notes);
+  });
+
+  it('reads and writes no note, version or search', async () => {
+    await fill();
+    const touched = [
+      ...(['get', 'getAll', 'put', 'add', 'openCursor', 'clear'] as const).map(method => vi.spyOn(IDBObjectStore.prototype, method)),
+      vi.spyOn(IDBCursor.prototype, 'update'),
+    ];
+
+    await initDB();
+
+    for (const method of touched) expect(method).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing if it is interrupted', async () => {
+    await fill();
+    const create = vi.spyOn(IDBDatabase.prototype, 'createObjectStore').mockImplementation(() => { throw new Error('stopped'); });
+
+    await expect(initDB()).rejects.toThrow();
+    create.mockRestore();
+
+    const old = await openVaultV9();
+    expect(old.version).toBe(9);
+    expect(old.transaction('note_versions').store.index('noteId-version').unique).toBe(true);
+    expect(await old.getAll('notes')).toStrictEqual(notes);
+    old.close();
+  });
+
+  it('settles a conflict that version 9 stored', async () => {
+    await initDB();
+    await initialize(PASSWORD);
+    const mine = await noteService.createNote('mine');
+    const note = (await noteRepository.getById(mine.id))!;
+    const encryption = await getDB().get(STORES.ENCRYPTION, 'metadata');
+    const conflict = { ...conflictData, noteId: note.id, serverContent: await encrypted('theirs'), serverTags: [] };
+    closeDB();
+    await deleteDB();
+    const db = await openVaultV9();
+    await db.put('encryption', encryption, 'metadata');
+    await db.put('notes', { ...note, needsSync: false, syncedAt: EARLIER });
+    await db.put('sync_metadata', { noteId: note.id, syncedAt: NOW, syncHash: '', serverVersion: 1, lastSyncStatus: 'conflict', conflictData: conflict }, `note:${note.id}`);
+    db.close();
+
+    await initDB();
+    expect((await getConflictInfo(note.id))?.serverContent).toBe('theirs');
+    await resolveKeepMine(note.id);
+
+    expect(await getConflicts()).toEqual([]);
+    expect((await noteRepository.getById(note.id))?.hashChain?.slice(1)).toEqual(['server', 'server', 'old']);
+    expect((await versionRepository.getVersionsForNote(note.id))[0].content).toBe(conflict.serverContent);
+  });
+
+  describe('with another tab open on version 9', () => {
+    it('goes ahead when that tab makes way, as it does when asked', async () => {
+      await fill();
+      const asked = vi.fn();
+      await openVaultV9('jottery', db => { asked(); db.close(); });
+
+      expect((await initDB()).version).toBe(10);
+      expect(asked).toHaveBeenCalledOnce();
+    });
+
+    it('waits for a tab that does not, and then goes ahead', async () => {
+      await fill();
+      let told!: () => void;
+      const wasTold = new Promise<void>(resolve => { told = resolve; });
+      const old = await openVaultV9('jottery', () => told());
+      let opened = false;
+
+      const opening = initDB().then(db => { opened = true; return db; });
+      await wasTold;
+      expect(opened).toBe(false);
+      expect(await old.getAll('notes')).toStrictEqual(notes);
+      old.close();
+
+      expect((await opening).version).toBe(10);
+      expect(await noteRepository.getAll()).toStrictEqual(notes);
+    });
+  });
+});
+
+/** Encrypt under the local key, as content is */
+async function encrypted(text: string): Promise<string> {
+  return JSON.stringify(await cryptoService.encryptText(text, keyManager.getMasterKey()!.key));
+}
+
+describe('versions with one number', () => {
+  beforeEach(async () => { await initDB(); });
+
+  const first = version(ID(1), 3, { versionKey: ID(103), createdAt: EARLIER, content: 'first' });
+  const second = version(ID(1), 3, { versionKey: ID(102), createdAt: NOW, content: 'second' });
+  const twin = version(ID(1), 3, { versionKey: ID(101), createdAt: NOW, content: 'twin' });
+
+  it('are both stored, and listed newest first whatever order they came in', async () => {
+    for (const order of [[first, second, twin], [twin, second, first]]) {
+      await getDB().clear(STORES.NOTE_VERSIONS);
+      for (const row of [...order, version(ID(1), 2), version(ID(1), 4), version(ID(2), 3)]) {
+        await getDB().add(STORES.NOTE_VERSIONS, row);
+      }
+
+      const listed = await versionRepository.getVersionsForNote(ID(1));
+      expect(listed.map(row => row.content)).toEqual(['text 4', 'twin', 'second', 'first', 'text 2']);
+      expect((await versionRepository.getLatestVersion(ID(1)))?.version).toBe(4);
+      expect((await versionRepository.getVersion(ID(1), 3))?.content).toBe('twin');
+    }
+  });
+
+  it('are found by number under a key that does not hold it', async () => {
+    await getDB().add(STORES.NOTE_VERSIONS, first);
+    expect((await versionRepository.getVersion(ID(1), 3))?.content).toBe('first');
+    expect(await versionRepository.getVersion(ID(1), 4)).toBeNull();
+  });
+});
+
+describe('a device that joins', () => {
+  beforeEach(async () => {
+    await initDB();
+    await initialize(PASSWORD);
+    await syncRepository.updateMetadata({ ...ACCOUNT, lastSyncAt: NOW, pullCursor: 'v1-cursor' });
+  });
+
+  /** Joined, with something in every place that belongs to the account */
+  async function joinAndSync(): Promise<void> {
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    await syncRepository.saveSealedProgress({ cursor: 'v2-cursor', lastFullPull: NOW });
+    await syncRepository.recordUnverified({ kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' });
+    await syncRepository.holdBack({ kind: 'file', id: ID(2), reason: 'too_large', at: NOW });
+    await syncRepository.markSent('version', [ID(3)]);
+    await syncRepository.markSent('file', [ID(4)]);
+    await getDB().put(STORES.DELETIONS, { id: ID(5), deletedAt: NOW, synced: true, kind: 'note', token: 'a', chain: ['a'] });
+    await getDB().put(STORES.DELETIONS, { id: ID(6), deletedAt: NOW, synced: false, kind: 'note', token: 'b', chain: ['b', 'c'] });
+  }
+
+  async function expectLeft(): Promise<void> {
+    expect(await syncRepository.isJoined()).toBe(false);
+    expect(await syncRepository.getSyncKey()).toBeNull();
+    expect(await getDB().getAll(STORES.SEALED_SYNC)).toEqual([]);
+    // What was still to be sent waits for the next server, as it always has
+    expect(await getDB().getAll(STORES.DELETIONS)).toEqual([
+      { id: ID(6), deletedAt: NOW, synced: false, kind: 'note', token: 'b', chain: ['b', 'c'] },
+    ]);
+  }
+
+  it('gets its sync key back, and has no cursor yet', async () => {
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+
+    expect(await syncRepository.isJoined()).toBe(true);
+    expect(await syncRepository.getSealedDevice()).toEqual({ generation: 3, keyId: KEY_ID });
+    expect(await syncRepository.getSyncKey()).toEqual(SYNC_KEY);
+  });
+
+  it('keeps today\'s sync state', async () => {
+    const before = await syncRepository.getMetadata();
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    expect(await syncRepository.getMetadata()).toEqual(before);
+  });
+
+  it('is still joined while locked, but the sync key can\'t be read', async () => {
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    lock();
+
+    expect(await syncRepository.isJoined()).toBe(true);
+    await expect(syncRepository.getSyncKey()).rejects.toBeInstanceOf(ApplicationLockedError);
+    await unlock(PASSWORD);
+    expect(await syncRepository.getSyncKey()).toEqual(SYNC_KEY);
+  });
+
+  it('can\'t join while locked', async () => {
+    lock();
+    await expect(syncRepository.join(SYNC_KEY, 3, KEY_ID)).rejects.toBeInstanceOf(ApplicationLockedError);
+    expect(await syncRepository.isJoined()).toBe(false);
+  });
+
+  it('stores the sync key only encrypted, and no other key opens it', async () => {
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+
+    const stored = JSON.stringify(await everythingStored());
+    for (const form of formsOf(SYNC_KEY)) expect(stored).not.toContain(form);
+
+    const wrong = await crypto.subtle.importKey('raw', OTHER_KEY, 'AES-GCM', true, ['encrypt', 'decrypt']);
+    keyManager.setMasterKey({ key: wrong, keyBytes: new Uint8Array(OTHER_KEY), derivedAt: 0 });
+    const failure = await syncRepository.getSyncKey().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(CryptoError);
+    for (const form of formsOf(SYNC_KEY)) expect(String((failure as Error).message)).not.toContain(form);
+  });
+
+  it('still opens the sync key after a change of password', async () => {
+    await syncRepository.updateMetadata({ syncEnabled: false });
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+
+    await changePassword(PASSWORD, 'another-password-battery');
+    lock();
+    await unlock('another-password-battery');
+
+    expect(await syncRepository.getSyncKey()).toEqual(SYNC_KEY);
+  });
+
+  it('starts afresh when it joins a later generation', async () => {
+    await joinAndSync();
+    await syncRepository.join(OTHER_KEY, 4, 'another-key-id');
+
+    expect(await syncRepository.getSealedDevice()).toEqual({ generation: 4, keyId: 'another-key-id' });
+    expect(await syncRepository.getSyncKey()).toEqual(OTHER_KEY);
+    expect(await syncRepository.getSent('file')).toEqual(new Set());
+    expect(await syncRepository.getUnverified()).toEqual([]);
+    expect(await syncRepository.getHeldBack()).toEqual([]);
+    // What it deleted is still deleted
+    expect(await getDB().count(STORES.DELETIONS)).toBe(2);
+  });
+
+  it('remembers how far it got, what it couldn\'t verify, what is held back and what was sent', async () => {
+    await joinAndSync();
+
+    expect(await syncRepository.getSealedDevice()).toEqual({ generation: 3, keyId: KEY_ID, cursor: 'v2-cursor', lastFullPull: NOW });
+    await syncRepository.saveSealedProgress({ cursor: 'next' });
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ cursor: 'next', lastFullPull: NOW });
+    expect(await syncRepository.getSyncKey()).toEqual(SYNC_KEY);
+
+    // A second look at an item replaces the first
+    await syncRepository.recordUnverified({ kind: 'note', id: ID(1), rev: 'later', reason: 'wrongRevision' });
+    await syncRepository.recordUnverified({ kind: 'search', id: ID(1), rev: 'rev', reason: 'unreadable' });
+    expect(await syncRepository.getUnverified()).toEqual([
+      { kind: 'note', id: ID(1), rev: 'later', reason: 'wrongRevision' },
+      { kind: 'search', id: ID(1), rev: 'rev', reason: 'unreadable' },
+    ]);
+    await syncRepository.forgetUnverified('note', ID(1));
+    expect((await syncRepository.getUnverified()).map(item => item.kind)).toEqual(['search']);
+
+    expect(await syncRepository.getHeldBack()).toEqual([{ kind: 'file', id: ID(2), reason: 'too_large', at: NOW }]);
+    await syncRepository.release('file', ID(2));
+    expect(await syncRepository.getHeldBack()).toEqual([]);
+
+    await syncRepository.markSent('file', [ID(7), ID(8)]);
+    await syncRepository.markUnsent('file', [ID(4), ID(7)]);
+    expect(await syncRepository.getSent('file')).toEqual(new Set([ID(8)]));
+    expect(await syncRepository.getSent('version')).toEqual(new Set([ID(3)]));
+  });
+
+  it('records nothing for an account it has left, as when a sync was still running', async () => {
+    await joinAndSync();
+    await syncRepository.leave();
+
+    await syncRepository.saveSealedProgress({ cursor: 'late' });
+    await syncRepository.recordUnverified({ kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' });
+    await syncRepository.holdBack({ kind: 'note', id: ID(1), token: 't', reason: 'too_large', at: NOW });
+    await syncRepository.markSent('version', [ID(3)]);
+
+    await expectLeft();
+  });
+
+  it('forgets that a version was sent when the version goes', async () => {
+    await syncRepository.join(SYNC_KEY, 3, KEY_ID);
+    const [kept, permanentlyDeleted, deletedElsewhere] = [10, 11, 12].map(n => createTestNote({ id: ID(n), syncedAt: NOW, needsSync: false }));
+    for (const note of [kept, permanentlyDeleted, deletedElsewhere]) {
+      await noteRepository.create(note);
+      await getDB().put(STORES.NOTE_VERSIONS, version(note.id, 1));
+      await syncRepository.markSent('version', [`${note.id}:1`]);
+    }
+
+    await noteService.permanentlyDeleteNote(permanentlyDeleted.id);
+    await noteRepository.deleteUnlessUnsent(deletedElsewhere.id, NOW);
+
+    expect(await syncRepository.getSent('version')).toEqual(new Set([`${kept.id}:1`]));
+  });
+
+  describe('leaves', () => {
+    const ways: Array<[string, () => Promise<unknown>]> = [
+      ['when told to', () => syncRepository.leave()],
+      ['on disconnecting', () => {
+        vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline'));
+        return syncService.disconnect();
+      }],
+      ['on a change of server', () => syncRepository.updateMetadata({ syncEndpoint: 'https://two.example' })],
+      ['on a change of account', () => syncRepository.updateMetadata({ userId: ID(902) })],
+    ];
+
+    it.each(ways)('%s, and keeps the notes, their hashes and their history', async (_way, leave) => {
+      const { id } = await noteService.createNote('kept');
+      const extra = await encryptExtra({ mood: 'calm' }, keyManager.getMasterKey()!.key);
+      await noteRepository.amend(id, note => Object.assign(note, { extra, onlyBinned: true, serverHash: 's', hashChain: ['x', 's'] }));
+      await getDB().put(STORES.NOTE_VERSIONS, version(id, 1, { versionKey: ID(3) }));
+      await savedSearchRepository.create('name', 'query');
+      await joinAndSync();
+      const kept = async () => [
+        await noteRepository.getAll(), await versionRepository.getAll(), await savedSearchRepository.getAllStored(),
+      ];
+      const before = await kept();
+
+      await leave();
+
+      await expectLeft();
+      expect(await kept()).toStrictEqual(before);
+    });
+
+    it('and the cursor of the other account goes in the same step', async () => {
+      await joinAndSync();
+      const put = vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(() => { throw new Error('stopped'); });
+      await expect(syncRepository.updateMetadata({ userId: ID(902) })).rejects.toThrow('stopped');
+      put.mockRestore();
+
+      expect(await syncRepository.isJoined()).toBe(true);
+      expect((await syncRepository.getMetadata())?.pullCursor).toBe('v1-cursor');
+      expect(await getDB().count(STORES.DELETIONS)).toBe(2);
+    });
+
+    it('but not when the same account is confirmed, or sync is switched off', async () => {
+      await joinAndSync();
+      await syncRepository.updateMetadata({ syncEndpoint: ACCOUNT.syncEndpoint, userId: ACCOUNT.userId });
+      await syncRepository.updateMetadata({ syncEnabled: false, lastSyncAt: NOW });
+      expect(await syncRepository.isJoined()).toBe(true);
+    });
+
+    it('when it takes a key from today\'s kind of server, as the local key may change', async () => {
+      await joinAndSync();
+      const wrapping = await cryptoService.deriveWrappingKey(PASSWORD, ACCOUNT.userId);
+      vi.spyOn(authService, 'getWrappedKey').mockResolvedValue({
+        blob: JSON.stringify(await cryptoService.wrapMasterKey(wrapping, OTHER_KEY)), kdfVersion: 1, kdfIterations: 1_000_000, updatedAt: NOW,
+      });
+
+      await onboardFromServer(PASSWORD, ACCOUNT.syncEndpoint, ACCOUNT.userId, 'key');
+
+      await expectLeft();
+    });
+
+    it('when the vault is wiped', async () => {
+      await joinAndSync();
+      await clearAllStores();
+      expect(await syncRepository.isJoined()).toBe(false);
+
+      await syncRepository.join(SYNC_KEY, 3, KEY_ID).catch(() => undefined);
+      await deleteAllLocalData();
+      await initDB();
+      expect(await syncRepository.isJoined()).toBe(false);
+    });
+  });
+
+  it('doesn\'t change what disconnecting does to deletions if it never joined', async () => {
+    const rows = [{ id: ID(5), deletedAt: NOW, synced: true }, { id: ID(6), deletedAt: NOW, synced: false }];
+    for (const row of rows) await getDB().put(STORES.DELETIONS, row);
+
+    await syncRepository.clearAll();
+
+    expect(await syncRepository.getMetadata()).toBeNull();
+    expect(await getDB().getAll(STORES.DELETIONS)).toStrictEqual(rows);
+  });
+
+  it('never sends the deletion of a search as that of a note', async () => {
+    await getDB().put(STORES.DELETIONS, { id: ID(5), deletedAt: NOW, synced: false, kind: 'search', token: 'a', chain: ['a'] });
+    await getDB().put(STORES.DELETIONS, { id: ID(6), deletedAt: NOW, synced: false, kind: 'note', token: 'b', chain: ['b'] });
+
+    expect(await noteRepository.getPendingDeletions()).toEqual([{ id: ID(6), deletedAt: NOW }]);
+  });
+
+  describe('and is backed up', () => {
+    const formats: Array<[string, () => Promise<BackupData>]> = [['version 3', createBatchedBackup], ['version 2', createBackup]];
+
+    it.each(formats)('leaves the sync key and all it says about the account out of %s, and restores as not joined', async (_name, create) => {
+      const { id } = await noteService.createNote('kept');
+      const extra = await encryptExtra({ mood: 'calm' }, keyManager.getMasterKey()!.key);
+      await noteRepository.amend(id, note => Object.assign(note, { extra, onlyBinned: true, deletionHeld: true, serverHash: 's' }));
+      await getDB().put(STORES.NOTE_VERSIONS, version(id, 1, { extra }));
+      const search = await savedSearchRepository.create('name', 'query');
+      await savedSearchRepository.putStored({ ...(await savedSearchRepository.getStoredById(search.id))!, extra, contentHash: 'c', hashChain: ['c'], serverHash: 'c' });
+      await joinAndSync();
+      const records = async () => [
+        await noteRepository.getAll(), await versionRepository.getAll(), await savedSearchRepository.getAllStored(),
+      ];
+      const before = await records();
+      const { wrappedSyncKey } = (await getDB().get(STORES.SEALED_SYNC, 'device')) as { wrappedSyncKey: string };
+      const { keyBytes } = keyManager.getMasterKey()!;
+
+      const backup = await create();
+
+      const text = JSON.stringify(backup) + await contentsOf(backup, keyBytes);
+      expect(text).toContain('v1-cursor'); // so the metadata really was looked at
+      for (const secret of [...formsOf(SYNC_KEY), JSON.parse(wrappedSyncKey).ciphertext, KEY_ID, 'v2-cursor', 'mood']) {
+        expect(text).not.toContain(secret);
+      }
+
+      // Over the joined vault itself, not only on an empty device
+      await restoreFromBackup(backup, PASSWORD);
+      expect(await syncRepository.isJoined()).toBe(false);
+      expect(await getDB().getAll(STORES.SEALED_SYNC)).toEqual([]);
+      expect(await records()).toEqual(before);
+      const [note] = await noteRepository.getAll();
+      expect(await decryptExtra(note.extra, keyManager.getMasterKey()!.key)).toEqual({ mood: 'calm' });
+    });
+
+    it.each(formats)('is not joined after a restore of %s over what is there', async (_name, create) => {
+      const backup = await create();
+      await joinAndSync();
+
+      await restoreBackupData(backup, keyManager.getMasterKey()!.keyBytes);
+
+      await expectLeft();
+    });
+
+    it('gives versions that share a number one each, as released clients can\'t restore them otherwise', async () => {
+      const shared = [
+        version(ID(1), 3, { versionKey: ID(101), content: 'pulled' }),
+        version(ID(1), 3, { content: 'own' }),
+        version(ID(1), 4, { content: 'next' }),
+        version(ID(2), 3, { versionKey: ID(102), content: 'another note' }),
+      ];
+      for (const row of shared) await getDB().put(STORES.NOTE_VERSIONS, row);
+
+      const backup = await createBatchedBackup();
+      const { keyBytes } = keyManager.getMasterKey()!;
+      const saved = (await batchesOf(backup, keyBytes)).get('versions') as NoteVersion[];
+
+      const byKey = Object.fromEntries(saved.map(row => [row.versionKey, [row.version, row.content]]));
+      expect(byKey).toEqual({
+        [ID(101)]: [5, 'pulled'], [`${ID(1)}:3`]: [3, 'own'], [`${ID(1)}:4`]: [4, 'next'], [ID(102)]: [3, 'another note'],
+      });
+      expect(await versionRepository.getAll()).toHaveLength(4);
+      expect((await getDB().get(STORES.NOTE_VERSIONS, ID(101)))?.version).toBe(3); // the vault itself is left alone
+
+      await wipe();
+      const old = await openVaultV9();
+      for (const row of saved) await old.put('note_versions', row);
+      expect(await old.count('note_versions')).toBe(4);
+      old.close();
+    });
+
+    it('leaves the sync key and unknown fields out of an export', async () => {
+      const { id } = await noteService.createNote('kept');
+      const extra = await encryptExtra({ mood: 'calm' }, keyManager.getMasterKey()!.key);
+      await noteRepository.amend(id, note => Object.assign(note, { extra, onlyBinned: true }));
+      const plain = JSON.stringify((await exportAllNotes()).notes);
+      await joinAndSync();
+
+      const text = JSON.stringify(await exportAllNotes());
+
+      expect(text).toContain(plain);
+      for (const secret of [...formsOf(SYNC_KEY), KEY_ID, 'v2-cursor', 'mood', 'extra', 'onlyBinned']) expect(text).not.toContain(secret);
+    });
+  });
+});
+
+/** The ways a key could be written down */
+function formsOf(key: Uint8Array): string[] {
+  const base64 = btoa(String.fromCharCode(...key));
+  return [
+    base64.replace(/=+$/, ''),
+    base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+    [...key].map(byte => byte.toString(16).padStart(2, '0')).join(''),
+    [...key].join(','),
+  ];
+}
+
+async function everythingStored(): Promise<unknown[]> {
+  const db = getDB();
+  return Promise.all([...db.objectStoreNames].map(store => db.getAll(store)));
+}
+
+/** Every item in a backup of version 3, by type */
+async function batchesOf(backup: BackupDataV3, keyBytes: Uint8Array): Promise<Map<string, unknown[]>> {
+  const found = new Map<string, unknown[]>();
+  for (const { type, data } of backup.batches) {
+    const { plaintext } = await compactDecrypt(data, keyBytes);
+    const items = JSON.parse(new TextDecoder().decode(pako.inflate(plaintext))) as unknown[];
+    found.set(type, [...found.get(type) ?? [], ...items]);
+  }
+  return found;
+}
+
+/** All that someone with the backup's password can read */
+async function contentsOf(backup: BackupData, keyBytes: Uint8Array): Promise<string> {
+  if ('batches' in backup) return JSON.stringify([...await batchesOf(backup, keyBytes)]);
+  const records = await Promise.all(backup.data.map(jwe => compactDecrypt(jwe, keyBytes)));
+  return records.map(({ plaintext }) => new TextDecoder().decode(plaintext)).join('\n');
+}
+
+describe('what counts as unsent', () => {
+  const sent = { needsSync: false, syncedAt: NOW };
+  const state = (lastSyncStatus: NoteSyncMetadata['lastSyncStatus']): NoteSyncMetadata =>
+    ({ noteId: ID(1), syncedAt: NOW, syncHash: '', serverVersion: 1, lastSyncStatus });
+
+  it.each([
+    ['a note the server has', sent, undefined, false],
+    ['a note the server has, and says so', sent, state('synced'), false],
+    ['a note marked as changed', { ...sent, needsSync: true }, state('synced'), true],
+    ['a note in an unsettled conflict', sent, state('conflict'), true],
+    ['a note never accepted', { needsSync: false }, undefined, true],
+  ])('%s', (_name, note, syncState, expected) => {
+    expect(isUnsent(createTestNote(note), syncState)).toBe(expected);
+  });
+
+  it('is the same for a search', () => {
+    const search = { id: ID(1), name: '', query: '', order: 1, createdAt: NOW, modifiedAt: NOW, deleted: false, version: 1 };
+    expect(isUnsent({ ...search, ...sent })).toBe(false);
+    expect(isUnsent({ ...search, ...sent, needsSync: true })).toBe(true);
+    expect(isUnsent({ ...search, syncedAt: undefined })).toBe(true);
+  });
+
+  it('decides which token was last accepted', () => {
+    const note = { contentHash: 'now', serverHash: 'then' };
+    expect(acceptedTokenOf({ ...note, ...sent })).toBe('now'); // serverHash is only kept up while something is unsent
+    expect(acceptedTokenOf({ ...note, ...sent, needsSync: true })).toBe('then');
+    expect(acceptedTokenOf({ ...note, ...sent }, state('conflict'))).toBe('then');
+    expect(acceptedTokenOf({ contentHash: 'now', needsSync: true })).toBeNull();
+    expect(acceptedTokenOf({ ...sent })).toBeNull();
+  });
+});
+
+describe('fields this client does not know', () => {
+  beforeEach(async () => {
+    await initDB();
+    await initialize(PASSWORD);
+  });
+
+  it('are encrypted under the local key, and nothing is stored for none', async () => {
+    const { key } = keyManager.getMasterKey()!;
+    const extra = { mood: 'calm', nested: { list: [1, null, 'é'] } };
+
+    const stored = await encryptExtra(extra, key);
+
+    expect(stored).not.toContain('calm');
+    expect(await decryptExtra(stored, key)).toEqual(extra);
+    expect(await encryptExtra({}, key)).toBeUndefined();
+    expect(await decryptExtra(undefined, key)).toEqual({});
+    const other = await crypto.subtle.importKey('raw', OTHER_KEY, 'AES-GCM', false, ['decrypt']);
+    await expect(decryptExtra(stored, other)).rejects.toThrow();
+  });
+
+  it('go into the history with the note', async () => {
+    const note = createTestNote({ version: 1, extra: 'encrypted' });
+    const kept = await versionRepository.createVersion(note, { syncedAt: NOW, reason: 'manual-sync' });
+    expect(kept?.extra).toBe('encrypted');
+    expect((await versionRepository.getVersion(note.id, 1))?.extra).toBe('encrypted');
+  });
+});
+
+describe('a conflict', () => {
+  it('keeps the whole of the server\'s side through a restart', async () => {
+    await initDB();
+    const theirs = {
+      serverContent: 'text', serverTags: ['tag'], serverModifiedAt: NOW, serverVersion: 7,
+      serverAttachments: [{ id: ID(2), filename: 'f', mimeType: 'image/png', size: 1, data: ID(2), extra: 'encrypted' }],
+      serverPinned: true, serverSyntaxLanguage: 'markdown', serverWordWrap: false, serverShowPreview: true,
+      serverCreatedAt: EARLIER, serverArchived: true, serverArchivedAt: EARLIER, serverLocked: true, serverLockedAt: EARLIER,
+      serverDeleted: true, serverBinnedAt: NOW, serverColor: 'red', serverExtra: 'encrypted',
+      serverContentHash: 'token', serverParentHash: 'before', serverHashChain: ['token', 'before'],
+      ancestorHash: 'before', ancestorContent: 'older', ancestorTags: [],
+    };
+
+    await storeConflict(ID(1), theirs);
+    closeDB();
+    await initDB();
+
+    const stored = await syncRepository.getNoteSyncMetadata(ID(1));
+    expect(stored?.lastSyncStatus).toBe('conflict');
+    expect(stored?.conflictData).toStrictEqual({ ...theirs, noteId: ID(1), detectedAt: expect.any(String) });
+  });
+});

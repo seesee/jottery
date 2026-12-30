@@ -10,6 +10,7 @@ import type {
   DecryptionParams,
 } from '../types';
 import type { Note, Attachment } from '../types/models';
+import type { JsonObject } from './sealedBody';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64';
 import { CRYPTO_PBKDF2_ITERATIONS, CRYPTO_WRAPPING_ITERATIONS } from '../constants';
 
@@ -335,6 +336,18 @@ export async function decryptStringArray(
   key: CryptoKey
 ): Promise<string[]> {
   return decryptJSON<string[]>(params, key);
+}
+
+/**
+ * The stored form of the fields of a sealed body that this client doesn't know, which can
+ * hold what someone wrote. Nothing is stored for none.
+ */
+export async function encryptExtra(extra: JsonObject, key: CryptoKey): Promise<string | undefined> {
+  return Object.keys(extra).length === 0 ? undefined : JSON.stringify(await encryptJSON(extra, key));
+}
+
+export async function decryptExtra(stored: string | undefined, key: CryptoKey): Promise<JsonObject> {
+  return stored === undefined ? {} : decryptJSON<JsonObject>(JSON.parse(stored), key);
 }
 
 /**

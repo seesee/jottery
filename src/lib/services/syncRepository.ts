@@ -2,10 +2,52 @@
  * Sync metadata repository for IndexedDB
  */
 
-import type { SyncMetadata, NoteSyncMetadata } from '../types';
-import { getDB, STORES } from './db';
+import type { IDBPObjectStore, IDBPTransaction, StoreNames } from 'idb';
+import type {
+  SyncMetadata, NoteSyncMetadata, SealedDevice, SentKind, UnverifiedItem, HeldBackItem,
+} from '../types';
+import { getDB, STORES, writeTogether, type JotteryDB } from './db';
+import { cryptoService } from './crypto';
+import { requireMasterKey } from './keyManager';
+import { CryptoError } from '../errors';
 
 const METADATA_KEY = 'metadata';
+
+/** Where the state of a joined device is, in the store for sealed sync */
+const DEVICE_KEY = 'device';
+
+/** Where that store says that the server has a version or a file */
+export function sentKey(kind: SentKind, id: string): string {
+  return `sent:${kind}:${id}`;
+}
+
+/** Every key that starts with a prefix ending in a colon */
+function keysUnder(prefix: string): IDBKeyRange {
+  return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+}
+
+/** The stores that hold facts about one account */
+const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'deletions'> = [
+  STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS,
+];
+
+/**
+ * Leave the sealed account, in the transaction that forgets the rest about it. Notes,
+ * searches and versions keep everything, so that joining again builds on their chains.
+ */
+async function leaveIn(tx: IDBPTransaction<JotteryDB, typeof ACCOUNT_STORES, 'readwrite'>): Promise<void> {
+  const sealed = tx.objectStore(STORES.SEALED_SYNC);
+  const wasJoined = (await sealed.getKey(DEVICE_KEY)) !== undefined;
+  await sealed.clear();
+  // A device that never joined keeps its deletions when it disconnects, as it always has
+  if (!wasJoined) return;
+
+  // The ones the server had are a record of that server. The others are still to be sent
+  const deletions = tx.objectStore(STORES.DELETIONS);
+  for (let cursor = await deletions.openCursor(); cursor; cursor = await cursor.continue()) {
+    if (cursor.value.synced) await cursor.delete();
+  }
+}
 
 /** Facts about one account on one server, so they can't outlive a change of either. */
 const ACCOUNT_SCOPED_FIELDS: (keyof SyncMetadata)[] = [
@@ -49,22 +91,24 @@ class IndexedDBSyncRepository {
    * Update global sync metadata
    */
   async updateMetadata(metadata: Partial<SyncMetadata>): Promise<SyncMetadata> {
-    const db = getDB();
-    const current = await this.getMetadata() || {
-      syncEnabled: false,
-      syncEndpoint: '',
-    };
-    const kept = { ...current };
-    if (isDifferentAccount(current, metadata)) {
-      for (const field of ACCOUNT_SCOPED_FIELDS) {
-        delete kept[field];
-      }
-    }
-    const updated = { ...kept, ...metadata };
-
     try {
-      await db.put(STORES.SYNC_METADATA, updated, METADATA_KEY);
-      return updated;
+      return await writeTogether(ACCOUNT_STORES, async tx => {
+        const store = tx.objectStore(STORES.SYNC_METADATA);
+        const current: SyncMetadata = await store.get(METADATA_KEY) || {
+          syncEnabled: false,
+          syncEndpoint: '',
+        };
+        const kept = { ...current };
+        if (isDifferentAccount(current, metadata)) {
+          for (const field of ACCOUNT_SCOPED_FIELDS) {
+            delete kept[field];
+          }
+          await leaveIn(tx);
+        }
+        const updated = { ...kept, ...metadata };
+        await store.put(updated, METADATA_KEY);
+        return updated;
+      });
     } catch (error) {
       console.error('[SyncRepo] Error updating metadata:', error);
       throw error;
@@ -172,13 +216,13 @@ class IndexedDBSyncRepository {
   }
 
   /**
-   * Clear all sync metadata (for reset/re-registration)
+   * Clear all sync metadata (for reset/re-registration), and leave the sealed account
    */
   async clearAll(): Promise<void> {
-    const db = getDB();
-    const tx = db.transaction(STORES.SYNC_METADATA, 'readwrite');
-    await tx.store.clear();
-    await tx.done;
+    await writeTogether(ACCOUNT_STORES, async tx => {
+      await tx.objectStore(STORES.SYNC_METADATA).clear();
+      await leaveIn(tx);
+    });
   }
 
   /**
@@ -187,6 +231,123 @@ class IndexedDBSyncRepository {
   async deleteNoteSyncMetadata(noteId: string): Promise<void> {
     const db = getDB();
     await db.delete(STORES.SYNC_METADATA, `note:${noteId}`);
+  }
+
+  // ===========================================================================
+  // Sealed sync. Nothing in the app joins until it is switched on
+  // (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
+  // ===========================================================================
+
+  /** Whether this device holds a sync key, which it can say while locked */
+  async isJoined(): Promise<boolean> {
+    return (await getDB().getKey(STORES.SEALED_SYNC, DEVICE_KEY)) !== undefined;
+  }
+
+  /**
+   * Hold an account's sync key, encrypted under this vault's own. Whatever was known about
+   * another key or generation goes, the cursor included, so the next pull is a full one.
+   */
+  async join(syncKey: Uint8Array, generation: number, keyId: string): Promise<void> {
+    const wrappedSyncKey = JSON.stringify(await cryptoService.wrapMasterKey(requireMasterKey(), syncKey));
+    const device: SealedDevice = { wrappedSyncKey, generation, keyId };
+    await writeTogether([STORES.SEALED_SYNC], async tx => {
+      await tx.objectStore(STORES.SEALED_SYNC).clear();
+      await tx.objectStore(STORES.SEALED_SYNC).put(device, DEVICE_KEY);
+    });
+  }
+
+  /** Forget the sync key and everything about its account but the notes themselves */
+  async leave(): Promise<void> {
+    await writeTogether(ACCOUNT_STORES, leaveIn);
+  }
+
+  /** What a joined device knows about its account, apart from the key. Null if it hasn't joined */
+  async getSealedDevice(): Promise<Omit<SealedDevice, 'wrappedSyncKey'> | null> {
+    const device = await this.readDevice();
+    if (!device) return null;
+    const { wrappedSyncKey: _key, ...rest } = device;
+    return rest;
+  }
+
+  /** The sync key, or null if this device hasn't joined. Only while unlocked */
+  async getSyncKey(): Promise<Uint8Array | null> {
+    const device = await this.readDevice();
+    if (!device) return null;
+
+    const localKey = requireMasterKey();
+    try {
+      return await cryptoService.unwrapMasterKey(localKey, JSON.parse(device.wrappedSyncKey));
+    } catch {
+      throw new CryptoError('decrypt', 'the sync key does not open with the key of this vault');
+    }
+  }
+
+  /** Remember how far a pull has got */
+  async saveSealedProgress(progress: Pick<SealedDevice, 'cursor' | 'lastFullPull'>): Promise<void> {
+    await this.whileJoined(async store => {
+      const device = await store.get(DEVICE_KEY) as SealedDevice;
+      await store.put({ ...device, ...progress }, DEVICE_KEY);
+    });
+  }
+
+  async getUnverified(): Promise<UnverifiedItem[]> {
+    return await getDB().getAll(STORES.SEALED_SYNC, keysUnder('unverified:')) as UnverifiedItem[];
+  }
+
+  async recordUnverified(item: UnverifiedItem): Promise<void> {
+    await this.whileJoined(store => store.put(item, `unverified:${item.kind}:${item.id}`));
+  }
+
+  async forgetUnverified(kind: UnverifiedItem['kind'], id: string): Promise<void> {
+    await getDB().delete(STORES.SEALED_SYNC, `unverified:${kind}:${id}`);
+  }
+
+  async getHeldBack(): Promise<HeldBackItem[]> {
+    return await getDB().getAll(STORES.SEALED_SYNC, keysUnder('held:')) as HeldBackItem[];
+  }
+
+  async holdBack(item: HeldBackItem): Promise<void> {
+    await this.whileJoined(store => store.put(item, `held:${item.kind}:${item.id}`));
+  }
+
+  async release(kind: HeldBackItem['kind'], id: string): Promise<void> {
+    await getDB().delete(STORES.SEALED_SYNC, `held:${kind}:${id}`);
+  }
+
+  /**
+   * The versions, by key, or the files, by id, that the sealed account has. Kept here and
+   * not with the item: a backup copies those whole, and the next account won't have them.
+   */
+  async getSent(kind: SentKind): Promise<Set<string>> {
+    const prefix = sentKey(kind, '');
+    const keys = await getDB().getAllKeys(STORES.SEALED_SYNC, keysUnder(prefix));
+    return new Set(keys.map(key => String(key).slice(prefix.length)));
+  }
+
+  async markSent(kind: SentKind, ids: string[]): Promise<void> {
+    await this.whileJoined(async store => {
+      for (const id of ids) await store.put({ sent: true }, sentKey(kind, id));
+    });
+  }
+
+  async markUnsent(kind: SentKind, ids: string[]): Promise<void> {
+    await writeTogether([STORES.SEALED_SYNC], async tx => {
+      for (const id of ids) await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey(kind, id));
+    });
+  }
+
+  private async readDevice(): Promise<SealedDevice | undefined> {
+    return await getDB().get(STORES.SEALED_SYNC, DEVICE_KEY) as SealedDevice | undefined;
+  }
+
+  /** Write to the store for sealed sync, unless this device has left while a sync was running */
+  private async whileJoined(
+    write: (store: IDBPObjectStore<JotteryDB, StoreNames<JotteryDB>[], 'sealed_sync', 'readwrite'>) => Promise<unknown>
+  ): Promise<void> {
+    await writeTogether([STORES.SEALED_SYNC], async tx => {
+      const store = tx.objectStore(STORES.SEALED_SYNC);
+      if ((await store.getKey(DEVICE_KEY)) !== undefined) await write(store);
+    });
   }
 }
 

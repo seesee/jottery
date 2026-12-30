@@ -3,10 +3,13 @@
  */
 
 import { openDB, type IDBPDatabase, type IDBPTransaction, type StoreNames } from 'idb';
-import type { Note, UserSettings, EncryptionMetadata, NoteVersion, SavedSearch, SyncMetadata, NoteSyncMetadata } from '../types';
+import type {
+  Note, UserSettings, EncryptionMetadata, NoteVersion, SavedSearch, SyncMetadata, NoteSyncMetadata,
+  DeletionRecord, SealedSyncRecord,
+} from '../types';
 
 let DB_NAME = 'jottery'; // Default, can be changed before initialization
-const DB_VERSION = 9;
+const DB_VERSION = 10;
 
 // Track if database was terminated unexpectedly
 let dbTerminated = false;
@@ -22,6 +25,7 @@ export const STORES = {
   NOTE_VERSIONS: 'note_versions',
   SAVED_SEARCHES: 'saved_searches',
   DELETIONS: 'deletions',
+  SEALED_SYNC: 'sealed_sync',
 } as const;
 
 export interface JotteryDB {
@@ -78,14 +82,15 @@ export interface JotteryDB {
   };
   deletions: {
     key: string; // Note UUID that was deleted
-    value: {
-      id: string;
-      deletedAt: string;
-      synced: boolean;
-    };
+    value: DeletionRecord;
     indexes: {
       synced: number; // 0 or 1 for filtering
     };
+  };
+  /** What belongs to the sealed account this device has joined. Never in a backup, and emptied on leaving */
+  sealed_sync: {
+    key: string; // 'device', 'unverified:<kind>:<id>', 'held:<kind>:<id>' or 'sent:<kind>:<id>'
+    value: SealedSyncRecord;
   };
 }
 
@@ -283,6 +288,30 @@ export async function initDB(): Promise<IDBPDatabase<JotteryDB>> {
 
         console.log('[DB] deletions store created successfully');
         console.log('[DB] v9 schema updates complete');
+      }
+
+      // Version 10: Room for sealed sync. Two devices can give a version the same number, so
+      // a note's versions needn't differ in it any more. No record is rewritten: a field that
+      // is new has its default by being absent. This runs before the vault is unlocked.
+      if (oldVersion < 10) {
+        console.log('[DB] Applying v10 schema updates (sealed sync)...');
+
+        try {
+          const versionsStore = transaction.objectStore(STORES.NOTE_VERSIONS);
+          if (versionsStore.indexNames.contains('noteId-version')) {
+            versionsStore.deleteIndex('noteId-version');
+          }
+          versionsStore.createIndex('noteId-version', ['noteId', 'version']);
+
+          db.createObjectStore(STORES.SEALED_SYNC);
+          console.log('[DB] v10 schema updates complete');
+        } catch (error) {
+          // idb ignores what this function throws, and would commit half of it as version 10
+          console.error('[DB] v10 schema updates failed, so the database stays as it was:', error);
+          transaction.done.catch(() => {});
+          transaction.abort();
+          return;
+        }
       }
 
       console.log('[DB] Upgrade complete');

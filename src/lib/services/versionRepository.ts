@@ -4,7 +4,9 @@
  */
 
 import type { Note, NoteVersion } from '../types';
-import { getDB, STORES } from './db';
+import { getDB, STORES, writeTogether } from './db';
+import { sentKey } from './syncRepository';
+import { compareTimestamps } from '../utils/timestamps';
 
 interface SnapshotMetadata {
   syncedAt: string;
@@ -32,10 +34,15 @@ function holdsSameContents(version: NoteVersion, note: Note): boolean {
     && same(ids(version.attachments), ids(note.attachments));
 }
 
+/** Newest first, always in the same order: two devices can have given one number */
+function byNewest(a: NoteVersion, b: NoteVersion): number {
+  return b.version - a.version
+    || compareTimestamps(b.createdAt, a.createdAt)
+    || compareTimestamps(a.versionKey, b.versionKey);
+}
+
 function latestOf(versions: NoteVersion[]): NoteVersion | null {
-  return versions.reduce<NoteVersion | null>(
-    (latest, version) => (latest && latest.version > version.version ? latest : version), null
-  );
+  return [...versions].sort(byNewest)[0] ?? null;
 }
 
 /** The first number from the note's own that none of its stored versions uses */
@@ -63,6 +70,7 @@ function versionOf(note: Note, number: number, metadata: SnapshotMetadata): Note
     reason: metadata.reason,
     contentHash: note.contentHash,
     parentHash: note.parentHash,
+    extra: note.extra,
   };
 }
 
@@ -159,23 +167,23 @@ class VersionRepository {
   }
 
   /**
-   * Get all versions for a note, sorted by version number (newest first)
+   * Get all versions for a note, sorted by version number (newest first), and by date
+   * where two have the same one
    */
   async getVersionsForNote(noteId: string): Promise<NoteVersion[]> {
     const db = getDB();
     const tx = db.transaction(STORES.NOTE_VERSIONS, 'readonly');
     const versions = await tx.store.index('noteId').getAll(noteId);
     await tx.done;
-    return versions.sort((a, b) => b.version - a.version);
+    return versions.sort(byNewest);
   }
 
   /**
-   * Get a specific version of a note
+   * Get a version of a note by its number: the first that `getVersionsForNote` lists, if
+   * several have it
    */
   async getVersion(noteId: string, version: number): Promise<NoteVersion | null> {
-    const versionKey = `${noteId}:${version}`;
-    const result = await getDB().get(STORES.NOTE_VERSIONS, versionKey);
-    return result || null;
+    return latestOf(await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId-version', [noteId, version]));
   }
 
   /**
@@ -191,11 +199,12 @@ class VersionRepository {
    */
   async deleteVersionsForNote(noteId: string): Promise<void> {
     const versions = await this.getVersionsForNote(noteId);
-    const tx = getDB().transaction(STORES.NOTE_VERSIONS, 'readwrite');
-    for (const v of versions) {
-      await tx.store.delete(v.versionKey);
-    }
-    await tx.done;
+    await writeTogether([STORES.NOTE_VERSIONS, STORES.SEALED_SYNC], async tx => {
+      for (const { versionKey } of versions) {
+        await tx.objectStore(STORES.NOTE_VERSIONS).delete(versionKey);
+        await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey('version', versionKey));
+      }
+    });
     console.log(`[versionRepository] Deleted ${versions.length} versions for note ${noteId}`);
   }
 

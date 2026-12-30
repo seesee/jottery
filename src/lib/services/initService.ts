@@ -916,6 +916,8 @@ export async function onboardFromServer(
   });
   const localWrapped = await cryptoService.wrapMasterKey(deviceKey, masterKeyBytes);
 
+  // A sync key is under the key this replaces, and an account taken this way isn't sealed
+  await syncRepository.leave();
   await encryptionRepository.setMetadata({
     envelopeVersion: 1,
     deviceSalt: arrayBufferToBase64(deviceSalt),

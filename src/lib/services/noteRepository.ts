@@ -3,8 +3,9 @@
  */
 
 import type { NoteRepository } from '../types';
-import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
+import type { DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether } from './db';
+import { sentKey } from './syncRepository';
 import { applyContentHash, cryptoService } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
@@ -57,10 +58,31 @@ export function isSameSave(a: Note, b: Note): boolean {
     && isSameValue(ids(a), ids(b));
 }
 
-/** Whether the server may not have this note as it is here, so that it needs a push */
-function needsPush(note: Note): boolean {
+/** Whether the server may not have this item as it is here, so that it needs a push */
+function needsPush(item: Pick<Note, 'needsSync' | 'syncedAt'>): boolean {
   // syncedAt counts as well, so a note is never lost if needsSync was cleared without a push
-  return note.needsSync === true || note.syncedAt == null;
+  return item.needsSync === true || item.syncedAt == null;
+}
+
+/**
+ * Whether a note or a search holds something no server has accepted: it is marked as
+ * changed, or in an unsettled conflict, or was never accepted at all.
+ * @param syncState - The note's, without which a conflict can't be seen. A search has none
+ */
+export function isUnsent(item: Pick<Note, 'needsSync' | 'syncedAt'>, syncState?: NoteSyncMetadata): boolean {
+  return syncState?.lastSyncStatus === 'conflict' || needsPush(item);
+}
+
+/**
+ * The last hash or token of a note or a search that a server accepted, or that was taken
+ * from one. `serverHash` is kept only while something is unsent, and is out of date once
+ * nothing is: the item's own hash is then the accepted one.
+ */
+export function acceptedTokenOf(
+  item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'serverHash'>,
+  syncState?: NoteSyncMetadata
+): string | null {
+  return (isUnsent(item, syncState) ? item.serverHash : item.contentHash) ?? null;
 }
 
 /**
@@ -69,8 +91,8 @@ function needsPush(note: Note): boolean {
  * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
  */
 function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
+  if (!isUnsent(note, syncState)) return false;
   if (syncState?.lastSyncStatus === 'conflict') return true;
-  if (!needsPush(note)) return false;
 
   const onlyBinned = note.deleted && note.syncedAt != null
     && note.contentHash !== undefined && note.contentHash === note.serverHash;
@@ -212,7 +234,7 @@ class IndexedDBNoteRepository implements NoteRepository {
     id: string,
     deletedAt: string
   ): Promise<{ deleted: Note | null; attachmentIds: string[]; redated: boolean }> {
-    return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA], async tx => {
+    return writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
       if (note && hasUnsentChange(note, syncState)) {
@@ -236,6 +258,7 @@ class IndexedDBNoteRepository implements NoteRepository {
       const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id) as NoteVersion[];
       for (const { versionKey } of versions) {
         await tx.objectStore(STORES.NOTE_VERSIONS).delete(versionKey);
+        await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey('version', versionKey));
       }
       await tx.objectStore(STORES.SYNC_METADATA).delete(`note:${id}`);
       await tx.objectStore(STORES.NOTES).delete(id);
@@ -431,12 +454,13 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
-   * Get pending deletions that need to be synced to server
+   * Get pending deletions of notes that need to be synced to a server of version 1, which
+   * would take that of a search for a note's
    */
   async getPendingDeletions(): Promise<Array<{ id: string; deletedAt: string }>> {
     const db = getDB();
     const all = await db.getAll(STORES.DELETIONS);
-    const pending = all.filter(d => !d.synced);
+    const pending = all.filter((d: DeletionRecord) => !d.synced && d.kind !== 'search');
 
     // A hard delete removes the note, so a deletion whose note exists again is
     // stale: the note came back from a backup or an import, and sending it would
