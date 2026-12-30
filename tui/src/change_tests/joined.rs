@@ -239,7 +239,8 @@ fn a_state_that_differs_in_anything_goes_into_history() {
     keep(|_| {});
     assert_eq!(keep(|note| note.pinned = !note.pinned), None);
 
-    let differences: [(&str, fn(&mut Note)); 7] = [
+    type Difference = (&'static str, fn(&mut Note));
+    let differences: [Difference; 7] = [
         ("text", |note| note.content.push('.')),
         ("tags", |note| note.tags.push("another".to_string())),
         ("colour", |note| note.color = Some("purple".to_string())),
