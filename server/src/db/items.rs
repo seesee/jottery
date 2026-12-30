@@ -377,6 +377,37 @@ impl ItemRepository {
         BlobRepository::mark_unnamed(conn, user_id, generation, &named, now).await
     }
 
+    /// Remove the versions of every deleted note, with their links, and return their
+    /// counted size. A push does this one note at a time; a prepared copy is written in
+    /// any order, and no route lets a client remove a version later.
+    pub async fn delete_versions_of_deleted_notes(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+        now: &str,
+    ) -> Result<i64, sqlx::Error> {
+        let notes: Vec<(String, i64)> = sqlx::query_as(concat!(
+            "SELECT n.id, sum(",
+            counted_size!(),
+            ") FROM items n
+             JOIN items i ON i.user_id = n.user_id AND i.generation = n.generation
+                         AND i.note_id = n.id AND i.kind = 'version'
+             WHERE n.user_id = ? AND n.generation = ? AND n.kind = 'note' AND n.gone
+             GROUP BY n.id"
+        ))
+        .bind(user_id)
+        .bind(generation)
+        .fetch_all(&mut *conn)
+        .await?;
+
+        let mut bytes = 0;
+        for (note_id, size) in notes {
+            Self::delete_versions(&mut *conn, user_id, generation, &note_id, now).await?;
+            bytes += size;
+        }
+        Ok(bytes)
+    }
+
     /// The files an item names that the server doesn't hold: the first `limit` of
     /// them, by id.
     pub async fn missing_blobs(

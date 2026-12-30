@@ -38,6 +38,7 @@ fn is_bulk(path: &str) -> bool {
             | "/api/v2/sync/pull"
             | "/api/v2/vault/next"
             | "/api/v2/vault/next/items"
+            | "/api/v2/vault/next/commit"
     ) || path.starts_with("/api/v2/blobs/")
         || path.starts_with("/api/v2/vault/next/blobs/")
 }

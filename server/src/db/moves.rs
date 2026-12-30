@@ -7,9 +7,9 @@ use crate::{
 };
 
 /// How a copy is deleted: each statement removes as many of its rows as it is told,
-/// and this is how many `delete_copy` asks for. Few files go at a time, as each can
-/// be large.
-const DELETE_BATCHES: [(&str, u64); 4] = [
+/// and this is how many `delete_in_batches` asks for. Few files go at a time, as each
+/// can be large.
+const COPY_BATCHES: [(&str, u64); 4] = [
     (
         "DELETE FROM items WHERE rowid IN (
              SELECT rowid FROM items WHERE user_id = ? AND generation = ? LIMIT ?
@@ -37,6 +37,123 @@ const DELETE_BATCHES: [(&str, u64); 4] = [
         20,
     ),
 ];
+
+/// The same for what an account has in the old tables. Rows that others refer to go
+/// after those others, so that no batch grows by what it takes with it. Only a file
+/// goes with its metadata, which belongs to one account and has that one file. The
+/// change sequence isn't here, as the new vault goes on using it.
+const OLD_COPY_BATCHES: [(&str, u64); 7] = [
+    (
+        "DELETE FROM note_versions WHERE rowid IN (
+             SELECT rowid FROM note_versions WHERE user_id = ? LIMIT ?
+         )",
+        500,
+    ),
+    (
+        "DELETE FROM note_attachments WHERE (user_id, note_id, attachment_id) IN (
+             SELECT user_id, note_id, attachment_id FROM note_attachments
+             WHERE user_id = ? LIMIT ?
+         )",
+        500,
+    ),
+    (
+        "DELETE FROM attachments_meta WHERE rowid IN (
+             SELECT rowid FROM attachments_meta WHERE user_id = ? LIMIT ?
+         )",
+        20,
+    ),
+    (
+        "DELETE FROM notes WHERE rowid IN (
+             SELECT rowid FROM notes WHERE user_id = ? LIMIT ?
+         )",
+        500,
+    ),
+    (
+        "DELETE FROM saved_searches WHERE rowid IN (
+             SELECT rowid FROM saved_searches WHERE user_id = ? LIMIT ?
+         )",
+        500,
+    ),
+    (
+        "DELETE FROM note_deletions WHERE rowid IN (
+             SELECT rowid FROM note_deletions WHERE user_id = ? LIMIT ?
+         )",
+        500,
+    ),
+    (
+        "DELETE FROM wrapped_keys WHERE rowid IN (
+             SELECT rowid FROM wrapped_keys WHERE user_id = ? LIMIT ?
+         )",
+        500,
+    ),
+];
+
+/// A copy of an account's vault that is to be deleted.
+#[derive(Clone, Copy)]
+pub(super) enum Doomed<'a> {
+    /// A sealed one, by its generation.
+    Sealed(i64),
+    /// The one in the old tables, if the time it is kept until has passed by `now`.
+    Old { now: &'a str },
+}
+
+impl Doomed<'_> {
+    /// Whether nothing needs it. A sealed copy is needed if it is a ready account's
+    /// current one or being prepared; an empty account has a generation too, but
+    /// nothing in it. The old one is all there is of an account that hasn't moved.
+    async fn may_go(self, conn: &mut SqliteConnection, user_id: &str) -> Result<bool, sqlx::Error> {
+        match self {
+            Doomed::Sealed(generation) => sqlx::query_scalar(
+                "SELECT NOT EXISTS (SELECT 1 FROM vaults
+                                    WHERE user_id = ?1 AND generation = ?2 AND state = 'ready')
+                    AND NOT EXISTS (SELECT 1 FROM vault_moves
+                                    WHERE user_id = ?1 AND generation = ?2)",
+            )
+            .bind(user_id)
+            .bind(generation),
+            Doomed::Old { now } => sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM vaults
+                                WHERE user_id = ? AND state = 'ready' AND old_copy_expires_at <= ?)",
+            )
+            .bind(user_id)
+            .bind(now),
+        }
+        .fetch_one(conn)
+        .await
+    }
+}
+
+/// Delete a copy a batch at a time, so that other writes get their turn. Each batch
+/// checks again that the copy may go, and the rest stays if it may not. True if it
+/// went whole.
+pub(super) async fn delete_in_batches(
+    pool: &SqlitePool,
+    user_id: &str,
+    copy: Doomed<'_>,
+) -> Result<bool, sqlx::Error> {
+    let batches: &[(&'static str, u64)] = match copy {
+        Doomed::Sealed(_) => &COPY_BATCHES,
+        Doomed::Old { .. } => &OLD_COPY_BATCHES,
+    };
+    for &(sql, limit) in batches {
+        loop {
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+            if !copy.may_go(&mut tx, user_id).await? {
+                return Ok(false);
+            }
+            let mut batch = sqlx::query(sql).bind(user_id);
+            if let Doomed::Sealed(generation) = copy {
+                batch = batch.bind(generation);
+            }
+            let deleted = batch.bind(limit as i64).execute(&mut *tx).await?.rows_affected();
+            tx.commit().await?;
+            if deleted < limit {
+                break;
+            }
+        }
+    }
+    Ok(true)
+}
 
 /// A move, as the device doing it knows it.
 #[derive(sqlx::FromRow)]
@@ -115,21 +232,33 @@ impl MoveRepository {
         user_id: &str,
         current: i64,
     ) -> Result<i64, sqlx::Error> {
-        // One subquery each, which reads only the end of an index
-        let highest: i64 = sqlx::query_scalar(
-            "SELECT max(
-                 ?2,
-                 coalesce((SELECT max(generation) FROM items WHERE user_id = ?1), 0),
-                 coalesce((SELECT max(generation) FROM item_blobs WHERE user_id = ?1), 0),
-                 coalesce((SELECT max(generation) FROM blobs WHERE user_id = ?1), 0),
-                 coalesce((SELECT max(generation) FROM unused_blobs WHERE user_id = ?1), 0)
+        let highest = Self::highest_below(conn, user_id, i64::MAX).await?;
+        Ok(highest.map_or(current, |highest| highest.max(current)) + 1)
+    }
+
+    /// The highest generation below this one that has any rows.
+    pub(super) async fn highest_below(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+    ) -> Result<Option<i64>, sqlx::Error> {
+        // One query for each table, as each reads only the end of an index
+        sqlx::query_scalar(
+            "SELECT max(highest) FROM (
+                 SELECT max(generation) AS highest FROM items
+                 WHERE user_id = ?1 AND generation < ?2
+                 UNION ALL
+                 SELECT max(generation) FROM item_blobs WHERE user_id = ?1 AND generation < ?2
+                 UNION ALL
+                 SELECT max(generation) FROM blobs WHERE user_id = ?1 AND generation < ?2
+                 UNION ALL
+                 SELECT max(generation) FROM unused_blobs WHERE user_id = ?1 AND generation < ?2
              )",
         )
         .bind(user_id)
-        .bind(current)
+        .bind(generation)
         .fetch_one(conn)
-        .await?;
-        Ok(highest + 1)
+        .await
     }
 
     /// Record that this device is moving the account to `generation`. The caller has
@@ -228,6 +357,22 @@ impl MoveRepository {
         .await
     }
 
+    /// How many items and how many files a copy holds.
+    pub async fn counts(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+    ) -> Result<(i64, i64), sqlx::Error> {
+        sqlx::query_as(
+            "SELECT (SELECT COUNT(*) FROM items WHERE user_id = ?1 AND generation = ?2),
+                    (SELECT COUNT(*) FROM blobs WHERE user_id = ?1 AND generation = ?2)",
+        )
+        .bind(user_id)
+        .bind(generation)
+        .fetch_one(conn)
+        .await
+    }
+
     /// Delete all rows of a generation at once, for a transaction that is about to
     /// use its number for something else.
     pub async fn delete_leftovers(
@@ -235,17 +380,14 @@ impl MoveRepository {
         user_id: &str,
         generation: i64,
     ) -> Result<(), sqlx::Error> {
-        for (sql, _) in DELETE_BATCHES {
+        for (sql, _) in COPY_BATCHES {
             // To SQLite, a negative limit is none
             sqlx::query(sql).bind(user_id).bind(generation).bind(-1).execute(&mut *conn).await?;
         }
         Ok(())
     }
 
-    /// Delete all rows of a generation that nothing uses, a batch at a time so that
-    /// other writes get their turn. Each batch checks again that it is neither a
-    /// ready account's current one nor being prepared, and stops if it is. An empty
-    /// account has a generation too, but nothing in it.
+    /// Delete all rows of a generation that nothing uses, a batch at a time.
     ///
     /// If the server stops half-way, no route reads the rows that are left. Nor do
     /// they come alive later: a new move gets a number above theirs, and a first key,
@@ -255,35 +397,7 @@ impl MoveRepository {
         user_id: &str,
         generation: i64,
     ) -> Result<(), sqlx::Error> {
-        for (sql, limit) in DELETE_BATCHES {
-            loop {
-                let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-                let in_use: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM vaults
-                                    WHERE user_id = ?1 AND generation = ?2 AND state = 'ready')
-                         OR EXISTS (SELECT 1 FROM vault_moves
-                                    WHERE user_id = ?1 AND generation = ?2)",
-                )
-                .bind(user_id)
-                .bind(generation)
-                .fetch_one(&mut *tx)
-                .await?;
-                if in_use {
-                    return Ok(());
-                }
-                let deleted = sqlx::query(sql)
-                    .bind(user_id)
-                    .bind(generation)
-                    .bind(limit as i64)
-                    .execute(&mut *tx)
-                    .await?
-                    .rows_affected();
-                tx.commit().await?;
-                if deleted < limit {
-                    break;
-                }
-            }
-        }
+        delete_in_batches(pool, user_id, Doomed::Sealed(generation)).await?;
         Ok(())
     }
 }

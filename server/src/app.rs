@@ -125,6 +125,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
         )
         // This sets its own body limit, as the other upload below
         .route("/api/v2/vault/next/blobs/{id}", put(api::v2::moves::put_blob))
+        .route("/api/v2/vault/next/commit", post(api::v2::moves::commit))
         .route(
             "/api/v2/sync/push",
             post(api::v2::sync::push).layer(DefaultBodyLimit::max(config.max_payload_size)),

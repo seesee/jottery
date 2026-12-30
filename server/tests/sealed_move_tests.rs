@@ -1,5 +1,5 @@
-// Preparing a move: a second copy of a vault, one generation up, that nothing else
-// sees, and that only the device holding the move can write to.
+// Moving a vault: a second copy of it, one generation up, that nothing else sees and
+// that only the device holding the move can write to, and the switch to that copy.
 
 mod common;
 
@@ -15,7 +15,7 @@ use jottery_server::{
     api,
     app::build_app,
     config::Config,
-    db::{BlobRepository, ItemRepository, MoveRepository},
+    db::{BlobRepository, ItemRepository, MoveRepository, VaultRepository},
     models::SealedItem,
     AppState,
 };
@@ -27,6 +27,18 @@ use tower::ServiceExt;
 const MB: usize = 1024 * 1024;
 const NEXT: &str = "/api/v2/vault/next";
 const TABLES: [&str; 4] = ["items", "item_blobs", "blobs", "unused_blobs"];
+/// Where the old format keeps an account's data. `attachments_data` has no owner of
+/// its own: each of its rows is that of one row of `attachments_meta`.
+const OLD_TABLES: [&str; 8] = [
+    "notes",
+    "note_versions",
+    "note_attachments",
+    "attachments_meta",
+    "(SELECT m.user_id FROM attachments_data d JOIN attachments_meta m ON m.id = d.id)",
+    "saved_searches",
+    "note_deletions",
+    "wrapped_keys",
+];
 
 struct Fixture {
     db: TestDb,
@@ -229,8 +241,8 @@ impl Fixture {
             .unwrap()
     }
 
-    /// The running total must be what is there, measured from scratch.
-    async fn assert_total_is_right(&self, generation: i64) {
+    /// The counted size of a copy, measured from scratch.
+    async fn measured(&self, generation: i64) -> i64 {
         let mut conn = self.db.pool.acquire().await.unwrap();
         let mut measured: i64 = sqlx::query_scalar(
             "SELECT coalesce(sum(length(data)), 0) FROM blobs WHERE user_id = ? AND generation = ?",
@@ -252,13 +264,18 @@ impl Fixture {
                 .await
                 .unwrap();
         }
+        measured
+    }
+
+    /// The running total must be what is there.
+    async fn assert_total_is_right(&self, generation: i64) {
         let total: i64 =
             sqlx::query_scalar("SELECT prepared_bytes FROM vault_moves WHERE user_id = ?")
                 .bind(&self.user)
-                .fetch_one(&mut *conn)
+                .fetch_one(&self.db.pool)
                 .await
                 .unwrap();
-        assert_eq!(total, measured);
+        assert_eq!(total, self.measured(generation).await);
     }
 
     /// Give the account something in the old format.
@@ -1211,4 +1228,886 @@ async fn no_first_key_is_stored_while_a_move_exists() {
     assert_eq!(f.rows(generation).await, [0; 4]);
     let (status, reply) = first_key(f.second.clone()).await;
     assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+// The switch
+
+/// The old rows that `fill_old_copy` makes, by `OLD_TABLES`.
+const OLD_COPY: [i64; 8] = [1, 1, 1, 1, 1, 1, 1, 1];
+
+/// Something of everything the old format has: a note with a version and a file, a
+/// saved search, a deletion and a wrapped key.
+async fn fill_old_copy(f: &Fixture, key: &str) {
+    let mut with_file = note_with_attachments("n", "old", "2024-01-01T00:00:00Z", &["f"]);
+    with_file["contentHash"] = json!("hash-old");
+    let fields = json!({
+        "notes": [with_file, note("deleted", "old", "2024-01-01T00:00:00Z")],
+        "versions": [version("n", 1, "old")],
+        "attachments": [blob("f", b"file")],
+        "savedSearches": [saved_search("s", "old", "2024-01-01T00:00:00Z")],
+    });
+    push(&f.app, key, fields).await;
+    let deletion = json!({ "id": "deleted", "deletedAt": "2024-02-01T00:00:00Z" });
+    push(&f.app, key, json!({ "deletions": [deletion] })).await;
+    put_old_key(f, key, "old wrapped").await;
+}
+
+async fn put_old_key(f: &Fixture, key: &str, wrapped: &str) {
+    let body = json!({ "blob": wrapped, "kdfVersion": 1, "kdfIterations": 600_000 });
+    let (status, reply) =
+        call(&f.app, "PUT", "/api/v1/auth/wrapped-key", Some(key), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+}
+
+/// Everything about an account that a refused commit must leave alone.
+#[derive(Debug, PartialEq)]
+struct Standing {
+    vault: Value,
+    old_copy_expires_at: Option<String>,
+    sealed: Vec<[i64; 4]>,
+    old: [i64; 8],
+    storage_used: i64,
+}
+
+impl Fixture {
+    async fn vault(&self, key: &str) -> Value {
+        let (status, vault) = call(&self.app, "GET", "/api/v2/vault", Some(key), None).await;
+        assert_eq!(status, StatusCode::OK, "{vault}");
+        vault
+    }
+
+    async fn old_rows_of(&self, user: &str) -> [i64; 8] {
+        let mut counts = [0; 8];
+        for (count, table) in counts.iter_mut().zip(OLD_TABLES) {
+            let sql = format!("SELECT COUNT(*) FROM {table} WHERE user_id = ?");
+            *count = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+                .bind(user)
+                .fetch_one(&self.db.pool)
+                .await
+                .unwrap();
+        }
+        counts
+    }
+
+    async fn old_rows(&self) -> [i64; 8] {
+        self.old_rows_of(&self.user).await
+    }
+
+    async fn old_copy_expires_at(&self) -> Option<String> {
+        sqlx::query_scalar("SELECT old_copy_expires_at FROM vaults WHERE user_id = ?")
+            .bind(&self.user)
+            .fetch_optional(&self.db.pool)
+            .await
+            .unwrap()
+            .flatten()
+    }
+
+    async fn standing(&self) -> Standing {
+        let mut vault = self.vault(&self.key).await;
+        // Being told of a problem may count as activity
+        if let Some(found) = vault["move"].as_object_mut() {
+            found.remove("lastActivity");
+        }
+        let mut sealed = Vec::new();
+        for generation in 0..4 {
+            sealed.push(self.rows(generation).await);
+        }
+        Standing {
+            vault,
+            old_copy_expires_at: self.old_copy_expires_at().await,
+            sealed,
+            old: self.old_rows().await,
+            storage_used: self.storage_used().await,
+        }
+    }
+
+    /// Read the live copy to its end, as a device that converts it does: the time of
+    /// its wrapped key, and the cursor.
+    async fn read(&self, key: &str) -> (Value, Value) {
+        let vault = self.vault(key).await;
+        if vault["state"] == "ready" {
+            let named =
+                (vault["generation"].as_i64().unwrap(), vault["keyId"].as_str().unwrap().into());
+            let page = pull_sealed(&self.app, key, &named, "", Some(500)).await;
+            assert_eq!(page["hasMore"], false);
+            return (vault["keyUpdatedAt"].clone(), page["nextCursor"].clone());
+        }
+        let page = pull(&self.app, key, json!({ "cursor": "", "limit": 500 })).await;
+        assert_eq!(page["hasMore"], false);
+        let (_, wrapped) = call(&self.app, "GET", "/api/v1/auth/wrapped-key", Some(key), None).await;
+        (wrapped["updatedAt"].clone(), page["nextCursor"].clone())
+    }
+
+    /// A commit of the live copy as it is now, with these counts.
+    async fn commit_of(&self, key: &str, move_id: &str, items: i64, blobs: i64) -> Value {
+        let (key_updated_at, cursor) = self.read(key).await;
+        json!({
+            "moveId": move_id,
+            "keyId": new_key_id(),
+            "wrappedKey": "wrapped anew",
+            "keyUpdatedAt": key_updated_at,
+            "items": items,
+            "blobs": blobs,
+            "readUpTo": cursor,
+        })
+    }
+
+    async fn commit(&self, key: &str, body: &Value) -> (StatusCode, Value) {
+        call(&self.app, "POST", &format!("{NEXT}/commit"), Some(key), Some(body.clone())).await
+    }
+
+    async fn committed(&self, key: &str, body: &Value) -> Value {
+        let (status, reply) = self.commit(key, body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        reply
+    }
+
+    /// The code of a refusal, which must have changed nothing.
+    async fn refused(&self, body: &Value, code: &str) {
+        let before = self.standing().await;
+        assert_code(self.commit(&self.key, body).await, code);
+        assert_eq!(self.standing().await, before, "{code}");
+    }
+
+    /// Start a move and prepare one note with one file: (move id, generation).
+    async fn prepared(&self, key: &str) -> (String, i64) {
+        let (move_id, generation) = self.started(key, false).await;
+        let item = naming(sealed("note", "n", "new", &[]), &["f"]);
+        assert_eq!(self.stage(key, &move_id, [item]).await.0, StatusCode::NO_CONTENT);
+        let file = self.stage_file(key, &move_id, "f", vec![1; 40]).await;
+        assert_eq!(file.0, StatusCode::CREATED);
+        (move_id, generation)
+    }
+}
+
+/// A body with one field changed.
+fn with(body: &Value, field: &str, value: impl Into<Value>) -> Value {
+    let mut body = body.clone();
+    body[field] = value.into();
+    body
+}
+
+#[tokio::test]
+async fn the_switch_is_all_or_nothing() {
+    let f = setup().await;
+    let old = ready_vault(&f.app, &f.key).await;
+    let live = sealed("note", "n", "old", &[]);
+    push_sealed(&f.app, &f.key, &old, [live.clone()]).await;
+    let (move_id, generation) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    assert_eq!(pull_sealed(&f.app, &f.key, &old, "", None).await["items"], json!([live]));
+
+    let reply = f.committed(&f.key, &body).await;
+
+    let vault = f.vault(&f.second).await;
+    assert_eq!(vault["state"], "ready");
+    assert_eq!(vault["generation"], generation);
+    assert_eq!(vault["keyId"], body["keyId"]);
+    assert_eq!(vault["wrappedKey"], "wrapped anew");
+    assert_eq!(vault["move"], Value::Null);
+    assert_ne!(vault["keyUpdatedAt"], body["keyUpdatedAt"]);
+    assert_eq!(reply, json!({ "generation": generation, "keyUpdatedAt": vault["keyUpdatedAt"] }));
+
+    let new = (generation, body["keyId"].as_str().unwrap().to_string());
+    let pulled = pull_sealed(&f.app, &f.second, &new, "", None).await;
+    assert_eq!(pulled["items"], json!([naming(sealed("note", "n", "new", &[]), &["f"])]));
+    let uri = format!("/api/v2/blobs/f?generation={generation}&keyId={}", new.1);
+    let request = Request::builder()
+        .uri(uri)
+        .header("authorization", format!("Bearer {}", f.second))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(f.app.clone().oneshot(request).await.unwrap().status(), StatusCode::OK);
+
+    // Neither half of the old name works, alone or together
+    for named in [&old, &(old.0, new.1.clone()), &(new.0, old.1.clone())] {
+        let item = sealed("note", "late", "r1", &[]);
+        assert_code(try_push_sealed(&f.app, &f.second, named, [item]).await, "vault_changed");
+        let body = json!({ "generation": named.0, "keyId": named.1, "cursor": "" });
+        assert_code(
+            call(&f.app, "POST", "/api/v2/sync/pull", Some(&f.second), Some(body)).await,
+            "vault_changed",
+        );
+    }
+    // The move is over, for its own device too
+    assert_eq!(f.inspect(&f.key).await.0, StatusCode::NOT_FOUND);
+    assert_code(f.stage(&f.key, &move_id, [sealed("note", "p", "r", &[])]).await, "move_lost");
+    push_sealed(&f.app, &f.second, &new, [sealed("note", "n", "newer", &["new"])]).await;
+}
+
+#[tokio::test]
+async fn a_commit_that_cannot_be_kept_is_refused() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    let before = f.standing().await;
+
+    for (field, value) in [
+        ("keyId", json!("")),
+        ("keyId", json!("short")),
+        ("keyId", json!(format!("{}=", new_key_id()))),
+        ("wrappedKey", json!("")),
+        ("wrappedKey", Value::Null),
+        ("readUpTo", Value::Null),
+        ("items", json!("1")),
+        ("blobs", Value::Null),
+    ] {
+        let (status, reply) = f.commit(&f.key, &with(&body, field, value.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field} {value}: {reply}");
+    }
+    let too_long = with(&body, "wrappedKey", "x".repeat(8 * 1024 + 1));
+    assert_eq!(f.commit(&f.key, &too_long).await.0, StatusCode::PAYLOAD_TOO_LARGE);
+
+    assert_eq!(f.standing().await, before);
+    f.committed(&f.key, &body).await;
+}
+
+#[tokio::test]
+async fn a_commit_is_told_of_the_first_thing_to_put_right() {
+    for legacy in [false, true] {
+        let f = setup().await;
+        if legacy {
+            fill_old_copy(&f, &f.key).await;
+        } else {
+            let vault = ready_vault(&f.app, &f.key).await;
+            push_sealed(&f.app, &f.key, &vault, [sealed("note", "n", "old", &[])]).await;
+        }
+        let (move_id, _) = f.prepared(&f.key).await;
+        let right = f.commit_of(&f.key, &move_id, 1, 1).await;
+
+        // Everything is wrong, and then one thing less each time
+        let mut body = with(&right, "moveId", new_id());
+        body["keyUpdatedAt"] = json!("2026-01-01T00:00:00Z");
+        body["readUpTo"] = json!("v1.0");
+        body["items"] = json!(2);
+        body["blobs"] = json!(0);
+        for (code, field) in [
+            ("move_lost", "moveId"),
+            ("key_changed", "keyUpdatedAt"),
+            ("copy_changed", "readUpTo"),
+            ("copy_incomplete", "items"),
+            ("copy_incomplete", "blobs"),
+        ] {
+            f.refused(&body, code).await;
+            body[field] = right[field].clone();
+        }
+
+        f.committed(&f.key, &body).await;
+    }
+}
+
+#[tokio::test]
+async fn only_the_device_with_the_move_can_commit_it() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let stranger = account(&f.db).await;
+    let (_, theirs) = create_device(&f.db.pool, &stranger).await;
+    ready_vault(&f.app, &theirs).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    let before = f.standing().await;
+
+    for other in [&f.second, &theirs] {
+        assert_code(f.commit(other, &body).await, "move_lost");
+    }
+
+    // Nor can the device itself, once another has taken over
+    assert_eq!(f.standing().await, before);
+    f.idle(60).await;
+    f.started(&f.second, true).await;
+    f.refused(&body, "move_lost").await;
+}
+
+#[tokio::test]
+async fn after_copy_changed_the_rest_can_be_sent_and_committed() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    push_sealed(&f.app, &f.key, &vault, [sealed("note", "n", "old", &[])]).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let mut body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    push_sealed(&f.app, &f.second, &vault, [sealed("note", "late", "r1", &[])]).await;
+
+    f.refused(&body, "copy_changed").await;
+    let cursor = body["readUpTo"].as_str().unwrap();
+    let rest = pull_sealed(&f.app, &f.key, &vault, cursor, None).await;
+    assert_eq!(ids(&rest["items"]), ["late"]);
+    f.staged(&move_id, [sealed("note", "late", "s1", &[])]).await;
+    body["readUpTo"] = rest["nextCursor"].clone();
+    body["items"] = json!(2);
+
+    let generation = f.committed(&f.key, &body).await["generation"].as_i64().unwrap();
+    let new = (generation, body["keyId"].as_str().unwrap().to_string());
+    let pulled = pull_sealed(&f.app, &f.second, &new, "", None).await;
+    assert_eq!(ids(&pulled["items"]), ["late", "n"]);
+}
+
+#[tokio::test]
+async fn a_file_that_arrives_late_is_noticed() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    push_sealed(&f.app, &f.key, &vault, [naming(sealed("note", "n", "old", &[]), &["f"])]).await;
+    let (move_id, _) = f.started(&f.key, false).await;
+    f.staged(&move_id, [naming(sealed("note", "n", "new", &[]), &["f"])]).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 0).await;
+
+    let uri = format!("/api/v2/blobs/f?generation=1&keyId={}", vault.1);
+    assert_eq!(f.put_file(&uri, &f.second, vec![1; 40]).await.0, StatusCode::CREATED);
+
+    f.refused(&body, "copy_changed").await;
+}
+
+#[tokio::test]
+async fn whatever_a_pull_of_the_old_format_returns_is_noticed() {
+    const LATER: &str = "2024-03-01T00:00:00Z";
+    for (what, change) in [
+        ("a note", json!({ "notes": [note("another", "x", LATER)] })),
+        ("a saved search", json!({ "savedSearches": [saved_search("s", "x", LATER)] })),
+        ("a deletion", json!({ "deletions": [{ "id": "n", "deletedAt": LATER }] })),
+        ("a file", json!({ "attachments": [blob("late", b"file")] })),
+    ] {
+        let f = setup().await;
+        fill_old_copy(&f, &f.key).await;
+        let waiting = note_with_attachments("w", "x", "2024-01-01T00:00:00Z", &["late"]);
+        push(&f.app, &f.key, json!({ "notes": [waiting] })).await;
+        let (move_id, _) = f.prepared(&f.key).await;
+        let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+
+        push(&f.app, &f.second, change).await;
+
+        let (_, reply) = f.commit(&f.key, &body).await;
+        assert_eq!(reply["code"], "copy_changed", "{what}: {reply}");
+        let body = with(&body, "readUpTo", f.read(&f.key).await.1);
+        f.committed(&f.key, &body).await;
+    }
+
+    // A version is only ever sent with its note, and comes after it: here, on the
+    // next page
+    let f = setup().await;
+    let mut with_version = note("n", "x", LATER);
+    with_version["contentHash"] = json!("hash");
+    push(&f.app, &f.key, json!({ "notes": [with_version], "versions": [version("n", 1, "x")] }))
+        .await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let page = pull(&f.app, &f.key, json!({ "cursor": "", "limit": 1 })).await;
+    assert_eq!((ids(&page["notes"]), &page["versions"]), (vec!["n".to_string()], &json!([])));
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    f.refused(&with(&body, "readUpTo", page["nextCursor"].clone()), "copy_changed").await;
+    f.committed(&f.key, &body).await;
+}
+
+#[tokio::test]
+async fn a_cursor_the_server_did_not_give_counts_as_none() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    push_sealed(&f.app, &f.key, &vault, [sealed("note", "n", "old", &[])]).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+
+    // The last is ahead of all there is, as after a restore from a backup
+    for cursor in ["", "1", "v1.-1", "v1.99"] {
+        f.refused(&with(&body, "readUpTo", cursor), "copy_changed").await;
+    }
+}
+
+#[tokio::test]
+async fn a_password_changed_during_a_move_is_noticed() {
+    for legacy in [false, true] {
+        let f = setup().await;
+        let vault = if legacy {
+            fill_old_copy(&f, &f.key).await;
+            None
+        } else {
+            Some(ready_vault(&f.app, &f.key).await)
+        };
+        let (move_id, _) = f.prepared(&f.key).await;
+        let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+
+        match vault {
+            None => put_old_key(&f, &f.second, "another password").await,
+            Some((generation, key_id)) => {
+                let rewrap = json!({
+                    "generation": generation, "keyId": key_id,
+                    "wrappedKey": "another password", "replace": true,
+                });
+                let (status, reply) =
+                    call(&f.app, "PUT", "/api/v2/vault/key", Some(&f.second), Some(rewrap)).await;
+                assert_eq!(status, StatusCode::OK, "{reply}");
+            }
+        }
+
+        f.refused(&body, "key_changed").await;
+        // The time is compared as text, exactly as it was given
+        let now = f.read(&f.key).await.0;
+        let another_spelling = now.as_str().unwrap().replace("+00:00", "Z");
+        f.refused(&with(&body, "keyUpdatedAt", another_spelling), "key_changed").await;
+        f.refused(&with(&body, "keyUpdatedAt", Value::Null), "key_changed").await;
+        f.committed(&f.key, &with(&body, "keyUpdatedAt", now)).await;
+    }
+}
+
+#[tokio::test]
+async fn an_account_without_a_wrapped_key_says_so() {
+    let f = setup().await;
+    f.make_legacy().await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    assert_eq!(body["keyUpdatedAt"], Value::Null);
+    f.refused(&with(&body, "keyUpdatedAt", "2026-01-01T00:00:00Z"), "key_changed").await;
+
+    // One that arrives during the move is a change too
+    put_old_key(&f, &f.second, "first").await;
+    f.refused(&body, "key_changed").await;
+    f.sql("DELETE FROM wrapped_keys WHERE user_id = ?").await;
+
+    f.committed(&f.key, &body).await;
+}
+
+#[tokio::test]
+async fn the_same_commit_twice_gives_the_same_answer() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    let first = f.committed(&f.key, &body).await;
+    let after = f.standing().await;
+    let mut events = f.state.sync_broadcast.subscribe();
+
+    assert_eq!(f.committed(&f.key, &body).await, first);
+    assert_eq!(f.standing().await, after);
+    assert!(events.try_recv().is_err(), "a live event for nothing");
+
+    // Even once another device has started a move, which goes on
+    let (theirs, generation) = f.prepared(&f.second).await;
+    assert_eq!(f.committed(&f.key, &body).await, first);
+    assert_eq!(f.rows(generation).await, [1, 1, 1, 0]);
+    let next = f.commit_of(&f.second, &theirs, 1, 1).await;
+    f.committed(&f.second, &next).await;
+
+    // Once that is done, the key is no longer this one
+    assert_code(f.commit(&f.key, &body).await, "move_lost");
+}
+
+#[tokio::test]
+async fn a_key_cannot_be_replaced_by_itself() {
+    let f = setup().await;
+    let (_, key_id) = ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    let before = f.standing().await;
+
+    let (status, reply) = f.commit(&f.key, &with(&body, "keyId", key_id)).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert_eq!(f.standing().await, before);
+    f.committed(&f.key, &body).await;
+}
+
+#[tokio::test]
+async fn of_two_commits_of_one_move_both_get_the_answer() {
+    let f = setup().await;
+    for _ in 0..20 {
+        let user = account(&f.db).await;
+        let (device, key) = named_device(&f.db, &user, "Laptop").await;
+        ready_vault(&f.app, &key).await;
+        let (move_id, generation) = f.prepared(&key).await;
+        let body = f.commit_of(&key, &move_id, 1, 1).await;
+        let mut events = f.state.sync_broadcast.subscribe();
+
+        let (first, second) =
+            race(&f.db.pool, f.commit(&key, &body), f.commit(&key, &body)).await;
+
+        assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+        assert_eq!(first, second);
+        assert_eq!(first.1["generation"], generation);
+        assert_eq!(events.try_recv().unwrap().source_client_id, device);
+        assert!(events.try_recv().is_err(), "it switched twice");
+        assert_eq!(f.rows_of(&user, generation).await, [1, 1, 1, 0]);
+    }
+}
+
+#[tokio::test]
+async fn a_push_racing_the_commit_is_never_lost() {
+    let f = setup().await;
+    let (mut pushed_first, mut committed_first) = (0, 0);
+
+    for round in 0..20 {
+        let user = account(&f.db).await;
+        let (_, laptop) = named_device(&f.db, &user, "Laptop").await;
+        let (_, phone) = named_device(&f.db, &user, "Phone").await;
+        let old = ready_vault(&f.app, &laptop).await;
+        let (move_id, generation) = f.prepared(&laptop).await;
+        let body = f.commit_of(&laptop, &move_id, 1, 1).await;
+
+        // By turns, as the first of the two has a head start
+        let push = try_push_sealed(&f.app, &phone, &old, [sealed("note", "late", "r1", &[])]);
+        let commit = f.commit(&laptop, &body);
+        let (push, commit) = if round % 2 == 0 {
+            race(&f.db.pool, push, commit).await
+        } else {
+            let (commit, push) = race(&f.db.pool, commit, push).await;
+            (push, commit)
+        };
+
+        if push.0 == StatusCode::OK {
+            // It is where the account still looks
+            assert_code(commit, "copy_changed");
+            let pulled = pull_sealed(&f.app, &laptop, &old, "", None).await;
+            assert_eq!(ids(&pulled["items"]), ["late"]);
+            pushed_first += 1;
+        } else {
+            assert_code(push, "vault_changed");
+            assert_eq!(commit.0, StatusCode::OK, "{}", commit.1);
+            assert_eq!(f.rows_of(&user, generation).await, [1, 1, 1, 0]);
+            assert_eq!(f.rows_of(&user, old.0).await, [0; 4]);
+            committed_first += 1;
+        }
+    }
+    assert!(pushed_first > 0 && committed_first > 0, "{pushed_first} to {committed_first}");
+}
+
+#[tokio::test]
+async fn an_upgrade_keeps_the_old_copy_for_thirty_days() {
+    let f = setup().await;
+    fill_old_copy(&f, &f.key).await;
+    assert_eq!(f.old_rows().await, OLD_COPY);
+    // What an earlier move left goes all the same
+    leave_rows(&f, &f.user, 1).await;
+    let (move_id, generation) = f.prepared(&f.key).await;
+    assert_eq!(generation, 2);
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+
+    let reply = f.committed(&f.key, &body).await;
+
+    let time = |text: &str| chrono::DateTime::parse_from_rfc3339(text).unwrap();
+    let switched = time(reply["keyUpdatedAt"].as_str().unwrap());
+    let expires = time(&f.old_copy_expires_at().await.unwrap());
+    assert_eq!(expires - switched, chrono::Duration::days(30));
+    assert_eq!(f.old_rows().await, OLD_COPY);
+    assert_eq!(f.rows(1).await, [0; 4]);
+    assert_eq!(f.rows(2).await, [1, 1, 1, 0]);
+
+    // The same commit again doesn't cut it short
+    f.committed(&f.key, &body).await;
+    assert_eq!(f.old_rows().await, OLD_COPY);
+}
+
+#[tokio::test]
+async fn replacing_the_key_deletes_every_earlier_copy() {
+    let f = setup().await;
+    fill_old_copy(&f, &f.key).await;
+    let stranger = account(&f.db).await;
+    let (_, theirs) = create_device(&f.db.pool, &stranger).await;
+    fill_old_copy(&f, &theirs).await;
+    let (their_move, _) = f.prepared(&theirs).await;
+    let theirs_body = f.commit_of(&theirs, &their_move, 1, 1).await;
+    f.committed(&theirs, &theirs_body).await;
+
+    let (move_id, _) = f.prepared(&f.key).await;
+    f.committed(&f.key, &f.commit_of(&f.key, &move_id, 1, 1).await).await;
+    // Well inside the thirty days
+    assert_eq!(f.old_rows().await, OLD_COPY);
+    let (move_id, generation) = f.prepared(&f.key).await;
+    assert_eq!(generation, 2);
+
+    f.committed(&f.key, &f.commit_of(&f.key, &move_id, 1, 1).await).await;
+
+    assert_eq!(f.old_rows().await, [0; 8]);
+    assert_eq!(f.rows(1).await, [0; 4]);
+    assert_eq!(f.rows(2).await, [1, 1, 1, 0]);
+    // None is kept any more, so there is nothing for housekeeping to look for
+    assert_eq!(f.old_copy_expires_at().await, None);
+    // The same ids in another account
+    assert_eq!(f.old_rows_of(&stranger).await, OLD_COPY);
+    assert_eq!(f.rows_of(&stranger, 1).await, [1, 1, 1, 0]);
+}
+
+#[tokio::test]
+async fn a_cleanup_cut_short_is_finished_when_the_commit_is_sent_again() {
+    let f = setup().await;
+    fill_old_copy(&f, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    f.committed(&f.key, &f.commit_of(&f.key, &move_id, 1, 1).await).await;
+    let (move_id, generation) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    sqlx::query("CREATE TRIGGER stop BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'stop'); END")
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+    let mut events = f.state.sync_broadcast.subscribe();
+
+    // It can't say that every earlier copy is gone
+    assert_eq!(f.commit(&f.key, &body).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+    // But the switch is made, the others know, and the old key went with it
+    assert_eq!(f.vault(&f.key).await["generation"], generation);
+    assert!(events.try_recv().is_ok());
+    assert_eq!(f.old_rows().await, [1, 1, 1, 1, 1, 1, 1, 0]);
+
+    sqlx::query("DROP TRIGGER stop").execute(&f.db.pool).await.unwrap();
+    assert_eq!(f.committed(&f.key, &body).await["generation"], generation);
+    assert_eq!(f.old_rows().await, [0; 8]);
+    assert_eq!(f.rows(1).await, [0; 4]);
+}
+
+#[tokio::test]
+async fn every_other_device_hears_of_the_switch() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, _) = f.prepared(&f.key).await;
+    let body = f.commit_of(&f.key, &move_id, 1, 1).await;
+    let mut events = f.state.sync_broadcast.subscribe();
+    f.refused(&with(&body, "items", 7), "copy_incomplete").await;
+    assert!(events.try_recv().is_err(), "a live event for a refusal");
+
+    f.committed(&f.key, &body).await;
+
+    let event = events.try_recv().expect("no live event");
+    assert_eq!((event.user_id, event.source_client_id), (f.user.clone(), f.device.clone()));
+    assert!(events.try_recv().is_err(), "more than one");
+}
+
+#[tokio::test]
+async fn an_emptied_account_is_not_brought_back() {
+    // By the old route's deletion, and as an account that has moved will be. Even a
+    // key id that was left there doesn't make the commit look like one sent again
+    for sql in [
+        "DELETE FROM notes WHERE user_id = ?",
+        "INSERT INTO vaults (user_id, state, generation) VALUES (?, 'empty', 1)",
+        "INSERT INTO vaults (user_id, state, generation, key_id)
+         VALUES (?, 'empty', 1, 'AAAAAAAAAAAAAAAAAAAAAA')",
+    ] {
+        let f = setup().await;
+        f.make_legacy().await;
+        let (move_id, generation) = f.prepared(&f.key).await;
+        // Out of date in every way, as this has to come before the rest
+        let mut body = f.commit_of(&f.key, &move_id, 2, 2).await;
+        body["keyUpdatedAt"] = json!("2026-01-01T00:00:00Z");
+        body["keyId"] = json!("AAAAAAAAAAAAAAAAAAAAAA");
+        f.sql(sql).await;
+
+        f.refused(&body, "vault_changed").await;
+
+        assert_eq!(f.vault(&f.key).await["state"], "empty");
+        assert_code(f.start(&f.key, false).await, "vault_changed");
+        assert_eq!(f.rows(generation).await, [0; 4]);
+        let vault = ready_vault(&f.app, &f.second).await;
+        assert_eq!(pull_sealed(&f.app, &f.second, &vault, "", None).await["items"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn versions_of_a_deleted_note_are_left_out() {
+    let f = setup().await;
+    ready_vault(&f.app, &f.key).await;
+    let (move_id, generation) = f.started(&f.key, false).await;
+    f.staged(
+        &move_id,
+        [
+            naming(version_of("deleted", "d1"), &["only d1", "both"]),
+            naming(version_of("deleted", "d2"), &["only d2"]),
+            gone("deleted", "r"),
+            naming(version_of("kept", "k1"), &["both"]),
+            sealed("note", "kept", "r", &[]),
+            // Its note may have been left behind, but isn't deleted
+            version_of("absent", "a1"),
+        ],
+    )
+    .await;
+    for file in ["only d1", "only d2", "both"] {
+        let reply = f.stage_file(&f.key, &move_id, &file.replace(' ', "%20"), vec![1; 40]).await;
+        assert_eq!(reply.0, StatusCode::CREATED);
+    }
+    assert_eq!(f.unused(generation).await, Vec::<String>::new());
+    let body = f.commit_of(&f.key, &move_id, 6, 3).await;
+    // Not what will be left, but what was sent
+    f.refused(&with(&body, "items", 4), "copy_incomplete").await;
+
+    f.committed(&f.key, &body).await;
+
+    let new = (generation, body["keyId"].as_str().unwrap().to_string());
+    let pulled = pull_sealed(&f.app, &f.key, &new, "", None).await;
+    assert_eq!(ids(&pulled["items"]), ["a1", "deleted", "k1", "kept"]);
+    assert_eq!(f.rows(generation).await, [4, 1, 3, 2]);
+    assert_eq!(f.unused(generation).await, ["only d1", "only d2"]);
+}
+
+#[tokio::test]
+async fn the_storage_used_becomes_that_of_the_new_copy() {
+    let f = setup().await;
+    let vault = ready_vault(&f.app, &f.key).await;
+    push_sealed(&f.app, &f.key, &vault, [sealed_with_data("note", "n", "r", &[], &[2; 5000])]).await;
+    let (move_id, generation) = f.started(&f.key, false).await;
+    f.staged(
+        &move_id,
+        [
+            naming(version_of("deleted", "d1"), &["f"]),
+            version_of("deleted", "d2"),
+            gone("deleted", "r"),
+            naming(sealed("note", "n", "r", &["a"]), &["f"]),
+        ],
+    )
+    .await;
+    f.stage_file(&f.key, &move_id, "f", vec![1; 700]).await;
+
+    f.committed(&f.key, &f.commit_of(&f.key, &move_id, 4, 1).await).await;
+
+    assert_eq!(f.storage_used().await, f.measured(generation).await);
+}
+
+// Deleting earlier copies
+
+#[tokio::test]
+async fn earlier_generations_go_and_no_other() {
+    let f = setup().await;
+    let stranger = account(&f.db).await;
+    create_device(&f.db.pool, &stranger).await;
+    f.sql(
+        "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key)
+         VALUES (?, 'ready', 5, 'key', 'wrapped')",
+    )
+    .await;
+    f.sql(
+        "INSERT INTO vault_moves (user_id, move_id, generation, started_at, active_at)
+         VALUES (?, 'm', 8, '', '')",
+    )
+    .await;
+    leave_rows(&f, &stranger, 1).await;
+    for generation in [1, 3, 5, 7, 8, 9] {
+        leave_rows(&f, &f.user, generation).await;
+    }
+    // Something in only one of the tables counts too
+    f.sql(
+        "INSERT INTO unused_blobs (user_id, generation, blob_id, since) VALUES (?, 4, 'f', '')",
+    )
+    .await;
+
+    VaultRepository::delete_generations_below(&f.db.pool, &f.user, 5).await.unwrap();
+
+    for generation in [1, 3, 4] {
+        assert_eq!(f.rows(generation).await, [0; 4], "{generation}");
+    }
+    for generation in [5, 7, 8, 9] {
+        assert_eq!(f.rows(generation).await, [1, 1, 2, 1], "{generation}");
+    }
+
+    // However it is called, not what is in use
+    VaultRepository::delete_generations_below(&f.db.pool, &f.user, 9).await.unwrap();
+
+    assert_eq!(f.rows(7).await, [0; 4]);
+    for generation in [5, 8, 9] {
+        assert_eq!(f.rows(generation).await, [1, 1, 2, 1], "{generation}");
+    }
+    assert_eq!(f.rows_of(&stranger, 1).await, [1, 1, 2, 1]);
+}
+
+#[tokio::test]
+async fn an_old_copy_goes_only_when_it_has_expired() {
+    let f = setup().await;
+    let stranger = account(&f.db).await;
+    let (_, theirs) = create_device(&f.db.pool, &stranger).await;
+    for key in [&f.key, &theirs] {
+        fill_old_copy(&f, key).await;
+    }
+    let submitted = "INSERT INTO inbox_items (id, user_id, content, tags, created_at, source, size_bytes)
+         VALUES ('i', ?, 'x', '[]', '2026-01-01T00:00:00Z', 'api', 1)";
+    f.sql(submitted).await;
+    let sequence = "SELECT last_seq FROM sync_state WHERE user_id = ?";
+    let last_seq: i64 =
+        sqlx::query_scalar(sequence).bind(&f.user).fetch_one(&f.db.pool).await.unwrap();
+
+    // An account that hasn't moved has no row, and this is all there is of its notes
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+    assert_eq!(f.old_rows().await, OLD_COPY, "not moved");
+
+    f.sql(
+        "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key)
+         VALUES (?, 'ready', 1, 'key', 'wrapped')",
+    )
+    .await;
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+    assert_eq!(f.old_rows().await, OLD_COPY, "no time set");
+
+    f.sql("UPDATE vaults SET old_copy_expires_at = '9999-01-01T00:00:00+00:00' WHERE user_id = ?")
+        .await;
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+    assert_eq!(f.old_rows().await, OLD_COPY, "not yet");
+
+    f.sql(
+        "UPDATE vaults SET state = 'empty', old_copy_expires_at = '2026-01-01T00:00:00+00:00'
+         WHERE user_id = ?",
+    )
+    .await;
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+    assert_eq!(f.old_rows().await, OLD_COPY, "not ready");
+
+    f.sql("UPDATE vaults SET state = 'ready' WHERE user_id = ?").await;
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+    assert_eq!(f.old_rows().await, [0; 8]);
+    assert_eq!(f.old_copy_expires_at().await, None);
+
+    // Nothing that isn't part of it: the new vault goes on using the sequence
+    assert_eq!(f.old_rows_of(&stranger).await, OLD_COPY);
+    let still: i64 =
+        sqlx::query_scalar(sequence).bind(&f.user).fetch_one(&f.db.pool).await.unwrap();
+    assert_eq!(still, last_seq);
+    let inbox: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_items WHERE user_id = ?")
+        .bind(&f.user)
+        .fetch_one(&f.db.pool)
+        .await
+        .unwrap();
+    assert_eq!(inbox, 1);
+}
+
+/// More than two batches of versions and files in an old copy that has expired.
+async fn fill_expired_old_copy(f: &Fixture) {
+    fill_old_copy(f, &f.key).await;
+    for sql in [
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 1201)
+         INSERT INTO note_versions (user_id, version_key, note_id, version, created_at, synced_at,
+                                    server_synced_at, content, tags, attachments, reason)
+         SELECT ?, 'n:' || i, 'n', i, '', '', '', 'x', '[]', '[]', 'sync' FROM n",
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 45)
+         INSERT INTO attachments_meta (id, attachment_id, user_id, filename, mime_type, size,
+                                       created_at)
+         SELECT 'blob ' || i, 'f' || i, ?, 'x', 'x', 1, '' FROM n",
+        "INSERT INTO attachments_data (id, data, created_at)
+         SELECT id, x'02', '' FROM attachments_meta WHERE user_id = ? AND id LIKE 'blob %'",
+        "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key, old_copy_expires_at)
+         VALUES (?, 'ready', 1, 'key', 'wrapped', '2026-01-01T00:00:00+00:00')",
+    ] {
+        f.sql(sql).await;
+    }
+    assert_eq!(f.old_rows().await, [1, 1201, 1, 45, 45, 1, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_large_old_copy_goes_whole() {
+    let f = setup().await;
+    fill_expired_old_copy(&f).await;
+
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+
+    assert_eq!(f.old_rows().await, [0; 8]);
+}
+
+#[tokio::test]
+async fn an_old_copy_that_is_to_stay_after_all_keeps_the_rest() {
+    let f = setup().await;
+    fill_expired_old_copy(&f).await;
+    // As part of the first batch, so before the second
+    sqlx::query(
+        "CREATE TRIGGER keep AFTER DELETE ON note_versions BEGIN
+             UPDATE vaults SET old_copy_expires_at = '9999-01-01T00:00:00+00:00'
+             WHERE user_id = OLD.user_id;
+         END",
+    )
+    .execute(&f.db.pool)
+    .await
+    .unwrap();
+
+    VaultRepository::delete_old_copy(&f.db.pool, &f.user).await.unwrap();
+
+    assert_eq!(f.old_rows().await, [1, 701, 1, 45, 45, 1, 1, 1]);
+    assert!(f.old_copy_expires_at().await.is_some());
 }

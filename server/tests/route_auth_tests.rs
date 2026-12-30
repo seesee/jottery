@@ -32,6 +32,7 @@ const DEVICE_ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v2/vault/next"),
     ("PUT", "/api/v2/vault/next/items"),
     ("PUT", "/api/v2/vault/next/blobs/{id}"),
+    ("POST", "/api/v2/vault/next/commit"),
     ("POST", "/api/v2/sync/push"),
     ("POST", "/api/v2/sync/pull"),
     ("GET", "/api/v2/items/{kind}/{id}"),

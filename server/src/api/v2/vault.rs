@@ -1,6 +1,6 @@
 use axum::{
     extract::State,
-    http::{header::IF_MATCH, HeaderMap, StatusCode},
+    http::{header::IF_MATCH, HeaderMap},
     Json,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -37,10 +37,19 @@ pub struct PutKeyRequest {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct PutKeyResponse {
-    generation: i64,
+pub struct KeyResponse {
+    pub(super) generation: i64,
     /// What a client sends as `If-Match` to write only over this wrapped key.
-    key_updated_at: String,
+    pub(super) key_updated_at: Option<String>,
+}
+
+/// Reject a key id no client could have derived, or a wrapped key none could open.
+pub(super) fn validate_key(key_id: &str, wrapped_key: &str) -> AppResult<()> {
+    // Sixteen bytes as base64url without padding, and no other spelling of them
+    if !URL_SAFE_NO_PAD.decode(key_id).is_ok_and(|bytes| bytes.len() == 16) {
+        return Err(AppError::BadRequest("Invalid key id".to_string()));
+    }
+    validate_wrapped_blob(wrapped_key)
 }
 
 /// Where the account stands, its wrapped key, and any move in progress.
@@ -64,17 +73,13 @@ pub async fn put_key(
     AuthClient(client): AuthClient,
     headers: HeaderMap,
     Json(req): Json<PutKeyRequest>,
-) -> AppResult<Json<PutKeyResponse>> {
+) -> AppResult<Json<KeyResponse>> {
     let generation = req
         .generation
         .as_i64()
         .filter(|generation| (1..=MAX_GENERATION).contains(generation))
         .ok_or_else(|| AppError::BadRequest("Invalid generation".to_string()))?;
-    // Sixteen bytes as base64url without padding, and no other spelling of them
-    if !URL_SAFE_NO_PAD.decode(&req.key_id).is_ok_and(|bytes| bytes.len() == 16) {
-        return Err(AppError::BadRequest("Invalid key id".to_string()));
-    }
-    validate_wrapped_blob(&req.wrapped_key)?;
+    validate_key(&req.key_id, &req.wrapped_key)?;
     // The old route takes a write with no condition, for clients already released.
     // There are none here.
     if req.replace.is_none() && !headers.contains_key(IF_MATCH) {
@@ -123,12 +128,7 @@ pub async fn put_key(
             WriteCondition::IfAbsent => true,
         };
         if lost {
-            return Err(AppError::Coded {
-                status: StatusCode::CONFLICT,
-                code: "key_changed",
-                message: "The wrapped key has changed since it was read".to_string(),
-                extra: None,
-            });
+            return Err(VaultRepository::key_changed());
         }
         VaultRepository::replace_wrapped_key(
             &mut tx,
@@ -145,5 +145,5 @@ pub async fn put_key(
 
     tracing::info!("Sealed key stored for user_id={}", client.user_id);
 
-    Ok(Json(PutKeyResponse { generation, key_updated_at: now }))
+    Ok(Json(KeyResponse { generation, key_updated_at: Some(now) }))
 }

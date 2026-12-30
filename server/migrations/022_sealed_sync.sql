@@ -16,7 +16,7 @@ CREATE TABLE vaults (
     key_id TEXT,
     wrapped_key TEXT,                       -- Opaque: only a client can unwrap it
     key_updated_at TEXT,
-    old_copy_expires_at TEXT,               -- When the kept old copy may be removed
+    old_copy_expires_at TEXT,               -- When the kept old copy may be removed; NULL if none is
     -- A device can only join a ready vault by unwrapping its key
     CHECK (state != 'ready' OR (key_id IS NOT NULL AND wrapped_key IS NOT NULL))
 );

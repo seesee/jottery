@@ -312,6 +312,7 @@ async fn sealed_pushes_pulls_and_files_are_bulk_requests() {
         .route("/api/v2/vault/next", get(|| async { "done" }))
         .route("/api/v2/vault/next/items", get(|| async { "done" }))
         .route("/api/v2/vault/next/blobs/{id}", get(|| async { "done" }))
+        .route("/api/v2/vault/next/commit", get(|| async { "done" }))
         .route("/api/v2/vault", get(|| async { "done" }))
         .layer(axum::middleware::from_fn_with_state(limits, enforce));
 
@@ -322,5 +323,6 @@ async fn sealed_pushes_pulls_and_files_are_bulk_requests() {
     assert_eq!(send(&app, "/api/v2/vault/next").await, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(send(&app, "/api/v2/vault/next/items").await, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(send(&app, "/api/v2/vault/next/blobs/f").await, StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(send(&app, "/api/v2/vault/next/commit").await, StatusCode::REQUEST_TIMEOUT);
     assert_eq!(send(&app, "/api/v2/vault").await, StatusCode::OK);
 }

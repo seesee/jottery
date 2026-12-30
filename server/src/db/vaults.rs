@@ -1,10 +1,22 @@
 use axum::http::StatusCode;
-use sqlx::SqliteConnection;
+use sqlx::{SqliteConnection, SqlitePool};
 
+use super::moves::{delete_in_batches, Doomed, MoveRepository};
 use crate::{
     error::{AppError, AppResult},
     models::{MoveInfo, Vault, VaultState},
 };
+
+/// A copy that a move has prepared, and the key it is sealed under.
+///
+/// Deliberately not `Debug`, so that a `{:?}` can't log the wrapped key or key id.
+pub struct PreparedCopy<'a> {
+    pub generation: i64,
+    pub key_id: &'a str,
+    pub wrapped_key: &'a str,
+    /// Its counted size.
+    pub bytes: i64,
+}
 
 /// Each account's sealed vault. These take a connection rather than the pool, so
 /// that a write can check the vault inside its own transaction.
@@ -70,6 +82,15 @@ impl VaultRepository {
             status: StatusCode::CONFLICT,
             code: "vault_changed",
             message: "The vault on the server has changed".to_string(),
+            extra: None,
+        }
+    }
+
+    pub fn key_changed() -> AppError {
+        AppError::Coded {
+            status: StatusCode::CONFLICT,
+            code: "key_changed",
+            message: "The wrapped key has changed since it was read".to_string(),
             extra: None,
         }
     }
@@ -155,5 +176,139 @@ impl VaultRepository {
         .bind(client_id)
         .fetch_optional(conn)
         .await
+    }
+
+    /// When the wrapped copy of the account's key was last written, exactly as the
+    /// server gives it to clients. `None` if it has no key, as an account that hasn't
+    /// moved may not.
+    pub async fn key_time(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        vault: &Vault,
+    ) -> Result<Option<String>, sqlx::Error> {
+        if vault.state != VaultState::Legacy {
+            return Ok(vault.key_updated_at.clone());
+        }
+        sqlx::query_scalar("SELECT updated_at FROM wrapped_keys WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(conn)
+            .await
+    }
+
+    /// Whether anything a pull returns has changed after the sequence `from`, in the
+    /// old tables for an account that hasn't moved.
+    pub async fn has_changed_since(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        vault: &Vault,
+        from: i64,
+    ) -> Result<bool, sqlx::Error> {
+        if vault.state == VaultState::Legacy {
+            // What `cursor_page` reads. A file isn't here: one that arrives late gives
+            // its note a new sequence
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM notes WHERE user_id = ?1 AND change_seq > ?2)
+                     OR EXISTS (SELECT 1 FROM note_versions WHERE user_id = ?1 AND change_seq > ?2)
+                     OR EXISTS (SELECT 1 FROM saved_searches WHERE user_id = ?1 AND change_seq > ?2)
+                     OR EXISTS (SELECT 1 FROM note_deletions WHERE user_id = ?1 AND change_seq > ?2)",
+            )
+            .bind(user_id)
+            .bind(from)
+        } else {
+            sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM items
+                                WHERE user_id = ? AND generation = ? AND seq > ?)",
+            )
+            .bind(user_id)
+            .bind(vault.generation)
+            .bind(from)
+        }
+        .fetch_one(conn)
+        .await
+    }
+
+    /// Make a prepared copy the account's vault, in place of whatever it has. The
+    /// caller has checked in the same transaction that it may, and ends the move.
+    /// What is in the old tables may go at `old_copy_expires_at`.
+    pub async fn switch(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        copy: &PreparedCopy<'_>,
+        now: &str,
+        old_copy_expires_at: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key, key_updated_at,
+                                 old_copy_expires_at)
+             VALUES (?, 'ready', ?, ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               generation = excluded.generation,
+               key_id = excluded.key_id,
+               wrapped_key = excluded.wrapped_key,
+               key_updated_at = excluded.key_updated_at,
+               old_copy_expires_at = excluded.old_copy_expires_at",
+        )
+        .bind(user_id)
+        .bind(copy.generation)
+        .bind(copy.key_id)
+        .bind(copy.wrapped_key)
+        .bind(now)
+        .bind(old_copy_expires_at)
+        .execute(&mut *conn)
+        .await?;
+
+        sqlx::query("UPDATE users SET storage_used_bytes = ? WHERE id = ?")
+            .bind(copy.bytes)
+            .bind(user_id)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Delete the wrapped key from before the account moved, if it is still kept.
+    pub async fn delete_old_key(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("DELETE FROM wrapped_keys WHERE user_id = ?")
+            .bind(user_id)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Delete every generation below this one that nothing uses.
+    pub async fn delete_generations_below(
+        pool: &SqlitePool,
+        user_id: &str,
+        generation: i64,
+    ) -> Result<(), sqlx::Error> {
+        let mut below = generation;
+        loop {
+            let mut conn = pool.acquire().await?;
+            let found = MoveRepository::highest_below(&mut conn, user_id, below).await?;
+            drop(conn);
+            let Some(found) = found else {
+                return Ok(());
+            };
+            MoveRepository::delete_copy(pool, user_id, found).await?;
+            // Down from there even if it had to stay, so that this ends
+            below = found;
+        }
+    }
+
+    /// Delete what an account that has moved still has in the old tables, wrapped key
+    /// included, if the time it is kept until has passed.
+    pub async fn delete_old_copy(pool: &SqlitePool, user_id: &str) -> Result<(), sqlx::Error> {
+        let now = chrono::Utc::now().to_rfc3339();
+        if !delete_in_batches(pool, user_id, Doomed::Old { now: &now }).await? {
+            return Ok(());
+        }
+        // Last, so that a deletion cut short is still seen as due
+        sqlx::query("UPDATE vaults SET old_copy_expires_at = NULL WHERE user_id = ?")
+            .bind(user_id)
+            .execute(pool)
+            .await?;
+        Ok(())
     }
 }

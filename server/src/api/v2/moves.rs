@@ -1,5 +1,6 @@
 //! Moving a vault: preparing a second copy of it, sealed under a new key, beside
-//! the one in use. One device does it, and until the switch nothing else changes.
+//! the one in use, and the switch to that copy. One device does it, and until the
+//! switch nothing else changes.
 
 use axum::{
     extract::{rejection::JsonRejection, Path, Query, Request, State},
@@ -14,11 +15,14 @@ use super::{
     blobs::{check_id, read_file},
     read_body,
     sync::{validate_items, Allowance},
-    MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES,
+    vault::{validate_key, KeyResponse},
+    MOVE_IDLE_MINUTES, MOVE_PAGE_ENTRIES, OLD_COPY_RETENTION_DAYS,
 };
 use crate::{
-    api::extractors::AuthClient,
-    db::{BlobRepository, HeldMove, ItemRepository, MoveRepository, VaultRepository},
+    api::{extractors::AuthClient, sse::SyncNotification, sync::cursor_start},
+    db::{
+        BlobRepository, HeldMove, ItemRepository, MoveRepository, PreparedCopy, VaultRepository,
+    },
     error::{AppError, AppResult},
     models::{MoveInfo, PreparedItem, SealedItem, VaultState},
     AppState,
@@ -97,6 +101,24 @@ pub struct MoveQuery {
 pub struct PutItemsRequest {
     move_id: String,
     items: Vec<SealedItem>,
+}
+
+/// Deliberately not `Debug`, so that a `{:?}` can't log the wrapped key or key id.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommitRequest {
+    move_id: String,
+    /// The key the copy is sealed under.
+    key_id: String,
+    wrapped_key: String,
+    /// The time of the wrapped key the device read when it started, as the server gave
+    /// it; absent if the account had none.
+    key_updated_at: Option<String>,
+    /// How many of each the device has sent.
+    items: i64,
+    blobs: i64,
+    /// The cursor the live copy was read up to.
+    read_up_to: String,
 }
 
 /// Whether another device may take this move over: the one doing it has been
@@ -313,4 +335,115 @@ pub async fn put_blob(
         data.len()
     );
     Ok(StatusCode::CREATED)
+}
+
+/// Make the copy the account's vault, if it is still a copy of all there is.
+///
+/// Everything is checked and changed in one transaction that has the write lock from
+/// the start, so any other write is either before it, and seen here, or after it, and
+/// refused for naming the old vault.
+pub async fn commit(
+    State(state): State<Arc<AppState>>,
+    AuthClient(client): AuthClient,
+    body: Result<Json<CommitRequest>, JsonRejection>,
+) -> AppResult<Json<KeyResponse>> {
+    let req = read_body(body)?;
+    validate_key(&req.key_id, &req.wrapped_key)?;
+    let (user_id, client_id) = (client.user_id.as_str(), client.client_id.as_str());
+
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let vault = VaultRepository::get(&mut tx, user_id).await?;
+    if vault.state == VaultState::Ready && vault.key_id.as_ref() == Some(&req.key_id) {
+        let held = MoveRepository::held_by(&mut tx, user_id, client_id).await?;
+        if held.is_some_and(|held| held.move_id == req.move_id) {
+            return Err(AppError::BadRequest("A key can't be replaced by itself".to_string()));
+        }
+        // Waited for, as the deletions need the write lock
+        tx.rollback().await?;
+        // The switch was made, but the reply never arrived. What follows it may not
+        // have been finished either
+        delete_earlier_copies(&state, user_id, vault.generation).await?;
+        return Ok(Json(KeyResponse {
+            generation: vault.generation,
+            key_updated_at: vault.key_updated_at,
+        }));
+    }
+
+    // In this order, so that a client is told first of what it has to put right first
+    let generation = MoveRepository::hold(&mut tx, user_id, client_id, &req.move_id).await?;
+    if vault.state == VaultState::Empty {
+        return Err(VaultRepository::changed());
+    }
+    // The new key would be wrapped with a password that is no longer the account's
+    if VaultRepository::key_time(&mut tx, user_id, &vault).await? != req.key_updated_at {
+        return Err(VaultRepository::key_changed());
+    }
+    let conflict = |code, message: &str| AppError::Coded {
+        status: StatusCode::CONFLICT,
+        code,
+        message: message.to_string(),
+        extra: None,
+    };
+    // A cursor the server didn't give reads as the very start, as it does for a pull
+    let read_up_to = cursor_start(&mut tx, user_id, &req.read_up_to, None).await?;
+    if VaultRepository::has_changed_since(&mut tx, user_id, &vault, read_up_to).await? {
+        return Err(conflict("copy_changed", "The vault has changed since it was read"));
+    }
+    if MoveRepository::counts(&mut tx, user_id, generation).await? != (req.items, req.blobs) {
+        return Err(conflict("copy_incomplete", "The new copy doesn't hold what was sent"));
+    }
+
+    let now = chrono::Utc::now();
+    let is_upgrade = vault.state == VaultState::Legacy;
+    let keep_old_copy = chrono::Duration::days(if is_upgrade { OLD_COPY_RETENTION_DAYS } else { 0 });
+    let old_copy_expires_at = (now + keep_old_copy).to_rfc3339();
+    let now = now.to_rfc3339();
+
+    let dropped =
+        ItemRepository::delete_versions_of_deleted_notes(&mut tx, user_id, generation, &now)
+            .await?;
+    let bytes = MoveRepository::grow(&mut tx, user_id, -dropped).await?;
+    MoveRepository::end(&mut tx, user_id).await?;
+    let copy = PreparedCopy {
+        generation,
+        key_id: &req.key_id,
+        wrapped_key: &req.wrapped_key,
+        bytes,
+    };
+    VaultRepository::switch(&mut tx, user_id, &copy, &now, &old_copy_expires_at).await?;
+    if !is_upgrade {
+        // A device's old route still reads it, so it doesn't wait for the rest
+        VaultRepository::delete_old_key(&mut tx, user_id).await?;
+    }
+    tx.commit().await?;
+
+    // Before anything else can fail. It fails only when nobody is listening
+    let _ = state.sync_broadcast.send(SyncNotification {
+        user_id: client.user_id.clone(),
+        source_client_id: client.client_id.clone(),
+    });
+    tracing::info!(
+        "User {} (client {}) moved to generation {}: {} items, {} files, {} bytes",
+        user_id,
+        client_id,
+        generation,
+        req.items,
+        req.blobs,
+        bytes
+    );
+
+    delete_earlier_copies(&state, user_id, generation).await?;
+    Ok(Json(KeyResponse { generation, key_updated_at: Some(now) }))
+}
+
+/// Delete what the account had before `generation`. The reply to a commit waits for
+/// this, as someone replacing a leaked key is told that nothing under it is left. After
+/// an upgrade the old copy hasn't expired, and stays.
+async fn delete_earlier_copies(
+    state: &AppState,
+    user_id: &str,
+    generation: i64,
+) -> Result<(), sqlx::Error> {
+    VaultRepository::delete_generations_below(&state.pool, user_id, generation).await?;
+    VaultRepository::delete_old_copy(&state.pool, user_id).await
 }

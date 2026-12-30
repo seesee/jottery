@@ -19,7 +19,7 @@ pub use items::{counted_size, ItemRepository};
 pub use moves::{HeldMove, MoveRepository};
 pub use sessions::SessionRepository;
 pub use users::UserRepository;
-pub use vaults::VaultRepository;
+pub use vaults::{PreparedCopy, VaultRepository};
 
 /// Every migration, embedded in the binary.
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
