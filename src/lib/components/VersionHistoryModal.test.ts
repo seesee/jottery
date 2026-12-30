@@ -41,7 +41,7 @@ describe('the version history', () => {
 
   beforeEach(async () => {
     addMessages('en-GB', enGB);
-    locale.set('en-GB');
+    await locale.set('en-GB');
     const { masterKey } = await initTestDB();
     key = masterKey;
     keyManager.setMasterKey({ key, keyBytes: new Uint8Array(32), derivedAt: Date.now() });

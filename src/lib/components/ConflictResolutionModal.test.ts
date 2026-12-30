@@ -31,7 +31,7 @@ const encrypt = async (value: string) => JSON.stringify(await cryptoService.encr
 
 beforeEach(async () => {
   addMessages('en-GB', enGB);
-  locale.set('en-GB');
+  await locale.set('en-GB');
   fixRandomness();
   vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
   await openVault();
