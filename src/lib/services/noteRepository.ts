@@ -5,6 +5,7 @@
 import type { NoteRepository } from '../types';
 import type { Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether } from './db';
+import { isInConflict, standingAlone } from './syncRepository';
 import { applyContentHash, cryptoService } from './crypto';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
@@ -69,7 +70,7 @@ function needsPush(note: Note): boolean {
  * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
  */
 function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
-  if (syncState?.lastSyncStatus === 'conflict') return true;
+  if (isInConflict(syncState)) return true;
   if (!needsPush(note)) return false;
 
   const onlyBinned = note.deleted && note.syncedAt != null
@@ -170,6 +171,51 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
+   * As `amend`, for a change to a note that goes with one to its sync state. Both are read
+   * and written in one transaction, so what another tab did meanwhile is taken into account.
+   * @param change - Changes the note, and returns what to change in its sync state
+   */
+  async amendWithSyncState(
+    id: string,
+    change: (note: Note, syncState: NoteSyncMetadata | undefined) => Partial<NoteSyncMetadata> | void
+  ): Promise<void> {
+    await writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      if (!note) return;
+
+      const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
+      const changes = change(note, syncState);
+      await tx.objectStore(STORES.NOTES).put(note);
+      if (changes) {
+        await tx.objectStore(STORES.SYNC_METADATA).put({
+          syncedAt: new Date().toISOString(),
+          syncHash: '',
+          serverVersion: 1,
+          lastSyncStatus: 'pending',
+          ...syncState,
+          ...changes,
+          noteId: id,
+        }, `note:${id}`);
+      }
+    });
+  }
+
+  /**
+   * Every note, for a backup. It doesn't hold their sync state, so a note in a conflict is
+   * marked unsent in what this returns. The stored note isn't changed.
+   */
+  async getAllForBackup(): Promise<Note[]> {
+    const tx = getDB().transaction([STORES.NOTES, STORES.SYNC_METADATA], 'readonly');
+    const [notes, rows] = await Promise.all([
+      tx.objectStore(STORES.NOTES).getAll() as Promise<Note[]>,
+      tx.objectStore(STORES.SYNC_METADATA).getAll() as Promise<NoteSyncMetadata[]>,
+    ]);
+    await tx.done;
+    const waiting = new Map(rows.filter(isInConflict).map(row => [row.noteId, row]));
+    return notes.map(note => standingAlone(note, waiting.get(note.id)));
+  }
+
+  /**
    * Put a note in place of the copy read earlier, unless it has been saved or deleted
    * since. As with `amend`, the note isn't stamped as an edit.
    * @returns Whether it was written
@@ -216,7 +262,7 @@ class IndexedDBNoteRepository implements NoteRepository {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
       if (note && hasUnsentChange(note, syncState)) {
-        if (syncState?.lastSyncStatus === 'conflict') {
+        if (syncState && isInConflict(syncState)) {
           const conflict = syncState.conflictData;
           if (conflict && !(Date.parse(conflict.serverDeletedAt ?? '') >= Date.parse(deletedAt))) {
             conflict.serverDeletedAt = deletedAt;

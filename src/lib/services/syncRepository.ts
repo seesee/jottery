@@ -2,10 +2,34 @@
  * Sync metadata repository for IndexedDB
  */
 
-import type { SyncMetadata, NoteSyncMetadata } from '../types';
-import { getDB, STORES } from './db';
+import type { Note, SyncMetadata, NoteSyncMetadata } from '../types';
+import { getDB, STORES, writeTogether } from './db';
 
 const METADATA_KEY = 'metadata';
+
+/**
+ * Whether a note waits for the person to choose between its two sides. The one here is then
+ * the only copy of its text, though `needsSync` is off: the push that was refused cleared it.
+ *
+ * Go by this and not by the status alone. Versions up to 1.6.2 put `error` over `conflict`
+ * when a later push of the note failed, and some vaults still hold that. They also left the
+ * data of a settled conflict behind, but then the status is `synced`.
+ */
+export function isInConflict(syncState: NoteSyncMetadata | null | undefined): boolean {
+  return syncState?.lastSyncStatus === 'conflict'
+    || (!!syncState?.conflictData && syncState.lastSyncStatus !== 'synced');
+}
+
+/**
+ * A note as it has to be where its sync state doesn't go with it: one in a conflict is
+ * marked unsent, because nothing else would say so. Any other is returned as it is.
+ */
+export function standingAlone(note: Note, syncState: NoteSyncMetadata | undefined): Note {
+  if (!isInConflict(syncState)) return note;
+  // Binning a note in a conflict records its own hash as the server's, which it isn't
+  const serverHash = note.serverHash === note.contentHash ? undefined : note.serverHash;
+  return { ...note, needsSync: true, serverHash };
+}
 
 /** Facts about one account on one server, so they can't outlive a change of either. */
 const ACCOUNT_SCOPED_FIELDS: (keyof SyncMetadata)[] = [
@@ -84,16 +108,52 @@ class IndexedDBSyncRepository {
    * Update sync metadata for a specific note
    */
   async updateNoteSyncMetadata(noteId: string, metadata: Partial<NoteSyncMetadata>): Promise<void> {
-    const db = getDB();
-    const current = await this.getNoteSyncMetadata(noteId) || {
-      noteId,
-      syncedAt: new Date().toISOString(),
-      syncHash: '',
-      serverVersion: 1,
-      lastSyncStatus: 'pending' as const,
-    };
-    const updated = { ...current, ...metadata };
-    await db.put(STORES.SYNC_METADATA, updated, `note:${noteId}`);
+    // In one transaction, or it could put back a conflict settled since it was read
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined ?? {
+        noteId,
+        syncedAt: new Date().toISOString(),
+        syncHash: '',
+        serverVersion: 1,
+        lastSyncStatus: 'pending' as const,
+      };
+      await store.put({ ...current, ...metadata }, `note:${noteId}`);
+    });
+  }
+
+  /** The server has a note again that it had deleted. Nothing to do if its conflict is settled. */
+  async forgetServerDeletion(noteId: string): Promise<void> {
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+      if (!current?.conflictData?.serverDeletedAt) return;
+
+      const conflictData = { ...current.conflictData, serverDeletedAt: undefined };
+      await store.put({ ...current, conflictData }, `note:${noteId}`);
+    });
+  }
+
+  /**
+   * Record why a note couldn't be pushed. One in a conflict stays in it: an error in its
+   * place would let the next pull take the server's side, or a deletion remove the note.
+   */
+  async recordPushFailure(noteId: string, errorMessage: string): Promise<void> {
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+      const waiting = isInConflict(current);
+      await store.put({
+        syncedAt: new Date().toISOString(),
+        syncHash: '',
+        serverVersion: 1,
+        ...current,
+        noteId,
+        lastSyncStatus: waiting ? 'conflict' : 'error',
+        errorMessage,
+        conflictData: waiting ? current?.conflictData : undefined,
+      }, `note:${noteId}`);
+    });
   }
 
   /**
@@ -163,7 +223,7 @@ class IndexedDBSyncRepository {
     let count = 0;
     for (const key of noteKeys) {
       const metadata = await db.get(STORES.SYNC_METADATA, key);
-      if (metadata && metadata.lastSyncStatus === 'conflict') {
+      if (isInConflict(metadata as NoteSyncMetadata | undefined)) {
         count++;
       }
     }
@@ -172,13 +232,19 @@ class IndexedDBSyncRepository {
   }
 
   /**
-   * Clear all sync metadata (for reset/re-registration)
+   * Clear all sync metadata (for reset/re-registration). Notes in a conflict are marked
+   * unsent, so that the next account or connection is offered them and can't replace them.
    */
   async clearAll(): Promise<void> {
-    const db = getDB();
-    const tx = db.transaction(STORES.SYNC_METADATA, 'readwrite');
-    await tx.store.clear();
-    await tx.done;
+    await writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => {
+      const notes = tx.objectStore(STORES.NOTES);
+      const rows = await tx.objectStore(STORES.SYNC_METADATA).getAll() as NoteSyncMetadata[];
+      for (const row of rows.filter(isInConflict)) {
+        const note = await notes.get(row.noteId);
+        if (note) await notes.put(standingAlone(note, row));
+      }
+      await tx.objectStore(STORES.SYNC_METADATA).clear();
+    });
   }
 
   /**

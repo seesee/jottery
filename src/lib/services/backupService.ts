@@ -313,7 +313,7 @@ export async function createBackup(onProgress?: BackupProgressCallback): Promise
   onProgress?.({ phase: 'counting' });
 
   // Count total items first
-  const notes = await noteRepository.getAll();
+  const notes = await noteRepository.getAllForBackup();
   const attachmentIds = await attachmentRepository.listAllIds();
   const versions = await versionRepository.getAll();
   let savedSearches: unknown[] = [];
@@ -437,7 +437,7 @@ async function writeBatches(
   onProgress?.({ phase: 'counting' });
 
   // Gather all data
-  const notes = await noteRepository.getAll();
+  const notes = await noteRepository.getAllForBackup();
   const attachmentIds = await attachmentRepository.listAllIds();
   const versions = await versionRepository.getAll();
   let savedSearches: SavedSearch[] = [];

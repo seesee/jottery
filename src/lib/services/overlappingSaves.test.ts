@@ -143,8 +143,14 @@ describe('resolving a conflict', () => {
   it('by keeping the server\'s leaves my text in history, with what was typed meanwhile', async () => {
     const id = await conflicted();
     const decryptText = cryptoService.decryptText.bind(cryptoService);
-    vi.spyOn(cryptoService, 'decryptText').mockImplementationOnce(async (...args) => {
-      await noteService.updateNote(id, { content: 'typed meanwhile' });
+    const { serverContent } = (await syncRepository.getNoteSyncMetadata(id))!.conflictData!;
+    let typed = false;
+    // As the server's copy is read, and not at the settings that a new note reads in passing
+    vi.spyOn(cryptoService, 'decryptText').mockImplementation(async (...args) => {
+      if (!typed && JSON.stringify(args[0]) === serverContent) {
+        typed = true;
+        await noteService.updateNote(id, { content: 'typed meanwhile' });
+      }
       return decryptText(...args);
     });
 
