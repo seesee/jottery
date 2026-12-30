@@ -653,6 +653,16 @@ describe('a device that joins', () => {
         expect(numbers).toEqual({ [ID(101)]: 3, [ID(102)]: 5 });
       });
 
+      it('moves only the surplus versions of a number, not the ones above it', async () => {
+        const { numbers } = await backUp({ version: 3 }, [
+          own(101, 1, EARLIER), own(102, 1), own(103, 2), version(ID(1), 3),
+        ]);
+        expect(numbers).toEqual({ [ID(101)]: 1, [ID(102)]: 4, [ID(103)]: 2, [`${ID(1)}:3`]: 3 });
+
+        const three = await backUp({ version: 9 }, [own(101, 1, EARLIER), own(102, 1), own(103, 1), own(104, 2), own(105, 6)]);
+        expect(three.numbers).toEqual({ [ID(101)]: 1, [ID(102)]: 4, [ID(103)]: 3, [ID(104)]: 2, [ID(105)]: 6 });
+      });
+
       it('leaves the note\'s number with the version that has it', async () => {
         const { numbers } = await backUp({ version: 4 }, [own(101, 3, EARLIER), own(102, 3), own(103, 4)]);
         expect(numbers).toEqual({ [ID(101)]: 3, [ID(102)]: 5, [ID(103)]: 4 });
@@ -663,9 +673,10 @@ describe('a device that joins', () => {
 
       it.each(formats)('gives every version its id back from %s, in the same order', async (_name, create) => {
         const rows = [
-          version(ID(1), 1), version(ID(1), 2), own(101, 3, EARLIER), own(102, 3), own(103, 4), own(104, 5, EARLIER), own(105, 5),
+          version(ID(1), 1), version(ID(1), 2), own(101, 3, EARLIER), own(102, 3), own(103, 5, EARLIER), own(104, 5),
+          version(ID(1), 8, { versionKey: `${ID(1)}:local:${ID(105)}` }),
         ];
-        const { backup } = await backUp({ version: 6 }, rows, create);
+        const { backup } = await backUp({ version: 7 }, rows, create);
         const before = await history();
 
         await restoreFromBackup(backup, PASSWORD);
@@ -684,6 +695,9 @@ describe('a device that joins', () => {
         const planted = [
           row(1, 'nonsense'), row(2, 7), row(3, `${ID(2)}:1`), row(4, ID(104)), row(5, ID(104)),
           row(6, `${ID(1)}:12`), row(7, `${ID(1)}:8`), row(8), row(9, `${ID(1)}:1`), row(10, `${ID(1)}:9`), row(11, ID(111)),
+          // What a sealed item can have for an id, and what is too long or unfit to be one
+          row(13, `${ID(1)}:local:${ID(113)}`), row(14, `${ID(1)}:${'x'.repeat(163)}`), row(15, `${ID(1)}:${'x'.repeat(164)}`),
+          row(16, `${ID(1)}:a\nb`), row(17, ''),
         ];
         // Sealed here, since this client wouldn't make such a backup
         const backup = await createBatchedBackup();
@@ -698,8 +712,8 @@ describe('a device that joins', () => {
 
         const stored = Object.fromEntries((await versionRepository.getAll()).map(kept => [kept.versionKey, kept.version]));
         expect(stored).toEqual({
-          ...Object.fromEntries([1, 2, 3, 4, 5, 7, 8, 9, 10].map(number => [`${ID(1)}:${number}`, number])),
-          [`${ID(1)}:12`]: 6, [ID(111)]: 11,
+          ...Object.fromEntries([1, 2, 3, 4, 5, 7, 8, 9, 10, 15, 16, 17].map(number => [`${ID(1)}:${number}`, number])),
+          [`${ID(1)}:12`]: 6, [ID(111)]: 11, [`${ID(1)}:local:${ID(113)}`]: 13, [`${ID(1)}:${'x'.repeat(163)}`]: 14,
         });
         expect((await versionRepository.getAll()).some(kept => 'versionId' in kept)).toBe(false);
       });

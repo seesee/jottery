@@ -304,6 +304,11 @@ function parse(bytes: Uint8Array): JsonObject {
   throw new RefusedBody({ reason: 'unreadable' });
 }
 
+/** Whether a version of a note can have this key: a UUID, or anything that starts with the note's id and a colon */
+export function isVersionKeyOf(noteId: string, versionKey: string): boolean {
+  return UUID.test(versionKey) || versionKey.startsWith(`${noteId}:`);
+}
+
 /** The body, by itself: whether it is that of the item it came from is for readBody to say */
 function decode(kind: BodyKind, bytes: Uint8Array): Body {
   const json = parse(bytes);
@@ -312,7 +317,7 @@ function decode(kind: BodyKind, bytes: Uint8Array): Body {
   if (kind === 'version') {
     if (gone) throw badField('gone'); // a version goes with its note
     const read = readFields(VERSION, json);
-    if (!UUID.test(read.versionKey) && !read.versionKey.startsWith(`${read.noteId}:`)) throw badField('versionKey');
+    if (!isVersionKeyOf(read.noteId, read.versionKey)) throw badField('versionKey');
     return { type: kind, ...read, syncedAt: read.syncedAt ?? read.createdAt };
   }
 

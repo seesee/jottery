@@ -208,18 +208,20 @@ backup, and leaves the vault as it is:
 
 - **`versionId`** (optional) is the key that the version has in the vault, if that isn't its
   `versionKey` in the backup.
-- A version that shares its number, or would then share one, gets a higher free one. Web
-  moves versions up only as far as it must to keep the order of the history. That can't
-  always be done, since a version already keyed by its number keeps it.
+- Where versions of a note share a number, one keeps it and the others get the next free
+  one, which can list them out of order. No other version changes its number. The one that
+  is already keyed by the number keeps it.
 - A version is never given the note's own `version`, which would show it as the current one.
-  A version that has that number already keeps it.
+  One that has that number already keeps it.
 
 A reader that knows `versionId` makes it the version's key again, and doesn't store the
 field. The number stays as it is in the backup. **It keeps the version under its
 `versionKey` instead**, and never drops it, if the `versionId`:
 
-- is malformed: neither a UUID nor `<noteId>:<number>`;
-- belongs to another note: `<another noteId>:<number>`;
+- can't be a version's id on a sealed server: it must be a UUID, or start with the version's
+  own `<noteId>:`, whatever follows (iOS has `<noteId>:local:<UUID>`), and be at most 200
+  bytes long, with no control characters;
+- belongs to another note, as `<another noteId>:<number>` does;
 - appears on more than one version in the backup, whichever notes they are of. None of them
   gets it;
 - is the key under which another version is kept.

@@ -52,7 +52,7 @@ import { settingsRepository } from './settingsRepository';
 import { encryptionRepository } from './encryptionRepository';
 import { syncRepository } from './syncRepository';
 import { byNewest, versionRepository } from './versionRepository';
-import { isUuid } from './syncValidation';
+import { isVersionKeyOf } from './sealedBody';
 import { savedSearchRepository } from './savedSearchRepository';
 import { getDB, STORES, writeTogether } from './db';
 import { cryptoService } from './crypto';
@@ -65,6 +65,8 @@ const BACKUP_VERSION_LEGACY = '2.1';
 const BACKUP_VERSION = '3.0';
 const BACKUP_TYPE = 'jottery-encrypted-backup';
 const BACKUP_FILE_EXTENSION = '.jottery-backup';
+/** The longest id that a sealed server takes: MAX_ID_LENGTH in server/src/api/v2/mod.rs */
+const MAX_ITEM_ID_BYTES = 200;
 
 // Batch sizes for different record types
 const NOTE_BATCH_SIZE = 250;
@@ -422,37 +424,33 @@ function numberedKey(noteId: string, number: number): string {
  * by a key made from it: the web would give up the whole restore, and the TUI would leave
  * one out.
  *
- * A version whose key is made from its number keeps it. The others go up only as far as
- * they must to stay in the order that history shows, and never take the note's own number,
- * which would show them as the current version.
+ * One version keeps a number that several share: the one keyed by it, else, if it is the
+ * note's own number, the one that history shows first, else the oldest. The others get the
+ * next free one, which can list them out of order. That is never the note's own number,
+ * which would show them as the current version. No other version changes its number.
  */
 function versionsForBackup(notes: Note[], versions: NoteVersion[]): BackupVersion[] {
   const current = new Map(notes.map(note => [note.id, note.version]));
-  const byNote = new Map<string, NoteVersion[]>();
-  for (const version of [...versions].sort(byNewest)) {
-    const ofNote = byNote.get(version.noteId);
-    if (ofNote) ofNote.push(version);
-    else byNote.set(version.noteId, [version]);
+  const taken = new Set([...notes, ...versions].map(item =>
+    'noteId' in item ? numberedKey(item.noteId, item.version) : numberedKey(item.id, item.version)));
+
+  const oldestFirst = [...versions].sort(byNewest).reverse();
+  const keepers = new Map<string, NoteVersion>();
+  for (const version of oldestFirst) {
+    const key = numberedKey(version.noteId, version.version);
+    const keeper = keepers.get(key);
+    const isShownAsCurrent = version.version === current.get(version.noteId);
+    if (!keeper || version.versionKey === key || (isShownAsCurrent && keeper.versionKey !== key)) keepers.set(key, version);
   }
 
   const numbers = new Map<NoteVersion, number>();
-  for (const [noteId, newestFirst] of byNote) {
-    const keeps = (version: NoteVersion) => version.versionKey === numberedKey(noteId, version.version);
-    const fixed = new Set(newestFirst.filter(keeps));
-    const shownAsCurrent = newestFirst.filter(version => version.version === current.get(noteId));
-    if (shownAsCurrent.length > 0 && !shownAsCurrent.some(keeps)) fixed.add(shownAsCurrent[0]);
+  for (const version of oldestFirst) {
+    if (keepers.get(numberedKey(version.noteId, version.version)) === version) continue;
 
-    const taken = new Set([current.get(noteId), ...[...fixed].map(version => version.version)]);
-    let last = 0;
-    for (const version of newestFirst.reverse()) {
-      let number = version.version;
-      if (!fixed.has(version)) {
-        number = Math.max(number, last + 1);
-        while (taken.has(number)) number++;
-      }
-      numbers.set(version, number);
-      last = Math.max(last, number);
-    }
+    let number = version.version;
+    while (taken.has(numberedKey(version.noteId, number))) number++;
+    taken.add(numberedKey(version.noteId, number));
+    numbers.set(version, number);
   }
 
   return versions.map(version => {
@@ -465,11 +463,10 @@ function versionsForBackup(notes: Note[], versions: NoteVersion[]): BackupVersio
   });
 }
 
-/** Whether a version's `versionId` can be a key of its own: a UUID, or one made from its note's id */
+/** Whether a version's `versionId` could be its id on a sealed server, and so its key here */
 function isOwnVersionId({ noteId, versionId }: BackupVersion): boolean {
-  if (typeof versionId !== 'string') return false;
-  const madeFromNote = versionId.startsWith(`${noteId}:`) && /^\d+$/.test(versionId.slice(noteId.length + 1));
-  return madeFromNote || isUuid(versionId);
+  return typeof versionId === 'string' && isVersionKeyOf(noteId, versionId)
+    && new TextEncoder().encode(versionId).length <= MAX_ITEM_ID_BYTES && !/\p{Cc}/u.test(versionId);
 }
 
 /**
