@@ -247,7 +247,7 @@ Until then it works offline and nothing is lost by waiting.
 
 "Delete server notes" now clears everything synced: items, files, saved searches, deletions, the wrapped key and any old copy. The state becomes `empty` and the generation goes up by one, or to one above the highest the asking device has seen, whichever is more.
 
-Today the devices aren't told, their notes stay marked as synced, and only later edits go up. Instead, a device that finds the account empty after having synced pauses and asks: "The notes on the server were deleted. Upload this device's notes?" [Keep sync paused] [Upload]. Uploading makes a new sync key and sends everything the device holds. If two devices do it at once, the second finds a key already there and joins instead.
+Today the devices aren't told, their notes stay marked as synced, and only later edits go up. Instead, a device that finds the account empty after having synced pauses and asks: "The notes on the server were deleted. Upload this device's notes?" [Keep sync paused] [Upload]. Uploading makes a new sync key and sends everything the device holds, except notes it holds only because another device deleted them. If two devices do it at once, the second finds a key already there and joins instead.
 
 ## What the user sees
 
