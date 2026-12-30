@@ -221,7 +221,7 @@ One procedure serves both the upgrade (from `legacy` to generation 1) and replac
 
 **Items without a hash.** Old saved searches, deletions, and some old notes and versions have none. The converter gives each the first 16 bytes of HMAC-SHA256 under the `rev` key over `legacy`, `kind`, `id` and the item's `modifiedAt` (`deletedAt` for a deletion, `createdAt` for a version), joined by line feeds. A move that is resumed therefore gives the same result. The item's chain then holds just that token: the next edit puts its own token on top of the chain, so with an empty one the converted token would be lost, and the edit would look like a conflict. The format fixture covers the token, but not the chain.
 
-**Items whose chain lacks their hash.** An item with a hash but no chain, or whose chain doesn't start with its own hash, gets its hash put first. A device that joins does the same to its own copies before step 3 below.
+**Items whose chain lacks their hash.** An item with a hash but no chain, or whose chain doesn't start with its own hash, gets its hash put first. A device does the same to its own copies before it gives any of them a new token, whether it is joining or not. It also adds the `parentHash`, and the server's last known hash where it has one, if the chain lacks them, because an edit made before the upgrade may already have dropped the hash the server holds.
 
 **The old copy** is kept for 30 days after the upgrade, for recovery by the operator, and doesn't count towards the quota. Replacing the key deletes every earlier copy and its wrapped key at once, including one from before the upgrade, so the 30 days end early. Old copies in the operator's own backups are beyond reach, and the interface says so.
 
