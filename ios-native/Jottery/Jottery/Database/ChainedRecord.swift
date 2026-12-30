@@ -41,7 +41,12 @@ extension ChainedRecord {
         guard let key, let syncKey = try SyncRepository.syncKey(key: key, in: db) else {
             throw RecordChangeError.keyNeeded
         }
-        return try SyncKeys(syncKey: syncKey).legacyToken(kind: Self.kind, id: id, date: modifiedAt)
+        return try ownToken(keys: SyncKeys(syncKey: syncKey))
+    }
+
+    func ownToken(keys: SyncKeys) throws -> String {
+        if let contentHash, !contentHash.isEmpty { return contentHash }
+        return try keys.legacyToken(kind: Self.kind, id: id, date: modifiedAt)
     }
 
     /// Whether this holds something that no server has accepted: it's marked as changed, or
@@ -56,11 +61,16 @@ extension ChainedRecord {
     }
 
     func chainItem(key: SymmetricKey?, in db: Database) throws -> ChainItem {
+        chainItem(token: try ownToken(key: key, in: db))
+    }
+
+    /// `token` is the item's own.
+    func chainItem(token: String) -> ChainItem {
         ChainItem(
-            contentHash: try ownToken(key: key, in: db),
+            contentHash: token,
             parentHash: parentHash,
             hashChain: hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) },
-            acceptedToken: try acceptedToken(key: key, in: db)
+            acceptedToken: isMarkedUnsent ? syncHash : token
         )
     }
 

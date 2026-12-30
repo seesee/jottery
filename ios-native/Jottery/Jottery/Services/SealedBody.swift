@@ -186,7 +186,7 @@ enum SealedBody: Sendable, Equatable {
 
 // MARK: - Types of field
 
-private enum FieldRules {
+enum FieldRules {
     /// The largest whole number the web client holds exactly.
     static let maxWhole: Int64 = (1 << 53) - 1
     static let maxChainEntries = 1_000
@@ -289,6 +289,23 @@ private enum FieldRules {
         if year == 1 && month == 1 && day == 1 { return minuteInUTC >= 0 }
         if year == 9999 && month == 12 && day == 31 { return minuteInUTC < 24 * 60 }
         return true
+    }
+
+    /// The same instant as a body may have it, or nil if `text` is no date. An import and a
+    /// restored backup store what the file said. Text that will do is kept as it is, and any
+    /// other is written in UTC with milliseconds. What has no timezone is taken to be in UTC.
+    static func date(from text: String) -> String? {
+        if isDate(text) { return text }
+        let parts = #/\s*([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[Tt\ ]([0-9]{2}:[0-9]{2})(:[0-9]{2})?(?:[.,]([0-9]*))?\s*([Zz]|[+\-][0-9]{2}(?::?[0-9]{2})?)?)?\s*/#
+        if let (_, day, time, seconds, decimals, zone) = text.wholeMatch(of: parts)?.output {
+            var made = "\(day)T\(time ?? "00:00")\(seconds ?? ":00")"
+            if let decimals, !decimals.isEmpty { made += ".\(decimals.prefix(9))" }
+            let offset = (zone ?? "Z").uppercased().filter { $0 != ":" }
+            made += offset == "Z" ? offset : "\(offset.prefix(3)):\(offset.count > 3 ? offset.suffix(2) : "00")"
+            if isDate(made) { return Date(iso8601: made)?.iso8601 }
+        }
+        // 24 o'clock, for one, which the app shows as the date it stands for
+        return Date(iso8601: text).map(\.iso8601).flatMap { isDate($0) ? $0 : nil }
     }
 
     private static func days(in month: Int, of year: Int) -> Int {
