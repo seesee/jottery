@@ -9,7 +9,7 @@
   import { noteService } from '../services/noteService';
   import { keyManager } from '../services/keyManager';
   import { syncService } from '../services/syncService';
-  import { syncRepository } from '../services/syncRepository';
+  import { isInConflict, syncRepository } from '../services/syncRepository';
   import { searchService } from '../services/searchService';
   import { isMobileTouchDevice } from '../utils/device';
   import { saveOpenNote } from '../utils/saveOpenNote';
@@ -79,7 +79,7 @@
       const results = await Promise.all(
         batch.map(async (note) => {
           const syncMeta = await syncRepository.getNoteSyncMetadata(note.id);
-          return { id: note.id, isConflict: syncMeta?.lastSyncStatus === 'conflict' && !!syncMeta.conflictData };
+          return { id: note.id, isConflict: isInConflict(syncMeta) && !!syncMeta?.conflictData };
         })
       );
       for (const result of results) {

@@ -713,6 +713,32 @@ describe('joined, settling a conflict with what this device had stored', () => {
   });
 });
 
+describe('a conflict from an account that this device has left', () => {
+  const standing = async () => {
+    const [note, state] = [await stored(MAIN), await syncState(MAIN)];
+    return { unsent: isUnsent(note, state), accepted: acceptedTokenOf(note, state) };
+  };
+
+  it('is marked on the note, in one transaction with leaving, when all about its sync is forgotten', async () => {
+    await joinedVault('in conflict');
+    const transactions = vi.spyOn(getDB(), 'transaction');
+
+    await syncRepository.clearAll();
+
+    expect(transactions).toHaveBeenCalledTimes(1);
+    expect(await syncRepository.isJoined()).toBe(false);
+    expect(await syncState(MAIN)).toBeUndefined();
+    expect(await standing()).toEqual({ unsent: true, accepted: 'main old' });
+  });
+
+  it('is not made of one that was never in a sealed account', async () => {
+    await fillVault('in conflict');
+    const before = await syncState(MAIN);
+    await syncRepository.updateMetadata({ userId: ID(902) });
+    expect(await syncState(MAIN)).toStrictEqual(before);
+  });
+});
+
 describe('joined, the fields of a later version', () => {
   it('go with a duplicate, its files included', async () => {
     const { wasNote } = await joinedVault();
@@ -991,7 +1017,7 @@ describe('the code', () => {
     String.raw`objectStore\(${STORE}\)(?!\s*(?:\.index\([^)]*\)\s*)?\.(?:get|getAll|getKey|getAllKeys|count)\()(?:\s*\.\w+)?`,
     String.raw`\.(?:put|add|delete|clear)\(\s*${STORE}`,
     String.raw`\.transaction\([^)]*${STORE}[^)]*'readwrite'`,
-    String.raw`\bnoteRepository\s*\.(?:create|update|delete|amend|replaceIfUnchanged|createUnlessDeleted|deleteUnlessUnsent|holdUnlessUnsent)\b`,
+    String.raw`\bnoteRepository\s*\.(?:create|update|delete|amend|amendWithSyncState|replaceIfUnchanged|createUnlessDeleted|deleteUnlessUnsent|holdUnlessUnsent)\b`,
     String.raw`\bsavedSearchRepository\s*\.(?:putStored|markSynced)\b`,
     // Of whatever store, as its name can be far from here
     String.raw`\b\w*[cC]ursor(?:\.value)?\s*[?!]?\.(?:update|delete)\(`,
@@ -1004,13 +1030,15 @@ describe('the code', () => {
     'backupService.ts': [...repeat('.put(STORES.NOTES', 2), ...repeat('.put(STORES.SAVED_SEARCHES', 2)],
     // Upgrading the database
     'db.ts': ['notesCursor.update(', ...repeat('objectStore(STORES.NOTES)', 3)],
-    // Deletions and a note's sync state, on leaving an account
-    'syncRepository.ts': ['cursor.delete(', 'cursor.update('],
+    // Deletions, on leaving an account, and a note's sync state. The notes are marked unsent
+    // when that goes with their conflict
+    'syncRepository.ts': ['cursor.delete(', 'cursor.update(', 'objectStore(STORES.NOTES)'],
     // create, delete and update, which nothing in the app calls. The rest is for the callers
-    // below: createUnlessDeleted, deleteUnlessUnsent (twice), and in amend, replaceIfUnchanged and holdUnlessUnsent
+    // below: createUnlessDeleted, deleteUnlessUnsent (twice), and in amend, amendWithSyncState,
+    // replaceIfUnchanged and holdUnlessUnsent
     'noteRepository.ts': [
       '.add(STORES.NOTES', '.delete(STORES.NOTES', '.put(STORES.NOTES',
-      'objectStore(STORES.NOTES).add', 'objectStore(STORES.NOTES).delete', ...repeat('objectStore(STORES.NOTES).put', 4),
+      'objectStore(STORES.NOTES).add', 'objectStore(STORES.NOTES).delete', ...repeat('objectStore(STORES.NOTES).put', 5),
     ],
     // When this device first found a note in the bin, which only it keeps
     'noteService.ts': ['noteRepository.amend'],
@@ -1018,7 +1046,7 @@ describe('the code', () => {
     'savedSearchRepository.ts': [...repeat('.put(STORES.SAVED_SEARCHES', 2), 'objectStore(STORES.SAVED_SEARCHES).put'],
     // What a server of version 1 sent, and that it took what was pushed
     'syncService.ts': [
-      ...repeat('noteRepository.amend', 2), 'noteRepository.createUnlessDeleted', 'noteRepository.deleteUnlessUnsent',
+      ...repeat('noteRepository.amendWithSyncState', 2), 'noteRepository.createUnlessDeleted', 'noteRepository.deleteUnlessUnsent',
       'noteRepository.holdUnlessUnsent', 'noteRepository.replaceIfUnchanged',
       'savedSearchRepository.markSynced', 'savedSearchRepository.putStored',
     ],

@@ -3,6 +3,7 @@
  */
 
 import type {
+  ConflictData,
   SyncStatus,
   SyncPushRequest,
   SyncPullRequest,
@@ -15,7 +16,7 @@ import type {
   SyncDeletion,
 } from '../types';
 import type { Attachment, AttachmentWarning, InboxItem, SyncPushResponse } from '../types';
-import { syncRepository } from './syncRepository';
+import { isInConflict, syncRepository } from './syncRepository';
 import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
@@ -786,6 +787,7 @@ class SyncService {
   private async processAcceptedNotes(
     accepted: SyncAccepted[],
     pushedNotes: Map<string, Note>,
+    conflicts: Map<string, ConflictData>,
     sentBlobs: Set<string>,
     deferred: Set<string>
   ): Promise<void> {
@@ -811,25 +813,23 @@ class SyncService {
       const uploadedAttachmentIds = attachmentIds
         .filter(id => !pendingAttachmentIds.includes(id) && (sentBlobs.has(id) || alreadyThere.has(id)));
 
-      await syncRepository.updateNoteSyncMetadata(item.id, {
-        noteId: item.id,
-        syncedAt,
-        serverVersion,
-        lastSyncStatus: 'synced',
-        errorMessage: undefined,
-        uploadedAttachmentIds,
-        pendingAttachmentIds,
-      });
-
-      await noteRepository.amend(item.id, note => {
-        note.syncedAt = syncedAt;
+      await noteRepository.amendWithSyncState(item.id, (note, syncState) => {
+        const settled = { lastSyncStatus: 'synced' as const, errorMessage: undefined, conflictData: undefined };
         const pushed = pushedNotes.get(item.id);
-        if (this.isUnchangedSincePush(note, pushed)) {
+        const unchanged = this.isUnchangedSincePush(note, pushed);
+        // Another tab can have pushed a later save meanwhile and had it refused, which
+        // clears its mark. This answer says nothing about that save or its conflict.
+        const isAnotherConflict = isInConflict(syncState) && ((!unchanged && !note.needsSync)
+          || JSON.stringify(syncState?.conflictData) !== JSON.stringify(conflicts.get(item.id)));
+
+        note.syncedAt = syncedAt;
+        if (unchanged) {
           note.needsSync = false;
         } else if (pushed?.contentHash) {
           // What the server now holds, which has to stay in the chain until the next push
           note.serverHash = pushed.contentHash;
         }
+        return { syncedAt, serverVersion, uploadedAttachmentIds, pendingAttachmentIds, ...(isAnotherConflict ? {} : settled) };
       });
     }
   }
@@ -877,9 +877,10 @@ class SyncService {
         ancestorTags: item.ancestorTags,
       });
 
-      // Clear needsSync flag to prevent infinite retry loop
-      await noteRepository.amend(item.id, note => {
-        if (this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
+      // Clear needsSync flag to prevent infinite retry loop,
+      // unless the conflict has gone, which is what says that the note is unsent
+      await noteRepository.amendWithSyncState(item.id, (note, syncState) => {
+        if (isInConflict(syncState) && this.isUnchangedSincePush(note, pushedNotes.get(item.id))) {
           note.needsSync = false;
         }
       });
@@ -970,11 +971,7 @@ class SyncService {
         sendable.push(note);
       } catch (error) {
         console.error(`[SyncService] Could not prepare note ${note.id} for sync:`, error);
-        await syncRepository.updateNoteSyncMetadata(note.id, {
-          noteId: note.id,
-          lastSyncStatus: 'error',
-          errorMessage: 'Tags could not be read',
-        });
+        await syncRepository.recordPushFailure(note.id, 'Tags could not be read');
       }
     }
 
@@ -992,6 +989,13 @@ class SyncService {
       attachmentsAuthoritative: this.canVouchForAttachments(sendable) ? true : undefined,
     };
 
+    // An answer settles the conflicts there are now, and not one raised while it is awaited
+    const conflicts = new Map<string, ConflictData>();
+    for (const { id } of sendable) {
+      const conflict = (await syncRepository.getNoteSyncMetadata(id))?.conflictData;
+      if (conflict) conflicts.set(id, conflict);
+    }
+
     // Send to server and process results
     let response: SyncPushResponse;
     try {
@@ -1006,7 +1010,7 @@ class SyncService {
     }
     const result = validatePushResponse(response);
     const pushedNotes = new Map(sendable.map(note => [note.id, note]));
-    await this.processAcceptedNotes(result.accepted, pushedNotes, new Set(blobs.keys()), deferred);
+    await this.processAcceptedNotes(result.accepted, pushedNotes, conflicts, new Set(blobs.keys()), deferred);
     await this.processRejectedNotes(result.rejected, pushedNotes);
     this.recordSkippedNotes(result, pushedNotes);
     const warnings = result.attachmentWarnings ?? [];
@@ -1045,11 +1049,7 @@ class SyncService {
 
       if (batchNotes.length === 1) {
         console.warn(`[SyncService] Server refused note ${batchNotes[0].id}:`, error.message);
-        await syncRepository.updateNoteSyncMetadata(batchNotes[0].id, {
-          noteId: batchNotes[0].id,
-          lastSyncStatus: 'error',
-          errorMessage: error.message,
-        });
+        await syncRepository.recordPushFailure(batchNotes[0].id, error.message);
         return { accepted: 0, rejected: 0, warnings: [], refused: 1 };
       }
 
@@ -1411,13 +1411,11 @@ class SyncService {
     // conflict waiting to be resolved counts as an edit: the note here is the only
     // copy of that side of it.
     const syncState = await syncRepository.getNoteSyncMetadata(remoteNote.id);
-    const hasUnsentEdit = !!localNote.needsSync || syncState?.lastSyncStatus === 'conflict';
+    const hasUnsentEdit = !!localNote.needsSync || isInConflict(syncState);
 
     if (syncState?.conflictData?.serverDeletedAt) {
       // The server has the note again, so keeping its version needn't bring it back
-      await syncRepository.updateNoteSyncMetadata(remoteNote.id, {
-        conflictData: { ...syncState.conflictData, serverDeletedAt: undefined },
-      });
+      await syncRepository.forgetServerDeletion(remoteNote.id);
     }
 
     let isConflict = false;
@@ -1515,6 +1513,7 @@ class SyncService {
         syncedAt,
         serverVersion: remoteNote.version,
         lastSyncStatus: 'synced',
+        conflictData: undefined, // Settled, as the server's copy includes this side
         uploadedAttachmentIds: remoteNote.attachments.map(attachment => attachment.id),
       });
       return true;

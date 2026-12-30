@@ -5,10 +5,12 @@
 import type { NoteRepository } from '../types';
 import type { DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES, writeTogether } from './db';
-import { sentKey, syncRepository } from './syncRepository';
+import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
 import { NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNoteDeletion } from './recordChange';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
+
+export { acceptedTokenOf, isUnsent };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -58,70 +60,13 @@ export function isSameSave(a: Note, b: Note): boolean {
     && isSameValue(ids(a), ids(b));
 }
 
-/** Whether the server may not have this item as it is here, so that it needs a push */
-function needsPush(item: Pick<Note, 'needsSync' | 'syncedAt'>): boolean {
-  // syncedAt counts as well, so a note is never lost if needsSync was cleared without a push
-  return item.needsSync === true || item.syncedAt == null;
-}
-
-/**
- * Whether a note has a conflict that isn't settled. A later push of it that fails puts
- * `error` over the status, and only the conflict's data still tells.
- *
- * Resolving a conflict removes the data. A push or a pull that settles one leaves it, with
- * the status `synced`. If `error` follows that, the old conflict looks like a waiting one:
- * the note then counts as unsent, and an older hash as the accepted one, which can raise a
- * conflict that isn't one but hides none.
- */
-function isInConflict(syncState: NoteSyncMetadata | undefined): boolean {
-  return syncState?.lastSyncStatus === 'conflict'
-    || (!!syncState?.conflictData && syncState.lastSyncStatus !== 'synced');
-}
-
-/**
- * Whether a note or a search holds something no server has accepted: it is marked as
- * changed, or in an unsettled conflict, or was never accepted at all.
- * @param syncState - The note's, without which a conflict can't be seen. A search has none
- */
-export function isUnsent(item: Pick<Note, 'needsSync' | 'syncedAt'>, syncState?: NoteSyncMetadata): boolean {
-  return isInConflict(syncState) || needsPush(item);
-}
-
-/**
- * The last hash or token of a note or a search that a server accepted, or that was taken
- * from one. `serverHash` is kept only while something is unsent, and is out of date once
- * nothing is: the item's own hash is then the accepted one.
- *
- * In a conflict it can be wrong. A refused push clears `needsSync`, so the next edit takes
- * the refused hash for the server's. It counts only if the server's side knows it.
- */
-export function acceptedTokenOf(
-  item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'serverHash'>,
-  syncState?: NoteSyncMetadata
-): string | null {
-  if (!isInConflict(syncState)) {
-    return (needsPush(item) ? item.serverHash : item.contentHash) ?? null;
-  }
-
-  const { serverContentHash, serverHashChain = [], ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
-  // The other side isn't a server's, so what it knows proves nothing
-  if (serverAcceptedHash !== undefined) return serverAcceptedHash;
-  if (item.serverHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
-    return item.serverHash;
-  }
-  // The server's present hash would say that the note was built on it, and so that the
-  // conflict is settled
-  return ancestorHash && ancestorHash !== serverContentHash ? ancestorHash : null;
-}
-
 /**
  * Whether a note holds something the server never took, which a deletion made on another
  * device would lose. A refused push clears needsSync, so a conflict waiting to be
  * resolved counts. Being put in the bin doesn't, if that is all that is unsent.
  */
 function hasUnsentChange(note: Note, syncState: NoteSyncMetadata | undefined): boolean {
-  // Not isUnsent, which would change what version 1's sync does with a deletion
-  if (syncState?.lastSyncStatus === 'conflict') return true;
+  if (isInConflict(syncState)) return true;
   if (!needsPush(note)) return false;
 
   const onlyBinned = note.deleted && note.syncedAt != null
@@ -224,6 +169,51 @@ class IndexedDBNoteRepository implements NoteRepository {
   }
 
   /**
+   * As `amend`, for a change to a note that goes with one to its sync state. Both are read
+   * and written in one transaction, so what another tab did meanwhile is taken into account.
+   * @param change - Changes the note, and returns what to change in its sync state
+   */
+  async amendWithSyncState(
+    id: string,
+    change: (note: Note, syncState: NoteSyncMetadata | undefined) => Partial<NoteSyncMetadata> | void
+  ): Promise<void> {
+    await writeTogether([STORES.NOTES, STORES.SYNC_METADATA], async tx => {
+      const note = await tx.objectStore(STORES.NOTES).get(id);
+      if (!note) return;
+
+      const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
+      const changes = change(note, syncState);
+      await tx.objectStore(STORES.NOTES).put(note);
+      if (changes) {
+        await tx.objectStore(STORES.SYNC_METADATA).put({
+          syncedAt: new Date().toISOString(),
+          syncHash: '',
+          serverVersion: 1,
+          lastSyncStatus: 'pending',
+          ...syncState,
+          ...changes,
+          noteId: id,
+        }, `note:${id}`);
+      }
+    });
+  }
+
+  /**
+   * Every note, for a backup. It doesn't hold their sync state, so a note in a conflict is
+   * marked unsent in what this returns. The stored note isn't changed.
+   */
+  async getAllForBackup(): Promise<Note[]> {
+    const tx = getDB().transaction([STORES.NOTES, STORES.SYNC_METADATA], 'readonly');
+    const [notes, rows] = await Promise.all([
+      tx.objectStore(STORES.NOTES).getAll() as Promise<Note[]>,
+      tx.objectStore(STORES.SYNC_METADATA).getAll() as Promise<NoteSyncMetadata[]>,
+    ]);
+    await tx.done;
+    const waiting = new Map(rows.filter(isInConflict).map(row => [row.noteId, row]));
+    return notes.map(note => standingAlone(note, waiting.get(note.id)));
+  }
+
+  /**
    * Put a note in place of the copy read earlier, unless it has been saved or deleted
    * since. As with `amend`, the note isn't stamped as an edit.
    * @returns Whether it was written
@@ -270,7 +260,7 @@ class IndexedDBNoteRepository implements NoteRepository {
       const note = await tx.objectStore(STORES.NOTES).get(id);
       const syncState = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined;
       if (note && hasUnsentChange(note, syncState)) {
-        if (syncState?.lastSyncStatus === 'conflict') {
+        if (syncState && isInConflict(syncState)) {
           const conflict = syncState.conflictData;
           if (conflict && !(Date.parse(conflict.serverDeletedAt ?? '') >= Date.parse(deletedAt))) {
             conflict.serverDeletedAt = deletedAt;

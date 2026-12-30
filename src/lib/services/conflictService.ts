@@ -13,7 +13,7 @@ import { repairChain } from './chain';
 import { STORES, writeTogether } from './db';
 import { acceptedTokenOf, dateToOutlast, isSameValue, isUnsent, noteRepository } from './noteRepository';
 import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
-import { hasPulledAllIn, isJoinedIn, syncRepository } from './syncRepository';
+import { hasPulledAllIn, isInConflict, isJoinedIn, syncRepository } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { noteService } from './noteService';
@@ -148,7 +148,7 @@ export async function getConflicts(): Promise<string[]> {
 
   for (const note of notes) {
     const syncMeta = await syncRepository.getNoteSyncMetadata(note.id);
-    if (syncMeta?.lastSyncStatus === 'conflict' && syncMeta.conflictData) {
+    if (isInConflict(syncMeta) && syncMeta?.conflictData) {
       conflictIds.push(note.id);
     }
   }

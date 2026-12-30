@@ -4,6 +4,7 @@
   import { arrivedAttachments, coveredBy, selectedNote, selectedNoteId, clearSelection, notes, remoteNoteUpdate, settings, isDraftMode, exitDraftMode, searchQuery, selectNote, isContentOnlyUpdate, refreshEditorTagsSignal, isLocked } from '../stores/appStore';
   import { updateNoteInStore, updateNoteInStoreAndSearch, reloadNotesAfterConflict, removeNoteFromStoreAndSearch, addNoteToStoreAndSearch } from '../stores/storeHelpers';
   import { noteService, tagService, attachmentService, syncService, syncRepository } from '../services';
+  import { isInConflict } from '../services/syncRepository';
   import { lock } from '../services/initService';
   import { isApplicationLockedError } from '../errors';
   import { EDITOR_AUTOSAVE_DELAY_MS } from '../constants';
@@ -249,7 +250,7 @@
     }
     try {
       const syncMeta = await syncRepository.getNoteSyncMetadata(noteId);
-      hasConflict = syncMeta?.lastSyncStatus === 'conflict' && !!syncMeta.conflictData;
+      hasConflict = isInConflict(syncMeta) && !!syncMeta?.conflictData;
     } catch {
       hasConflict = false;
     }

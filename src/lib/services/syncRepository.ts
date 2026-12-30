@@ -4,7 +4,7 @@
 
 import type { IDBPObjectStore, IDBPTransaction, StoreNames } from 'idb';
 import type {
-  SyncMetadata, NoteSyncMetadata, SealedDevice, SentKind, UnverifiedItem, HeldBackItem,
+  Note, SyncMetadata, NoteSyncMetadata, SealedDevice, SentKind, UnverifiedItem, HeldBackItem,
 } from '../types';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { cryptoService } from './crypto';
@@ -12,6 +12,72 @@ import { requireMasterKey } from './keyManager';
 import { CryptoError } from '../errors';
 
 const METADATA_KEY = 'metadata';
+
+/**
+ * Whether a note waits for the person to choose between its two sides. The one here is then
+ * the only copy of its text, though `needsSync` is off: the push that was refused cleared it.
+ *
+ * Go by this and not by the status alone. Versions up to 1.6.2 put `error` over `conflict`
+ * when a later push of the note failed, and some vaults still hold that. They also left the
+ * data of a settled conflict behind, but then the status is `synced`.
+ */
+export function isInConflict(syncState: NoteSyncMetadata | null | undefined): boolean {
+  return syncState?.lastSyncStatus === 'conflict'
+    || (!!syncState?.conflictData && syncState.lastSyncStatus !== 'synced');
+}
+
+/** Whether the server may not have this item as it is here, so that it needs a push */
+export function needsPush(item: Pick<Note, 'needsSync' | 'syncedAt'>): boolean {
+  // syncedAt counts as well, so a note is never lost if needsSync was cleared without a push
+  return item.needsSync === true || item.syncedAt == null;
+}
+
+/**
+ * Whether a note or a search holds something no server has accepted: it is marked as
+ * changed, or in an unsettled conflict, or was never accepted at all.
+ * @param syncState - The note's, without which a conflict can't be seen. A search has none
+ */
+export function isUnsent(item: Pick<Note, 'needsSync' | 'syncedAt'>, syncState?: NoteSyncMetadata): boolean {
+  return isInConflict(syncState) || needsPush(item);
+}
+
+/**
+ * The last hash or token of a note or a search that a server accepted, or that was taken
+ * from one. `serverHash` is kept only while something is unsent, and is out of date once
+ * nothing is: the item's own hash is then the accepted one.
+ *
+ * In a conflict it can be wrong. A refused push clears `needsSync`, so the next edit takes
+ * the refused hash for the server's, and binning the note takes its own. It counts only if
+ * the server's side knows it.
+ */
+export function acceptedTokenOf(
+  item: Pick<Note, 'needsSync' | 'syncedAt' | 'contentHash' | 'serverHash'>,
+  syncState?: NoteSyncMetadata
+): string | null {
+  if (!isInConflict(syncState)) {
+    return (needsPush(item) ? item.serverHash : item.contentHash) ?? null;
+  }
+
+  const { serverContentHash, serverHashChain = [], ancestorHash, serverAcceptedHash } = syncState?.conflictData ?? {};
+  // The other side isn't a server's, so what it knows proves nothing
+  if (serverAcceptedHash !== undefined) return serverAcceptedHash;
+  if (item.serverHash && item.serverHash !== item.contentHash && [serverContentHash, ...serverHashChain].includes(item.serverHash)) {
+    return item.serverHash;
+  }
+  // The server's present hash would say that the note was built on it, and so that the
+  // conflict is settled
+  return ancestorHash && ancestorHash !== serverContentHash ? ancestorHash : null;
+}
+
+/**
+ * A note as it has to be where its sync state doesn't go with it: one in a conflict is
+ * marked unsent, because nothing else would say so. Any other is returned as it is.
+ */
+export function standingAlone(note: Note, syncState: NoteSyncMetadata | undefined): Note {
+  if (!isInConflict(syncState)) return note;
+  // What is left to tell the accepted hash by, once the conflict is gone
+  return { ...note, needsSync: true, serverHash: acceptedTokenOf(note, syncState) ?? undefined };
+}
 
 /** Where the state of a joined device is, in the store for sealed sync */
 const DEVICE_KEY = 'device';
@@ -37,9 +103,9 @@ export async function hasPulledAllIn(tx: Pick<IDBPTransaction<JotteryDB, ['seale
   return !!device?.lastFullPull;
 }
 
-/** The stores that hold facts about one account */
-const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'deletions'> = [
-  STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS,
+/** The stores that hold facts about one account, and the notes, which some of those are about */
+const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'deletions' | 'notes'> = [
+  STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS, STORES.NOTES,
 ];
 
 /**
@@ -139,16 +205,52 @@ class IndexedDBSyncRepository {
    * Update sync metadata for a specific note
    */
   async updateNoteSyncMetadata(noteId: string, metadata: Partial<NoteSyncMetadata>): Promise<void> {
-    const db = getDB();
-    const current = await this.getNoteSyncMetadata(noteId) || {
-      noteId,
-      syncedAt: new Date().toISOString(),
-      syncHash: '',
-      serverVersion: 1,
-      lastSyncStatus: 'pending' as const,
-    };
-    const updated = { ...current, ...metadata };
-    await db.put(STORES.SYNC_METADATA, updated, `note:${noteId}`);
+    // In one transaction, or it could put back a conflict settled since it was read
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined ?? {
+        noteId,
+        syncedAt: new Date().toISOString(),
+        syncHash: '',
+        serverVersion: 1,
+        lastSyncStatus: 'pending' as const,
+      };
+      await store.put({ ...current, ...metadata }, `note:${noteId}`);
+    });
+  }
+
+  /** The server has a note again that it had deleted. Nothing to do if its conflict is settled. */
+  async forgetServerDeletion(noteId: string): Promise<void> {
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+      if (!current?.conflictData?.serverDeletedAt) return;
+
+      const conflictData = { ...current.conflictData, serverDeletedAt: undefined };
+      await store.put({ ...current, conflictData }, `note:${noteId}`);
+    });
+  }
+
+  /**
+   * Record why a note couldn't be pushed. One in a conflict stays in it: an error in its
+   * place would let the next pull take the server's side, or a deletion remove the note.
+   */
+  async recordPushFailure(noteId: string, errorMessage: string): Promise<void> {
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const current = await store.get(`note:${noteId}`) as NoteSyncMetadata | undefined;
+      const waiting = isInConflict(current);
+      await store.put({
+        syncedAt: new Date().toISOString(),
+        syncHash: '',
+        serverVersion: 1,
+        ...current,
+        noteId,
+        lastSyncStatus: waiting ? 'conflict' : 'error',
+        errorMessage,
+        conflictData: waiting ? current?.conflictData : undefined,
+      }, `note:${noteId}`);
+    });
   }
 
   /**
@@ -218,7 +320,7 @@ class IndexedDBSyncRepository {
     let count = 0;
     for (const key of noteKeys) {
       const metadata = await db.get(STORES.SYNC_METADATA, key);
-      if (metadata && metadata.lastSyncStatus === 'conflict') {
+      if (isInConflict(metadata as NoteSyncMetadata | undefined)) {
         count++;
       }
     }
@@ -227,10 +329,18 @@ class IndexedDBSyncRepository {
   }
 
   /**
-   * Clear all sync metadata (for reset/re-registration), and leave the sealed account
+   * Clear all sync metadata (for reset/re-registration), and leave the sealed account. Notes
+   * in a conflict are marked unsent, so that the next account or connection is offered them
+   * and can't replace them.
    */
   async clearAll(): Promise<void> {
     await writeTogether(ACCOUNT_STORES, async tx => {
+      const notes = tx.objectStore(STORES.NOTES);
+      const rows = await tx.objectStore(STORES.SYNC_METADATA).getAll() as NoteSyncMetadata[];
+      for (const row of rows.filter(isInConflict)) {
+        const note = await notes.get(row.noteId);
+        if (note) await notes.put(standingAlone(note, row));
+      }
       await tx.objectStore(STORES.SYNC_METADATA).clear();
       await leaveIn(tx);
     });
