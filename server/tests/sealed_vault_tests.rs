@@ -1,5 +1,5 @@
-// Where an account stands on sealed sync: what GET /api/v2/vault reports, and the
-// check every other v2 request will make against it.
+// Where an account stands on sealed sync: what GET /api/v2/vault reports, how its
+// key is stored, and the check every other v2 request will make against it.
 
 mod common;
 
@@ -307,4 +307,285 @@ fn a_coded_errors_extra_must_be_an_object() {
         extra: Some(json!("laptop")),
     }
     .into_response();
+}
+
+// PUT /api/v2/vault/key
+
+fn key_body(generation: i64, key_id: &str, wrapped_key: &str) -> Value {
+    json!({ "generation": generation, "keyId": key_id, "wrappedKey": wrapped_key })
+}
+
+/// A first key: written only if the account has none.
+fn first_key(generation: i64, key_id: &str, wrapped_key: &str) -> Value {
+    let mut body = key_body(generation, key_id, wrapped_key);
+    body["replace"] = json!(false);
+    body
+}
+
+/// A password change: written over whatever wraps the same key.
+fn replacing_key(generation: i64, key_id: &str, wrapped_key: &str) -> Value {
+    let mut body = key_body(generation, key_id, wrapped_key);
+    body["replace"] = json!(true);
+    body
+}
+
+async fn put_key(
+    app: &axum::Router,
+    api_key: &str,
+    body: Value,
+    if_match: Option<&str>,
+) -> (StatusCode, Value) {
+    let headers: Vec<(&str, &str)> = if_match.iter().map(|tag| ("If-Match", *tag)).collect();
+    let (status, _, reply) =
+        call_full(app, "PUT", "/api/v2/vault/key", Some(api_key), Some(body), &headers).await;
+    (status, reply)
+}
+
+/// The write must be refused with this status and code, and must change nothing.
+async fn refused(f: &Fixture, body: Value, if_match: Option<&str>, status: StatusCode, code: Option<&str>) {
+    let before = vault(&f.app, &f.api_key).await;
+    let (got, reply) = put_key(&f.app, &f.api_key, body.clone(), if_match).await;
+
+    assert_eq!(got, status, "{body}: {reply}");
+    assert_eq!(reply["code"].as_str(), code, "{body}: {reply}");
+    assert!(reply["error"].is_string(), "{reply}");
+    assert_eq!(vault(&f.app, &f.api_key).await, before, "{body} changed the vault");
+}
+
+async fn conflicts(f: &Fixture, body: Value, if_match: Option<&str>, code: &str) {
+    refused(f, body, if_match, StatusCode::CONFLICT, Some(code)).await;
+}
+
+/// The write must succeed, and its reply must say what was stored.
+async fn accepted(f: &Fixture, body: Value, if_match: Option<&str>) -> String {
+    let (status, reply) = put_key(&f.app, &f.api_key, body.clone(), if_match).await;
+    assert_eq!(status, StatusCode::OK, "{body}: {reply}");
+
+    let updated_at = reply["keyUpdatedAt"].as_str().expect("a time").to_string();
+    assert_eq!(reply, json!({ "generation": body["generation"], "keyUpdatedAt": updated_at }));
+    assert_eq!(
+        vault(&f.app, &f.api_key).await,
+        json!({
+            "state": "ready",
+            "generation": body["generation"],
+            "keyId": body["keyId"],
+            "wrappedKey": body["wrappedKey"],
+            "keyUpdatedAt": updated_at,
+            "move": null,
+        })
+    );
+    updated_at
+}
+
+async fn make_empty(f: &Fixture, generation: i64) {
+    sqlx::query("INSERT INTO vaults (user_id, state, generation) VALUES (?, 'empty', ?)")
+        .bind(&f.user)
+        .bind(generation)
+        .execute(&f.db.pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_first_key_makes_an_empty_account_ready() {
+    let f = setup().await;
+
+    let updated_at = accepted(&f, first_key(1, &new_key_id(), "wrapped"), None).await;
+
+    assert!(chrono::DateTime::parse_from_rfc3339(&updated_at).is_ok(), "{updated_at}");
+}
+
+#[tokio::test]
+async fn a_first_key_may_name_a_higher_generation() {
+    let f = setup().await;
+
+    accepted(&f, first_key(5, &new_key_id(), "wrapped"), None).await;
+}
+
+#[tokio::test]
+async fn a_first_key_may_not_go_below_the_stored_generation() {
+    let f = setup().await;
+    make_empty(&f, 3).await;
+
+    conflicts(&f, first_key(2, &new_key_id(), "wrapped"), None, "vault_changed").await;
+    accepted(&f, first_key(3, &new_key_id(), "wrapped"), None).await;
+}
+
+#[tokio::test]
+async fn an_empty_account_takes_only_a_first_key() {
+    let f = setup().await;
+    let body = key_body(1, &new_key_id(), "wrapped");
+
+    conflicts(&f, replacing_key(1, &new_key_id(), "wrapped"), None, "vault_changed").await;
+    conflicts(&f, body, Some("2026-01-01T00:00:00Z"), "vault_changed").await;
+}
+
+#[tokio::test]
+async fn a_legacy_account_takes_no_key() {
+    let f = setup().await;
+    push(
+        &f.app,
+        &f.api_key,
+        json!({ "notes": [note(&new_id(), "ciphertext", "2026-01-01T00:00:00Z")] }),
+    )
+    .await;
+    let key_id = new_key_id();
+
+    conflicts(&f, first_key(1, &key_id, "wrapped"), None, "vault_changed").await;
+    conflicts(&f, replacing_key(1, &key_id, "wrapped"), None, "vault_changed").await;
+    conflicts(&f, key_body(1, &key_id, "wrapped"), Some("any"), "vault_changed").await;
+}
+
+#[tokio::test]
+async fn of_two_first_keys_one_wins() {
+    let f = setup().await;
+
+    accepted(&f, first_key(1, &new_key_id(), "mine"), None).await;
+    conflicts(&f, first_key(1, &new_key_id(), "yours"), None, "vault_changed").await;
+}
+
+#[tokio::test]
+async fn first_keys_sent_at_once_leave_one_winner() {
+    let f = setup().await;
+    let (mine, yours) = (new_key_id(), new_key_id());
+
+    let (first, second) = tokio::join!(
+        put_key(&f.app, &f.api_key, first_key(1, &mine, "mine"), None),
+        put_key(&f.app, &f.api_key, first_key(1, &yours, "yours"), None),
+    );
+
+    let (winner, loser) = if first.0 == StatusCode::OK { (&mine, second) } else { (&yours, first) };
+    assert_eq!(loser.0, StatusCode::CONFLICT, "{}", loser.1);
+    assert_eq!(loser.1["code"], "vault_changed");
+    assert_eq!(vault(&f.app, &f.api_key).await["keyId"], json!(winner));
+}
+
+#[tokio::test]
+async fn a_first_key_sent_again_gets_key_changed() {
+    let f = setup().await;
+    let key_id = new_key_id();
+    accepted(&f, first_key(1, &key_id, "first"), None).await;
+
+    conflicts(&f, first_key(1, &key_id, "second"), None, "key_changed").await;
+}
+
+#[tokio::test]
+async fn a_rewrap_over_the_key_it_read_succeeds() {
+    let f = setup().await;
+    let key_id = new_key_id();
+    let first = accepted(&f, first_key(1, &key_id, "first"), None).await;
+
+    let second = accepted(&f, key_body(1, &key_id, "second"), Some(&first)).await;
+    assert_ne!(second, first);
+
+    // The time in a reply is good for the next write, quoted or not
+    accepted(&f, key_body(1, &key_id, "third"), Some(&format!("\"{second}\""))).await;
+}
+
+#[tokio::test]
+async fn a_replacing_write_needs_no_if_match() {
+    let f = setup().await;
+    let key_id = new_key_id();
+    accepted(&f, first_key(1, &key_id, "first"), None).await;
+
+    accepted(&f, replacing_key(1, &key_id, "second"), None).await;
+}
+
+#[tokio::test]
+async fn a_rewrap_cannot_change_the_key_id() {
+    let f = setup().await;
+    let updated_at = accepted(&f, first_key(1, &new_key_id(), "first"), None).await;
+    let other = new_key_id();
+
+    conflicts(&f, replacing_key(1, &other, "second"), None, "vault_changed").await;
+    conflicts(&f, key_body(1, &other, "second"), Some(&updated_at), "vault_changed").await;
+}
+
+#[tokio::test]
+async fn a_rewrap_cannot_change_the_generation() {
+    let f = setup().await;
+    let key_id = new_key_id();
+    let updated_at = accepted(&f, first_key(2, &key_id, "first"), None).await;
+
+    for generation in [1, 3] {
+        conflicts(&f, replacing_key(generation, &key_id, "second"), None, "vault_changed").await;
+        conflicts(&f, key_body(generation, &key_id, "second"), Some(&updated_at), "vault_changed").await;
+        conflicts(&f, first_key(generation, &key_id, "second"), None, "vault_changed").await;
+    }
+}
+
+#[tokio::test]
+async fn a_stale_if_match_gets_key_changed() {
+    let f = setup().await;
+    let key_id = new_key_id();
+    let first = accepted(&f, first_key(1, &key_id, "first"), None).await;
+    accepted(&f, replacing_key(1, &key_id, "second"), None).await;
+
+    conflicts(&f, key_body(1, &key_id, "third"), Some(&first), "key_changed").await;
+    // If-Match wins over `replace`, as on the old route
+    conflicts(&f, replacing_key(1, &key_id, "third"), Some(&first), "key_changed").await;
+}
+
+#[tokio::test]
+async fn a_put_without_a_condition_is_refused() {
+    let f = setup().await;
+    let key_id = new_key_id();
+
+    refused(&f, key_body(1, &key_id, "first"), None, StatusCode::BAD_REQUEST, None).await;
+    accepted(&f, first_key(1, &key_id, "first"), None).await;
+    refused(&f, key_body(1, &key_id, "second"), None, StatusCode::BAD_REQUEST, None).await;
+}
+
+#[tokio::test]
+async fn a_wrapped_key_over_8_kb_gets_413_and_an_empty_one_400() {
+    let f = setup().await;
+    let key_id = new_key_id();
+
+    let too_big = "x".repeat(8 * 1024 + 1);
+    refused(&f, first_key(1, &key_id, &too_big), None, StatusCode::PAYLOAD_TOO_LARGE, None).await;
+    refused(&f, first_key(1, &key_id, ""), None, StatusCode::BAD_REQUEST, None).await;
+    accepted(&f, first_key(1, &key_id, &"x".repeat(8 * 1024)), None).await;
+}
+
+#[tokio::test]
+async fn a_key_id_of_any_other_form_is_refused() {
+    let f = setup().await;
+
+    for key_id in [
+        "",
+        "AAAAAAAAAAAAAAAAAAAAA",    // 21 characters
+        "AAAAAAAAAAAAAAAAAAAAAAA",  // 23
+        "AAAAAAAAAAAAAAAAAAAAAA==", // padded
+        "AAAAAAAAAAA+AAAAAAAAAA",   // not the URL-safe alphabet
+        "AAAAAAAAAAAAAAAAAAAAAB",   // bits beyond the sixteenth byte
+    ] {
+        refused(&f, first_key(1, key_id, "wrapped"), None, StatusCode::BAD_REQUEST, None).await;
+    }
+}
+
+#[tokio::test]
+async fn a_generation_no_client_can_hold_is_refused() {
+    let f = setup().await;
+    let key_id = new_key_id();
+    const LARGEST: i64 = (1 << 53) - 1;
+
+    for generation in [json!(0), json!(-1), json!(1.5), json!("1"), json!(LARGEST + 1), json!(u64::MAX)] {
+        let mut body = first_key(1, &key_id, "wrapped");
+        body["generation"] = generation;
+        refused(&f, body, None, StatusCode::BAD_REQUEST, None).await;
+    }
+    accepted(&f, first_key(LARGEST, &key_id, "wrapped"), None).await;
+}
+
+#[tokio::test]
+async fn one_accounts_key_is_not_anothers() {
+    let f = setup().await;
+    let (_, _, other_key) = account(&f.db).await;
+
+    let (generation, key_id) = ready_vault(&f.app, &other_key).await;
+
+    assert_eq!(vault(&f.app, &f.api_key).await, untouched("empty"));
+    conflicts(&f, replacing_key(generation, &key_id, "mine"), None, "vault_changed").await;
+    accepted(&f, first_key(1, &new_key_id(), "mine"), None).await;
+    assert_eq!(vault(&f.app, &other_key).await["keyId"], json!(key_id));
 }

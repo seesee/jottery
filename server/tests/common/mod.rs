@@ -351,3 +351,23 @@ pub async fn call_from(
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (status, response_headers, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
+
+/// A key id of the form a client derives: 16 bytes, base64url without padding.
+pub fn new_key_id() -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Uuid::new_v4().as_bytes())
+}
+
+/// Give an empty account its first key. Returns the generation and key id.
+pub async fn ready_vault(app: &Router, api_key: &str) -> (i64, String) {
+    let key_id = new_key_id();
+    let body = serde_json::json!({
+        "generation": 1,
+        "keyId": key_id,
+        "wrappedKey": "wrapped",
+        "replace": false,
+    });
+    let (status, response) = call(app, "PUT", "/api/v2/vault/key", Some(api_key), Some(body)).await;
+    assert_eq!(status, StatusCode::OK, "no first key: {response}");
+    (1, key_id)
+}

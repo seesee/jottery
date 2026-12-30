@@ -7,7 +7,7 @@ use axum::{
     extract::DefaultBodyLimit,
     http::header::{AUTHORIZATION, CONTENT_TYPE, HeaderName, IF_MATCH},
     http::HeaderValue,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Router,
 };
 use std::sync::Arc;
@@ -109,6 +109,7 @@ pub fn build_app(state: Arc<AppState>) -> Router {
     // Sealed sync, with the same device API key
     let v2_routes = Router::new()
         .route("/api/v2/vault", get(api::v2::vault::get_vault))
+        .route("/api/v2/vault/key", put(api::v2::vault::put_key))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             api::middleware::auth_middleware,

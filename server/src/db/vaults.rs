@@ -70,6 +70,54 @@ impl VaultRepository {
         })
     }
 
+    /// Make the account ready under its first key. The caller has checked, in the
+    /// same transaction, that the account is empty.
+    pub async fn put_first_key(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        generation: i64,
+        key_id: &str,
+        wrapped_key: &str,
+        now: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO vaults (user_id, state, generation, key_id, wrapped_key, key_updated_at)
+             VALUES (?, 'ready', ?, ?, ?, ?)
+             ON CONFLICT(user_id) DO UPDATE SET
+               state = excluded.state,
+               generation = excluded.generation,
+               key_id = excluded.key_id,
+               wrapped_key = excluded.wrapped_key,
+               key_updated_at = excluded.key_updated_at",
+        )
+        .bind(user_id)
+        .bind(generation)
+        .bind(key_id)
+        .bind(wrapped_key)
+        .bind(now)
+        .execute(conn)
+        .await?;
+        Ok(())
+    }
+
+    /// Replace the wrapped copy of a ready vault's key. The key itself, and so its
+    /// id and generation, stay. The caller has checked, in the same transaction,
+    /// that the vault is the one the client means.
+    pub async fn replace_wrapped_key(
+        conn: &mut SqliteConnection,
+        user_id: &str,
+        wrapped_key: &str,
+        now: &str,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE vaults SET wrapped_key = ?, key_updated_at = ? WHERE user_id = ?")
+            .bind(wrapped_key)
+            .bind(now)
+            .bind(user_id)
+            .execute(conn)
+            .await?;
+        Ok(())
+    }
+
     /// The move under way for the account, as the device `client_id` is told of it.
     pub async fn current_move(
         conn: &mut SqliteConnection,
