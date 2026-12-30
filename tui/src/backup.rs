@@ -1098,12 +1098,13 @@ fn send_from_the_bin(crypto: &CryptoService, note: &mut Note, key: &[u8; 32]) {
     note.only_binned = true;
 }
 
-/// The last hash or token a server had accepted, if a backup says so for certain.
+/// The last hash or token a server had accepted, as far as a backup tells. It isn't certain:
+/// the web app can record a hash as `serverHash` that the server refused.
 ///
-/// `serverHash` is that while the note is unsent. Otherwise it can be older: the web app
-/// leaves it as it was when the server accepts an edit. The note's own hash alone won't do
-/// either, as the web app also stops calling a note unsent when the server refused it. The
-/// two together will.
+/// For a note that isn't unsent it can also be out of date, because the web app leaves it as
+/// it was when the server accepts an edit. The note's own hash alone won't do either, as the
+/// web app also stops calling a note unsent when the server refused it. So there it only
+/// counts if the two are equal.
 ///
 /// Released TUIs write only `syncHash`, which stays behind when a note moves on after it was
 /// in the bin, so the same goes for that. Those since say whether the note is unsent.
