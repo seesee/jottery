@@ -85,6 +85,15 @@ struct SealedItems: Sendable {
         }
     }
 
+    /// Throws unless everything that the user has put into the note can be read. Kept and sent
+    /// without a part of it, the note would lose that part on every device.
+    static func requireReadable(_ note: NoteRecord, key: SymmetricKey) throws {
+        _ = try text(note.content, key: key)
+        _ = try tags(note.tags, key: key)
+        _ = try attachments(note.attachments, key: key)
+        _ = try ExtraFields.open(note.extra, key: key)
+    }
+
     func body(of version: NoteVersionRecord) throws -> VersionBody {
         try naming(version.versionKey, .version) { read in
             VersionBody(
@@ -386,7 +395,9 @@ struct SealedItems: Sendable {
     }
 
     /// By its bytes: `CryptoService.decryptText` drops a byte order mark.
-    private func text(_ stored: String) throws -> String {
+    private func text(_ stored: String) throws -> String { try Self.text(stored, key: key) }
+
+    private static func text(_ stored: String, key: SymmetricKey) throws -> String {
         let bytes = try CryptoService.decrypt(CryptoService.parseEncryptedJSON(stored), key: key)
         let text = String(decoding: bytes, as: UTF8.self)
         guard text.utf8.elementsEqual(bytes) else { throw CryptoError.invalidUTF8 }
@@ -396,22 +407,26 @@ struct SealedItems: Sendable {
     /// As `NoteRepository.decryptTags`, but a list that can't be read isn't an empty one:
     /// sent, that would take the tags off the note on every device. Only an entry that is no
     /// text is left out.
-    private func tags(_ stored: String) throws -> [String] {
-        let plain = try text(stored)
+    private func tags(_ stored: String) throws -> [String] { try Self.tags(stored, key: key) }
+
+    private static func tags(_ stored: String, key: SymmetricKey) throws -> [String] {
+        let plain = try text(stored, key: key)
         guard plain.hasPrefix("[") else { return try NoteRepository.decryptTags(stored, key: key) }
         let entries = try JSONDecoder().decode([JSONValue].self, from: Data(plain.utf8))
         return entries.compactMap { if case .string(let tag) = $0 { tag } else { nil } }
     }
 
     /// Likewise.
-    private func attachments(_ stored: String) throws -> [AttachmentBody] {
+    private func attachments(_ stored: String) throws -> [AttachmentBody] { try Self.attachments(stored, key: key) }
+
+    private static func attachments(_ stored: String, key: SymmetricKey) throws -> [AttachmentBody] {
         try JSONDecoder().decode([AttachmentRef].self, from: Data(stored.utf8)).map { ref in
             AttachmentBody(
                 id: ref.id,
                 // Older builds stored names in the clear
-                filename: AttachmentFilename.isEncrypted(ref.filename) ? try text(ref.filename) : ref.filename,
+                filename: AttachmentFilename.isEncrypted(ref.filename) ? try text(ref.filename, key: key) : ref.filename,
                 mimeType: ref.mimeType,
-                size: Self.within(FieldRules.maxWhole, ref.size),
+                size: within(FieldRules.maxWhole, ref.size),
                 extra: try ExtraFields.open(ref.extra, key: key)
             )
         }

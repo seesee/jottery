@@ -497,11 +497,12 @@ struct JoinedChangeTests {
         try await settle(conflict, .keepServer, in: vault)
 
         let stored = try #require(try vault.note(asStored: noteId))
-        #expect(stored["content"] == "theirs")
+        // A deletion has no text, so the note goes into the bin with its own
+        #expect(stored["content"] == (isDeleted ? "before" : "theirs"))
         #expect(stored["content_hash"] == "token")
         #expect(stored["hash_chain"] == (what == "no hash" ? "token,accepted" : "token,server,server-parent,accepted"))
         #expect(stored["needs_sync"] == "1")
-        #expect(stored["deleted"] == "0")
+        #expect(stored["deleted"] == (isDeleted ? "1" : "0") && stored["deleted_elsewhere"] == "0")
         #expect(stored["modified_at"] == "new")
     }
 
@@ -549,8 +550,8 @@ struct JoinedChangeTests {
         #expect(!stored.deleted && stored.needsSync)
     }
 
-    /// The note was deleted for good on this device while its conflict waited. If the
-    /// server has heard of that, only something later than the deletion brings it back.
+    /// The note was deleted for good on this device while its conflict waited. The server
+    /// may have heard of that, and then only something built on the deletion brings it back.
     @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth], [false, true])
     func settlingBringsBackANoteDeletedHere(strategy: ConflictResolutionStrategy, isSent: Bool) async throws {
         let vault = try ChangeVault(.clean, joined: true)
@@ -564,15 +565,11 @@ struct JoinedChangeTests {
         let stored = try #require(try vault.notes.getRaw(id: noteId))
         #expect(!stored.deleted)
         #expect(try vault.sync.deletions().isEmpty)
-        if strategy == .keepServer, !isSent {
-            #expect(stored.contentHash == "server" && !stored.needsSync)
-        } else {
-            #expect(stored.needsSync && stored.parentHash == "server")
-            #expect(stored.hashChain == (try NoteRecord.encoded([
-                #require(stored.contentHash), "server", "server-parent", deletion,
-            ])))
-            #expect(stored.syncHash == (isSent ? deletion : "server"))
-        }
+        #expect(stored.needsSync && stored.parentHash == "server")
+        #expect(stored.hashChain == (try NoteRecord.encoded([
+            #require(stored.contentHash), "server", "server-parent", deletion,
+        ])))
+        #expect(stored.syncHash == (isSent ? deletion : "server"))
     }
 
     /// Of the edit that the editor couldn't save, and what it replaces.

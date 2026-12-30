@@ -63,6 +63,16 @@ struct ConflictInfo: Identifiable, Sendable, Codable {
     var localUnreadable = false
     var serverUnreadable = false
 
+    /// What tells one server's side from another: its state, and whether that's a deletion.
+    struct ServerSide: Equatable {
+        let state: String
+        let isDeletion: Bool
+    }
+
+    var serverSide: ServerSide {
+        ServerSide(state: serverContentHash?.nonEmpty ?? serverEncryptedContent, isDeletion: serverDeletedForGoodAt != nil)
+    }
+
     /// Whether `strategy` could only be carried out by taking what can't be read.
     func allows(_ strategy: ConflictResolutionStrategy) -> Bool {
         switch strategy {
@@ -78,6 +88,8 @@ enum ConflictResolutionError: Error, Equatable {
     case unreadable
     /// The editor holds an edit to the note that couldn't be saved.
     case unsavedEdit
+    /// The server's side is no longer the one the user has seen, or the conflict is over.
+    case changed
 }
 
 enum ConflictResolutionStrategy: Sendable {

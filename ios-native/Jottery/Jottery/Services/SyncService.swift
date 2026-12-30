@@ -1338,12 +1338,30 @@ actor SyncService {
     /// Mine and Keep Both Drawings put it on the note, Keep Both in the copy and
     /// Keep Server in history.
     /// Returns false, having done nothing, if there's no such conflict here.
+    ///
+    /// Joined, it's settled only if the server's side is still that of `shown`, the conflict
+    /// as the user saw it, or a choice would be made of a text that nobody has seen. If it
+    /// isn't, this throws `changed`, and the one to show is among those pending.
     @discardableResult
     func resolveConflict(
-        noteId: String, strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields? = nil
+        noteId: String, strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields? = nil,
+        shown: ConflictInfo? = nil
     ) throws -> Bool {
         guard let conflict = pendingConflicts.first(where: { $0.id == noteId }) else { return false }
         guard conflict.allows(strategy) else { throw ConflictResolutionError.unreadable }
+        do {
+            try settle(conflict, strategy, unsavedEdit: unsavedEdit, shown: shown ?? conflict)
+        } catch ConflictResolutionError.changed {
+            reloadConflicts()
+            throw ConflictResolutionError.changed
+        }
+        return true
+    }
+
+    private func settle(
+        _ conflict: ConflictInfo, _ strategy: ConflictResolutionStrategy, unsavedEdit: NoteEditorFields?, shown: ConflictInfo
+    ) throws {
+        let noteId = conflict.id
         let now = Date().iso8601
         let date = Date.toOutlast(conflict.serverDeletedForGoodAt)
 
@@ -1355,6 +1373,12 @@ actor SyncService {
             try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
                 let isJoined = try SyncRepository.isJoined(in: db)
+                if isJoined {
+                    try requireAsShown(conflict, shown, over: stored, in: db)
+                    if conflict.serverDeletedForGoodAt != nil {
+                        return [try outliving(conflict, record, unsavedEdit: unsavedEdit, over: stored, at: date, in: db)]
+                    }
+                }
                 try Self.keepServerSideInHistory(of: conflict, over: record, syncedAt: now, key: key, in: db)
                 var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 if strategy == .keepBothDrawings {
@@ -1365,6 +1389,7 @@ actor SyncService {
                     if !isJoined { try noteRepo.stampEdit(&local, key: key) }
                 }
                 if isJoined {
+                    try requireReadable(local)
                     local.version = conflict.serverVersion.oneMoreOrMost
                     return [try noteRepo.settled(local, over: stored, onto: conflict, at: date, key: key, in: db)]
                 }
@@ -1383,10 +1408,18 @@ actor SyncService {
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
             try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
+                let isJoined = try SyncRepository.isJoined(in: db)
+                if isJoined {
+                    try requireAsShown(conflict, shown, over: stored, in: db)
+                    if conflict.serverDeletedForGoodAt != nil {
+                        return [try takingDeletion(conflict, record, unsavedEdit: unsavedEdit, over: stored, at: date, in: db)]
+                    }
+                }
                 try keepInHistory(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key, in: db)
                 try VersionRepository.createVersion(from: updated, reason: "sync-conflict-resolved", key: key, in: db)
-                if try SyncRepository.isJoined(in: db) {
+                if isJoined {
+                    try requireReadable(updated)
                     return [try takingServerSide(updated, of: conflict, over: stored, at: date, in: db)]
                 }
                 let isGone = stored == nil || Self.isGoneFromServer(updated, conflict: conflict)
@@ -1402,9 +1435,19 @@ actor SyncService {
             let fallback = try snapshotRecord(noteId: noteId, conflict: conflict)
             try endConflict(over: noteId) { stored, db in
                 let record = stored ?? fallback
+                let isJoined = try SyncRepository.isJoined(in: db)
+                if isJoined {
+                    try requireAsShown(conflict, shown, over: stored, in: db)
+                    // There's no second note to make of a deletion
+                    if conflict.serverDeletedForGoodAt != nil {
+                        return [try outliving(conflict, record, unsavedEdit: unsavedEdit, over: stored, at: date, in: db)]
+                    }
+                }
                 let local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
                 let updated = try Self.applyingServerCopy(from: conflict, to: record, syncedAt: now, key: key, in: db)
-                if try SyncRepository.isJoined(in: db) {
+                if isJoined {
+                    try requireReadable(local)
+                    try requireReadable(updated)
                     var copy = try Self.copyOfLocalSide(local, key: key, in: db)
                     copy.extra = local.extra
                     try NoteRepository.giveFirstToken(&copy, in: db)
@@ -1417,8 +1460,60 @@ actor SyncService {
                 ]
             }
         }
+    }
 
-        return true
+    // MARK: Joined
+
+    /// The conflict is still the one that is stored, and the one that was shown. One whose note
+    /// has gone is only in memory.
+    private func requireAsShown(
+        _ conflict: ConflictInfo, _ shown: ConflictInfo, over stored: NoteRecord?, in db: Database
+    ) throws {
+        let waiting = stored == nil ? conflict : try ConflictRepository.stored(noteId: conflict.id, key: key, in: db)
+        guard shown.serverSide == conflict.serverSide, waiting?.serverSide == conflict.serverSide else {
+            throw ConflictResolutionError.changed
+        }
+    }
+
+    private func requireReadable(_ note: NoteRecord) throws {
+        do {
+            try SealedItems.requireReadable(note, key: key)
+        } catch {
+            throw ConflictResolutionError.unreadable
+        }
+    }
+
+    /// `record`, this side of `conflict`, to be sent over the deletion that is the other. A
+    /// deletion is no empty note, so nothing of it goes into history or into a copy.
+    private func outliving(
+        _ conflict: ConflictInfo, _ record: NoteRecord, unsavedEdit: NoteEditorFields?, over stored: NoteRecord?,
+        at date: String, in db: Database
+    ) throws -> NoteRecord {
+        var local = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+        try requireReadable(local)
+        local.version = local.version.oneMoreOrMost
+        return try noteRepo.settled(local, over: stored, onto: conflict, at: date, key: key, in: db)
+    }
+
+    /// The user agrees to the deletion that is the other side of `conflict`. It's carried out as
+    /// a pulled one is, by way of the bin, with this side's text: a deletion has none. If it
+    /// isn't what this account's server has, it's a change of this device, and goes up.
+    private func takingDeletion(
+        _ conflict: ConflictInfo, _ record: NoteRecord, unsavedEdit: NoteEditorFields?, over stored: NoteRecord?,
+        at date: String, in db: Database
+    ) throws -> NoteRecord {
+        var held = try localSide(record, unsavedEdit: unsavedEdit, conflict: conflict, in: db)
+        let now = Date().iso8601
+        if !held.deleted { (held.deleted, held.deletedAt, held.localDeletedAt) = (true, now, now) }
+        guard try conflict.holdsServerSideWhole(in: db) else {
+            try requireReadable(held)
+            return try noteRepo.settled(held, over: stored, onto: conflict, at: date, key: key, in: db)
+        }
+        if stored == nil { try SyncRepository.cancelDeletion(id: held.id, in: db) }
+        try held.accept(token: conflict.serverContentHash, chain: conflict.repairedServerChain, at: now)
+        held.parentHash = conflict.serverParentHash
+        held.deletedElsewhere = true
+        return held
     }
 
     /// `record`, the local side, with what the server did to the note's drawings applied
@@ -1497,9 +1592,7 @@ actor SyncService {
 
     /// Joined, for Keep Server: `updated`, which is the server's side of `conflict`, with
     /// the server's token. It gets none of its own and has nothing to send, or two devices
-    /// that both choose this would be in conflict again, over the same text. If the note has
-    /// been deleted for good elsewhere, that's the server's side, and is carried out as a
-    /// pulled deletion is, by way of the bin.
+    /// that both choose this would be in conflict again, over the same text.
     ///
     /// All that only if the conflict says that this is what this account's server has, and
     /// all of it. Otherwise it's settled like any other choice, and goes up.
@@ -1509,22 +1602,12 @@ actor SyncService {
         guard try conflict.holdsServerSideWhole(in: db) else {
             return try noteRepo.settled(updated, over: stored, onto: conflict, at: date, key: key, in: db)
         }
-        if stored == nil {
-            let isSent = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": updated.id])?.sent == true
-            // What the server has is this device's own deletion by now
-            if isSent { return try noteRepo.settled(updated, over: nil, onto: conflict, at: date, key: key, in: db) }
-            try SyncRepository.cancelDeletion(id: updated.id, in: db)
-        }
-        guard conflict.serverDeletedForGoodAt != nil else { return updated }
-        var held = updated
-        if !held.deleted {
-            let now = Date().iso8601
-            held.deleted = true
-            held.deletedAt = now
-            held.localDeletedAt = now
-        }
-        held.deletedElsewhere = true
-        return held
+        // This device's own deletion of the note may be what the server has by now, whether or
+        // not its answer has come. Built on both, the note outlives either.
+        let hasOwnDeletion = try stored == nil
+            && DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": updated.id]) != nil
+        guard hasOwnDeletion else { return updated }
+        return try noteRepo.settled(updated, over: nil, onto: conflict, at: date, key: key, in: db)
     }
 
     /// `record` set to outlast its own deletion: the note had been deleted for good

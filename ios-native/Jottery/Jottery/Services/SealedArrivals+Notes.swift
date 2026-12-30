@@ -176,7 +176,10 @@ extension SealedArrivals {
         asked.serverArchived = asked.serverArchived ?? false
         asked.serverLocked = asked.serverLocked ?? false
         asked.serverDeleted = asked.serverDeleted ?? false
+        // There's no text on that side any more, to be read or merged
+        (asked.serverUnreadable, asked.offersBothDrawings) = (false, false)
         try save(asked, from: remote)
+        try markVersionsUnsent(of: note.id)
     }
 
     private mutating func save(_ conflict: ConflictInfo, from remote: RemoteItem) throws {

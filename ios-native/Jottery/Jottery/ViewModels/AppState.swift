@@ -1729,7 +1729,8 @@ final class AppState {
 
     // MARK: - Conflict Resolution
 
-    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy) async throws {
+    /// `shown` is the conflict as the user has seen it.
+    func resolveConflict(noteId: String, strategy: ConflictResolutionStrategy, shown: ConflictInfo? = nil) async throws {
         // Asked before anything is saved: the list can outlast the service that
         // found the conflict, and then there's nothing to resolve.
         guard let service = syncService,
@@ -1768,7 +1769,14 @@ final class AppState {
                 try? saveWaitingEdits(toNote: noteId)
             }
         }
-        resolved = try await service.resolveConflict(noteId: noteId, strategy: strategy, unsavedEdit: unsavedEdit)
+        do {
+            resolved = try await service.resolveConflict(
+                noteId: noteId, strategy: strategy, unsavedEdit: unsavedEdit, shown: shown
+            )
+        } catch ConflictResolutionError.changed {
+            await showWaitingConflicts(of: service)
+            throw ConflictResolutionError.changed
+        }
         let remaining = await service.pendingConflicts
         // Not after a lock, which has cleared them.
         if syncService === service { pendingConflicts = remaining }

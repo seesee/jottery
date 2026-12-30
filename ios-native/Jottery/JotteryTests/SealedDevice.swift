@@ -190,6 +190,11 @@ struct SealedDevice: Sendable {
 
     func stored(_ id: String) throws -> NoteRecord? { try notes.getRaw(id: id) }
 
+    /// All that is stored of a note, to compare.
+    func row(_ id: String) throws -> Row? {
+        try read { try Row.fetchOne($0, sql: "SELECT * FROM notes WHERE id = ?", arguments: [id]) }
+    }
+
     /// Nil if the note isn't here; one in the bin says so.
     func text(_ id: String) throws -> String? {
         try notes.get(id: id, key: key).map { $0.deleted ? "bin: \($0.content)" : $0.content }
