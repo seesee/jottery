@@ -194,6 +194,11 @@ impl SyncKeys {
         )
     }
 
+    #[cfg(test)]
+    pub fn seal_item_with(&self, name: &ItemName<'_>, body: &str, nonce: &[u8; 12]) -> Result<Vec<u8>, SealedDataError> {
+        self.seal_with_nonce(&item_data(name)?, body.as_bytes(), nonce)
+    }
+
     /// The text exactly as it was sealed: a byte order mark stays.
     pub fn open_item(&self, name: &ItemName<'_>, sealed: &[u8]) -> Result<String, SealedDataError> {
         let body = self.open_envelope(&item_data(name)?, sealed)?;

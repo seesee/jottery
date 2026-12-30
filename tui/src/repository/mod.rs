@@ -13,11 +13,11 @@ pub mod saved_search;
 pub mod sealed;
 
 pub use change::{History, ServersSide, Settled};
-pub use note::NoteRepository;
-pub use note_version::{NoteVersionRepository, NoteVersion, VersionReason};
+pub use note::{NoteRepository, StoredNote};
+pub use note_version::{NoteVersionRepository, NoteVersion, StoredVersion, VersionReason};
 pub use settings::SettingsRepository;
 pub use encryption::EncryptionRepository;
-pub use saved_search::{SavedSearch, SavedSearchRepository};
+pub use saved_search::{SavedSearch, SavedSearchRepository, StoredSearch};
 
 use anyhow::Result;
 use rusqlite::{Connection, Transaction, TransactionBehavior};

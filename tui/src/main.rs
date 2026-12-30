@@ -16,6 +16,7 @@ mod repository;
 mod sealed_body;
 #[cfg(test)]
 mod sealed_fixtures;
+mod sealed_items;
 mod search;
 mod secure_temp;
 mod sse;

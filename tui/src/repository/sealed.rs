@@ -18,7 +18,8 @@ use zeroize::Zeroizing;
 use super::atomically;
 use crate::crypto::sealed::SyncKeys;
 use crate::crypto::{CryptoService, EncryptedData};
-use crate::models::{wire_date, Attachment, UnknownFields};
+use crate::models::{Attachment, UnknownFields};
+use crate::sealed_body::token_date;
 
 /// What a record is about, by the protocol's name for it. Files have no kind there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -253,11 +254,10 @@ impl<'a> SealedSyncRepository<'a> {
     }
 
     /// The token of an item from before there were hashes. Every device gives it the same one.
-    /// `modified_at` is as its row has it.
+    /// `modified_at` is as its row has it, and `token_date` says how it goes into the token.
     pub fn legacy_token(&self, kind: ItemKind, id: &str, modified_at: &str, local_key: &[u8; 32]) -> Result<String> {
         let sync_key = self.sync_key(local_key)?.context("This device hasn't joined a sealed account")?;
-        let date = modified_at.parse().map_or_else(|_| modified_at.to_string(), wire_date);
-        Ok(SyncKeys::derive(&sync_key).legacy_token(kind.as_str(), id, &date)?)
+        Ok(SyncKeys::derive(&sync_key).legacy_token(kind.as_str(), id, &token_date(modified_at))?)
     }
 
     /// Save how far the pull has got. This goes in one transaction with the page it follows.

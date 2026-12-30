@@ -14,7 +14,7 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Timelike, Utc};
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
@@ -172,7 +172,7 @@ static MIME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-fn is_token(text: &str) -> bool {
+pub fn is_token(text: &str) -> bool {
     (16..=128).contains(&text.len())
         && text.chars().all(|c| c.is_ascii_alphanumeric() || "+/=_-".contains(c))
 }
@@ -189,6 +189,43 @@ fn is_mime_type(text: &str) -> bool {
 fn date(text: &str) -> Option<DateTime<Utc>> {
     let read: DateTime<Utc> = DATE.is_match(text).then(|| text.parse().ok())??;
     (1..=9999).contains(&read.year()).then_some(read)
+}
+
+/// The date in a row, as every client reads it: one that a body can't hold as it is written
+/// can still be understood. That one is cut to milliseconds, as the web client keeps no more,
+/// and read in UTC if it names no timezone, or two devices that import a file would get two
+/// times. None for one that is no date, or of a day or an hour that doesn't exist.
+pub fn stored_date(text: &str) -> Option<DateTime<Utc>> {
+    if let Some(read) = date(text) {
+        return Some(read);
+    }
+    let read = text.parse::<DateTime<Utc>>().ok()
+        .or_else(|| ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"].iter()
+            .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok())
+            .or_else(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))
+            .map(|read| read.and_utc()))?;
+    // chrono puts a leap second past the last nanosecond of the one before
+    if !(1..=9999).contains(&read.year()) || read.nanosecond() >= 1_000_000_000 {
+        return None;
+    }
+    read.with_nanosecond(read.nanosecond() / 1_000_000 * 1_000_000)
+}
+
+/// The date that goes into the token of an item without one. Every device has to write the
+/// same, whatever its row says, so it is in UTC and cut to milliseconds. One that no body can
+/// hold goes in as its text: how much more a client understands differs.
+pub fn token_date(text: &str) -> String {
+    date(text).map_or_else(|| text.to_string(), |date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// The nearest that every client takes for the size of a file
+pub fn nearest_size(stored: i64) -> i64 {
+    stored.clamp(0, MAX_WHOLE)
+}
+
+/// The place of a search. One that no client would take is none
+pub fn nearest_order(stored: i64) -> i64 {
+    if (-MAX_WHOLE..=MAX_WHOLE).contains(&stored) { stored } else { 0 }
 }
 
 /// 3.0 is 3, as it is for the other clients.

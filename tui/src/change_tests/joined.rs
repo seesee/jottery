@@ -12,7 +12,7 @@ use super::vault::*;
 use crate::crypto::sealed::SyncKeys;
 use crate::export::ImportStrategy;
 use crate::models::sync::ConflictData;
-use crate::models::{wire_date, Note, SyntaxLanguage, UnknownFields};
+use crate::models::{Note, SyntaxLanguage, UnknownFields};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use crate::repository::sync::SyncRepository;
 use crate::repository::{NoteVersion, SavedSearch, SavedSearchRepository, VersionReason};
@@ -1164,7 +1164,7 @@ fn a_deleted_search_is_a_revision_on_its_chain() {
 
         let repo = SavedSearchRepository::new(vault.conn());
         let state = repo.sync_state(id, &vault.key).unwrap().unwrap();
-        let own = legacy(&keys, "search", id, &wire_date(date("2020-01-02T00:00:00Z")));
+        let own = legacy(&keys, "search", id, "2020-01-02T00:00:00.000Z");
         assert_is_new_token(state.content_hash.as_deref(), name);
         assert_eq!(state.hash_chain, Some(vec![state.content_hash.unwrap(), own.clone()]), "{name}");
         assert_eq!(state.parent_hash, Some(own.clone()), "{name}");

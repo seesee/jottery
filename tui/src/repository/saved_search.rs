@@ -58,6 +58,29 @@ fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncSavedSearch> {
     })
 }
 
+/// A saved_searches row as it is, for sealing, where a date that can't be read has to be known.
+#[allow(dead_code)] // Nothing reads all of this until sealed sync is switched on
+#[derive(Clone)]
+pub struct StoredSearch {
+    pub id: String,
+    pub name: String,
+    pub query: String,
+    pub sort_order: i64,
+    pub created_at: String,
+    pub modified_at: String,
+    pub synced_at: Option<String>,
+    pub deleted: bool,
+    pub deleted_at: Option<String>,
+    pub version: i32,
+    pub needs_sync: bool,
+    pub content_hash: Option<String>,
+    pub parent_hash: Option<String>,
+    pub hash_chain: Option<String>,
+    /// The last revision a server accepted
+    pub sync_hash: Option<String>,
+    pub extra: Option<String>,
+}
+
 const COLUMNS: &str = "id, name, query, sort_order, created_at, modified_at, deleted, deleted_at, version";
 
 pub struct SavedSearchRepository<'a> {
@@ -253,6 +276,36 @@ impl<'a> SavedSearchRepository<'a> {
             ],
         )?;
         Ok(true)
+    }
+
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn stored(&self, id: &str) -> Result<Option<StoredSearch>> {
+        Ok(self.conn
+            .query_row(
+                "SELECT id, name, query, sort_order, created_at, modified_at, synced_at, deleted, deleted_at, version,
+                    needs_sync, content_hash, parent_hash, hash_chain, sync_hash, extra
+                 FROM saved_searches WHERE id = ?1",
+                params![id],
+                |row| Ok(StoredSearch {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    query: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    created_at: row.get(4)?,
+                    modified_at: row.get(5)?,
+                    synced_at: row.get(6)?,
+                    deleted: row.get::<_, i32>(7)? != 0,
+                    deleted_at: row.get(8)?,
+                    version: row.get(9)?,
+                    needs_sync: row.get::<_, i32>(10)? != 0,
+                    content_hash: row.get(11)?,
+                    parent_hash: row.get(12)?,
+                    hash_chain: row.get(13)?,
+                    sync_hash: row.get(14)?,
+                    extra: row.get(15)?,
+                }),
+            )
+            .optional()?)
     }
 
     /// What sync keeps about a search, or None if there's no such search.

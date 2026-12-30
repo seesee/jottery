@@ -20,7 +20,7 @@ use super::{atomically, NoteRepository, NoteVersionRepository, VersionReason};
 use crate::chain::{extend_chain, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::new_token;
 use crate::models::sync::{ConflictData, SyncStatus};
-use crate::models::{Attachment, Note, UnknownFields};
+use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
 
 use super::note::date_to_outlast;
 
@@ -468,7 +468,8 @@ impl NoteRepository<'_> {
         taken.locked = conflict.server_locked;
         taken.locked_at = conflict.server_locked_at;
         // What the server's copy lacks is this client's default, as a pull has it
-        taken.set_syntax_name(conflict.server_syntax_language.as_deref().unwrap_or("markdown"));
+        (taken.syntax_language, taken.syntax_unknown) =
+            SyntaxLanguage::from_stored(conflict.server_syntax_language.as_deref().unwrap_or("markdown"));
         taken.word_wrap = conflict.server_word_wrap.unwrap_or(true);
         taken.color = conflict.server_color.clone();
         // Today's sync has no idea of these three, so there it's not the server that lacks them

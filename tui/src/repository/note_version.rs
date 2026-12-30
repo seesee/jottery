@@ -106,23 +106,23 @@ const VERSION_COLUMNS: &str = "version_key, note_id, version, created_at, synced
     attachments, syntax_language, word_wrap, show_preview, color, reason, content_hash, parent_hash, extra";
 
 /// A note_versions row as stored, before any decryption.
-struct StoredVersion {
-    version_key: String,
-    note_id: String,
-    version: i32,
-    created_at: String,
-    synced_at: String,
-    content: String,
-    tags: String,
-    attachments: String,
-    syntax_language: String,
-    word_wrap: i32,
-    show_preview: Option<i32>,
-    color: Option<String>,
-    reason: String,
-    content_hash: Option<String>,
-    parent_hash: Option<String>,
-    extra: Option<String>,
+pub struct StoredVersion {
+    pub version_key: String,
+    pub note_id: String,
+    pub version: i32,
+    pub created_at: String,
+    pub synced_at: String,
+    pub content: String,
+    pub tags: String,
+    pub attachments: String,
+    pub syntax_language: Option<String>,
+    pub word_wrap: Option<bool>,
+    pub show_preview: Option<bool>,
+    pub color: Option<String>,
+    pub reason: String,
+    pub content_hash: Option<String>,
+    pub parent_hash: Option<String>,
+    pub extra: Option<String>,
 }
 
 impl StoredVersion {
@@ -137,8 +137,8 @@ impl StoredVersion {
             tags: row.get(6)?,
             attachments: row.get(7)?,
             syntax_language: row.get(8)?,
-            word_wrap: row.get(9)?,
-            show_preview: row.get(10)?,
+            word_wrap: row.get::<_, Option<i32>>(9)?.map(|value| value != 0),
+            show_preview: row.get::<_, Option<i32>>(10)?.map(|value| value != 0),
             color: row.get(11)?,
             reason: row.get(12)?,
             content_hash: row.get(13)?,
@@ -160,9 +160,9 @@ impl StoredVersion {
             version_key: self.version_key,
             note_id: self.note_id,
             version: self.version,
-            syntax_language: self.syntax_language.parse().ok(),
-            word_wrap: Some(self.word_wrap != 0),
-            show_preview: self.show_preview.map(|v| v != 0),
+            syntax_language: self.syntax_language.and_then(|name| name.parse().ok()),
+            word_wrap: self.word_wrap,
+            show_preview: self.show_preview,
             color: self.color,
             reason: self.reason.parse().unwrap_or(VersionReason::Sync),
             content_hash: self.content_hash,
@@ -387,6 +387,14 @@ impl<'a> NoteVersionRepository<'a> {
             .optional()?
             .map(|stored| stored.decrypt(&self.crypto, key))
             .transpose()
+    }
+
+    /// A version's row as it is, for sealing: `NoteVersion` has no place for a language or a
+    /// reason that this client doesn't know.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn stored(&self, version_key: &str) -> Result<Option<StoredVersion>> {
+        let sql = format!("SELECT {VERSION_COLUMNS} FROM note_versions WHERE version_key = ?1");
+        Ok(self.conn.query_row(&sql, params![version_key], StoredVersion::read).optional()?)
     }
 
     /// Get the latest version for a note
@@ -878,12 +886,9 @@ mod tests {
         assert!(read.extra.is_empty());
     }
 
-    /// The token of a version without a hash is made from this text, and the device that
-    /// moves the account makes the same one from what the server holds.
+    /// The token of a version without a hash is made from this date.
     #[test]
-    fn a_versions_date_reads_as_it_goes_on_the_wire() {
-        use crate::models::wire_date;
-
+    fn a_versions_date_is_kept_to_the_last_digit() {
         let (db, key) = setup_test_db();
         let repo = NoteVersionRepository::new(db.connection());
         let note = Note::new("Text".to_string());
@@ -896,14 +901,7 @@ mod tests {
             repo.insert_version_from_sync(&pulled_version(&note, &id, index as i32, date, date), &key).unwrap();
 
             let read = repo.get_version_with_key(&id, &key).unwrap().unwrap();
-            assert_eq!(wire_date(read.created_at), date);
             assert_eq!(serde_json::json!(read.created_at), date);
         }
-
-        // And of one made here
-        repo.create_version(&Note { version: 9, content: "New".to_string(), ..note.clone() }, Utc::now(), VersionReason::Sync, &key).unwrap();
-        let made = repo.get_version(&note.id, 9, &key).unwrap().unwrap();
-        assert_eq!(serde_json::json!(made.created_at), wire_date(made.created_at));
-        assert!(wire_date(made.created_at).ends_with('Z'));
     }
 }

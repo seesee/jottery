@@ -25,36 +25,36 @@ pub struct NoteList {
 }
 
 /// A notes row as stored, before any decryption.
-struct StoredNote {
-    id: String,
-    created_at: String,
-    modified_at: String,
-    synced_at: Option<String>,
-    content: String,
-    tags: String,
-    attachments: String,
-    pinned: bool,
-    archived: bool,
-    archived_at: Option<String>,
-    locked: bool,
-    locked_at: Option<String>,
-    deleted: bool,
-    deleted_at: Option<String>,
-    sync_hash: Option<String>,
-    version: i32,
-    word_wrap: bool,
-    syntax_language: String,
-    color: Option<String>,
-    content_hash: Option<String>,
-    parent_hash: Option<String>,
-    hash_chain: Option<String>,
-    show_preview: Option<bool>,
-    needs_sync: bool,
-    attachments_complete: bool,
-    only_binned: bool,
-    deleted_elsewhere: bool,
-    accepted_token: Option<String>,
-    extra: Option<String>,
+pub struct StoredNote {
+    pub id: String,
+    pub created_at: String,
+    pub modified_at: String,
+    pub synced_at: Option<String>,
+    pub content: String,
+    pub tags: String,
+    pub attachments: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub archived_at: Option<String>,
+    pub locked: bool,
+    pub locked_at: Option<String>,
+    pub deleted: bool,
+    pub deleted_at: Option<String>,
+    pub sync_hash: Option<String>,
+    pub version: i32,
+    pub word_wrap: bool,
+    pub syntax_language: String,
+    pub color: Option<String>,
+    pub content_hash: Option<String>,
+    pub parent_hash: Option<String>,
+    pub hash_chain: Option<String>,
+    pub show_preview: Option<bool>,
+    pub needs_sync: bool,
+    pub attachments_complete: bool,
+    pub only_binned: bool,
+    pub deleted_elsewhere: bool,
+    pub accepted_token: Option<String>,
+    pub extra: Option<String>,
 }
 
 impl StoredNote {
@@ -98,7 +98,7 @@ impl StoredNote {
 
         // A stored timestamp that won't parse loses that timestamp, not the note.
         let optional_time = |text: Option<String>| text.and_then(|t| t.parse().ok());
-        let (syntax_language, syntax_unknown) = SyntaxLanguage::from_name(&self.syntax_language);
+        let (syntax_language, syntax_unknown) = SyntaxLanguage::from_stored(&self.syntax_language);
 
         Ok(Note {
             content: crypto.decrypt_text(&encrypted_content, key)?,
@@ -285,6 +285,14 @@ impl<'a> NoteRepository<'a> {
             .optional()?;
 
         stored.map(|note| note.decrypt(&self.crypto, key)).transpose()
+    }
+
+    /// A note's row as it is, for sealing: what `get` leaves out because it can't be read has
+    /// to be known there.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn stored(&self, id: &str) -> Result<Option<StoredNote>> {
+        let sql = format!("SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1");
+        Ok(self.conn.query_row(&sql, params![id], StoredNote::read).optional()?)
     }
 
     /// Run a note query, keeping every row that can be read and counting the rest.

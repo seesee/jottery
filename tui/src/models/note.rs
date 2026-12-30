@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -28,12 +28,6 @@ impl UnknownFields {
         kept.attachments.retain(|id, fields| !fields.is_empty() && attachments.iter().any(|attachment| attachment.id == *id));
         kept
     }
-}
-
-/// A date as this client writes it in JSON for a server, down to the character: `Z`, where
-/// the database has `+00:00`, and as many digits of a second as it needs.
-pub fn wire_date(date: DateTime<Utc>) -> String {
-    date.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
 /// Represents a note in the system
@@ -123,6 +117,14 @@ impl SyntaxLanguage {
             Ok(language) => (language, None),
             Err(_) => (Self::Plain, Some(name.to_string())),
         }
+    }
+
+    /// Read a type out of a row. A sealed account's note can have one that this client knows by
+    /// another name, "js" for one, and that name is kept too: writing its own in place of it
+    /// would change the note.
+    pub fn from_stored(name: &str) -> (Self, Option<String>) {
+        let (language, unknown) = Self::from_name(name);
+        (language, unknown.or_else(|| (language.to_string() != name).then(|| name.to_string())))
     }
 
     /// Get the next syntax language in the cycle
