@@ -1313,6 +1313,19 @@ mod tests {
         }
     }
 
+    /// A page may be long, but a refusal in its place may not: what is in this one goes unread.
+    #[test]
+    fn a_refusal_has_a_small_limit_on_every_route() {
+        let long = |length: usize| {
+            let code = r#"{"code":"vault_changed","error":""#;
+            answer(409, "", format!("{code}{}\"}}", " ".repeat(length - code.len() - 2)))
+        };
+        let mut replies = [long(MAX_SMALL_REPLY + 1), long(MAX_SMALL_REPLY)];
+        let client = Server::new(move |_| replies.iter_mut().rev().find(|reply| !reply.is_empty()).map(std::mem::take).unwrap()).client();
+        assert_eq!(client.pull(&vault(), "", 1).err(), Some(SealedSyncError::VaultChanged));
+        assert_eq!(client.pull(&vault(), "", 1).err(), Some(SealedSyncError::Unexpected { status: 409 }));
+    }
+
     /// By the length that the server gives, so that none of it needs sending
     #[test]
     fn each_route_has_the_limit_of_its_reply() {
@@ -1666,7 +1679,9 @@ mod tests {
         assert_eq!(client.vault(), Err(SealedSyncError::Cancelled));
         assert_eq!(client.put_blob(&vault(), FILE, vec![]), Err(SealedSyncError::Cancelled));
         assert_eq!(client.push_items(&vault(), vec![note("a", 100)].into_iter()).collect::<Vec<_>>(), [Err(SealedSyncError::Cancelled)]);
-        server.seen(0);
+        // One that was sent all the same would come in before this
+        SealedClient::new(&server.endpoint, API_KEY, Arc::default()).unwrap().vault().unwrap();
+        server.seen(1);
     }
 
     /// With the usual limits, so that only the cancelling can end it in time

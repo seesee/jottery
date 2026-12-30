@@ -236,9 +236,6 @@ pub struct SealedItems<'a> {
     crypto: CryptoService,
 }
 
-/// `SyncKeys::seal_item`, except in tests, which choose the nonce
-type Seal<'s> = &'s dyn Fn(&SyncKeys, &ItemName<'_>, &str) -> Result<Vec<u8>, SealedDataError>;
-
 impl<'a> SealedItems<'a> {
     pub fn new(key: &'a [u8; 32], keys: &'a SyncKeys) -> Self {
         Self { key, keys, crypto: CryptoService::new() }
@@ -464,24 +461,24 @@ impl<'a> SealedItems<'a> {
     // ------------------------------------------------------------ Sealing and opening
 
     pub fn seal_note(&self, note: &StoredNote) -> Sendable<OutgoingItem> {
-        self.seal(ItemKind::Note, &note.id, Body::Note(self.body_of_note(note)?), &SyncKeys::seal_item)
+        self.seal(ItemKind::Note, &note.id, Body::Note(self.body_of_note(note)?))
     }
 
     pub fn seal_version(&self, version: &StoredVersion) -> Sendable<OutgoingItem> {
-        self.seal(ItemKind::Version, &version.version_key, Body::Version(self.body_of_version(version)?), &SyncKeys::seal_item)
+        self.seal(ItemKind::Version, &version.version_key, Body::Version(self.body_of_version(version)?))
     }
 
     pub fn seal_search(&self, search: &StoredSearch) -> Sendable<OutgoingItem> {
-        self.seal(ItemKind::Search, &search.id, Body::Search(self.body_of_search(search)?), &SyncKeys::seal_item)
+        self.seal(ItemKind::Search, &search.id, Body::Search(self.body_of_search(search)?))
     }
 
     pub fn seal_deletion(&self, deletion: &StoredDeletion) -> Sendable<OutgoingItem> {
-        self.seal(deletion.kind, &deletion.id, Body::Deletion(self.body_of_deletion(deletion)?), &SyncKeys::seal_item)
+        self.seal(deletion.kind, &deletion.id, Body::Deletion(self.body_of_deletion(deletion)?))
     }
 
     /// The one place that works out what the server is told about an item, all of it from the
     /// body.
-    fn seal(&self, kind: ItemKind, id: &str, body: Body, seal: Seal<'_>) -> Sendable<OutgoingItem> {
+    fn seal(&self, kind: ItemKind, id: &str, body: Body) -> Sendable<OutgoingItem> {
         let reading = Reading { kind, id };
         // First, as it refuses what the rest relies on
         let written = write_body(&body).map_err(|refusal| reading.refuse(match refusal {
@@ -507,7 +504,7 @@ impl<'a> SealedItems<'a> {
 
         let name = ItemName { kind: kind.as_str(), id, rev: &rev };
         let data = String::from_utf8(written).map_err(|_| SealedDataError::Unreadable)
-            .and_then(|text| seal(self.keys, &name, &text));
+            .and_then(|text| self.keys.seal_item(&name, &text));
         Ok(OutgoingItem {
             item: SealedItem {
                 kind: kind.as_str().to_string(),
