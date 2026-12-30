@@ -2405,8 +2405,13 @@ pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
             });
         }
         if conflict_data.is_deletion() {
-            // From an account this device has left. There's no text to keep
-            note_repo.delete(&note_id, key)?;
+            // From an account this device has left. It has no text, so the one here goes into
+            // history, and into the bin for its 30 days from now
+            if let Some(local_note) = note_repo.get(&note_id, key)? {
+                version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
+                note_repo.delete(&note_id, key)?;
+                note_repo.start_days_in_bin(&note_id)?;
+            }
             sync_repo.clear_conflict(&note_id)?;
             return Ok(Settled::Done(()));
         }

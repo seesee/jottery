@@ -1012,6 +1012,45 @@ fn a_deletion_that_still_waits_after_leaving_is_no_empty_note_either() {
     }
 }
 
+/// The note goes because the user says so now, not when it first arrived in the bin, and
+/// what was written here can be read again.
+#[test]
+fn a_deletion_kept_after_leaving_has_its_30_days_and_leaves_the_text_in_history() {
+    for id in [CONFLICT, BINNED_CONFLICT] {
+        let (mut vault, keys) = Vault::joined();
+        set_conflict(&vault, &sealed_deletion(&vault, id, &keys));
+        SealedSyncRepository::new(vault.conn()).leave().unwrap();
+        vault.conn().execute(
+            "UPDATE notes SET remote_deleted_at = '2020-02-01T00:00:00+00:00' WHERE id = ?1", params![id],
+        ).unwrap();
+        let before = vault.note(id);
+
+        vault.settle(id, Choice::Servers);
+
+        assert!(vault.note(id).deleted);
+        let kept = vault.versions().get_versions_for_note(id, &vault.key).unwrap();
+        assert!(kept.iter().any(|version| version.content == before.content && version.version == before.version), "{id}");
+        vault.purge_expired_bin(date("2025-01-01T00:00:00Z"));
+        vault.purge_remote_deletions(date("2025-01-01T00:00:00Z"));
+        assert!(vault.notes().exists(id).unwrap(), "{id}");
+    }
+}
+
+/// Today's sync says nothing about fields this version doesn't know, so the note keeps its
+/// own, and here those can't be read.
+#[test]
+fn a_servers_side_from_todays_sync_is_not_kept_over_damaged_unknown_fields() {
+    let (mut vault, _) = Vault::joined();
+    vault.conn().execute("UPDATE notes SET extra = 'nonsense' WHERE id = ?1", params![CONFLICT]).unwrap();
+    let before = vault.rows();
+    sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+
+    assert!(sync::resolve_keep_server(&mut vault.app).is_err());
+
+    assert_eq!(vault.rows(), before);
+    assert!(stored_conflict(&vault, CONFLICT).is_some());
+}
+
 /// Whatever date the note or the server's copy has, the user chose this now.
 #[test]
 fn a_note_that_a_choice_leaves_in_the_bin_has_its_30_days_from_then() {

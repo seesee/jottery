@@ -477,8 +477,9 @@ impl NoteRepository<'_> {
             taken.deleted = in_bin;
             taken.deleted_at = conflict.server_binned_at.filter(|_| in_bin);
         }
-        if let Some(extra) = side.extra {
-            taken.extra = extra;
+        match side.extra {
+            Some(extra) => taken.extra = extra,
+            None => self.require_unknown_fields(&taken.id, key)?,
         }
 
         if !self.holds_servers_side_whole(conflict)? {
@@ -498,7 +499,7 @@ impl NoteRepository<'_> {
 
     /// If a choice left a note in the bin, its 30 days are from now, whatever date the note
     /// had here or the server's copy has.
-    fn start_days_in_bin(&self, id: &str) -> Result<()> {
+    pub fn start_days_in_bin(&self, id: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE notes SET remote_deleted_at = ?1 WHERE id = ?2 AND deleted = 1",
             params![Utc::now().to_rfc3339(), id],
