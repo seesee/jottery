@@ -375,7 +375,38 @@ describe('the version history', () => {
     await vi.waitFor(() => expect(button('Restore')).toBeDefined());
     button('Restore')?.click();
     await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(noteService.restoreNoteVersion).toHaveBeenCalledWith(NOTE, 1);
+    expect(noteService.restoreNoteVersion).toHaveBeenCalledWith(NOTE, `${NOTE}:1`);
+  });
+
+  describe('with two versions of one number, as two devices can make', () => {
+    const labels = () => entries().map(entry => entry.textContent!.includes('(current)'));
+    beforeEach(async () => {
+      await keep(2, 'mine', { ...drawing, contentHash: 'my token' });
+      await keep(2, 'theirs', { ...drawing, versionKey: uuid(2), contentHash: 'their token', createdAt: new Date(2026, 11, 28).toISOString() });
+    });
+
+    it('calls only the one the note holds current, and restores the other', async () => {
+      await getDB().put(STORES.NOTES, createTestNote({ id: NOTE, version: 2, contentHash: 'my token' }));
+      vi.spyOn(noteService, 'restoreNoteVersion').mockResolvedValue(createTestNote());
+      const onClose = await open({ currentVersion: 2 });
+      expect(labels()).toEqual([true, false]);
+      expect(button('Restore this version')).toBeUndefined();
+
+      entries()[1].click();
+      await vi.waitFor(() => expect(button('Restore this version')).toBeDefined());
+      button('Restore this version')?.click();
+      await vi.waitFor(() => expect(button('Restore')).toBeDefined());
+      button('Restore')?.click();
+      await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(noteService.restoreNoteVersion).toHaveBeenCalledWith(NOTE, uuid(2));
+    });
+
+    it('calls neither current if the note has changed since', async () => {
+      await getDB().put(STORES.NOTES, createTestNote({ id: NOTE, version: 2, contentHash: 'a later token' }));
+      await open({ currentVersion: 2 });
+      expect(labels()).toEqual([false, false]);
+      expect(button('Restore this version')).toBeDefined();
+    });
   });
 
   it('leaves no picture of a preview behind when it goes', async () => {

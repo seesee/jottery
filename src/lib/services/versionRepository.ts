@@ -3,14 +3,17 @@
  * Versions are created during sync events to maintain historical snapshots
  */
 
+import type { IDBPTransaction } from 'idb';
 import type { Note, NoteVersion } from '../types';
-import { getDB, STORES, writeTogether } from './db';
-import { sentKey } from './syncRepository';
+import { getDB, STORES, writeTogether, type JotteryDB } from './db';
+import { isJoinedIn, sentKey } from './syncRepository';
 import { compareTimestamps } from '../utils/timestamps';
 
 interface SnapshotMetadata {
   syncedAt: string;
   reason: 'sync' | 'manual-sync';
+  /** Whether this device has joined a sealed account. Other devices then choose numbers too, so the version gets an id */
+  joined?: boolean;
 }
 
 interface Snapshot {
@@ -55,7 +58,7 @@ function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
 
 function versionOf(note: Note, number: number, metadata: SnapshotMetadata): NoteVersion {
   return {
-    versionKey: `${note.id}:${number}`,
+    versionKey: metadata.joined ? crypto.randomUUID() : `${note.id}:${number}`,
     noteId: note.id,
     version: number,
     createdAt: new Date().toISOString(),
@@ -74,6 +77,17 @@ function versionOf(note: Note, number: number, metadata: SnapshotMetadata): Note
   };
 }
 
+/** Delete a note's versions, and that a server has them, in a transaction of the caller's */
+export async function deleteVersionsIn(
+  tx: Pick<IDBPTransaction<JotteryDB, Array<'note_versions' | 'sealed_sync'>, 'readwrite'>, 'objectStore'>,
+  noteId: string
+): Promise<void> {
+  for (const { versionKey } of await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(noteId)) {
+    await tx.objectStore(STORES.NOTE_VERSIONS).delete(versionKey);
+    await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey('version', versionKey));
+  }
+}
+
 class VersionRepository {
   /**
    * Create a new version snapshot of a note, skipped if its content is unchanged from
@@ -81,7 +95,7 @@ class VersionRepository {
    * taken, the snapshot goes under the next free one.
    */
   async createVersion(note: Note, metadata: SnapshotMetadata): Promise<NoteVersion | null> {
-    return this.store(note.id, existing => this.buildVersion(note, metadata, existing));
+    return this.store(note.id, (existing, joined) => this.buildVersion(note, { ...metadata, joined }, existing));
   }
 
   /**
@@ -103,8 +117,8 @@ class VersionRepository {
    */
   async snapshot(note: Note, metadata: SnapshotMetadata): Promise<Snapshot> {
     let result: Snapshot = { version: null, noteVersion: note.version };
-    await this.store(note.id, existing => {
-      result = this.buildSnapshot(note, metadata, existing);
+    await this.store(note.id, (existing, joined) => {
+      result = this.buildSnapshot(note, { ...metadata, joined }, existing);
       return result.version;
     });
     return result;
@@ -140,13 +154,14 @@ class VersionRepository {
   /** Read a note's versions and add one in the same transaction, so two writers can't pick the same number */
   private async store(
     noteId: string,
-    choose: (existing: NoteVersion[]) => NoteVersion | null
+    choose: (existing: NoteVersion[], joined: boolean) => NoteVersion | null
   ): Promise<NoteVersion | null> {
-    const tx = getDB().transaction(STORES.NOTE_VERSIONS, 'readwrite');
-    const version = choose(await tx.store.index('noteId').getAll(noteId));
-    if (version) await tx.store.add(version);
-    await tx.done;
-    return version;
+    return writeTogether([STORES.NOTE_VERSIONS, STORES.SEALED_SYNC], async tx => {
+      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+      const version = choose(await versions.index('noteId').getAll(noteId), await isJoinedIn(tx));
+      if (version) await versions.add(version);
+      return version;
+    });
   }
 
   /**
@@ -178,9 +193,14 @@ class VersionRepository {
     return versions.sort(byNewest);
   }
 
+  /** Get a version by its own id, the only thing that tells two apart with one number */
+  async getByKey(versionKey: string): Promise<NoteVersion | null> {
+    return (await getDB().get(STORES.NOTE_VERSIONS, versionKey)) ?? null;
+  }
+
   /**
    * Get a version of a note by its number: the first that `getVersionsForNote` lists, if
-   * several have it
+   * several have it. For a sync of version 1, which knows versions by their number
    */
   async getVersion(noteId: string, version: number): Promise<NoteVersion | null> {
     return latestOf(await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId-version', [noteId, version]));
@@ -195,17 +215,10 @@ class VersionRepository {
   }
 
   /**
-   * Delete all versions for a note (cascade delete when note is permanently deleted)
+   * Delete all versions for a note. Deleting the note does so itself
    */
   async deleteVersionsForNote(noteId: string): Promise<void> {
-    const versions = await this.getVersionsForNote(noteId);
-    await writeTogether([STORES.NOTE_VERSIONS, STORES.SEALED_SYNC], async tx => {
-      for (const { versionKey } of versions) {
-        await tx.objectStore(STORES.NOTE_VERSIONS).delete(versionKey);
-        await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey('version', versionKey));
-      }
-    });
-    console.log(`[versionRepository] Deleted ${versions.length} versions for note ${noteId}`);
+    await writeTogether([STORES.NOTE_VERSIONS, STORES.SEALED_SYNC], tx => deleteVersionsIn(tx, noteId));
   }
 
   /**

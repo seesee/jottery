@@ -2,7 +2,7 @@
   import { get } from 'svelte/store';
   import { onMount, onDestroy } from 'svelte';
   import { _ } from 'svelte-i18n';
-  import { versionRepository, noteService, cryptoService, keyManager } from '../services';
+  import { versionRepository, noteRepository, noteService, cryptoService, keyManager } from '../services';
   import { decryptTags } from '../services/tagConversionService';
   import type { DecryptedNoteVersion, NoteVersion } from '../types';
   import { formatDate } from '../utils/dateFormat';
@@ -32,7 +32,10 @@
   let loading = false;
   let selectedVersion: DecryptedNoteVersion | null = null;
   let showRestoreConfirm = false;
-  let versionToRestore: number | null = null;
+  /** By its own id: two versions can have one number */
+  let versionToRestore: string | null = null;
+  /** The stored note's hash or token, which tells versions with its number apart */
+  let currentHash: string | undefined;
   let restoring = false;
   /** How a version is shown that can be shown in either way */
   let form: 'preview' | 'text' = 'preview';
@@ -103,6 +106,7 @@
           console.error('[VersionHistory] Skipping undecryptable version:', result.reason);
         }
       }
+      currentHash = (await noteRepository.getById(noteId))?.contentHash;
       // Auto-select the first (newest) version
       if (versions.length > 0) {
         selectedVersion = versions[0];
@@ -120,7 +124,7 @@
 
   function handleRestoreClick() {
     if (!selectedVersion) return;
-    versionToRestore = selectedVersion.version;
+    versionToRestore = selectedVersion.versionKey;
     showRestoreConfirm = true;
   }
 
@@ -130,12 +134,12 @@
 
     // This can take a while, and the modal may be showing another note's history by then
     const restoringId = noteId;
-    const version = versionToRestore;
+    const versionKey = versionToRestore;
     versionToRestore = null;
     restoring = true;
 
     try {
-      await noteService.restoreNoteVersion(restoringId, version);
+      await noteService.restoreNoteVersion(restoringId, versionKey);
       await onRestored?.(restoringId);
       if (noteId === restoringId) onClose();
     } catch (error) {
@@ -181,6 +185,12 @@
   $: hasPreview = isDrawing || selectedVersion?.syntaxLanguage === 'markdown';
   // The one shown next below, whatever the order
   $: versionBefore = selectedVersion ? versions[versions.indexOf(selectedVersion) + 1] : undefined;
+
+  $: withCurrentNumber = versions.filter(({ version }) => version === currentVersion);
+  // Devices choose numbers by themselves in a sealed account, so another's can have the note's
+  $: currentKey = (withCurrentNumber.length > 1
+    ? withCurrentNumber.find(({ contentHash }) => contentHash !== undefined && contentHash === currentHash)
+    : withCurrentNumber[0])?.versionKey;
 
   // Load versions when modal opens or noteId changes
   $: if (show && noteId) {
@@ -248,7 +258,7 @@
                   <div class="flex items-center justify-between">
                     <span class="font-medium text-gray-900 dark:text-gray-100">
                       v{version.version}
-                      {#if currentVersion === version.version}
+                      {#if currentKey === version.versionKey}
                         <span class="text-xs text-blue-600 dark:text-blue-400 ml-1">{$_('versionHistory.current')}</span>
                       {/if}
                     </span>
@@ -366,7 +376,7 @@
           >
             {$_('common.close')}
           </button>
-          {#if !readOnly && selectedVersion && selectedVersion.version !== currentVersion}
+          {#if !readOnly && selectedVersion && selectedVersion.versionKey !== currentKey}
             <button
               on:click={handleRestoreClick}
               disabled={restoring}

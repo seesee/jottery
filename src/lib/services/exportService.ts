@@ -6,6 +6,7 @@ import type { EncryptionResult, ExportData, ExportNote, ExportAttachment, Note, 
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { noteService } from './noteService';
+import { NoteReadOnlyError } from '../errors';
 import { keyManager } from './keyManager';
 import { cryptoService, decryptStringArray } from './crypto';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64';
@@ -311,7 +312,7 @@ export async function importNotes(
 
       // Determine if we should preserve the original ID
       let useOriginalId = true;
-      let replaced: Note | null = null;
+      let isReplacing = false;
 
       if (existingNote) {
         if (strategy === 'skip') {
@@ -323,8 +324,7 @@ export async function importNotes(
             skipped++;
             continue;
           }
-          // Removed only once its replacement is ready to be written: see below
-          replaced = existingNote;
+          isReplacing = true;
         } else {
           // For 'merge', import with a new ID to create duplicate
           useOriginalId = false;
@@ -388,31 +388,26 @@ export async function importNotes(
 
       // Create note with imported content, preserving timestamps and settings
       // Preserve original ID unless we're merging (creating intentional duplicate)
-      // The old note goes at the last moment, and comes back if its replacement
-      // can't be written (the vault locked part-way, or storage is full).
-      if (replaced) {
-        await noteRepository.delete(replaced.id);
-      }
-      try {
-        const content = rewriteAttachmentReferences(exportNote.content, attachmentIds);
-        await noteService.createNote(content, exportNote.tags, {
-          id: useOriginalId ? exportNote.id : undefined,
-          createdAt: exportNote.createdAt,
-          modifiedAt: exportNote.modifiedAt,
-          pinned: exportNote.pinned,
-          locked: exportNote.locked,
-          archived: exportNote.archived,
-          wordWrap: exportNote.wordWrap,
-          syntaxLanguage: exportNote.syntaxLanguage as 'markdown' | 'javascript' | 'python' | 'json' | 'css' | 'bash' | 'sql' | 'plain' | 'html' | undefined,
-          showPreview: exportNote.showPreview,
-          color: exportNote.color,
-          attachments: noteAttachments,
-        });
-      } catch (error) {
-        if (replaced) {
-          await noteRepository.create(replaced);
-        }
-        throw error;
+      const content = rewriteAttachmentReferences(exportNote.content, attachmentIds);
+      const options = {
+        id: useOriginalId ? exportNote.id : undefined,
+        createdAt: exportNote.createdAt,
+        modifiedAt: exportNote.modifiedAt,
+        pinned: exportNote.pinned,
+        locked: exportNote.locked,
+        archived: exportNote.archived,
+        wordWrap: exportNote.wordWrap,
+        syntaxLanguage: exportNote.syntaxLanguage,
+        showPreview: exportNote.showPreview,
+        color: exportNote.color,
+        attachments: noteAttachments,
+      };
+      if (isReplacing && exportNote.id) {
+        // One transaction, so the old note is still there if this can't be written (the
+        // vault locked part-way, or storage is full)
+        await noteService.replaceNote(exportNote.id, content, exportNote.tags, options);
+      } else {
+        await noteService.createNote(content, exportNote.tags, options);
       }
 
       // Track statistics
@@ -420,6 +415,11 @@ export async function importNotes(
       attachments += noteAttachments.length;
       exportNote.tags.forEach(tag => tags.add(tag));
     } catch (error) {
+      if (error instanceof NoteReadOnlyError) {
+        // Locked since it was looked at above
+        skipped++;
+        continue;
+      }
       errors.push(
         `Failed to import note ${i + 1}: ${error instanceof Error ? error.message : 'Unknown error'}`
       );

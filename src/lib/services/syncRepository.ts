@@ -26,6 +26,11 @@ function keysUnder(prefix: string): IDBKeyRange {
   return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
+/** `isJoined`, within a transaction, so that what else it does can't come from before this device joined or left */
+export async function isJoinedIn(tx: Pick<IDBPTransaction<JotteryDB, ['sealed_sync'], 'readwrite'>, 'objectStore'>): Promise<boolean> {
+  return (await tx.objectStore(STORES.SEALED_SYNC).getKey(DEVICE_KEY)) !== undefined;
+}
+
 /** The stores that hold facts about one account */
 const ACCOUNT_STORES: Array<'sync_metadata' | 'sealed_sync' | 'deletions'> = [
   STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS,

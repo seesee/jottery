@@ -10,10 +10,13 @@
 
 import type { Note, ConflictData, Attachment, NoteSyncMetadata } from '../types';
 import { STORES, writeTogether } from './db';
-import { dateToOutlast, isSameSave, noteRepository } from './noteRepository';
+import { dateToOutlast, isSameValue, noteRepository } from './noteRepository';
+import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
 import { syncRepository } from './syncRepository';
+import { backupSchedulerService } from './backupSchedulerService';
+import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { noteService } from './noteService';
-import { advanceContentHash, cryptoService, encryptStringArray, updateHashChain } from './crypto';
+import { cryptoService, encryptStringArray, updateHashChain } from './crypto';
 import { keyManager } from './keyManager';
 import { storageToSync, syncToStorage } from './tagConversionService';
 import { attachmentRepository } from './attachmentRepository';
@@ -260,45 +263,55 @@ interface Resolution {
   syncState: Partial<NoteSyncMetadata>;
   /** What this replaces, which goes into the note's history */
   replaced: Note[];
+  /** A new note to store with it, as `buildNote` made it */
+  copy?: Note;
 }
 
 /**
  * Save the resolution of a conflict, the note and its conflict in one transaction, so that
  * neither a save nor a sync that lands meanwhile is undone. If one does, `resolve` is asked
  * again with what is stored then.
+ *
+ * Once this device has joined a sealed account, `recordSettled` builds the note on the
+ * server's side, so `resolve` has only its contents and date to say.
  */
 async function saveResolution(
   noteId: string,
-  resolve: (note: Note, conflict: ConflictData | undefined) => Promise<Resolution>
+  resolve: (note: Note, conflict: ConflictData | undefined, joined: boolean) => Promise<Resolution>
 ): Promise<void> {
   for (;;) {
+    const joined = await syncRepository.isJoined();
     const read = await noteRepository.getById(noteId);
     if (!read) {
       throw new NotFoundError('Note', noteId);
     }
     const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
-    const { changes, syncState, replaced } = await resolve(read, conflict);
+    const { changes, syncState, replaced, copy } = await resolve(read, conflict, joined);
+    const prepared = await prepareChange(read, { ...read, ...changes }, { joined, rehash: false });
+    const preparedCopy = copy && await prepareNew(copy, joined);
+    // Settled already, with nothing of the note to change
+    if (joined && !conflict && !prepared.isChange) return;
 
-    const stores = [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA];
-    const saved = await writeTogether(stores, async tx => {
-      const current: Note | undefined = await tx.objectStore(STORES.NOTES).get(noteId);
+    const saved = await writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {
+      const current = await readAgain(tx, read, prepared);
       const state = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined;
       const isSameConflict = JSON.stringify(state?.conflictData) === JSON.stringify(conflict);
-      if (!current || !isSameSave(current, read) || !isSameConflict) return false;
+      if (!current || !isSameConflict) return false;
 
       const updated: Note = { ...current, ...changes };
       const versions = tx.objectStore(STORES.NOTE_VERSIONS);
       for (const side of replaced) {
         const { version, noteVersion } = versionRepository.buildSnapshot(
-          { ...side, version: updated.version },
-          { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
+          { ...(side === read ? forHistory(read, prepared) : side), version: updated.version },
+          { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined },
           await versions.index('noteId').getAll(noteId)
         );
         if (version) await versions.add(version);
         updated.version = noteVersion;
       }
 
-      await tx.objectStore(STORES.NOTES).put(updated);
+      await recordSettled(tx, current, updated, prepared, conflict);
+      if (copy && preparedCopy) await addNew(tx, copy, preparedCopy);
       await tx.objectStore(STORES.SYNC_METADATA).put({
         syncedAt: new Date().toISOString(),
         syncHash: '',
@@ -324,11 +337,14 @@ const TO_BE_PUSHED = {
  * What makes the next push of a note build on the server's copy: the server's hash becomes
  * its parent, and it is dated to outlast a deletion there.
  */
-async function buildingOnServer(note: Note, conflict: ConflictData | undefined): Promise<Partial<Note>> {
+async function buildingOnServer(note: Note, conflict: ConflictData | undefined, joined: boolean): Promise<Partial<Note>> {
+  const modifiedAt = dateToOutlast(conflict?.serverDeletedAt);
+  if (joined) return { modifiedAt };
+
   const contentHash = await cryptoService.computeContentHash(note);
   const serverHashes = [conflict?.serverContentHash, ...(conflict?.serverHashChain ?? [])];
   return {
-    modifiedAt: dateToOutlast(conflict?.serverDeletedAt),
+    modifiedAt,
     needsSync: true,
     contentHash,
     parentHash: conflict?.serverContentHash || note.parentHash,
@@ -336,8 +352,28 @@ async function buildingOnServer(note: Note, conflict: ConflictData | undefined):
   };
 }
 
+/**
+ * The rest of the server's copy, which only a sealed account gives. A conflict from before
+ * this device joined one doesn't say, and then the note keeps its own.
+ */
+function sealedServerSide(conflict: ConflictData, joined: boolean): Partial<Note> {
+  if (!joined || !conflict.serverCreatedAt) return {};
+  return {
+    createdAt: conflict.serverCreatedAt,
+    archived: !!conflict.serverArchived,
+    archivedAt: conflict.serverArchivedAt,
+    locked: !!conflict.serverLocked,
+    lockedAt: conflict.serverLockedAt,
+    deleted: !!conflict.serverDeleted,
+    deletedAt: conflict.serverBinnedAt,
+    binnedAt: undefined,
+    color: conflict.serverColor,
+    extra: conflict.serverExtra,
+  };
+}
+
 /** The fields of a note that the server's copy replaces. Conflict data holds tags in the sync format. */
-async function serverSide(conflict: ConflictData, key: CryptoKey) {
+async function serverSide(conflict: ConflictData, key: CryptoKey, joined: boolean) {
   return {
     content: conflict.serverContent,
     tags: await syncToStorage(conflict.serverTags, key),
@@ -347,6 +383,7 @@ async function serverSide(conflict: ConflictData, key: CryptoKey) {
     attachments: conflict.serverAttachments as Attachment[],
     contentHash: conflict.serverContentHash,
     parentHash: conflict.serverParentHash,
+    ...sealedServerSide(conflict, joined),
   } satisfies Partial<Note>;
 }
 
@@ -354,9 +391,9 @@ async function serverSide(conflict: ConflictData, key: CryptoKey) {
  * The server's copy for the note's history, as the server keeps no version of a note that a
  * push replaces. Nothing if it can't be read: nobody could open it there either.
  */
-async function serverCopyForHistory(note: Note, conflict: ConflictData | undefined, key: CryptoKey): Promise<Note[]> {
+async function serverCopyForHistory(note: Note, conflict: ConflictData | undefined, key: CryptoKey, joined: boolean): Promise<Note[]> {
   if (!conflict || (await decryptServerContent(conflict, key)) === null) return [];
-  return [{ ...note, ...await serverSide(conflict, key) }];
+  return [{ ...note, ...await serverSide(conflict, key, joined) }];
 }
 
 /**
@@ -369,12 +406,12 @@ export async function resolveKeepMine(noteId: string): Promise<void> {
     throw new ApplicationLockedError();
   }
 
-  await saveResolution(noteId, async (note, conflict) => {
+  await saveResolution(noteId, async (note, conflict, joined) => {
     const attachments = withServerAttachments(note, conflict);
     return {
-      changes: { attachments, ...await buildingOnServer({ ...note, attachments }, conflict) },
+      changes: { attachments, ...await buildingOnServer({ ...note, attachments }, conflict, joined) },
       syncState: TO_BE_PUSHED,
-      replaced: await serverCopyForHistory(note, conflict, masterKey.key),
+      replaced: await serverCopyForHistory(note, conflict, masterKey.key, joined),
     };
   });
 }
@@ -389,7 +426,7 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     throw new ApplicationLockedError();
   }
 
-  await saveResolution(noteId, async (note, conflict) => {
+  await saveResolution(noteId, async (note, conflict, joined) => {
     if (!conflict) {
       throw new NotFoundError('ConflictData', noteId);
     }
@@ -403,15 +440,15 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
     const goneFromServer = conflict.serverDeletedAt !== undefined && !note.deleted;
 
     // Otherwise the note now matches the server, so it keeps the server's time and isn't
-    // marked for sync
+    // marked for sync. In a sealed account it is: settling a conflict is a change of its own
     return {
       changes: {
-        ...await serverSide(conflict, masterKey.key),
+        ...await serverSide(conflict, masterKey.key, joined),
         modifiedAt: goneFromServer ? dateToOutlast(conflict.serverDeletedAt) : conflict.serverModifiedAt,
         needsSync: goneFromServer,
         hashChain: conflict.serverHashChain || [],
       },
-      syncState: {
+      syncState: joined ? TO_BE_PUSHED : {
         syncedAt: new Date().toISOString(),
         syncHash: conflict.serverContentHash || '',
         serverVersion: conflict.serverVersion,
@@ -425,6 +462,32 @@ export async function resolveKeepServer(noteId: string): Promise<void> {
   });
 }
 
+/** The server's copy as what a note of its own is made from, with files of its own */
+async function contentsOfCopy(conflict: ConflictData, key: CryptoKey) {
+  const serverContent = await decryptServerContent(conflict, key);
+  if (serverContent === null) {
+    throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
+  }
+
+  // Decrypt server tags (sync format: each tag individually encrypted)
+  const tags = await decryptSyncFormatTags(conflict.serverTags, key);
+
+  // Add a tag to indicate this is a conflict copy
+  tags.push('conflict-copy');
+
+  const { attachments, idMap } = await copyServerAttachments(conflict);
+  return {
+    content: rewriteAttachmentReferences(serverContent, idMap),
+    tags,
+    attachments,
+    options: {
+      pinned: conflict.serverPinned,
+      syntaxLanguage: conflict.serverSyntaxLanguage,
+      wordWrap: conflict.serverWordWrap,
+    },
+  };
+}
+
 /**
  * Resolve conflict by keeping both versions
  * Creates a new note from server version, keeps local as-is
@@ -435,51 +498,70 @@ export async function resolveKeepBoth(noteId: string): Promise<string> {
     throw new ApplicationLockedError();
   }
 
-  const syncMeta = await syncRepository.getNoteSyncMetadata(noteId);
-  if (!syncMeta?.conflictData) {
+  if (await syncRepository.isJoined()) return keepBothInOne(noteId, masterKey.key);
+
+  const conflict = (await syncRepository.getNoteSyncMetadata(noteId))?.conflictData;
+  if (!conflict) {
     throw new NotFoundError('ConflictData', noteId);
   }
 
-  const conflict = syncMeta.conflictData;
-
-  // Decrypt server content for creating new note
-  const serverContent = await decryptServerContent(conflict, masterKey.key);
-  if (serverContent === null) {
-    throw new CryptoError('decrypt', 'the server copy of this note is unreadable');
-  }
-
-  // Decrypt server tags (sync format: each tag individually encrypted)
-  const serverTags = await decryptSyncFormatTags(conflict.serverTags, masterKey.key);
-
-  // Add a tag to indicate this is a conflict copy
-  serverTags.push('conflict-copy');
-
-  const { attachments, idMap } = await copyServerAttachments(conflict);
-
   // Create new note from server version
-  const newNote = await noteService.createNote(rewriteAttachmentReferences(serverContent, idMap), serverTags, {
-    pinned: conflict.serverPinned,
-    syntaxLanguage: conflict.serverSyntaxLanguage as 'markdown' | 'javascript' | 'python' | 'json' | 'css' | 'bash' | 'sql' | 'plain' | 'html' | undefined,
-    wordWrap: conflict.serverWordWrap,
-  });
-
-  const copy = await noteRepository.getById(newNote.id);
-  if (copy && attachments.length > 0) {
-    copy.attachments = attachments;
-    await advanceContentHash(copy);
-    await noteRepository.update(copy);
+  const { content, tags, attachments, options } = await contentsOfCopy(conflict, masterKey.key);
+  const newNote = await noteService.createNote(content, tags, options);
+  if (attachments.length > 0) {
+    await noteRepository.change(newNote.id, copy => { copy.attachments = attachments; });
   }
 
   // The original stays as it is, and its next push builds on the server's copy
   if (await noteRepository.getById(noteId)) {
-    await saveResolution(noteId, async (note, current) => ({
-      changes: await buildingOnServer(note, current ?? conflict),
+    await saveResolution(noteId, async (note, current, joined) => ({
+      changes: await buildingOnServer(note, current ?? conflict, joined),
       syncState: TO_BE_PUSHED,
       replaced: [],
     }));
   }
 
   return newNote.id;
+}
+
+/**
+ * `resolveKeepBoth` in a sealed account: the copy is stored with the settled conflict, so it
+ * is always of the side that the conflict was settled with. It has all of that side, except
+ * that it is never in the bin, where nobody would look for it.
+ */
+async function keepBothInOne(noteId: string, key: CryptoKey): Promise<string> {
+  let made: { from: ConflictData; copy: Note } | undefined;
+  const discard = () => deleteUnreferencedAttachments(made?.copy.attachments.map(({ id }) => id) ?? []);
+
+  try {
+    await saveResolution(noteId, async (note, conflict, joined) => {
+      if (!conflict) {
+        throw new NotFoundError('ConflictData', noteId);
+      }
+      if (!made || !isSameValue(made.from, conflict)) {
+        await discard();
+        made = undefined;
+        const { content, tags, attachments, options } = await contentsOfCopy(conflict, key);
+        const { archived, archivedAt, locked, lockedAt, color, extra } = sealedServerSide(conflict, true);
+        const rest = { archived, archivedAt, locked, lockedAt, color, extra };
+        made = { from: conflict, copy: await noteService.buildNote(content, tags, { ...options, ...rest, attachments }) };
+      }
+      return {
+        changes: await buildingOnServer(note, conflict, joined),
+        syncState: TO_BE_PUSHED,
+        replaced: [],
+        copy: made.copy,
+      };
+    });
+  } catch (error) {
+    await discard();
+    throw error;
+  }
+
+  // Notify backup scheduler of note creation (fire and forget)
+  backupSchedulerService.onNoteUpdated().catch(() => {});
+
+  return made!.copy.id;
 }
 
 /**
@@ -501,12 +583,12 @@ export async function resolveMerge(
     tags: [JSON.stringify(await encryptStringArray(mergedTags, masterKey.key))],
   };
 
-  await saveResolution(noteId, async (note, conflict) => {
+  await saveResolution(noteId, async (note, conflict, joined) => {
     const merged = { ...contents, attachments: withServerAttachments(note, conflict) };
     return {
-      changes: { ...merged, ...await buildingOnServer({ ...note, ...merged }, conflict) },
+      changes: { ...merged, ...await buildingOnServer({ ...note, ...merged }, conflict, joined) },
       syncState: TO_BE_PUSHED,
-      replaced: [...await serverCopyForHistory(note, conflict, masterKey.key), note],
+      replaced: [...await serverCopyForHistory(note, conflict, masterKey.key, joined), note],
     };
   });
 }
@@ -524,7 +606,7 @@ export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
     throw new ApplicationLockedError();
   }
 
-  await saveResolution(noteId, async (note, conflict) => {
+  await saveResolution(noteId, async (note, conflict, joined) => {
     if (!conflict) {
       throw new NotFoundError('ConflictData', noteId);
     }
@@ -559,9 +641,9 @@ export async function resolveKeepBothDrawings(noteId: string): Promise<void> {
       attachments: keptIds.map(id => attachments.get(id.toLowerCase())!),
     };
     return {
-      changes: { ...both, ...await buildingOnServer({ ...note, ...both }, conflict) },
+      changes: { ...both, ...await buildingOnServer({ ...note, ...both }, conflict, joined) },
       syncState: TO_BE_PUSHED,
-      replaced: await serverCopyForHistory(note, conflict, masterKey.key),
+      replaced: await serverCopyForHistory(note, conflict, masterKey.key, joined),
     };
   });
 }
@@ -577,6 +659,9 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     throw new ApplicationLockedError();
   }
 
+  // Joining before this is stored does no harm: a conflict without the fields of a sealed
+  // account is one from before it
+  const joined = await syncRepository.isJoined();
   const note = await noteRepository.getById(noteId);
   if (!note) {
     return;
@@ -594,6 +679,18 @@ export async function raiseConflictWithStoredNote(noteId: string): Promise<void>
     serverContentHash: note.contentHash,
     serverParentHash: note.parentHash,
     serverHashChain: note.hashChain,
+    ...(joined && {
+      serverContentHash: await ownTokenOf('note', note),
+      serverCreatedAt: note.createdAt,
+      serverArchived: !!note.archived,
+      serverArchivedAt: note.archivedAt,
+      serverLocked: !!note.locked,
+      serverLockedAt: note.lockedAt,
+      serverDeleted: note.deleted,
+      serverBinnedAt: note.deletedAt,
+      serverColor: note.color,
+      serverExtra: note.extra,
+    }),
   });
 }
 

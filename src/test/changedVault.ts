@@ -243,7 +243,7 @@ export const NOTE_CHANGES: Change[] = [
   },
   { name: 'import over a note in the bin', run: importing('replace', { id: BINNED }), joined: { ...extended, note: BINNED } },
   { name: 'close the editor', run: () => noteService.keepClosingVersion(MAIN), joined: { record: 'only here', versions: 1 } },
-  { name: 'restore a version', run: () => restoreFirstVersion(), joined: { ...extended, versions: 1 } },
+  { name: 'restore a version', run: () => noteService.restoreNoteVersion(MAIN, `${MAIN}:0`), joined: { ...extended, versions: 1 } },
   {
     name: 'accept from the inbox', joined: { ...nothing, makes: 1 },
     run: () => inboxService.acceptItem({ id: ID(60), content: 'mail', tags: ['mail'], createdAt: MADE, sizeBytes: 4 }),
@@ -255,12 +255,6 @@ export const NOTE_CHANGES: Change[] = [
   { name: 'keep both drawings', run: () => resolveKeepBothDrawings(MAIN), joined: { record: 'on the server\'s', versions: 1 }, start: 'in conflict', drawing: true },
   { name: 'merge', run: () => resolveMerge(MAIN, 'merged', ['both']), joined: { record: 'on the server\'s', versions: 2 }, start: 'in conflict' },
 ];
-
-async function restoreFirstVersion(): Promise<unknown> {
-  // By number until recordChange was written: the snapshots were made then
-  const byKey = 'getByKey' in (await import('../lib/services/versionRepository')).versionRepository;
-  return noteService.restoreNoteVersion(MAIN, (byKey ? `${MAIN}:0` : 0) as never);
-}
 
 export interface SearchChange {
   name: string;

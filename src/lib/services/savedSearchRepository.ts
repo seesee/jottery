@@ -3,17 +3,19 @@
  */
 
 import type { SavedSearch } from '../types';
-import { getDB, STORES } from './db';
+import { getDB, STORES, writeTogether } from './db';
 import { v4 as uuidv4 } from 'uuid';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
+import { recordNewSearch, recordSearchChange, recordSearchDeletion } from './recordChange';
+import { isSameValue } from './noteRepository';
+import { isJoinedIn } from './syncRepository';
 import { ApplicationLockedError, NotFoundError } from '../errors';
 
 /**
  * Create a new saved search
  */
 export async function create(name: string, query: string): Promise<SavedSearch> {
-  const db = getDB();
   const now = new Date().toISOString();
 
   const masterKey = keyManager.getMasterKey();
@@ -41,11 +43,9 @@ export async function create(name: string, query: string): Promise<SavedSearch> 
     needsSync: true,
   };
 
-  await db.put(STORES.SAVED_SEARCHES, savedSearch);
-
   // Return decrypted version for use in app
   return {
-    ...savedSearch,
+    ...await recordNewSearch(savedSearch),
     name,
     query,
   };
@@ -136,15 +136,23 @@ export async function encryptLegacyRows(): Promise<number> {
     const queryEncrypted = isEncryptedField(row.query);
     if (nameEncrypted && queryEncrypted) continue;
 
-    await db.put(STORES.SAVED_SEARCHES, {
+    const encrypted: SavedSearch = {
       ...row,
       name: nameEncrypted ? row.name : JSON.stringify(await cryptoService.encryptText(row.name, masterKey.key)),
       query: queryEncrypted ? row.query : JSON.stringify(await cryptoService.encryptText(row.query, masterKey.key)),
-      modifiedAt: new Date().toISOString(),
-      version: row.version + 1,
-      needsSync: true,
+    };
+    await writeTogether([STORES.SAVED_SEARCHES, STORES.SEALED_SYNC], async tx => {
+      // Edited meanwhile: the next look takes what is still to be encrypted
+      if (!isSameValue(await tx.objectStore(STORES.SAVED_SEARCHES).get(row.id), row)) return;
+      // Once this device has joined a sealed account, it is no change to send
+      await tx.objectStore(STORES.SAVED_SEARCHES).put(await isJoinedIn(tx) ? encrypted : {
+        ...encrypted,
+        modifiedAt: new Date().toISOString(),
+        version: row.version + 1,
+        needsSync: true,
+      });
+      changed++;
     });
-    changed++;
   }
 
   return changed;
@@ -212,9 +220,7 @@ export async function putStored(savedSearch: SavedSearch): Promise<void> {
  * Update a saved search
  */
 export async function update(id: string, updates: Partial<SavedSearch>): Promise<SavedSearch> {
-  const db = getDB();
-  const existing = await db.get(STORES.SAVED_SEARCHES, id); // Get encrypted version from DB
-  if (!existing) throw new NotFoundError('SavedSearch');
+  if (!(await getStoredById(id))) throw new NotFoundError('SavedSearch');
 
   const masterKey = keyManager.getMasterKey();
   if (!masterKey) {
@@ -234,15 +240,8 @@ export async function update(id: string, updates: Partial<SavedSearch>): Promise
     encryptedUpdates.query = JSON.stringify(encryptedQuery);
   }
 
-  const updated: SavedSearch = {
-    ...existing,
-    ...encryptedUpdates,
-    modifiedAt: new Date().toISOString(),
-    version: existing.version + 1,
-    needsSync: true,
-  };
-
-  await db.put(STORES.SAVED_SEARCHES, updated);
+  const updated = await recordSearchChange(id, encryptedUpdates);
+  if (!updated) throw new NotFoundError('SavedSearch');
 
   // Return decrypted version
   return await decryptSavedSearch(updated);
@@ -262,8 +261,7 @@ export async function softDelete(id: string): Promise<void> {
  * Permanently delete a saved search
  */
 export async function permanentDelete(id: string): Promise<void> {
-  const db = getDB();
-  await db.delete(STORES.SAVED_SEARCHES, id);
+  await recordSearchDeletion(id);
 }
 
 /**
