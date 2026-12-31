@@ -424,6 +424,16 @@ describe('a server whose vault is another all of a sudden: it', () => {
   });
 });
 
+/** It says that it skipped a version of a note that is in step, so it is asked for the note */
+const skipping = ({ server, ids }: HostileVault) => {
+  server.after = async (request, response) => {
+    if (!route.push(request)) return undefined;
+    const reply = await response.json() as Answer;
+    const isIt = ({ id }: Json) => id === ids.version;
+    return json({ ...reply, accepted: reply.accepted.filter(each => !isIt(each)), skipped: reply.accepted.filter(isIt).map(({ kind, id }) => ({ kind, id })) });
+  };
+};
+
 describe('a server that gives the answer to another request: it', () => {
   const REPLIES: Record<string, (vault: HostileVault) => unknown> = {
     'a pull\'s': vault => ({ items: [theirs(vault, 'changedThere')], nextCursor: 'c', hasMore: false, remaining: 0, inboxCount: 0 }),
@@ -431,14 +441,21 @@ describe('a server that gives the answer to another request: it', () => {
     'an item\'s': vault => theirs(vault, 'changedThere'),
     'the vault\'s': () => ({ state: 'ready', generation: 1, keyId: 'x', wrappedKey: 'opaque', keyUpdatedAt: 'then', move: null, sealedSync: true }),
     'nothing': () => null,
+    'a file\'s': vault => vault.server.vaultOf(vault.account).blobs.get(vault.ids.hereFile)!,
   };
   const all: Record<string, Case> = {};
   for (const [name, reply] of Object.entries(REPLIES)) {
-    const give = (which: Route): Case['turn'] => vault => answering(vault, which, () => json(reply(vault)));
+    const give = (which: Route): Case['turn'] => vault => answering(vault, which, () => {
+      const value = reply(vault);
+      return value instanceof Uint8Array ? new Response(value as BodyInit) : json(value);
+    });
     all[`${name} to the vault's`] = { turn: give('vault'), stopped: 'unreadableReply' };
     if (name !== 'a push\'s') all[`${name} to a push`] = { turn: give('push'), stopped: 'unreadableReply' };
     if (name !== 'a pull\'s') all[`${name} to a pull`] = { turn: give('pull'), stopped: 'unreadableReply' };
-    all[`${name} to a file's`] = {
+    all[`${name} to an item's`] = { turn: vault => { skipping(vault); return give('item')(vault); }, stopped: 'unreadableReply', says: { hasPulled: true } };
+    // Its status said enough. That it lacks the file, the next push tells
+    all[`${name} to a file that is sent`] = { turn: give('putFile') };
+    if (name !== 'a file\'s') all[`${name} to a file's`] = {
       turn: give('getFile'), unverified: vault => [`file ${fileOf(vault)} ${name === 'nothing' ? 'unreadable_reply' : 'sealed'}`], mends: 'fetched again',
     };
   }
@@ -471,15 +488,6 @@ describe('a server whose reply is huge or has no end', () => {
     });
     return { reply: () => new Response(body), given: () => given, isCut: () => isCut };
   };
-  const skipping = async ({ server, ids }: HostileVault) => {
-    // It says that it skipped a version of a note that is in step, so it is asked for the note
-    server.after = async (request, response) => {
-      if (!route.push(request)) return undefined;
-      const reply = await response.json() as Answer;
-      const isIt = ({ id }: Json) => id === ids.version;
-      return json({ ...reply, accepted: reply.accepted.filter(each => !isIt(each)), skipped: reply.accepted.filter(isIt).map(({ kind, id }) => ({ kind, id })) });
-    };
-  };
   it.each<[Route, number, SealedOutcome['stopped'], true | undefined]>([
     ['vault', 1, 'replyTooLarge', undefined],
     ['push', 64, 'replyTooLarge', true],
@@ -489,7 +497,7 @@ describe('a server whose reply is huge or has no end', () => {
     ['getFile', 100, undefined, true],
   ])('to a %s request is cut off, and nothing is lost', async (which, most, stopped, hasPulled) => {
     const vault = await arrange();
-    if (which === 'item') await skipping(vault);
+    if (which === 'item') skipping(vault);
     const { reply, given, isCut } = endless();
     let asked = 0;
     answering(vault, which, () => asked++ === 0 ? reply() : json({}, 500));

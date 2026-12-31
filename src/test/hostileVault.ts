@@ -46,8 +46,8 @@ export interface HostileVault extends JoinedVault {
   ids: { search: string; version: string; hereFile: string; awaitedFile: string; freshFile: string };
   /** What was in the vault before the server turned */
   before: Look;
-  /** Save what the open editor holds */
-  saveTyped: () => Promise<unknown>;
+  /** The text in the open editor */
+  inEditor: () => string;
   /** Every note, version and search that somebody wrote, as `contentsOf` tells them */
   written: Set<string>;
 }
@@ -123,8 +123,7 @@ export async function arrange(): Promise<HostileVault> {
   let held = { ...stateOf(shown), content: marked('typed and not saved') };
   const session = new EditorSession(shown, { read: () => held, write: state => { held = state; } });
   const queue = createSaveQueue();
-  const saveTyped = () => queue(() => session.save());
-  stopTyping = registerPendingSave(async () => { await saveTyped(); });
+  stopTyping = registerPendingSave(async () => { await queue(() => session.save()); });
 
   const before = await look();
   const written = new Set<string>();
@@ -139,7 +138,7 @@ export async function arrange(): Promise<HostileVault> {
   server.requests = [];
   printed = [];
   const ids = { search: search.id, version: version.versionKey, hereFile: hereFile.id, awaitedFile: awaited.id, freshFile: freshFile.id };
-  return { ...vault, old, ids, before, written, saveTyped };
+  return { ...vault, old, ids, before, written, inEditor: () => held.content };
 }
 
 export async function leaveHostileVault(): Promise<void> {
@@ -220,19 +219,20 @@ function contentsOf(body: Body): string {
 const CHANGED_THERE = new Set<string>([at('changedThere')]);
 
 /** Every text, tag, name, flag, version and file is still where it was. `replaced` may be in the history instead */
-export async function expectNothingLost({ before }: HostileVault, replaced: Name[] = []): Promise<void> {
+export async function expectNothingLost({ before, inEditor }: HostileVault, replaced: Name[] = []): Promise<void> {
   const now = await look();
   const history = [...now.versions.values()].map(version => JSON.stringify(version));
   for (const [id, note] of before.notes) {
     const name = NAMES.find(each => at(each) === id);
     const current = now.notes.get(id);
     expect(current, `${name} is there`).toBeDefined();
-    if (CHANGED_THERE.has(id) || JSON.stringify(current) === JSON.stringify(note)) continue;
-    // What was typed belongs in its note by now, or still in the editor
+    // What was typed stays in the editor, and is in its note as well once that was saved
     if (id === at('typing')) {
-      expect(current).toEqual({ ...note, content: marked('typed and not saved') });
+      expect(inEditor()).toBe(marked('typed and not saved'));
+      if (JSON.stringify(current) !== JSON.stringify(note)) expect(current).toEqual({ ...note, content: inEditor() });
       continue;
     }
+    if (CHANGED_THERE.has(id) || JSON.stringify(current) === JSON.stringify(note)) continue;
     expect(replaced, `${name} is as it was`).toContain(name);
     expect(history, `${name} as it was is in its history`).toContain(JSON.stringify(versionLook(id, note.content, note.tags, note.files)));
   }
