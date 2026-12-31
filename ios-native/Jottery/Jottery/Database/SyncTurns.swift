@@ -7,6 +7,8 @@ final class SyncTurns: Sendable {
     private struct State {
         var version1 = 0
         var connection = 0
+        var keysInLine = 0
+        var lastKey: Task<Void, Never>?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -22,6 +24,26 @@ final class SyncTurns: Sendable {
     var connection: Int { state.withLock { $0.connection } }
 
     func changeConnection() { state.withLock { $0.connection += 1 } }
+
+    /// How many wrapped keys are being sent, or wait to be.
+    var keysInLine: Int { state.withLock { $0.keysInLine } }
+
+    /// Send a wrapped key once those before it have been answered. The server keeps the one that comes last,
+    /// which has to be the newest.
+    func sendInLine(_ send: @escaping @Sendable () async throws -> Void) async throws {
+        let sending = state.withLock { state in
+            let before = state.lastKey
+            let sending = Task {
+                await before?.value
+                try await send()
+            }
+            state.lastKey = Task { _ = try? await sending.value }
+            state.keysInLine += 1
+            return sending
+        }
+        defer { state.withLock { $0.keysInLine -= 1 } }
+        try await sending.value
+    }
 }
 
 /// A sync is running that this can't be done beside. It can be asked for again.

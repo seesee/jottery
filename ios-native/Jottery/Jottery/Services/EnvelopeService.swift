@@ -715,11 +715,13 @@ enum EnvelopeService {
         syncClient: SyncClient, syncRepo: SyncRepository, over connection: Int? = nil
     ) async throws {
         let connection = connection ?? syncRepo.db.syncTurns.connection
-        _ = try await syncRepo.unlessJoined {
-            guard syncRepo.isStill(connection), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
-            try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
-            try syncRepo.markServerKeyOpened(ifStill: connection)
-            try syncRepo.forgetPendingWrappedKey(blob, ifStill: connection)
+        try await syncRepo.db.syncTurns.sendInLine {
+            _ = try await syncRepo.unlessJoined {
+                guard syncRepo.isStill(connection), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
+                try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
+                try syncRepo.markServerKeyOpened(ifStill: connection)
+                try syncRepo.forgetPendingWrappedKey(blob, ifStill: connection)
+            }
         }
     }
 }

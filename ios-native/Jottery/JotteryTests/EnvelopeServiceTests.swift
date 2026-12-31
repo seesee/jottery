@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 import Testing
 
 @testable import Jottery
@@ -116,7 +117,7 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
 
     override func stopLoading() {}
 
-    private static func readBody(_ request: URLRequest) -> Data {
+    static func readBody(_ request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return Data() }
         stream.open()
@@ -130,6 +131,44 @@ final class FakeKeyServerProtocol: URLProtocol, @unchecked Sendable {
         }
         return data
     }
+}
+
+/// Keeps the wrapped keys that it's sent, but the first only once the test says so: a request can be
+/// overtaken on its way.
+private final class SlowKeyServerProtocol: URLProtocol, @unchecked Sendable {
+    private struct State {
+        var kept: [String] = []
+        var land: (@Sendable () -> Void)?
+        var hasHeld = false
+    }
+    private static let state = OSAllocatedUnfairLock(initialState: State())
+
+    static var kept: [String] { state.withLock { $0.kept } }
+    static var isHolding: Bool { state.withLock { $0.land != nil } }
+    static func reset() { state.withLock { $0 = State() } }
+    static func letFirstLand() { state.withLock { $0.land.take() }?() }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let blob = (try? JSONDecoder().decode(PutWrappedKeyRequest.self, from: FakeKeyServerProtocol.readBody(request)))?.blob
+        let land: @Sendable () -> Void = { [self] in
+            Self.state.withLock { $0.kept.append(blob ?? "") }
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil
+            )!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        let isFirst = Self.state.withLock { state in
+            defer { state.hasHeld = true }
+            if !state.hasHeld { state.land = land }
+            return !state.hasHeld
+        }
+        if !isFirst { land() }
+    }
+
+    override func stopLoading() {}
 }
 
 /// The server holds a copy of the master key wrapped with a key derived from a
@@ -1642,6 +1681,30 @@ struct EnvelopeServiceTests {
         try await EnvelopeService.flushPendingWrappedKey(syncClient: makeClient(), syncRepo: sync)
         #expect(FakeKeyServerProtocol.storedBlob == "older")
         #expect(try sync.getMetadata()?.pendingWrappedKey == "newer")
+    }
+
+    /// The server keeps the one that comes last, and this device takes that for the newest: a new device
+    /// would need the password before the last.
+    @Test func anOlderKeyDoesNotReachTheServerAfterANewerOne() async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        SlowKeyServerProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SlowKeyServerProtocol.self]
+        let client = SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration)
+
+        try sync.savePendingWrappedKey("older")
+        let older = Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
+        try #require(await waitUntil { SlowKeyServerProtocol.isHolding })
+        try sync.savePendingWrappedKey("newer")
+        let newer = Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
+        // It has overtaken the older one, or waits for it
+        try #require(await waitUntil { SlowKeyServerProtocol.kept == ["newer"] || sync.db.syncTurns.keysInLine == 2 })
+        SlowKeyServerProtocol.letFirstLand()
+        try await older.value
+        try await newer.value
+        #expect(SlowKeyServerProtocol.kept == ["older", "newer"])
+        #expect(try sync.getMetadata()?.pendingWrappedKey == nil)
     }
 
     /// Or while the key of the last change was still being wrapped.
