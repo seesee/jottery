@@ -132,13 +132,19 @@ extension SealedArrivals {
     /// A state that a server accepted, and then lost: it was put back from a backup, or lied. The
     /// other side never saw it, so it goes into history, and up from there. (A deletion leaves
     /// the note in the bin, so that needs none.)
+    ///
+    /// So does the text of a note that is in the bin for another device's deletion. It has the
+    /// deletion's token, which the other side knows, but nothing says that it knew the text.
     private mutating func keepUnlessKnown(
         _ note: NoteRecord, _ local: LocalItem, over arrived: NoteRecord, _ remote: RemoteItem
     ) throws {
+        let hasOthersToken = note.deletedElsewhere && !note.isMarkedUnsent
         guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
-              !remote.chain.contains(accepted),
+              hasOthersToken || !remote.chain.contains(accepted),
               !BodyComparison(key: key).isSame(NoteVersionRecord.from(note, reason: ""), as: arrived) else { return }
-        try VersionRepository.createVersion(from: note, reason: "pre-overwrite", key: key, in: db)
+        var kept = note
+        if hasOthersToken { kept.contentHash = SyncKeys.newToken() }
+        try VersionRepository.createVersion(from: kept, reason: "pre-overwrite", key: key, in: db)
         // It can be there already, and have been lost with the note
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true

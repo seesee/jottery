@@ -49,6 +49,42 @@ struct SealedSyncKeepsTests {
         #expect(try device.text(id) == "bin: an hour of work" && device.stored(id)?.deletedElsewhere == true)
     }
 
+    /// A note in the bin for another device's deletion has the deletion's token, but the text is this
+    /// device's. Brought back elsewhere, what comes was made knowing the deletion, and not the text.
+    @Test(arguments: [true, false])
+    func aHeldNoteThatIsBroughtBackElsewhereLeavesItsText(isSettled: Bool) async throws {
+        let device: SealedDevice, id: String, deletion: [String]
+        if isSettled {
+            // Not sent, and in the bin already when the user kept the deletion
+            device = try SealedDevice()
+            id = try device.note("first")
+            try await device.synced()
+            let first = try #require(try device.stored(id)?.contentHash)
+            deletion = [SyncKeys.newToken(), SyncKeys.newToken(), first]
+            try device.edit(id, "an hour of work")
+            try device.plant(id, "theirs", chain: Array(deletion.dropFirst()))
+            try await device.synced()
+            try device.notes.softDelete(id: id, key: key)
+            try device.plantDeletion(id, chain: deletion)
+            try await device.synced()
+            _ = try await device.service.resolveConflict(noteId: id, strategy: .keepServer)
+        } else {
+            // Accepted, and lost by the server
+            let before: String
+            (device, id, before) = try await forgotten()
+            deletion = [SyncKeys.newToken(), before]
+            try device.plantDeletion(id, chain: deletion)
+            try await device.synced()
+            try device.write { try $0.execute(sql: "DELETE FROM note_versions") }
+        }
+        #expect(try device.stored(id)?.deletedElsewhere == true && device.text(id) == "bin: an hour of work")
+
+        try device.plant(id, "back", chain: [SyncKeys.newToken()] + deletion)
+        try await device.synced()
+        #expect(try device.text(id) == "back" && device.historyTexts(id).contains("an hour of work"))
+        #expect(try device.history(id).allSatisfy(\.sent))
+    }
+
     /// A pin that was lost is no text.
     @Test func equalContentsNeedNoCopy() async throws {
         let device = try SealedDevice()
