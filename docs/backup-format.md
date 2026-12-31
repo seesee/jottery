@@ -155,14 +155,14 @@ vault with another key encrypts it again, as it does the content. Released clien
 ```
 
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
-`showPreview`, `color`, `needsSync`, `extra`, and these, which web writes and any reader
-can ignore:
+`showPreview`, `color`, `needsSync`, `extra`, and these, which a reader can ignore. All
+three clients write the first three, and only web writes `binnedAt`:
 
 | Field | Meaning |
 |---|---|
-| `serverHash` | While something is unsent, the last hash or token that the server accepted |
+| `serverHash` | The last hash or token that a server accepted. Web records it while something is unsent, and can leave an old one behind. iOS and the TUI write it whenever they know it |
 | `onlyBinned` | Putting the note in the bin is its only unsent change |
-| `deletionHeld` | The note is in the bin only because another device deleted it. The sync design calls this `deletedElsewhere` |
+| `deletionHeld` | Another device deleted the note. It is in the bin, or the user has taken it out again and no server has accepted that yet. The sync design calls this `deletedElsewhere` |
 | `binnedAt` | When this device found the note in the bin |
 
 A backup doesn't hold conflicts that wait for a choice. A note in one is written with
@@ -171,15 +171,12 @@ A backup doesn't hold conflicts that wait for a choice. A note in one is written
 iOS writes `needsSync` since 1.5.0, and goes by it after 1.6.2: a note that it says was
 unsent is unsent again once restored, if it also has a `syncedAt`. One that no server had when
 the backup was made may have been sent since then, and changed or deleted on another device,
-so it is restored like any other. iOS writes `serverHash` whether or not anything is unsent.
+so it is restored like any other.
 
-The TUI writes `needsSync` on every note, and `serverHash` (the last hash or token a server
-accepted) whenever it knows it, not only while something is unsent. `onlyBinned` (putting the
-note in the bin is its only unsent change) and `deletionHeld` are there where they are true.
-In a TUI's backup `deletionHeld` can be on a note outside the bin: another device deleted it,
-the user kept it, and no server has accepted that yet.
+The TUI writes `needsSync` on every note. `onlyBinned` and `deletionHeld` are there where they
+are true.
 
-`syncHash`, which only the TUI writes, is the hash a note had when it was last put in the bin
+`syncHash`, which only the TUI writes, beside `serverHash`, is the hash a note had when it was last put in the bin
 with nothing else unsent. It can be older than what the server has. TUIs up to 1.6.2 write it
 and none of the fields above.
 
@@ -230,8 +227,8 @@ Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `
 
 **`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
 the same `version`.** In a vault neither need be so: a version can have a UUID for its key,
-if it was made for sealed sync or, on web, by a JSON import that replaced the note, and two
-versions can then have one number ([which of an import's versions, and what that
+if it was made for sealed sync, by a restore that found its key taken or, on web, by a JSON
+import that replaced the note, and two versions can then have one number ([which of an import's versions, and what that
 means](ARCHITECTURE.md#cross-client-rules)). But released clients up to 1.6.2 look a version
 up by that key when it is to be restored, and can't hold two with one number: web gives up
 the whole restore, and the TUI leaves one out. So a writer changes them in the
@@ -253,19 +250,28 @@ field. The number stays as it is in the backup. **It keeps the version under its
   own `<noteId>:`, whatever follows (iOS has `<noteId>:local:<UUID>`), and be at most 200
   bytes long, with no control characters;
 - belongs to another note, as `<another noteId>:<number>` does;
-- appears on more than one version in the backup, whichever notes they are of. None of them
-  gets it;
+- appears on more than one version in the backup, whichever notes they are of. It is given to
+  at most one of them: iOS gives it to the first, web and the TUI to none;
 - is the key under which another version is kept.
 
-The TUI can hold a version that exists only on that device, because another version already had
-its number. It leaves those out of a backup.
+**The vault can have the key already**, for another state of the note, when iOS or the TUI
+restores into it. In the TUI, and on iOS once the device has joined a sealed account, the
+version from the backup then gets a new UUID as its key, so that both are kept. If the note's
+history has the same state already, the version is left out. iOS before joining leaves it out
+in either case. The TUI before joining also gives a new UUID to every version whose
+`versionId` is `<noteId>:local:<UUID>`, taken or not, as those are for what the device itself
+keeps back.
+
+**iOS and the TUI leave out the versions that stay on the device**
+([which those are](sync-protocol.md#versions-that-are-never-sent)). Web puts them in, with
+their key as `versionId`.
 
 `reason` says why the version was kept:
 
 | Value | Written by | When |
 |---|---|---|
-| `sync` | iOS, TUI | The note was synced |
-| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import, or a JSON import had just put its contents in a note's place. TUI: before an edit or a restore. iOS: before a note's first edit |
+| `sync` | Web, iOS, TUI | iOS and the TUI: the note was synced. TUI also: a pulled copy, a backup's copy or the side kept in a conflict replaced another. Web: a sync ended a conflict, or, in a sealed account, a pulled copy replaced one that the other devices may lack |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, replaced by a JSON import, or replaced as the user settled a conflict, or a JSON import had just put its contents in a note's place. TUI: before an edit, or before an earlier version was restored or a JSON import replaced the note. iOS: before a note's first edit |
 | `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |
@@ -274,9 +280,6 @@ its number. It leaves those out of a backup.
 
 Versions sync, so a client's backup can hold values another client wrote. Treat a value
 you don't know as you would `sync` or `manual-sync`; don't refuse the version.
-
-An iOS backup holds the versions that carry a server number. History of states that were
-never synced stays on the device that made it and is not in the backup.
 
 ### `saved_searches`
 
@@ -294,7 +297,8 @@ never synced stays on the device that made it and is not in the backup.
 ```
 
 Optional: `syncedAt`, `deletedAt`, `needsSync`, `extra`, and, from a device that has joined a
-sealed account, `contentHash`, `parentHash`, `hashChain` and `serverHash` as for a note. A backup from an older web client can
+sealed account, `contentHash`, `parentHash`, `hashChain` and `serverHash` as for a note. iOS and
+the TUI write `serverHash` whether or not anything is unsent. A backup from an older web client can
 hold `name` and `query` as plaintext. Web encrypts those once, after restoring.
 
 ### `settings`
@@ -355,7 +359,30 @@ The clients restore differently, and this is intended:
   has is replaced only if the backup's copy is newer, and what it held goes into its
   history, unless that has it already. The backup's password may differ from the vault's.
 - **The TUI merges** too (`jottery restore-backup`): a note the vault lacks is added, and
-  a note it already has is overwritten by the backup's copy. Notes the backup lacks stay.
+  a note it already has is overwritten by the backup's copy, and what it held goes into its
+  history, unless that has it already. Notes the backup lacks stay.
+
+Unless the device has joined a sealed account, the version of what was replaced stays on it:
+it isn't sent (on iOS, unless a server later takes that very state), and isn't in later
+backups. If the backup has a version of the same state, that one takes its place.
+
+**Once a device has joined a sealed account**, which none can yet, iOS and the TUI replace the
+same notes as before. What a restored note then counts as:
+
+- A note that the vault lacks keeps the backup's token. If the backup says that nothing in it
+  was unsent, a newer state or a deletion on the server wins. What it records as unsent stays
+  an unsent change: with a newer state it is a conflict, and an edit outlives a deletion. The
+  backup's word on what a server had accepted isn't taken: iOS sends the note to find out, and
+  the TUI pulls everything.
+- A note that replaces another state is a change on top of it, with a new token, and is sent.
+  What it replaces goes into the history, and is sent too. If the server has moved on, it is a
+  conflict.
+- A state that was itself built on the one here is no change: it keeps its token. The TUI still
+  puts what was here into the history; iOS doesn't, as whoever wrote the later state had it.
+- The same state under the same token changes nothing.
+- Over a deletion that was made on this device, the note comes back, built on the deletion.
+- A note with `deletionHeld` and nothing unsent isn't put over a note or a deletion that is
+  here.
 
 Web restores in these steps:
 

@@ -8,12 +8,12 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 
 | Component | Command | Tests (Dec 2026) | CI workflow |
 |---|---|---|---|
-| Web client, unit and integration | `npm run test:run` | about 3,560 | `test.yml` |
-| Web client, end to end | `npm run test:e2e` | about 290 | `test.yml` |
+| Web client, unit and integration | `npm run test:run` | about 6,380 | `test.yml` |
+| Web client, end to end | `npm run test:e2e` | about 380 | `test.yml` |
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
-| Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 860 | `server-tests.yml` |
-| TUI | `cd tui && cargo test --no-fail-fast` | about 770 | `tui-tests.yml` |
-| iOS | `xcodebuild test`, see below | about 1,500 | `ios-tests.yml` |
+| Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 880 | `server-tests.yml` |
+| TUI | `cd tui && cargo test --no-fail-fast` | about 1,425 | `tui-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 2,090 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
@@ -93,6 +93,36 @@ in December 2026, but the stop is still in Runestone's code.
 
 The Markdown preview, calc and outliner pages that iOS and Android show in web views, and the drawing page that only iOS has, are built from `webview-bundles/` into `webview-bundles/dist`, which is committed. `npm run check:dist` fails if the committed files aren't what the lock file builds; after changing anything there, run `npm run build` and commit `dist`. Android has older copies in `android-native/app/src/main/assets/`; that client is parked, so they are no longer updated or checked.
 
+## Sealed sync
+
+[Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on, so these tests are the only thing that runs it. They sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-not-yet-in-use), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
+
+- **A hostile server.** The test server lies in one way at a time, always to the same vault: it swaps items, goes back in time, leaves things out, answers a push with nonsense, sends pages without end, changes a byte. After each, nothing of the user's may be lost, nothing may be sent that nobody wrote, and the sync must have ended and named what it couldn't verify. Then the server turns honest, and both sides have to agree again.
+- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same 200 seeds.
+
+| | Hostile server | Random devices |
+|---|---|---|
+| Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 400 |
+| iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 200 |
+| TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 199 |
+
+To run other seeds, or more of them, after a change to sync:
+
+```bash
+# Web: 5,000 seeds from 1001 on
+SEEDS=5000 FROM=1001 npx vitest run sealedSync.devices
+
+# iOS, from ios-native/Jottery: seeds 1001 to 6000
+TEST_RUNNER_RANDOM_SEEDS=1001-6000 xcodebuild test -project Jottery.xcodeproj -scheme Jottery \
+  -destination 'platform=iOS Simulator,name=iPhone 17' \
+  -disableAutomaticPackageResolution -only-testing:JotteryTests/SealedSyncDevicesTests
+
+# TUI, from tui/: seeds 1001 to 6000. The end isn't included
+RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
+```
+
+All three also print how often each thing was done. Web's and iOS's variables also work for two smaller random suites, web's `sealedLongChains` and iOS's `SealedSyncRandomTests`.
+
 ## Shared fixtures
 
 The contracts in `docs/` keep the clients in agreement, and each suite that runs one reads it from there rather than from a copy:
@@ -103,12 +133,12 @@ The contracts in `docs/` keep the clients in agreement, and each suite that runs
 - `docs/drawing-merge-fixture.json`: "Keep both drawings" in a conflict: the merged text, the attachments it keeps, which ids count as drawings, and when the choice is offered. Run by `src/lib/utils/drawingMerge.fixture.test.ts` and `JotteryTests/DrawingMergeFixtureTests.swift`. The TUI doesn't offer the choice.
 - `docs/drawing-version-fixture.json`: which pages of an old version of a Drawing note are marked as changed, and the counts of changed and removed pages. Run by `src/lib/utils/versionPages.test.ts` and `JotteryTests/VersionPagesFixtureTests.swift`. The TUI shows a version as text, so it doesn't run it.
 - `docs/sealed-item-fixture.json`: the sealed sync format: keys, sealed items and files, revision ids, wrapped sync keys, and what must be refused. Run by `src/lib/services/sealedFormat.test.ts`, `tui/src/crypto/sealed.rs` and `JotteryTests/SealedItemFixtureTests.swift`. `node scripts/sealed-item-fixture.mjs` writes it, so never edit it by hand. `node scripts/sealed-item-fixture.mjs --check` fails if the committed file differs, and the web suite runs that too (`src/test/sealedItemFixture.test.ts`). No released client uses the format yet.
-- `docs/sync-rules-fixture.json`: what a client does with one pulled item, given what the device holds. Run by `src/lib/services/pullRules.test.ts`, `tui/src/pull_rules.rs` and `JotteryTests/PullRulesFixtureTests.swift`. It is edited by hand. No released client uses the rules yet.
+- `docs/sync-rules-fixture.json`: what a client does with one pulled item, given what the device holds. Run by `src/lib/services/pullRules.test.ts`, `tui/src/pull_rules.rs` and `JotteryTests/PullRulesFixtureTests.swift`, and again through each client's real store by `src/lib/services/sealedRules.test.ts`, `tui/src/sealed_sync_tests/rules.rs` and `JotteryTests/SealedSyncPullTests.swift`. It is edited by hand. No released client uses the rules yet.
 - `docs/sealed-body-fixture.json`: the JSON inside a sealed item: every field with its default, bodies that every client reads and what they are read as, bodies that are refused, and bodies that a client may not write. `docs/sealed-chain-fixture.json`: repairing, extending and settling a revision chain, and what becomes of a pulled version. Both are run by `src/test/sealedClientFixtures.test.ts`, `tui/src/sealed_fixtures.rs` and `JotteryTests/SealedClientFixtureTests.swift`, and are edited by hand. A field of a case that a client's test doesn't know fails that test. No released client uses the rules yet.
-- `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's and Android's in its own tests.
+- `docs/backup-format.md`: real backups from the other clients are in `src/test/fixtures/` and restored by `backupService.crossclient.test.ts`; iOS reads the TUI's (`tui/tests/fixtures/`) and Android's (`android-native/app/src/test/resources/backup/`) in its own tests.
 - `docs/ink-fixture/`: drawing files and what each must be read as; [docs/ink-format.md](docs/ink-format.md) describes the format. Run by `ink/src/fixture.test.ts`, `src/lib/utils/inkCodec.test.ts` and, through the drawing page iOS ships, `InkFixtureTests.swift`.
 
-A change to any `docs/*-fixture.json` triggers the TUI and iOS workflows; the web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
+A change to any `docs/*-fixture.json` triggers the TUI and iOS workflows. One to `docs/ink-fixture/`, or to the backups of the TUI and Android, triggers the iOS one. The web workflow runs on every pull request. Android is parked and its tests run only by hand, so it no longer follows the fixtures.
 
 ## Continuous integration
 
@@ -122,8 +152,8 @@ All workflows are in `.github/workflows/` and can be started by hand.
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |
 | `server-tests.yml` | `server/**` | `cargo test`; clippy with warnings as errors (pull requests only) |
 | `tui-tests.yml` | `tui/**`, the fixtures, `scripts/smoke-test-tui.sh` | `cargo test` on Linux (default features, and the Windows release's) and macOS (SQLCipher); a Windows build and smoke test; clippy with warnings as errors (pull requests only) |
-| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures | `xcodebuild test` on the simulator, one test at a time (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
-| `codeql-swift.yml` | `ios-native/**`, plus pushes to `main` that touch it and weekly | CodeQL for Swift |
+| `ios-tests.yml` | `ios-native/**`, `webview-bundles/**`, `ink/**`, the fixtures, the TUI's and Android's backups | `xcodebuild test` on the simulator, one test at a time (`-parallel-testing-enabled NO`: the runner can't launch that many web pages at once); an unsigned Release build |
+| `codeql-swift.yml` | none: started by hand | CodeQL for Swift |
 | `android-tests.yml` | nothing: started by hand only, as Android is parked | unit tests; a minified release build |
 | `webview-bundles.yml` | `webview-bundles/**`, `ink/**`, `.nvmrc` | type check; committed `dist` matches the lock file |
 | `docker-check.yml` | the Dockerfile, Caddyfile, compose file, and the build inputs of the web client, dashboard and server | builds the image for amd64 without pushing, and starts it several ways: plain, with an upgraded data volume, with an admin allow-list, and with a read-only root and dropped capabilities |
