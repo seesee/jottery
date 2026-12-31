@@ -261,8 +261,11 @@ final class DrawingPages {
             // What is drawn on the canvas goes to the same place later
             let onCanvas = shown.flatMap { $0.id == id ? $0.target : nil }
             let saved = try (onCanvas ?? opening(of: index)?.target)?.save(blank)
-            // Locked at the last moment
-            if case .newNote = saved { appState.reportWhenSeen(L.editorReadOnlySavedAsNew) }
+            // Locked at the last moment, or deleted
+            if case .newNote = saved {
+                let isDeleted = (try? appState.storedNote(id: noteId))?.deleted ?? true
+                appState.reportWhenSeen(isDeleted ? L.editorDeletedSavedAsNew : L.editorReadOnlySavedAsNew)
+            }
         } catch {
             if let index = self.index(of: id), pages[index].isNew { pages[index].label = "" }
             throw error

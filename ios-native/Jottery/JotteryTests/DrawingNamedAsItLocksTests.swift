@@ -278,6 +278,23 @@ struct DrawingNamedAsItLocksTests {
         }
     }
 
+    /// It comes down right after the last look at the note, before the name of a new page is written.
+    @Test(arguments: Way.allCases) func whatHappenedAtTheLastMomentIsSaid(way: Way) async throws {
+        let (state, id) = try await app()
+        let pages = state.drawingPages(ofNote: id)
+        let blank = pages.addPage()
+        pages.typeName("Shed", forPage: pages.pages[blank].id)
+        pages.onFollow = {
+            pages.onFollow = nil
+            do { try self.arrives(way, id, state) } catch { Issue.record(error) }
+        }
+        #expect(pages.saveName() && !pages.hasUnsavedName)
+        await isHeard(id, state)
+        let made = try #require((state.notes + state.archivedNotes).first { $0.id != id })
+        #expect(labels(made) == ["Shed"])
+        #expect(state.userErrorMessage == (way == .deleted ? L.editorDeletedSavedAsNew : L.editorReadOnlySavedAsNew))
+    }
+
     // MARK: - In the field
 
     private struct Editor: View {
