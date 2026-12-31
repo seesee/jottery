@@ -8,12 +8,12 @@ Before you start: Node from `.nvmrc` (24), and rustup, which installs the compil
 
 | Component | Command | Tests (Dec 2026) | CI workflow |
 |---|---|---|---|
-| Web client, unit and integration | `npm run test:run` | about 6,270 | `test.yml` |
+| Web client, unit and integration | `npm run test:run` | about 6,380 | `test.yml` |
 | Web client, end to end | `npm run test:e2e` | about 380 | `test.yml` |
 | Admin dashboard and user portal | `cd admin && npm test` | about 280 | `admin-tests.yml` |
 | Sync server | `cd server && SQLX_OFFLINE=true cargo test --no-fail-fast` | about 880 | `server-tests.yml` |
-| TUI | `cd tui && cargo test --no-fail-fast` | about 900 <!-- TUI: fill in once merged --> | `tui-tests.yml` |
-| iOS | `xcodebuild test`, see below | about 2,080 | `ios-tests.yml` |
+| TUI | `cd tui && cargo test --no-fail-fast` | about 1,425 | `tui-tests.yml` |
+| iOS | `xcodebuild test`, see below | about 2,090 | `ios-tests.yml` |
 | Android (parked) | `cd android-native && ./gradlew :app:testDebugUnitTest` | | `android-tests.yml`, by hand only |
 | iOS and Android editor bundles | `cd webview-bundles && npm run typecheck && npm run check:dist` | | `webview-bundles.yml` |
 
@@ -98,14 +98,13 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 [Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on, so these tests are the only thing that runs it. They sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-not-yet-in-use), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
 
 - **A hostile server.** The test server lies in one way at a time, always to the same vault: it swaps items, goes back in time, leaves things out, answers a push with nonsense, sends pages without end, changes a byte. After each, nothing of the user's may be lost, nothing may be sent that nobody wrote, and the sync must have ended and named what it couldn't verify. Then the server turns honest, and both sides have to agree again.
-- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost. A few differences in history and files are allowed, such as old versions of a note that was deleted and came back, and the test counts them. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same 200 seeds.
+- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts: a text that was typed over, one that was only on a device that got lost, some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same 200 seeds.
 
 | | Hostile server | Random devices |
 |---|---|---|
 | Web | `src/lib/services/sealedSync.hostile.test.ts`, 138 tests | `src/lib/services/sealedSync.devices.test.ts`, seeds 201 to 400 |
 | iOS | `JotteryTests/SealedSyncHostileTests.swift`, 18 tests, most with a table of cases | `JotteryTests/SealedSyncDevicesTests.swift`, seeds 1 to 200 |
-
-<!-- TUI: fill in once merged -->
+| TUI | `tui/src/sealed_sync_tests/hostile/`, 15 tests, most with a table of cases | `tui/src/sealed_sync_tests/random/`, seeds 0 to 199 |
 
 To run other seeds, or more of them, after a change to sync:
 
@@ -117,9 +116,12 @@ SEEDS=5000 FROM=1001 npx vitest run sealedSync.devices
 TEST_RUNNER_RANDOM_SEEDS=1001-6000 xcodebuild test -project Jottery.xcodeproj -scheme Jottery \
   -destination 'platform=iOS Simulator,name=iPhone 17' \
   -disableAutomaticPackageResolution -only-testing:JotteryTests/SealedSyncDevicesTests
+
+# TUI, from tui/: seeds 1001 to 6000. The end isn't included
+RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
 ```
 
-Both also print how often each thing was done. The same variables work for two smaller random suites, web's `sealedLongChains` and iOS's `SealedSyncRandomTests`.
+All three also print how often each thing was done. The first two variables also work for two smaller random suites, web's `sealedLongChains` and iOS's `SealedSyncRandomTests`.
 
 ## Shared fixtures
 
