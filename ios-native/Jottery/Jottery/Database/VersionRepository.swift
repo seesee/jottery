@@ -156,7 +156,7 @@ struct VersionRepository: Sendable {
     }
 
     /// The same for one from a backup. It takes the place of what `keepReplaced` stored of
-    /// the same state, or history would have that twice.
+    /// the same state, or history would have that twice, unless it says less.
     func restore(_ record: NoteVersionRecord, key: SymmetricKey) throws {
         try db.dbPool.write { db in
             if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
@@ -166,7 +166,7 @@ struct VersionRepository: Sendable {
                     .filter(Column("note_id") == record.noteId && Column("content_hash") == hash)
                     .filter(sql: NoteVersionRecord.isDeviceLocalSQL)
                     .fetchAll(db)
-                for version in kept where BodyComparison(key: key).isSame(version, as: record) { try version.delete(db) }
+                for version in kept where BodyComparison(key: key).isSame(record, as: version) { try version.delete(db) }
             }
             try record.insert(db)
         }

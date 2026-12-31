@@ -380,4 +380,25 @@ struct JoinedRestoreTests {
             newMetadata: EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM")
         )
     }
+
+    /// Clients of old left out what they didn't know. That mustn't take the place of what says it.
+    @Test(arguments: [true, false], [true, false])
+    func aVersionThatSaysLessTakesNoPlace(lacksType: Bool, isInBackup: Bool) throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z")
+        var note = try #require(try device.stored(id))
+        (note.syntaxLanguage, note.wordWrap) = ("python", false)
+        try device.notes.insertOrReplace(note)
+        var poorer = NoteVersionRecord.from(note, reason: "sync")
+        if lacksType { poorer.syntaxLanguage = nil } else { poorer.wordWrap = nil }
+
+        if !isInBackup { try device.write { try poorer.insert($0) } }
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        if isInBackup { try device.versions.restore(poorer, key: key) }
+
+        let history = try device.history(id)
+        #expect(history.contains { $0.syntaxLanguage == "python" && $0.wordWrap == false })
+        #expect(history.contains { $0.versionKey == poorer.versionKey })
+    }
 }
