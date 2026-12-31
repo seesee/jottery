@@ -8,6 +8,7 @@ import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE } from '../constants';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
 import { STORES, getDB } from './db';
+import { MAX_HASH_CHAIN_LENGTH } from './crypto';
 import { requireMasterKey } from './keyManager';
 import { decidePull } from './pullRules';
 import { changeAnyway, revise } from './recordChange';
@@ -64,6 +65,12 @@ async function ownBody(run: SealedRun, note: Note): Promise<NoteBody | undefined
   }
 }
 
+/**
+ * Whether the server may have had a state of which nothing is left in a chain: only so many are
+ * kept, and every save makes one, so a device that was away can find none of its own.
+ */
+const isCut = (chain: string[], ours: string[]): boolean => chain.length >= MAX_HASH_CHAIN_LENGTH && !chain.some(token => ours.includes(token));
+
 /** Whether both have the other side's data of the very same state, a deletion or not */
 const isSameSide = (conflict: ConflictData | undefined, { state, token }: { state: 'live' | 'gone'; token: string }): boolean =>
   // A mark says that it is no copy of this account's server
@@ -82,10 +89,12 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     const isWaiting = isInConflict(state);
     const shown = () => { changedNoteIds.push(id); };
 
-    /** Store the note, with what it replaces in its history, and its sync state */
-    const store = async (updated: Note, replaced: Note[], syncState: Partial<NoteSyncMetadata>, tx: Parameters<Change['write']>[0]) => {
+    /** Store the note, with what it replaces in its history, some of it on this device only, and its sync state */
+    const store = async (updated: Note, replaced: Note[], syncState: Partial<NoteSyncMetadata>, tx: Parameters<Change['write']>[0], onlyHere: Note[] = []) => {
       const stored = { ...updated };
-      await keepReplacedIn(tx, stored, replaced, { syncedAt: new Date().toISOString(), reason: 'sync', joined: true });
+      const metadata = { syncedAt: new Date().toISOString(), reason: 'sync', joined: true } as const;
+      await keepReplacedIn(tx, stored, replaced, metadata);
+      await keepReplacedIn(tx, stored, onlyHere, { ...metadata, isOnlyHere: true });
       await putNote(tx, stored);
       await updateNoteStateIn(tx, id, syncState);
     };
@@ -109,9 +118,10 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       if (action !== 'take' || body.type !== 'note' || (own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body))) return undefined;
     }
 
-    // What the server had taken last. If the other side doesn't know it, the server lost it since: it lied, or was put back to a backup
+    // What the server had taken last. If the other side doesn't know it though it should, the server lost it since: it lied, or was put back to a backup
     const accepted = note && local.state === 'live' ? acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) : null;
-    const isLost = local.state === 'live' && (!local.unsent || local.onlyBinned) && !(accepted && remote.chain.includes(accepted));
+    const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned) && !(accepted && remote.chain.includes(accepted));
+    const isLost = isUnknown && !isCut(remote.chain, local.chain);
 
     switch (action) {
       case 'report':
@@ -137,15 +147,17 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         if (body.type === 'deletion') return undefined;
         const taken = { ...await noteFrom(body, note), ...noteAsServers(remote.token, remote.chain) };
         const replaced = await lostSide(held, remote.chain);
+        const onlyHere: Note[] = [];
         let isKept = false;
-        if (note && local.state === 'live' && (isLost || local.token === remote.token)) {
+        if (note && local.state === 'live' && (isUnknown || local.token === remote.token)) {
           const own = await ownBody(run, note);
           isKept = !own || contentsOf(own) !== contentsOf(body);
-          if (isKept) replaced.push({ ...note, contentHash: local.token ?? undefined });
+          // The server most likely has it, so there is nothing to send
+          if (isKept) (isUnknown && !isLost ? onlyHere : replaced).push({ ...note, contentHash: local.token ?? undefined });
         }
         return {
           write: async tx => {
-            await store(taken, replaced, synced(), tx);
+            await store(taken, replaced, synced(), tx, onlyHere);
             // It may have lost those too
             if (isLost) await markVersionsUnsent(tx, id);
             if (deletion) await tx.objectStore(STORES.DELETIONS).delete(id);

@@ -21,7 +21,7 @@ export const versionIn = (key: string) => async (tx: ReadTransaction): Promise<H
   isSent: (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey('version', key))) !== undefined,
 });
 
-/** One that stays on this device for good: a snapshot that a client kept before it had ids for them */
+/** One that stays on this device for good: from before a client had ids for them, or kept in case the server lost what it holds */
 export const isOnlyHere = ({ versionKey, noteId }: Pick<NoteVersion, 'versionKey' | 'noteId'>): boolean => versionKey.startsWith(`${noteId}:local:`);
 
 /** A version with the token of the state it holds, which one from before there were any gets from its date */

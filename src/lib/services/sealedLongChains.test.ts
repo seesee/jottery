@@ -1,0 +1,234 @@
+/**
+ * Notes that were changed so often that their chains were cut, met by a device that was away.
+ * The server loses nothing here, so no sync may say that it did.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  closeVault, ID, joinedVault, noteBody, pushes, sealed, sealedDeletion, serverBody, synced, token, type JoinedVault,
+} from '../../test/sealedVault';
+import type { Note, NoteVersion } from '../types';
+import { extendChain, placeOn, type ChainItem } from './chain';
+import { attachmentService } from './attachmentService';
+import { getConflictInfo, resolveKeepMine, resolveKeepServer } from './conflictService';
+import { cryptoService } from './crypto';
+import { getDB, STORES } from './db';
+import { requireMasterKey } from './keyManager';
+import { noteService } from './noteService';
+import type { NoteBody } from './sealedBody';
+import { isInConflict, syncRepository } from './syncRepository';
+
+let vault: JoinedVault;
+beforeEach(async () => { vault = await joinedVault(); });
+afterEach(async () => {
+  await closeVault();
+  vi.restoreAllMocks();
+});
+
+const noteOf = (id: string): Promise<Note | undefined> => getDB().get(STORES.NOTES, id);
+const versionsOf = (noteId: string): Promise<NoteVersion[]> => getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', noteId);
+const textOf = async (id: string) => (await noteService.getNote(id))?.content;
+const textsOf = async (id: string) => Promise.all((await versionsOf(id)).map(({ content }) => cryptoService.decryptText(JSON.parse(content), requireMasterKey())));
+
+/** Another device with the app, as far as chains go: it saves, and syncs as the server allows */
+class Device {
+  private static made = 0;
+  item: ChainItem;
+  text: string;
+  private isUnsent = false;
+
+  constructor(private id: string, { item, text }: Pick<Device, 'item' | 'text'>) {
+    this.item = item;
+    this.text = text;
+  }
+
+  static async of(id: string): Promise<Device> {
+    const { contentHash, parentHash, hashChain, content } = (await serverBody<'note'>(vault, 'note', id))!;
+    return new Device(id, { item: { contentHash, parentHash, hashChain, acceptedToken: contentHash }, text: content });
+  }
+
+  private newToken = () => token(`t${++Device.made}`);
+
+  save(times = 1): void {
+    for (let n = 0; n < times; n++) this.item = { ...this.item, ...extendChain(this.item, this.newToken()) };
+    this.text = `text ${Device.made}`;
+    this.isUnsent = true;
+  }
+
+  /** @returns Whether the note is still there */
+  async sync(choice: 'mine' | 'theirs' = 'mine'): Promise<boolean> {
+    const head = (await serverBody<'note' | 'deletion'>(vault, 'note', this.id))!;
+    const isBehind = !this.item.hashChain!.includes(head.contentHash);
+    if (head.type === 'deletion') {
+      if (!this.isUnsent) return false;
+      if (isBehind) this.item = { ...placeOn(this.item, head.hashChain, this.newToken()), acceptedToken: head.contentHash };
+    } else if (isBehind || !this.isUnsent) {
+      if (!this.isUnsent || choice === 'theirs') {
+        this.item = { contentHash: head.contentHash, parentHash: head.parentHash, hashChain: head.hashChain, acceptedToken: head.contentHash };
+        this.text = head.content;
+        this.isUnsent = false;
+        return true;
+      }
+      this.item = { ...placeOn(this.item, head.hashChain, this.newToken()), acceptedToken: head.contentHash };
+    }
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: this.id, content: this.text, hashChain: [...this.item.hashChain!] })));
+    this.item = { ...this.item, acceptedToken: this.item.contentHash };
+    this.isUnsent = false;
+    return true;
+  }
+
+  async deleteForGood(): Promise<void> {
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, this.id, extendChain(this.item, this.newToken()).hashChain));
+  }
+}
+
+/** A note that both have, and that this device has changed before it was switched off */
+async function away(): Promise<{ note: Note; other: Device }> {
+  const attachment = await attachmentService.addAttachment(new File(['x'], 'a.txt', { type: 'text/plain' }));
+  const { id } = await noteService.createNote('first', [], { attachments: [attachment] });
+  await synced(vault);
+  await noteService.updateNote(id, { content: 'second' });
+  await noteService.updateNote(id, { content: 'as it was here' });
+  await synced(vault);
+  vault.server.requests = [];
+  return { note: (await noteOf(id))!, other: await Device.of(id) };
+}
+
+describe('three sittings of 20 saves elsewhere, with a sync after each,', () => {
+  async function sittings(): Promise<{ note: Note; other: Device; own: NoteBody; versions: NoteVersion[] }> {
+    const { note, other } = await away();
+    const own = (await serverBody<'note'>(vault, 'note', note.id))!;
+    for (let n = 0; n < 3; n++) {
+      other.save(20);
+      await other.sync();
+    }
+    expect(other.item.hashChain).toHaveLength(50);
+    expect(other.item.hashChain).not.toContain(note.contentHash);
+    return { note, other, own, versions: await versionsOf(note.id) };
+  }
+
+  it('are taken, and what was here goes into the history of this device only', async () => {
+    const { note, other, versions } = await sittings();
+    const outcome = await synced(vault);
+    expect(outcome).toMatchObject({ lostByServer: [], conflictNoteIds: [] });
+    expect(await noteOf(note.id)).toMatchObject({ contentHash: other.item.contentHash, needsSync: false });
+    expect(await textOf(note.id)).toBe(other.text);
+    expect(await textsOf(note.id)).toContain('as it was here');
+    const added = (await versionsOf(note.id)).filter(({ versionKey }) => !versions.some(version => version.versionKey === versionKey));
+    expect(added.map(({ versionKey }) => versionKey)).toEqual([expect.stringMatching(new RegExp(`^${note.id}:local:.`))]);
+    expect(pushes(vault)).toEqual([]);
+    await synced(vault);
+    expect(pushes(vault)).toEqual([]);
+  });
+
+  it('need no copy if the text is the same', async () => {
+    const { note, other, own, versions } = await sittings();
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ ...own, pinned: true, hashChain: [...other.item.hashChain!] })));
+    expect((await synced(vault)).lostByServer).toEqual([]);
+    expect(await noteOf(note.id)).toMatchObject({ pinned: true });
+    expect(await versionsOf(note.id)).toHaveLength(versions.length);
+  });
+
+  it('and then a deletion take the note away as always', async () => {
+    const { note, other } = await sittings();
+    await other.deleteForGood();
+    expect(await synced(vault)).toMatchObject({ lostByServer: [], heldDeletions: 0 });
+    expect(await noteOf(note.id)).toBeUndefined();
+    expect(await versionsOf(note.id)).toEqual([]);
+    expect(pushes(vault)).toEqual([]);
+  });
+
+  it('and then a deletion take the note away if it was put in the bin here', async () => {
+    const { note, other } = await sittings();
+    await noteService.deleteNote(note.id);
+    await other.deleteForGood();
+    expect(await synced(vault)).toMatchObject({ lostByServer: [], heldDeletions: 0 });
+    expect(await noteOf(note.id)).toBeUndefined();
+  });
+});
+
+it.each([[3, 'its chain is short'], [48, 'it knows older states of this device\'s, though its chain is full']])('a server that was put back is found out (%i newer states, so %s)', async later => {
+  const { note } = await away();
+  const old = note.hashChain!.slice(1);
+  expect(old.length).toBeGreaterThanOrEqual(2);
+  vault.server.plant(vault.account, await sealed(vault.keys, noteBody({
+    id: note.id, hashChain: [...Array.from({ length: later }, (_, n) => token(`later ${n}`)), ...old].slice(0, 50),
+  })));
+  expect((await synced(vault)).lostByServer).toEqual([note.id]);
+});
+
+/** The same numbers for the same seed */
+function random(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const SEEDS = Number(process.env.SEEDS ?? 40);
+const FROM = Number(process.env.FROM ?? 1);
+
+it('three devices that save, settle and sync at random are never told that something was lost', async () => {
+  let cuts = 0;
+  let conflicts = 0;
+  for (let seed = FROM; seed < FROM + SEEDS; seed++) {
+    if (seed > FROM) {
+      await closeVault();
+      vault = await joinedVault();
+    }
+    const next = random(seed);
+    const upTo = (count: number) => Math.floor(next() * count);
+    const id = ID(1);
+    const log: string[] = [];
+    await noteService.createNote('first', [], { id });
+    await synced(vault);
+    const others = [await Device.of(id), await Device.of(id)];
+    let isGone = false;
+    for (let step = 0; step < 14 && !isGone; step++) {
+      const who = upTo(3);
+      const label = () => `seed ${seed}: ${log.join(', ')}`;
+      if (who < 2) {
+        const [saves, choice] = [[0, 1, 20, 45, 60][upTo(5)], next() < 0.7 ? 'mine' as const : 'theirs' as const];
+        log.push(`${'ab'[who]} saves ${saves}`);
+        if (saves) others[who].save(saves);
+        if (next() < 0.8) {
+          log.push(`${'ab'[who]} syncs, ${choice}`);
+          await others[who].sync(choice);
+        }
+        if (step > 10 && next() < 0.3 && await others[who].sync(choice)) {
+          log.push(`${'ab'[who]} deletes`);
+          await others[who].deleteForGood();
+          isGone = true;
+        }
+      } else {
+        const saves = [0, 1, 3][upTo(3)];
+        log.push(`here ${saves}`);
+        for (let n = 0; n < saves && await noteOf(id); n++) await noteService.updateNote(id, { content: `here ${step}.${n}` });
+      }
+      if (next() < 0.4 || isGone) {
+        log.push('sync');
+        const before = await noteOf(id);
+        const outcome = await synced(vault);
+        expect(outcome.lostByServer, label()).toEqual([]);
+        const head = await serverBody<'note' | 'deletion'>(vault, 'note', id);
+        if (before && !before.needsSync && !head!.hashChain.includes(before.contentHash!)) cuts++;
+        if (isInConflict(await syncRepository.getNoteSyncMetadata(id))) {
+          conflicts++;
+          const info = await getConflictInfo(id);
+          await (next() < 0.7 ? resolveKeepMine : resolveKeepServer)(id, info!.side);
+          log.push('settled');
+          expect((await synced(vault)).lostByServer, label()).toEqual([]);
+        }
+        const [here, there] = [await noteOf(id), await serverBody<'note' | 'deletion'>(vault, 'note', id)];
+        if (here) expect(here, label()).toMatchObject({ contentHash: there!.contentHash, needsSync: false });
+        else expect(there!.type, label()).toBe('deletion');
+      }
+    }
+  }
+  // It is about these, so there have to be some
+  expect(cuts).toBeGreaterThan(SEEDS / 10);
+  expect(conflicts).toBeGreaterThan(SEEDS / 10);
+}, 600_000);

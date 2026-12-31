@@ -14,6 +14,8 @@ interface SnapshotMetadata {
   reason: 'sync' | 'manual-sync';
   /** Whether this device has joined a sealed account. Other devices then choose numbers too, so the version gets an id */
   joined?: boolean;
+  /** It is never sent, see `isOnlyHere` in sealedVersions.ts */
+  isOnlyHere?: boolean;
 }
 
 interface Snapshot {
@@ -66,7 +68,7 @@ function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
 
 function versionOf(note: Note, number: number, metadata: SnapshotMetadata): NoteVersion {
   return {
-    versionKey: metadata.joined ? crypto.randomUUID() : `${note.id}:${number}`,
+    versionKey: metadata.isOnlyHere ? `${note.id}:local:${crypto.randomUUID()}` : metadata.joined ? crypto.randomUUID() : `${note.id}:${number}`,
     noteId: note.id,
     version: number,
     createdAt: new Date().toISOString(),
