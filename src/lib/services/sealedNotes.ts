@@ -110,9 +110,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     }
 
     // What the server had taken last. If the other side doesn't know it, the server lost it since: it lied, or was put back to a backup
-    const accepted = local.state === 'live' && (!local.unsent || local.onlyBinned)
-      ? acceptedTokenOf({ ...note!, contentHash: local.token ?? undefined }, state) : undefined;
-    const isLost = accepted !== undefined && (accepted === null || !remote.chain.includes(accepted));
+    const accepted = note && local.state === 'live' ? acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) : null;
+    const isLost = local.state === 'live' && (!local.unsent || local.onlyBinned) && !(accepted && remote.chain.includes(accepted));
 
     switch (action) {
       case 'report':
@@ -163,7 +162,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       case 'push': {
         // What is chosen in a conflict goes up on top of the side it was with
         if (!note || local.state !== 'live' || isWaiting) return undefined;
-        const isKnown = acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) === remote.token;
+        const isKnown = accepted === remote.token;
         if (isKnown && local.unsent) {
           if (arrival.isAnswer) run.hasMoreToPush = true;
           return undefined;
@@ -189,7 +188,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         });
         const replaced = await lostSide(held, remote.chain);
         return {
-          write: tx => store({ ...note, contentHash: local.token ?? undefined, serverHash: acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) ?? undefined, needsSync: true }, replaced, waiting, tx),
+          write: tx => store({ ...note, contentHash: local.token ?? undefined, serverHash: accepted ?? undefined, needsSync: true }, replaced, waiting, tx),
           after: () => { keeps(replaced); shown(); conflictNoteIds.push(id); },
         };
       }

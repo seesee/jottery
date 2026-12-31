@@ -79,20 +79,23 @@ export async function accuse(run: SealedRun, item: Omit<HeldBackItem, 'at'>): Pr
   else run.accused.push({ ...item, at: '' });
 }
 
-/** The server took a request, so what it calls bad is */
+/** The server took something, so what it calls bad is */
 export async function holdAccused(run: SealedRun): Promise<void> {
   run.makesSense = true;
   for (let item = run.accused.shift(); item; item = run.accused.shift()) await holdBack(run, item);
 }
 
-/**
- * @throws SyncStopped if it took nothing of all that it was sent. Nothing is held back then,
- * nor by what the pull that follows brings: that isn't taking anything.
- */
-export function requireSense(run: SealedRun): void {
-  if (run.accused.length <= 1) return;
+/** It answered a pull. That isn't taking anything, so it is enough against one item, but not against several */
+export async function pullAnswered(run: SealedRun): Promise<void> {
+  await gotThrough(run);
+  const { accused } = run;
   run.accused = [];
-  throw new SyncStopped('unreadableReply');
+  if (accused.length === 1) await holdBack(run, accused[0]);
+}
+
+/** @throws SyncStopped if it took nothing of all that it was sent. Nothing is held back then */
+export function requireSense(run: SealedRun): void {
+  if (run.accused.length > 1) throw new SyncStopped('unreadableReply');
 }
 
 /** Answers that say nothing about a copy of the server's, but only that this device's wasn't taken */
@@ -114,11 +117,19 @@ async function dropSettled(run: SealedRun): Promise<void> {
   const badFiles = unverified.filter(({ kind }) => kind === 'file').map(({ id }) => ({ id, key: unverifiedKey('file', id) }));
   const named = await namedAmong(run, [...unsent.filter(({ kind }) => kind === 'file'), ...badFiles].map(({ id }) => id));
 
+  const isOver = async (tx: ReadTransaction, { kind, id }: typeof unsent[number]) => (kind === 'file' && !named.has(id)) || hasNothingToSend(tx, kind, id);
   const over = badFiles.filter(({ id }) => !named.has(id)).map(({ key }) => key);
-  for (const { kind, id, key } of unsent) {
-    if (kind === 'file' && !named.has(id) || await readIn(run, tx => hasNothingToSend(tx, kind, id))) over.push(key);
-  }
-  if (over.length > 0) await storeIn(run, tx => putRecords(tx, Object.fromEntries(over.map(key => [key, undefined]))));
+  const settled = await readIn(run, async tx => {
+    const all = [];
+    for (const record of unsent) if (await isOver(tx, record)) all.push(record);
+    return all;
+  });
+  if (over.length + settled.length === 0) return;
+  await storeIn(run, async tx => {
+    // The item may have been changed since
+    for (const record of settled) if (await isOver(tx, record)) over.push(record.key);
+    await putRecords(tx, Object.fromEntries(over.map(key => [key, undefined])));
+  });
 }
 
 async function hasNothingToSend(tx: ReadTransaction, kind: SealedKind | 'file', id: string): Promise<boolean> {

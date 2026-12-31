@@ -11,7 +11,7 @@ import { getItem, pullItems } from './sealedClient';
 import { mayHaveArrived } from './sealedFiles';
 import { isKnownKind, openSealed } from './sealedItems';
 import { applyNote, deletionsToHold } from './sealedNotes';
-import { gotThrough, holdAccused, nameOf, reportUnverified } from './sealedRecords';
+import { nameOf, pullAnswered, reportUnverified } from './sealedRecords';
 import { putRecords, readIn, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { change, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
@@ -58,8 +58,7 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
     limit ??= itemsAtMost(page.remaining);
     seen += page.items.length + page.unreadable.length;
     if (seen > limit) throw new SyncStopped('unreadableReply');
-    await gotThrough(run);
-    await holdAccused(run);
+    await pullAnswered(run);
     run.outcome.inboxCount = page.inboxCount;
     await applyPage(run, page.items);
     for (const { kind, id, rev } of page.unreadable) {

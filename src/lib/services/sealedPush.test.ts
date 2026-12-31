@@ -809,12 +809,33 @@ describe('an item that the server calls bad', () => {
     vault.server.before = async ({ method }) => method === 'PUT' ? json({}, 400) : undefined;
     expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, heldBack: [] });
 
+    // Nor if the push then ends for another reason
+    vault.server.requests = [];
+    vault.server.before = async request => request.method === 'PUT' ? json({}, 400) : isPush(request) ? json({}, 500) : undefined;
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true, heldBack: [] });
+
     // Nor with nothing but files to send
     vault.server.isBad = () => false;
     vault.server.before = async ({ method }) => method === 'PUT' ? json({}, 503) : undefined;
     await syncSealed(vault.account);
     vault.server.before = async ({ method }) => method === 'PUT' ? json({}, 400) : undefined;
     expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, pushed: 0, heldBack: [] });
+  });
+
+  it('is not to blame with others in a later round, as the pull in between took nothing', async () => {
+    const both = [await sharedNote('one'), await sharedNote('two')];
+    const search = await savedSearches.create('Work', '#work');
+    vault.server.isBad = () => true;
+    vault.server.before = async request => {
+      if (request.path !== '/api/v2/sync/pull') return undefined;
+      vault.server.before = undefined;
+      for (const { id, contentHash } of both) {
+        vault.server.plant(vault.account, await sealedDeletion(vault.keys, id, [token('gone'), contentHash!]));
+        await noteService.updateNote(id, { content: 'typed meanwhile' });
+      }
+      return undefined;
+    };
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', heldBack: [{ id: search.id }] });
   });
 
   it('and another are held back once the server has taken anything', async () => {
