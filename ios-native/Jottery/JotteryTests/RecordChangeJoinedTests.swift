@@ -294,7 +294,7 @@ struct JoinedChangeTests {
         let (own, chain, accepted) = revision(of: start)
         try expectNote(importedFields.merging([
             "version": "3", "parent_hash": own, "hash_chain": "token,\(chain)", "sync_hash": accepted,
-            "extra": ChangeVault.extra, "deleted_elsewhere": "1",
+            "extra": ChangeVault.extra, "deleted_elsewhere": "1", "synced_at": "2026-01-03T00:00:00.000Z",
         ]) { $1 }, id: noteId, in: vault)
         #expect(try vault.storedVersions() == [kept("pre-overwrite", from: start)])
     }
