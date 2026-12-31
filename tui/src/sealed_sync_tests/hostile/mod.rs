@@ -139,7 +139,7 @@ fn assert_sent_was_written(about: &str, hostile: &Hostile, seen: &[Seen]) {
     for put in seen.iter().filter(|seen| seen.is("PUT blobs")) {
         let file = put.path.rsplit('/').next().unwrap();
         let data = hostile.account.keys.open_blob(file, &put.body).unwrap_or_else(|_| panic!("{about}: a file that doesn't open"));
-        is_written(&String::from_utf8(data.to_vec()).unwrap());
+        is_written(std::str::from_utf8(&data).unwrap());
     }
 }
 

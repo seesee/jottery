@@ -242,15 +242,16 @@ fn a_text_for_a_note_that_was_locked_or_archived_meanwhile_goes_into_a_new_one()
 #[test]
 fn only_what_was_typed_in_a_note_that_was_locked_meanwhile_goes_into_a_new_one() {
     const STORED: &str = "As stored";
+    type Side = (&'static str, &'static [&'static str]);
     // What is in the note view, what arrived with the lock, and whether there is something to keep
-    let cases: [(&str, &[&str], &str, &[&str], bool); 5] = [
-        (STORED, &["new"], STORED, &[], true),
-        (STORED, &["new"], STORED, &["new"], false),
-        (STORED, &[], "As it arrived", &["theirs"], false),
-        ("Typed for an hour", &[], "Typed for an hour", &[], false),
-        (" ", &[], STORED, &[], false),
+    let cases: [(Side, Side, bool); 5] = [
+        ((STORED, &["new"]), (STORED, &[]), true),
+        ((STORED, &["new"]), (STORED, &["new"]), false),
+        ((STORED, &[]), ("As it arrived", &["theirs"]), false),
+        (("Typed for an hour", &[]), ("Typed for an hour", &[]), false),
+        ((" ", &[]), (STORED, &[]), false),
     ];
-    for (typed, tags, arrived, their_tags, is_kept) in cases {
+    for ((typed, tags), (arrived, their_tags), is_kept) in cases {
         for is_listed in [false, true] {
             let owned = |tags: &[&str]| tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
             let mut vault = with_a_note_open();

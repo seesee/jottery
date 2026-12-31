@@ -1197,8 +1197,7 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     pub(crate) fn test_app() -> App {
-        let app = App::in_test_folder();
-        app
+        App::in_test_folder()
     }
 
     pub(crate) fn screen(app: &mut App) -> String {
