@@ -20,12 +20,15 @@ struct AttachmentBatchResult {
 
 extension AppState {
 
-    /// Another device deleted the note that is typed in, or locked or archived it. The bin has it as it
-    /// was, or it stays as it arrived. What was typed before anybody could see that goes into a new
-    /// note, with its tags and files. The user is told, and goes on there. `base` is what the edit was
-    /// made to, if that's known: one that only changes a setting has no text to lose, and is saved in the
-    /// old note if that is still in use.
-    func saveEditInNewNote(_ edit: NoteEditorFields, over base: NoteEditorFields? = nil) throws {
+    /// Another device deleted the note that is typed in, or locked or archived it, or what is stored of it
+    /// can't be read. The bin has it as it was, or it stays as it is. What was typed before anybody could
+    /// see that goes into a new note, with its tags and files. The user is told, and goes on there. `base`
+    /// is what the edit was made to, if that's known: one that only changes a setting has no text to lose,
+    /// and is saved in the old note if that is still in use. `held` is the note as the edit has it, for one
+    /// that can't be read and that no list has either.
+    func saveEditInNewNote(
+        _ edit: NoteEditorFields, over base: NoteEditorFields? = nil, held: DecryptedNote? = nil
+    ) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
         if let made = editInNewNote, made.edit.noteId == edit.noteId, let note = displayedNote(id: made.id) {
@@ -42,7 +45,10 @@ extension AppState {
             return refreshNoteFromStore(id: edit.noteId)
         }
 
-        let edited = stored.map(edit.applied)
+        // The list can still have what can't be read any more
+        let isDamaged = try stored == nil && noteRepo.getRaw(id: edit.noteId) != nil
+        let known = isDamaged ? displayedNote(id: edit.noteId) ?? held : stored
+        let edited = known.map(edit.applied)
         let content = edited?.content ?? edit.content
         func hasNothing(over other: NoteEditorFields) -> Bool {
             // The pages of a drawing are saved by themselves
@@ -57,7 +63,7 @@ extension AppState {
             return refreshNoteFromStore(id: edit.noteId)
         }
         if let stored, hasNothing(over: NoteEditorFields(note: stored)) { return }
-        let before = base ?? stored.map { NoteEditorFields(note: $0) }
+        let before = base ?? known.map { NoteEditorFields(note: $0) }
         guard !content.allSatisfy(\.isWhitespace) || !edit.tags.isEmpty && edit.tags != before?.tags else { return }
 
         var newFileIds: [String: String] = [:]
@@ -68,17 +74,27 @@ extension AppState {
                 attachments: attachments, syntaxLanguage: edit.syntaxLanguage, key: key
             )
         }
-        let note = try stored.map { try Self.withCopiedFiles(of: $0, in: attachmentRepo, key: key, make: make) } ?? make([], [:])
-        goOn(in: note, after: edit, newFileIds: newFileIds, isReadOnly: isReadOnly)
+        let note = try known.map { try Self.withCopiedFiles(of: $0, in: attachmentRepo, key: key, make: make) } ?? make([], [:])
+        goOn(in: note, after: edit, newFileIds: newFileIds, because: isDamaged ? .damaged : isReadOnly ? .readOnly : .deleted)
     }
 
     /// What was typed in one note has gone into a new one.
-    private func goOn(in note: DecryptedNote, after edit: NoteEditorFields, newFileIds: [String: String], isReadOnly: Bool) {
+    private func goOn(
+        in note: DecryptedNote, after edit: NoteEditorFields, newFileIds: [String: String], because reason: NewNoteReason
+    ) {
         editInNewNote = (edit, note.id, newFileIds)
         changeLists { notes.insert(note, at: 0) }
         if selectedNoteId == edit.noteId { selectedNoteId = note.id }
-        reportWhenSeen(isReadOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)
+        reportNewNote(insteadOf: edit.noteId, because: reason)
         scheduleAutoSync()
+    }
+
+    /// Why what was typed in a note is in a new one.
+    enum NewNoteReason { case deleted, readOnly, damaged }
+
+    func reportNewNote(insteadOf id: String, because reason: NewNoteReason) {
+        guard reason != .damaged else { return reportWhenSeen(L.editorCannotChangeSavedAsNew) }
+        reportWhenSeen(reason == .readOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)
     }
 
     /// The same for the name of a drawing's page. `text` puts it into the note's text, with `page` if that
@@ -110,7 +126,7 @@ extension AppState {
                 throw error
             }
         }
-        goOn(in: made, after: NoteEditorFields(note: note), newFileIds: newFileIds, isReadOnly: stored.map { !$0.deleted } ?? false)
+        goOn(in: made, after: NoteEditorFields(note: note), newFileIds: newFileIds, because: stored?.deleted == false ? .readOnly : .deleted)
         return (made.id, newFileIds, added)
     }
 

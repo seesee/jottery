@@ -164,7 +164,8 @@ struct NoteRepository: Sendable {
     ///
     /// Throws `noteNotFound` if the note has gone since it was read, or into the bin: a sync does
     /// that before any list has heard of it. `isTyped`: it comes from the editor, which takes nothing
-    /// for a note that is locked or archived. If it is by now, this throws `noteReadOnly`.
+    /// for a note that is locked or archived. If it is by now, this throws `noteReadOnly`. And `merge`
+    /// throws `noteUnreadable` if what is stored doesn't open.
     func update(_ note: DecryptedNote, over seen: Seen? = nil, isTyped: Bool = false, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
@@ -244,7 +245,8 @@ struct NoteRepository: Sendable {
     /// that replaces something that wasn't `seen`, it goes into history first.
     private func merge(_ edit: NoteEditorFields, over seen: Seen, key: SymmetricKey, in db: Database) throws {
         guard let record = try NoteRecord.fetchOne(db, key: edit.noteId) else { return }
-        let stored = NoteEditorFields(note: try decrypt(record, key: key))
+        guard let note = try? decrypt(record, key: key) else { throw AppStateError.noteUnreadable }
+        let stored = NoteEditorFields(note: note)
         let before: NoteEditorFields? = if case .fields(let fields) = seen { fields } else { nil }
         var (merged, replacesUnseen) = (stored, false)
         func take<Value>(_ field: WritableKeyPath<NoteEditorFields, Value>, _ isSame: (Value, Value) -> Bool) {
@@ -337,10 +339,10 @@ struct NoteRepository: Sendable {
     /// Save an edit that has had to wait, made to the note when its hash was
     /// `baseHash`, or when it was as `base` says if it had none. What it replaces goes
     /// into history. The edit itself goes there instead, dated `heldAt`, if the note has
-    /// changed since or could have (there's nothing to tell by), if it can't be read,
-    /// which is for Keep Server to repair, or if the caller knows of something newer
-    /// (`historyOnly`). Returns false if the note isn't here, or is in the bin, locked or archived,
-    /// and stays without this edit.
+    /// changed since or could have (there's nothing to tell by), if it can't be read, or if the caller
+    /// knows of something newer (`historyOnly`). Returns false if the note isn't here, or is in the bin,
+    /// locked or archived, and stays without this edit. So does one that can't be read once this device
+    /// has joined, as nobody would find it there, unless Keep Server can still repair that.
     func saveWaitingEdit(
         _ edit: NoteEditorFields, baseHash: String?, base: NoteRecord? = nil, heldAt: String, historyOnly: Bool,
         key: SymmetricKey
@@ -348,6 +350,9 @@ struct NoteRepository: Sendable {
         try db.dbPool.write { db in
             guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId),
                   historyOnly || !(stored.deleted || stored.locked || stored.archived) else { return false }
+            let isReadable = (try? decrypt(stored, key: key)) != nil
+            guard try isReadable || !SyncRepository.isJoined(in: db)
+                || ConflictRepository.isWaiting(noteId: edit.noteId, in: db) else { return false }
             let isUnchanged = if let baseHash = baseHash?.nonEmpty {
                 stored.contentHash == baseHash
             } else {
@@ -355,7 +360,7 @@ struct NoteRepository: Sendable {
                     BodyComparison(key: key).difference(from: $0, to: stored) == .none
                 } == true
             }
-            guard !historyOnly, isUnchanged, (try? decrypt(stored, key: key)) != nil else {
+            guard !historyOnly, isUnchanged, isReadable else {
                 guard var edited = try editing(stored, with: edit, key: key, in: db) else { return true }
                 edited.modifiedAt = heldAt
                 try VersionRepository.createVersion(from: edited, reason: "pre-overwrite", key: key, in: db)

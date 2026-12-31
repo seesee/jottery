@@ -922,7 +922,7 @@ final class AppState {
                     isTyped: true, key: key
                 )
             } catch let error as AppStateError where error.meansNewNote {
-                try saveEditInNewNote(NoteEditorFields(note: pending), over: base)
+                try saveEditInNewNote(NoteEditorFields(note: pending), over: base, held: pending)
             }
             pendingEditorNote = nil
             return true
@@ -1626,7 +1626,7 @@ final class AppState {
         guard waiting.historyOnly else {
             let base = waiting.loaded
                 ?? waiting.base.flatMap { try? noteRepo.decrypt($0, key: key) }.map { NoteEditorFields(note: $0) }
-            return try saveEditInNewNote(NoteEditorFields(note: edit), over: base)
+            return try saveEditInNewNote(NoteEditorFields(note: edit), over: base, held: edit)
         }
         // There's no history to go into any more, and the newer edit has a new note already
         let note = try noteRepo.create(
@@ -3054,9 +3054,11 @@ enum AppStateError: LocalizedError, Equatable {
     case noteNotFound
     /// It was locked or archived before that.
     case noteReadOnly
+    /// What is stored of it doesn't open.
+    case noteUnreadable
 
     /// Whether what was typed in the note can only go into a new one.
-    var meansNewNote: Bool { self == .noteNotFound || self == .noteReadOnly }
+    var meansNewNote: Bool { [.noteNotFound, .noteReadOnly, .noteUnreadable].contains(self) }
 
     var errorDescription: String? {
         switch self {
@@ -3070,7 +3072,7 @@ enum AppStateError: LocalizedError, Equatable {
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
         case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
         case .noteNotFound: return L.previewNoteNotFound
-        case .noteReadOnly: return L.errorCouldntSaveNote
+        case .noteReadOnly, .noteUnreadable: return L.errorCouldntSaveNote
         }
     }
 }
