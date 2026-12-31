@@ -16,6 +16,7 @@ use crate::chain::{repair_chain, ChainItem, Revision};
 use crate::models::sync::ConflictData;
 use crate::models::Note;
 use crate::pull_rules::LocalItem;
+use crate::crypto::sealed::new_token;
 use crate::sealed_body::NoteBody;
 
 /// The ids of what a backup gave back
@@ -23,6 +24,7 @@ use crate::sealed_body::NoteBody;
 pub struct Restored {
     pub notes: Vec<String>,
     pub versions: Vec<String>,
+    pub searches: Vec<String>,
 }
 
 /// For whom a state goes into a note's history before the server's copy replaces it
@@ -235,7 +237,7 @@ impl NoteRepository<'_> {
     }
 
     /// Have it found out whether the server has what came out of a backup, by a pull from the
-    /// beginning. A restored note is no edit: if the server went on from it, or deleted it, that
+    /// beginning. What is restored is no edit: if the server went on from it, or deleted it, that
     /// is taken again. If it doesn't have it, `send_what_nobody_has` sends it.
     pub fn compare_restored(&self, restored: &Restored) -> Result<()> {
         // One that was unsent when the backup was made is an edit still
@@ -247,12 +249,19 @@ impl NoteRepository<'_> {
         for key in &restored.versions {
             version.execute(params![key])?;
         }
+        // Each is marked as never sent, whatever it was in the backup, but its hashes tell
+        let mut search = self.conn.prepare(
+            "UPDATE saved_searches SET sync_hash = NULL, needs_sync = 0, synced_at = modified_at WHERE id = ?1 AND sync_hash = content_hash",
+        )?;
+        for id in &restored.searches {
+            search.execute(params![id])?;
+        }
         SealedSyncRepository::new(self.conn).begin_full_pull()
     }
 
-    /// At the end of a pull from the beginning, have the notes go up that no server ever accepted
-    /// though nothing of them is marked as unsent: this pull would have brought them. Says
-    /// whether there are any.
+    /// At the end of a pull from the beginning, have the notes and searches go up that no server
+    /// ever accepted though nothing of them is marked as unsent: this pull would have brought
+    /// them. Says whether there are any.
     pub fn send_what_nobody_has(&self) -> Result<bool> {
         const NEVER_ACCEPTED: &str = "needs_sync = 0 AND accepted_token IS NULL AND deleted_elsewhere = 0
             AND id NOT IN (SELECT id FROM held_deletions)
@@ -261,7 +270,13 @@ impl NoteRepository<'_> {
             &format!("UPDATE note_versions SET pushed = 0 WHERE note_id IN (SELECT id FROM notes WHERE {NEVER_ACCEPTED})"),
             [],
         )?;
-        Ok(self.conn.execute(&format!("UPDATE notes SET needs_sync = 1 WHERE {NEVER_ACCEPTED}"), [])? > 0)
+        let notes = self.conn.execute(&format!("UPDATE notes SET needs_sync = 1 WHERE {NEVER_ACCEPTED}"), [])?;
+        let searches = self.conn.execute(
+            "UPDATE saved_searches SET needs_sync = 1 WHERE needs_sync = 0 AND sync_hash IS NULL
+                AND id NOT IN (SELECT id FROM unverified_items WHERE kind = 'search')",
+            [],
+        )?;
+        Ok(notes + searches > 0)
     }
 
     /// The server has a note as it is here.
@@ -350,14 +365,27 @@ impl NoteRepository<'_> {
         Ok(())
     }
 
+    /// Before `by` from a backup takes the place of a note: what no server has of the one here goes
+    /// into its history.
+    pub fn keep_what_is_replaced(&self, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+        let held = self.held(&by.id, key)?;
+        let is_same = held.note.as_ref().is_some_and(|note| note.content == by.content && note.tags == by.tags);
+        if held.row.is_some() && (held.is_unsent || held.is_deleted_elsewhere) && !is_same {
+            self.keep_in_history(&held, &by.id, KeptFor::All, now, key)?;
+        }
+        Ok(())
+    }
+
     /// Put a note into its history as its row is, readable or not, before the row is replaced.
     /// Says whether that made a version, which there is none of if the history has this state
     /// already.
     pub fn keep_in_history(&self, held: &HeldNote, id: &str, kept_for: KeptFor, now: DateTime<Utc>, key: &[u8; 32]) -> Result<bool> {
-        let is_there = match (kept_for, &held.note) {
-            (KeptFor::AllDespiteToken, Some(note)) => NoteVersionRepository::new(self.conn).has_state(note, None, key)?,
-            (KeptFor::AllDespiteToken, None) => false,
-            (KeptFor::All | KeptFor::ThisDevice, _) => self.conn.query_row(
+        // One that was deleted elsewhere has the deletion's token, which isn't this text's
+        let goes_by_contents = kept_for == KeptFor::AllDespiteToken || held.is_deleted_elsewhere;
+        let is_there = match &held.note {
+            Some(note) if goes_by_contents => NoteVersionRepository::new(self.conn).has_state(note, None, key)?,
+            None if goes_by_contents => false,
+            _ => self.conn.query_row(
                 "SELECT EXISTS (
                     SELECT 1 FROM note_versions
                     WHERE note_id = ?1 AND content_hash = ?2 AND (?3 OR version_key NOT LIKE ?1 || ':local:%')
@@ -373,15 +401,16 @@ impl NoteRepository<'_> {
             KeptFor::ThisDevice => NoteVersion::device_only_key(id),
             KeptFor::All | KeptFor::AllDespiteToken => uuid::Uuid::new_v4().to_string(),
         };
+        let (token, has_parent) = if held.is_deleted_elsewhere { (&new_token(), false) } else { (&held.token, true) };
         self.conn.execute(
             "INSERT INTO note_versions (
                 version_key, note_id, version, created_at, synced_at, content, tags, attachments, syntax_language,
                 word_wrap, show_preview, color, reason, content_hash, parent_hash, extra
              )
              SELECT ?1, id, version, ?2, ?2, content, tags, attachments, syntax_language,
-                word_wrap, 1, color, ?3, ?4, parent_hash, extra
+                word_wrap, 1, color, ?3, ?4, CASE WHEN ?6 THEN parent_hash END, extra
              FROM notes WHERE id = ?5",
-            params![version_key, now.to_rfc3339(), VersionReason::Sync.to_string(), &held.token, id],
+            params![version_key, now.to_rfc3339(), VersionReason::Sync.to_string(), token, id, has_parent],
         )?;
         Ok(true)
     }
@@ -536,6 +565,15 @@ impl SavedSearchRepository<'_> {
         };
         self.revise(id, &standing)?;
         Ok(true)
+    }
+
+    /// The server has a search as it is here.
+    pub fn mark_known(&self, id: &str, token: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE saved_searches SET content_hash = ?1, sync_hash = ?1 WHERE id = ?2 AND needs_sync = 0 AND sync_hash IS NULL",
+            params![token, id],
+        )?;
+        Ok(())
     }
 
     /// Store a row just as it is given: what a server has, or this device's own with another

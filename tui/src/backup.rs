@@ -1078,7 +1078,8 @@ fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) ->
     Ok(search)
 }
 
-/// What a backup says of a saved search's sync. One that's restored is always unsent.
+/// What a backup says of a saved search's sync. One that's restored is unsent, unless this
+/// device has joined a sealed account (`compare_restored`).
 fn read_search_state(crypto: &CryptoService, item: &Value, key: &[u8; 32]) -> SearchSyncState {
     let state = BackupSearchState::deserialize(item).unwrap_or_default();
     SearchSyncState {
@@ -1270,6 +1271,7 @@ pub fn restore_backup(
         .is_none_or(|metadata| metadata.last_sync_at.is_none());
     let contents = read_contents(backup, &keys.backup_key);
     let mut summary = RestoreSummary { failed: contents.failed, ..Default::default() };
+    let is_joined = note_repo.is_joined()?;
     let mut restored = Restored::default();
     let total = contents.notes.len() + contents.versions.len() + contents.attachments.len();
     let mut done = 0;
@@ -1294,6 +1296,9 @@ pub fn restore_backup(
                 }
                 references.extend(note.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
+                if is_joined {
+                    note_repo.keep_what_is_replaced(&note, Utc::now(), &keys.vault_key)?;
+                }
                 let stored = note_repo.create_as_given(&note, &keys.vault_key)
                     .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key));
                 // A backup can be old, and a note in its bin shouldn't vanish at the next
@@ -1400,7 +1405,10 @@ pub fn restore_backup(
                 }
                 Ok(stored)
             }) {
-                Ok(stored) => summary.saved_searches += stored as usize,
+                Ok(stored) => {
+                    summary.saved_searches += stored as usize;
+                    restored.searches.extend(stored.then_some(search.id));
+                }
                 Err(e) => {
                     warn!("[Backup] Could not store a saved search: {e}");
                     summary.failed += 1;
@@ -1420,7 +1428,7 @@ pub fn restore_backup(
     }
 
     // The server may not have what came from the backup
-    if note_repo.is_joined()? {
+    if is_joined {
         note_repo.compare_restored(&restored)?;
     } else {
         note_repo.mark_changed_since_last_sync()?;

@@ -150,3 +150,45 @@ fn a_full_chain_that_goes_past_what_is_here_shows_a_loss() {
     let kept = away.history(&note);
     assert_eq!((kept.len(), kept[0].content.as_str(), kept[0].is_device_only()), (1, "Taken and lost", false));
 }
+
+/// Such a note has the deletion's token, but its text may be nobody else's.
+#[test]
+fn a_held_notes_own_text_goes_into_history_when_another_device_brings_the_note_back() {
+    for saves in [1, 80] {
+        let account = Account::new();
+        let (keeper, other) = (account.device(), account.device());
+        keeper.write(&id(1), "First");
+        keeper.sync();
+        other.sync();
+        // Of an edit and a deletion the user keeps the deletion
+        keeper.retype(&id(1), "Only here");
+        account.change_there(&id(1), |note| note.content = "Another".to_string());
+        keeper.sync();
+        account.delete_there(&id(1));
+        keeper.sync();
+        keeper.settle(&id(1), Choice::Servers);
+        assert!(keeper.note(&id(1)).deleted_elsewhere);
+        keeper.conn().execute("DELETE FROM note_versions", []).unwrap();
+        let deletion = keeper.token(&id(1));
+
+        other.sync();
+        other.restore(&id(1));
+        go_on(&other, saves);
+        let outcome = keeper.sync();
+        assert!(outcome.lost_by_server.is_empty());
+        assert_eq!(keeper.text(&id(1)), other.text(&id(1)));
+        let kept: Vec<_> = keeper.history(&id(1)).into_iter().filter(|version| version.content == "Only here").collect();
+        assert_eq!(kept.len(), 1, "{saves} saves");
+        assert_ne!(kept[0].content_hash, Some(deletion));
+        // What nobody can place in the chain stays on this device
+        assert_eq!(kept[0].is_device_only(), saves > 50);
+        other.sync();
+        assert_eq!(other.history_texts(&id(1)).contains("Only here"), saves < 50);
+
+        // And it isn't kept again
+        other.purge(&id(1));
+        other.sync();
+        keeper.sync();
+        assert_eq!(keeper.history(&id(1)).iter().filter(|version| version.content == "Only here").count(), 1);
+    }
+}

@@ -135,9 +135,20 @@ impl Meeting<'_, '_> {
         self.run.notes().forget_held_deletion(self.id)?;
         // A flag from before there were tokens can differ under the same one
         match self.own_body() {
-            Some(own) if has_same_contents(&own, body) && has_same_flags(&own, body) => self.run.notes().mark_known(self.id, &self.token),
+            Some(own) if has_same_contents(&own, body) && has_same_flags(&own, body) => {
+                self.run.notes().mark_known(self.id, &self.token)?;
+                self.let_versions_go()
+            }
             _ => self.take(body, &Arrival::default()),
         }
+    }
+
+    /// Its versions had to wait if its list of files wasn't known to be whole. It is now.
+    fn let_versions_go(&mut self) -> Result<()> {
+        if self.held.row.as_ref().is_some_and(|row| !row.attachments_complete) {
+            self.run.has_more_to_push |= !self.run.versions().unsent_ids(self.id)?.is_empty();
+        }
+        Ok(())
     }
 
     fn own_body(&self) -> Option<NoteBody> {
@@ -212,10 +223,14 @@ impl Meeting<'_, '_> {
         self.keep_lost_side()?;
         let now = self.run.now();
         let trace = self.trace();
+        // One token is one state, so with another under it, this one is known to nobody
+        let has_other_contents = self.held.token == self.token;
+        let is_lost = has_other_contents || trace == Trace::Lost;
         let kept_for = match trace {
             _ if self.held.row.is_none() => None,
-            // One token is one state, so with another under it, this one is known to nobody
-            _ if self.held.token == self.token => Some(KeptFor::AllDespiteToken),
+            _ if has_other_contents => Some(KeptFor::AllDespiteToken),
+            // The chain has the deletion's token. Whether anybody has this text it doesn't say
+            Trace::Known if self.held.is_deleted_elsewhere => Some(KeptFor::All),
             Trace::Known => None,
             // Whoever wrote the newer ones may have had it, so only this device keeps it
             Trace::TooFarBack => Some(KeptFor::ThisDevice),
@@ -223,8 +238,8 @@ impl Meeting<'_, '_> {
         };
         if let Some(kept_for) = kept_for.filter(|_| self.own_body().is_none_or(|own| !has_same_contents(&own, body))) {
             let is_made = self.run.notes().keep_in_history(&self.held, self.id, kept_for, now, self.run.key)?;
-            if kept_for != KeptFor::ThisDevice {
-                self.run.has_more_to_push |= is_made;
+            self.run.has_more_to_push |= is_made && kept_for != KeptFor::ThisDevice;
+            if is_lost {
                 self.run.outcome.lost_by_server.insert(self.id.to_string());
             }
         }
@@ -235,6 +250,7 @@ impl Meeting<'_, '_> {
             self.run.notes().send_versions_again(self.id)?;
         }
         super::versions::apply_waiting(self.run, self.id)?;
+        self.let_versions_go()?;
         self.run.outcome.pulled += 1;
         self.run.outcome.pulled_notes += 1;
         Ok(())

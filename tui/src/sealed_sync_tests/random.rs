@@ -53,7 +53,8 @@ impl Run {
     fn sync(&mut self, which: usize, may_stop: bool) {
         let device = &self.devices[which];
         // What is unsent here is to be somewhere here afterwards
-        let own = device.find(&id(1)).filter(|_| device.is_unsent(&id(1))).map(|note| note.content);
+        // and so is what a deletion made elsewhere left in the bin
+        let own = device.find(&id(1)).filter(|note| note.deleted_elsewhere || device.is_unsent(&id(1))).map(|note| note.content);
         let kind = if may_stop { self.dice.throw(6) } else { 0 };
         let nth = self.dice.throw(if kind == 5 { 4 } else { 14 });
         match kind {

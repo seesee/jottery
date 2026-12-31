@@ -291,3 +291,64 @@ fn a_backup_that_is_merged_into_a_joined_vault_sends_what_it_brought_and_undoes_
     assert_eq!(device.count("notes WHERE needs_sync = 1"), 0);
     assert_eq!(device.count("note_versions JOIN notes ON notes.id = note_id WHERE pushed = 0 AND notes.deleted = 0"), 0);
 }
+
+#[test]
+fn a_restored_search_is_no_edit_either() {
+    use crate::backup::{create_backup, restore_backup, RestoreKeys};
+    use crate::repository::sealed::ItemKind;
+    let (account, device) = new();
+    let searches = ["Kept", "Deleted", "Lost there", "Unsent"].map(|name| device.save_search(name));
+    device.sync();
+    let last = account.head("search", &searches[1]).and_then(|item| account.open(&item));
+    let Some(crate::sealed_body::Body::Search(last)) = last else { panic!() };
+    // As it is while a change waits for its first sync
+    device.conn().execute("UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL WHERE id = ?1", [&searches[3]]).unwrap();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
+    account.put_deletion(ItemKind::Search, &searches[1], &[&token("gone"), &last.content_hash]);
+    for lost in &searches[2..] {
+        account.server.vault(&account.on_server, |vault| vault.lose("search", lost));
+    }
+
+    // A new device that hasn't heard of any of it
+    let other = account.device();
+    connect(&other);
+    crate::vault::store_local_envelope(other.conn(), &CryptoService::new(), "the notes password", &other.key).unwrap();
+    let mut keys = RestoreKeys::within(device.key);
+    keys.vault_key = other.key;
+    restore_backup(other.vault.borrow().app.db.as_ref().unwrap(), &backup, &keys, None).unwrap();
+    account.server.seen();
+    other.sync();
+    assert_eq!(other.search_names(), ["Kept", "Lost there", "Unsent"].map(str::to_string).into());
+    assert!(account.is_gone("search", &searches[1]));
+    let sent: Vec<String> = account.pushes().concat().into_iter().map(|item| item.id).collect();
+    assert_eq!(sent.iter().collect::<std::collections::BTreeSet<_>>(), searches[2..].iter().collect());
+    assert_eq!(other.count("saved_searches WHERE needs_sync = 1"), 0);
+}
+
+/// Nobody else has the text that a restored note takes the place of.
+#[test]
+fn a_restored_note_leaves_what_was_unsent_in_the_history() {
+    use crate::backup::{create_backup, restore_backup, RestoreKeys};
+    let (account, device) = new();
+    for number in 1..=3 {
+        device.write(&id(number), "As backed up");
+    }
+    device.sync();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
+    device.retype(&id(1), "Typed since");
+    account.change_there(&id(2), |note| note.content = "Theirs".to_string());
+    device.retype(&id(2), "Mine");
+    device.sync();
+    assert!(device.conflict(&id(2)).is_some());
+    device.retype(&id(1), "And not sent");
+    restore_backup(device.vault.borrow().app.db.as_ref().unwrap(), &backup, &RestoreKeys::within(device.key), None).unwrap();
+    assert!(device.history_texts(&id(1)).contains("And not sent"));
+    assert!(device.history_texts(&id(2)).contains("Mine"));
+    assert!(device.history(&id(3)).is_empty());
+    device.sync();
+    let other = account.device();
+    other.sync();
+    assert!(other.history_texts(&id(1)).contains("And not sent"));
+}

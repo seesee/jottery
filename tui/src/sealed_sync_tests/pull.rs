@@ -713,3 +713,18 @@ fn a_full_pull_that_is_begun_during_a_pull_isn_t_forgotten() {
         assert!(!device.sealed().device().unwrap().unwrap().is_pulling_all, "at {nth}");
     }
 }
+
+#[test]
+fn a_search_under_the_same_token_is_taken_if_it_says_something_else() {
+    let account = Account::new();
+    let device = account.device();
+    let search = device.save_search("Here");
+    device.sync();
+    let Some(Body::Search(body)) = account.body("search", &search) else { panic!() };
+    account.put_search(body.clone());
+    assert_eq!(device.sync().pulled, 0);
+    account.put_search(crate::sealed_body::SearchBody { name: "There".to_string(), ..body });
+    device.sync();
+    assert_eq!(device.search_names(), ["There".to_string()].into());
+    assert_eq!(account.pushes().len(), 1, "only the first time");
+}

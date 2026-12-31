@@ -11,7 +11,7 @@ use crate::pull_rules::{decide_pull, PullAction, RemoteItem};
 use crate::repository::sealed::ItemKind;
 use crate::repository::sealed_state::HeldSearch;
 use crate::repository::StoredSearch;
-use crate::sealed_body::{Body, DeletionBody, SearchBody};
+use crate::sealed_body::{as_read_back, Body, DeletionBody, SearchBody};
 use crate::sealed_items::{stored_chain, SealedItems};
 
 /// Runs in the caller's transaction. `is_answer` says that it came with a refused push.
@@ -25,7 +25,10 @@ pub fn apply_search(run: &mut Run<'_>, id: &str, body: &Body, is_answer: bool) -
                 return take(run, body);
             };
             if held.token == body.content_hash {
-                return Ok(());
+                if !held.is_unsent && !says_the_same(run, &held.row, body) {
+                    return take(run, body);
+                }
+                return searches.mark_known(id, &held.token);
             }
             match decide_pull(&held.local(), &RemoteItem::Live { token: body.content_hash.clone(), chain: chain.clone() }) {
                 PullAction::Take => take(run, body),
@@ -38,9 +41,12 @@ pub fn apply_search(run: &mut Run<'_>, id: &str, body: &Body, is_answer: bool) -
         }
         Body::Deletion(body) => {
             let chain = stored_chain(&body.content_hash, &body.hash_chain);
-            let Some(held) = held.filter(|held| held.token != body.content_hash) else {
+            let Some(held) = held else {
                 return Ok(());
             };
+            if held.token == body.content_hash {
+                return searches.mark_known(id, &held.token);
+            }
             // Deleted on both sides: the server's says it as well as this one
             if held.row.deleted {
                 return delete(run, held, body, &chain);
@@ -54,6 +60,13 @@ pub fn apply_search(run: &mut Run<'_>, id: &str, body: &Body, is_answer: bool) -
         }
         Body::Note(_) | Body::Version(_) => Ok(()),
     }
+}
+
+fn says_the_same(run: &Run<'_>, own: &StoredSearch, theirs: &SearchBody) -> bool {
+    // As another device would read it
+    let own = SealedItems::new(run.key, &run.keys).body_of_search(own).ok().and_then(|own| as_read_back(&Body::Search(own)));
+    let said = |body: &SearchBody| (body.name.clone(), body.query.clone(), body.order, body.deleted, body.extra.clone());
+    matches!(own, Some(Body::Search(own)) if said(&own) == said(theirs))
 }
 
 /// On a tie the server's wins, and so it does over a date that can't be read.
