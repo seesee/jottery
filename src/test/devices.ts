@@ -70,6 +70,10 @@ interface Typed {
   isTaken: boolean;
   /** Its note was deleted for good by somebody who had it in front of them */
   isDeleted: boolean;
+  /** The notes that were deleted for good by somebody who had it in front of them there */
+  deletedFrom: Set<string>;
+  /** Its last note was, when the others that had it at that device had been at another, and only had to go here too */
+  deletedAfter?: string[];
   /** It was only on a device that then got an old backup, or only there in a history */
   isLeft: boolean;
   isHistoryLeft: boolean;
@@ -220,7 +224,7 @@ export class Household {
 
   /** Text that is like no other */
   private text(): Typed {
-    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, isLeft: false, isHistoryLeft: false };
+    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, deletedFrom: new Set(), isLeft: false, isHistoryLeft: false };
     this.typed.push(typed);
     return typed;
   }
@@ -472,14 +476,23 @@ export class Household {
 
   /** Delete notes for good, with every text that this device has of them */
   private async purge(ids: string[], act: () => Promise<unknown>): Promise<void> {
-    const seen = (await this.textsHere()).filter(({ noteId }) => ids.includes(noteId)).map(({ text }) => text).join('\n');
+    const seen = (await this.textsHere()).filter(({ noteId }) => ids.includes(noteId));
     await act();
     const gone = [];
     for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
     if (gone.length < ids.length) throw new Error('a note is still there after it was deleted for good');
     // A copy, a combined note or an open editor can have a text of it too, and nobody deleted that
-    const left = [...(await this.textsHere()).map(({ text }) => text), this.device.editor?.held.content].join('\n');
-    for (const typed of this.typed) if (seen.includes(typed.mark) && !left.includes(typed.mark)) typed.isDeleted = true;
+    const left = await this.textsHere();
+    for (const typed of this.typed) {
+      const notesWith = (texts: typeof seen) => texts.filter(({ text }) => text.includes(typed.mark)).map(({ noteId }) => noteId);
+      const from = notesWith(seen);
+      if (from.length === 0) continue;
+      from.forEach(id => typed.deletedFrom.add(id));
+      if (this.device.editor?.held.content.includes(typed.mark)) continue;
+      const others = notesWith(left);
+      if (others.length === 0) typed.isDeleted = true;
+      else if (others.every(id => typed.deletedFrom.has(id))) typed.deletedAfter = others;
+    }
     ids.forEach(id => { this.deleted.add(id); this.device.deleted.add(id); });
   }
 
@@ -866,6 +879,11 @@ export class Household {
         continue;
       }
       if (typed.isDeleted || typed.isUnsaved || typed.isLeft || texts.includes(typed.mark)) continue;
+      // Unless one of those notes came back
+      if (typed.deletedAfter?.every(id => there.get(`note ${id}`)?.type === 'deletion')) {
+        Household.count('a text whose notes were deleted for good at several devices');
+        continue;
+      }
       if (typed.inHistoryOf.size > 0) {
         // Whether or not all of it had come to the device that deleted it
         const isGone = [...typed.inHistoryOf].every(id => there.get(`note ${id}`)?.type === 'deletion');
