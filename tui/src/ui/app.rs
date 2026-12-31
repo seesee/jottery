@@ -138,6 +138,8 @@ pub struct App {
     pub(crate) opened_note: Option<Note>,
     /// Whether the open text was kept over a lock, so that its note can be newer than `opened_note`
     pub(crate) is_kept_text_open: bool,
+    /// What a quit from an open note leaves to be told once the terminal is the shell's again
+    told_at_the_end: Option<String>,
     /// What was typed in it, if a lock couldn't save it. The next unlock does.
     pub(crate) kept_text: Option<crate::ui::operations::notes::KeptText>,
     /// Settings
@@ -406,6 +408,7 @@ impl App {
             editing_note_id: None,
             opened_note: None,
             is_kept_text_open: false,
+            told_at_the_end: None,
             kept_text: None,
             settings: UserSettings::default(),
             credential_input: String::new(),
@@ -559,7 +562,7 @@ impl App {
     }
 
     /// Save what was typed as the program ends for another reason than a key: a signal, or a
-    /// terminal that is gone.
+    /// terminal that is gone. Returns what the user is to know of it, or of a key's save.
     pub fn save_before_ending(&mut self) -> Option<String> {
         let gate = self.sync_gate.clone();
         let _held = gate.hold();
@@ -567,6 +570,7 @@ impl App {
 
         self.save_open_note()
             .unwrap_or_else(|e| Some(t!("note.save_failed", error = e.to_string()).to_string()))
+            .or(self.told_at_the_end.take())
     }
 
     /// Quit from the lock screen. A text that only an unlock can save would be lost, so that is
@@ -765,8 +769,9 @@ impl App {
         // The terminal is in raw mode, so this arrives as a key rather than a signal.
         // It means the same in every screen, and it isn't text for a prompt.
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if self.state.is_note_open() {
-                if let Err(e) = crate::ui::operations::notes::save_note(self) {
+            match self.save_open_note() {
+                Ok(told) => self.told_at_the_end = told,
+                Err(e) => {
                     self.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
                     // Where the message is seen, and the text
                     self.state = AppState::NoteView;

@@ -176,10 +176,12 @@ fn new_note_has_it(vault: &Vault, id: &str) {
 
 type End = fn(&mut App) -> Option<String>;
 /// Each way that a text leaves the note view. The lock wipes the app, so what it says goes with it.
-const ENDS: [(&str, End); 4] = [
+const ENDS: [(&str, End); 5] = [
     ("closed", |app| { press(app, KeyCode::Char('q')); app.error.clone() }),
     ("the timer", |app| { stay_away(app); app.error.clone() }),
     ("Ctrl+L", |app| { press_ctrl(app, 'l'); app.error.clone() }),
+    // As the main loop does it, which prints this once the screen is the shell's again
+    ("Ctrl+C", |app| { press_ctrl(app, 'c'); assert!(app.should_quit()); app.save_before_ending() }),
     ("the end of the program", App::save_before_ending),
 ];
 
