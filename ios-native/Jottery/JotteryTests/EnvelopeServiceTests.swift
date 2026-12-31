@@ -1578,6 +1578,41 @@ struct EnvelopeServiceTests {
         #expect(state.notes.map(\.content) == ["legacy note"])
     }
 
+    /// The server has that key wrapped with the old password. A new device would need that, and every unlock
+    /// here would say that the password had been changed on another device.
+    @Test(arguments: [true, false]) func theAccountsKeyGetsThePasswordChangedBeforeTheMerge(isReached: Bool) async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        let sync = try #require(state.syncRepo)
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        #expect(try await isSettled(state))
+        #expect(state.accountKeyNotice == nil)
+
+        FakeKeyServerProtocol.failPuts = !isReached
+        let pending = try #require(state.pendingAccountKeyMerge)
+        await state.mergeOntoAccountKey(pending)
+        #expect(FakeKeyServerProtocol.putCount == 1)
+        #expect(state.userErrorMessage == (isReached ? nil : L.changePasswordServerKeyPending))
+        let kept = try sync.getMetadata()?.pendingWrappedKey
+        #expect(try unwrap(#require(isReached ? FakeKeyServerProtocol.storedBlob : kept), with: nextPassword) == pending.accountKey)
+
+        FakeKeyServerProtocol.failPuts = false
+        #expect(try await runEnvelopeSetup(on: state, password: nextPassword))
+        #expect(try state.accountKeyNotice == nil && sync.getMetadata()?.pendingWrappedKey == nil)
+        #expect(unwrap(try #require(FakeKeyServerProtocol.storedBlob), with: nextPassword) == pending.accountKey)
+    }
+
+    /// The password that opened the account's key is still the vault's.
+    @Test func aMergeAloneSendsNoKey() async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        await state.mergeOntoAccountKey(try #require(state.pendingAccountKeyMerge))
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        #expect(FakeKeyServerProtocol.putCount == 0 && state.accountKeyNotice == nil)
+    }
+
     /// The notes are encrypted anew from what was read before a wait.
     @Test(arguments: [true, false]) func aVaultThatGotAnotherKeyMeanwhileIsNotReKeyed(isMerge: Bool) async throws {
         FakeKeyServerProtocol.reset()

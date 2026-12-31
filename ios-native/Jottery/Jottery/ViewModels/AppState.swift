@@ -1186,6 +1186,33 @@ final class AppState {
         } catch {
             Log.debug("[Envelope] Merging onto the account key failed: \(error)")
             reportError(L.syncMergeFailedOnUnlock)
+            return
+        }
+        // The server has it wrapped with the password that opened it
+        if pending.hasNewPassword {
+            await sendKey(
+                pending.accountKey, wrappedWith: pending.notesPassword, vault: try? encryptionRepo?.get()
+            )?.value
+        }
+    }
+
+    /// After a password change. A failure is kept and retried at the next unlock or sync, so the user only
+    /// needs telling. `vault` is the vault with that password: if it has another by the time the key is
+    /// wrapped, that change sends its own.
+    @discardableResult
+    private func sendKey(
+        _ masterKey: Data, wrappedWith newPassword: String, vault: EncryptionMetadata?
+    ) -> Task<Void, Never>? {
+        guard settings.syncEnabled, let syncRepo, let encryptionRepo else { return nil }
+        return Task { [syncClient] in
+            let uploaded = await EnvelopeService.changePasswordServer(
+                syncRepo: syncRepo,
+                syncClient: syncClient,
+                newPassword: newPassword,
+                masterKeyData: masterKey,
+                isCurrent: { vault.flatMap { (try? encryptionRepo.get())?.hasSameLock(as: $0) } != false }
+            )
+            if !uploaded { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
         }
     }
 
@@ -2748,23 +2775,8 @@ final class AppState {
                 try? keyManager.enableBiometricUnlock()
             }
 
-            // Background: server re-wrap. A failure is kept and retried at the
-            // next unlock or sync, so the user only needs telling.
-            if settings.syncEnabled, let syncRepo {
-                let dataForServer = masterKeyData
-                let syncClient = self.syncClient
-                let changed = try encryptionRepo.get()
-                Task {
-                    let uploaded = await EnvelopeService.changePasswordServer(
-                        syncRepo: syncRepo,
-                        syncClient: syncClient,
-                        newPassword: newPassword,
-                        masterKeyData: dataForServer,
-                        isCurrent: { changed.flatMap { (try? encryptionRepo.get())?.hasSameLock(as: $0) } != false }
-                    )
-                    if !uploaded { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
-                }
-            }
+            // Background: server re-wrap
+            sendKey(masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get())
         } else {
             // LEGACY PATH: full re-encryption
             guard let saltData = metadata.saltData else {
@@ -2811,8 +2823,9 @@ final class AppState {
 
             pendingAccountKeyMerge?.notesPassword = newPassword
 
-            // Try envelope migration after legacy password change
-            if settings.syncEnabled {
+            // Try envelope migration after legacy password change. Not while the user is asked about the
+            // account's key: that is wrapped with the old password until they answer.
+            if settings.syncEnabled, pendingAccountKeyMerge == nil {
                 Task { [newMetadata] in
                     await EnvelopeService.tryEnvelopeSetup(
                         appState: self,
@@ -3003,7 +3016,13 @@ enum AccountKeyNotice: Equatable {
 struct PendingAccountKeyMerge {
     let accountKey: Data
     /// Changes with the vault's: the user can take a while to answer.
-    var notesPassword: String
+    var notesPassword: String { didSet { hasNewPassword = true } }
+    /// Whether the server's copy of the key still has an older one.
+    private(set) var hasNewPassword = false
+
+    init(accountKey: Data, notesPassword: String) {
+        (self.accountKey, self.notesPassword) = (accountKey, notesPassword)
+    }
 }
 
 enum AppStateError: LocalizedError, Equatable {
