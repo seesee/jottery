@@ -173,7 +173,8 @@ export class EditorSession {
    * without, the user is told.
    *
    * If the note is gone, or was locked or archived elsewhere, what was typed is saved as a
-   * new one, and the user is told. One that is still there stays as it is.
+   * new one, and the user is told. One that is still there stays as it is, and is shown
+   * again if nothing is left of its text here.
    */
   async save(): Promise<SavedNote | null> {
     if (!this.hasUnsaved) return null;
@@ -182,9 +183,14 @@ export class EditorSession {
     } catch (error) {
       const isReadOnly = error instanceof NoteReadOnlyError;
       if (!isReadOnly && (!(error instanceof NotFoundError) || await noteService.getNote(this.noteId))) throw error;
+      const held = this.read();
       const saved = await this.saveAsNew(isReadOnly);
-      if (!saved) throw error;
-      return saved;
+      if (saved) return saved;
+      const stored = isReadOnly && await noteService.getNote(this.noteId);
+      if (!stored) throw error;
+      if (!isSameState(this.read(), held)) return this.save(); // Typed since
+      this.replaceWith(stored);
+      return null;
     }
   }
 

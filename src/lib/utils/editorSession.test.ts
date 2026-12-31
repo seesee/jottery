@@ -411,6 +411,29 @@ describe('EditorSession', () => {
       expect(await others()).toEqual([]);
     });
 
+    it('is shown as it is stored if all of its text was cleared here, and nothing is told', async () => {
+      await close(noteId);
+      editor.content = '';
+      expect(await session.save()).toBeNull();
+      expect(editor.content).toBe('text');
+      expect(session.hasUnsaved).toBe(false);
+      expect(await others()).toEqual([]);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+
+    it('keeps what is typed while it is read again after its text was cleared', async () => {
+      await close(noteId);
+      editor.content = '';
+      const { getNote } = noteService;
+      vi.spyOn(noteService, 'getNote').mockImplementationOnce(getNote.bind(noteService)).mockImplementationOnce(async id => {
+        const note = await getNote.call(noteService, id);
+        editor.content = 'typed meanwhile';
+        return note;
+      });
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: 'typed meanwhile' } });
+      expect((await others()).map(note => note.content)).toEqual(['typed meanwhile']);
+    });
+
     it('shares its files with the new one, also one that is still to come, and either may go', async () => {
       const [here, toCome, added] = await Promise.all(['here', 'to come', 'added'].map(name => attachmentService.addAttachment(file(name))));
       await open('text', [], [here, toCome]);
