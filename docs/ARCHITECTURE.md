@@ -155,7 +155,7 @@ These hold for a device that has joined a sealed account, which none can yet. Wh
 - **A full pull** is made every 30 days, whatever the cursor says, to find what a server left out. A note that the server has in an older state is then sent again, if that state is among the note's last 50 changes. A device can't tell that anything older is old, and [takes it](../SECURITY.md#what-a-server-can-do-that-no-client-can-see). One that it had said it took, and now lacks altogether, isn't.
 - **An item or file that the server refuses** for itself, for its size say, is held back while everything else syncs, and tried again when it changes or after a day.
 - **A device can't join while today's sync runs**, and a sync that ends after its account was left stores nothing about it, neither its time nor its cursor.
-- **Restoring a backup into a joined vault** (iOS and the TUI). Which notes it replaces is each client's own rule, as in [backup-format.md](backup-format.md#restoring). A note the vault lacks keeps the backup's token. One that replaces a different state here is a change on top of it, unless the backup's state was itself built on the one here: what was here goes into the history, and if the server has moved on it is a conflict. The same state under the same token changes nothing.
+- **Restoring a backup into a joined vault** (iOS and the TUI). Which notes it replaces is each client's own rule, as in [backup-format.md](backup-format.md#restoring). A note the vault lacks keeps the backup's token. One that replaces a different state here is a change on top of it: what was here goes into the history, and if the server has moved on it is a conflict. But if the backup's state was itself built on the one here, it keeps its token, and only the TUI puts what was here into the history. The same state under the same token changes nothing.
 
 ### Undecided
 
@@ -174,7 +174,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | Archive, unarchive | ✓ | ✓ | ✓ | iOS pin, lock and archive don't advance the content hash, so an edit elsewhere can undo them |
 | Duplicate | ✓ | ✓ | ✓ | The copy is never pinned |
 | Recycle bin, 30-day purge | ✓ | ✓ | ✓ | Purged at unlock, by the device's clock |
-| Version history, restore | ✓ | ✓ | ✓ | Some versions stay on the device: on iOS those of states that were never synced, in the TUI those whose number another version has, on both what a restored backup replaced, and on web what an import replaced ([which](sync-protocol.md#versions-that-are-never-sent)) |
+| Version history, restore | ✓ | ✓ | ✓ | Some versions stay on the device: on iOS those of states that were never synced, in the TUI those whose number another version has, on both what a restored backup replaced, and on web, until it joins a sealed account, what an import replaced ([which](sync-protocol.md#versions-that-are-never-sent)) |
 | Drawings and Markdown previews in version history | ✓ | ✓ | ✗ shows the text | Changed pages follow `drawing-version-fixture.json` |
 | Note info | ✓ | ✓ | ✓ | |
 | Copy content | ✓ | ✓ | ✓ `o`, OSC 52 | TUI refuses notes over 100,000 bytes |

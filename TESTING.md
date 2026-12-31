@@ -98,7 +98,7 @@ The Markdown preview, calc and outliner pages that iOS and Android show in web v
 [Sealed sync](docs/ARCHITECTURE.md#two-ways-to-sync) isn't switched on, so these tests are the only thing that runs it. They sync against a server made for the tests, which follows [docs/sync-protocol.md](docs/sync-protocol.md#version-2-not-yet-in-use), and need no real one. All of them are part of the ordinary suites. Two kinds are worth knowing:
 
 - **A hostile server.** The test server lies in one way at a time, always to the same vault: it swaps items, goes back in time, leaves things out, answers a push with nonsense, sends pages without end, changes a byte. After each, nothing of the user's may be lost, nothing may be sent that nobody wrote, and the sync must have ended and named what it couldn't verify. Then the server turns honest, and both sides have to agree again.
-- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts: a text that was typed over, one that was only on a device that got lost, some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same 200 seeds.
+- **Random devices.** Two or three devices of one account do anything the app offers, with syncs that lose their connection, are cut off, or have somebody at work in the middle. In the end all must hold the same and no text may be lost, but for what the test names and counts, such as a text that was typed over, one that was only on a device that got lost, one that wasn't saved when the app was closed, or some old versions of a note that was deleted and came back. Each run comes from a number, its **seed**; one that fails prints what was done, in order. Every run of the suite takes the same 200 seeds.
 
 | | Hostile server | Random devices |
 |---|---|---|
@@ -121,7 +121,7 @@ TEST_RUNNER_RANDOM_SEEDS=1001-6000 xcodebuild test -project Jottery.xcodeproj -s
 RANDOM_SEEDS=1001-6001 cargo test --bin jottery random_seeds -- --nocapture
 ```
 
-All three also print how often each thing was done. The first two variables also work for two smaller random suites, web's `sealedLongChains` and iOS's `SealedSyncRandomTests`.
+All three also print how often each thing was done. Web's and iOS's variables also work for two smaller random suites, web's `sealedLongChains` and iOS's `SealedSyncRandomTests`.
 
 ## Shared fixtures
 

@@ -271,7 +271,7 @@ their key as `versionId`.
 | Value | Written by | When |
 |---|---|---|
 | `sync` | Web, iOS, TUI | iOS and the TUI: the note was synced. TUI also: a pulled copy, a backup's copy or the side kept in a conflict replaced another. Web: a sync ended a conflict, or, in a sealed account, a pulled copy replaced one that the other devices may lack |
-| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import, or a JSON import had just put its contents in a note's place. TUI: before an edit, or before an earlier version was restored or a JSON import replaced the note. iOS: before a note's first edit |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, replaced by a JSON import, or replaced as the user settled a conflict, or a JSON import had just put its contents in a note's place. TUI: before an edit, or before an earlier version was restored or a JSON import replaced the note. iOS: before a note's first edit |
 | `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |
@@ -363,18 +363,22 @@ The clients restore differently, and this is intended:
   history, unless that has it already. Notes the backup lacks stay.
 
 Unless the device has joined a sealed account, the version of what was replaced stays on it:
-it isn't sent, and isn't in later backups. If the backup has a version of the same state, that
-one takes its place.
+it isn't sent (on iOS, unless a server later takes that very state), and isn't in later
+backups. If the backup has a version of the same state, that one takes its place.
 
 **Once a device has joined a sealed account**, which none can yet, iOS and the TUI replace the
 same notes as before. What a restored note then counts as:
 
-- A note that the vault lacks keeps the backup's token. A newer state or a deletion on the
-  server wins. The backup's word on what a server had accepted isn't taken: iOS sends the
-  note to find out, and the TUI pulls everything.
+- A note that the vault lacks keeps the backup's token. If the backup says that nothing in it
+  was unsent, a newer state or a deletion on the server wins. What it records as unsent stays
+  an unsent change: with a newer state it is a conflict, and an edit outlives a deletion. The
+  backup's word on what a server had accepted isn't taken: iOS sends the note to find out, and
+  the TUI pulls everything.
 - A note that replaces another state is a change on top of it, with a new token, and is sent.
   What it replaces goes into the history, and is sent too. If the server has moved on, it is a
-  conflict. A state that was itself built on the one here keeps its token.
+  conflict.
+- A state that was itself built on the one here is no change: it keeps its token. The TUI still
+  puts what was here into the history; iOS doesn't, as whoever wrote the later state had it.
 - The same state under the same token changes nothing.
 - Over a deletion that was made on this device, the note comes back, built on the deletion.
 - A note with `deletionHeld` and nothing unsent isn't put over a note or a deletion that is
