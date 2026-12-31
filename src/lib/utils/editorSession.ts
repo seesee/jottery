@@ -184,7 +184,8 @@ export class EditorSession {
    * new one, and the user is told. One that is still there stays as it is, and is shown
    * again if nothing is left of its text here.
    *
-   * One whose stored copy can't be read counts as gone, and that copy stays as it is.
+   * One whose stored copy can't be read counts as gone, and that copy stays as it is. If only
+   * how it is shown was changed, there is nothing to save until something is typed.
    */
   async save(): Promise<SavedNote | null> {
     if (!this.hasUnsaved) return null;
@@ -197,6 +198,10 @@ export class EditorSession {
       const held = this.read();
       const saved = await this.saveAsNew(isReadOnly ? 'readOnly' : isUnreadable ? 'unreadable' : 'deleted');
       if (saved) return saved;
+      if (isUnreadable && !this.isEdited(held)) {
+        this.base = held;
+        return null;
+      }
       const stored = isReadOnly && await noteService.getNote(this.noteId);
       if (!stored) throw error;
       if (!isSameState(this.read(), held)) return this.save(); // Typed since
@@ -242,6 +247,11 @@ export class EditorSession {
     }
   }
 
+  /** Whether more was changed than how the note is shown */
+  private isEdited(held: EditorState): boolean {
+    return held.content !== this.base.content || !isSameList(held.tags, this.base.tags) || !hasSameAttachments(held, this.base);
+  }
+
   /**
    * Go on in a new note, with what the editor holds. The files deleted with the old note
    * are left out. If that is still there, the two share its files, and one of them may be
@@ -249,9 +259,8 @@ export class EditorSession {
    */
   private async saveAsNew(reason: keyof typeof SAVED_AS_NEW): Promise<SavedNote | null> {
     const held = this.read();
+    if (!this.isEdited(held)) return null;
     const hasOtherTags = !isSameList(held.tags, this.base.tags);
-    const isEdited = held.content !== this.base.content || hasOtherTags || !hasSameAttachments(held, this.base);
-    if (!isEdited) return null;
 
     const blobs = await Promise.all(held.attachments.map(({ id }) => attachmentRepository.getBlob(id)));
     const old = reason === 'deleted' ? null : await noteRepository.getById(this.noteId);

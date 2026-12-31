@@ -575,11 +575,26 @@ describe('EditorSession', () => {
     });
 
     it.each([
-      ['nothing but how it is shown was changed', () => { editor.wordWrap = false; }],
-      ['nothing is left of its text', () => { editor.content = ' '; }],
-    ])('gets no new one if %s', async (_what, change) => {
+      ['word wrap', () => { editor.wordWrap = false; }],
+      ['type', () => { editor.syntaxLanguage = 'python'; }],
+      ['preview', () => { editor.showPreview = true; }],
+    ])('has nothing to save if only its %s was changed, and that goes into the new one', async (_what, change) => {
       const spoilt = await spoil();
       change();
+      expect(await session.save()).toBeNull();
+      expect(session.hasUnsaved).toBe(false);
+      expect(await session.refresh()).toBeNull();
+      expect(await noteRepository.getAll()).toEqual([spoilt]);
+      expect(toast.info).not.toHaveBeenCalled();
+
+      const { wordWrap, syntaxLanguage, showPreview } = editor;
+      editor.content = 'typed';
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: 'typed', wordWrap, syntaxLanguage, showPreview } });
+    });
+
+    it('gets no new one if nothing is left of its text', async () => {
+      const spoilt = await spoil();
+      editor.content = ' ';
       await expect(session.save()).rejects.toThrow('decrypt failed');
       expect(await noteRepository.getAll()).toEqual([spoilt]);
       expect(toast.info).not.toHaveBeenCalled();
