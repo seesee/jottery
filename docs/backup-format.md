@@ -164,7 +164,6 @@ can ignore:
 | `onlyBinned` | Putting the note in the bin is its only unsent change |
 | `deletionHeld` | The note is in the bin only because another device deleted it. The sync design calls this `deletedElsewhere` |
 | `binnedAt` | When this device found the note in the bin |
-| `importedAs` | The note's `version` when a JSON import replaced what it held. While it still has that, its history lacks what was imported, and its first edit keeps it |
 
 A backup doesn't hold conflicts that wait for a choice. A note in one is written with
 `needsSync: true`, so that a sync after a restore can't replace its text.
@@ -210,10 +209,11 @@ Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `
 
 **`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
 the same `version`.** In a vault neither need be so: a version can have a UUID for its key,
-if it was made for sealed sync or, on web, before a JSON import replaced the note, and two
-versions can then have one number. But released clients up to 1.6.2
-look a version up by that key when it is to be restored, and can't hold two with one number:
-web gives up the whole restore, and the TUI leaves one out. So a writer changes them in the
+if it was made for sealed sync or, on web, by a JSON import that replaced the note, and two
+versions can then have one number ([which of an import's versions, and what that
+means](ARCHITECTURE.md#cross-client-rules)). But released clients up to 1.6.2 look a version
+up by that key when it is to be restored, and can't hold two with one number: web gives up
+the whole restore, and the TUI leaves one out. So a writer changes them in the
 backup, and leaves the vault as it is:
 
 - **`versionId`** (optional) is the key that the version has in the vault, if that isn't its
@@ -241,7 +241,7 @@ field. The number stays as it is in the backup. **It keeps the version under its
 | Value | Written by | When |
 |---|---|---|
 | `sync` | iOS, TUI | The note was synced |
-| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import. TUI: before an edit or a restore. iOS: before a note's first edit |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import, or a JSON import had just put its contents in a note's place. TUI: before an edit or a restore. iOS: before a note's first edit |
 | `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |
