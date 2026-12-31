@@ -1,0 +1,507 @@
+{
+  "description": [
+    "Moving an account to sealed sync: what each item of version 1 becomes. Run by the web client (src/lib/services/sealedConvert.test.ts), the TUI (tui/src/sealed_convert.rs) and iOS (JotteryTests/SealedConvertFixtureTests.swift). The expected bodies and tokens were worked out apart from the clients' code. No released client uses these rules yet.",
+    "AN ITEM. 'item' is an entry of 'notes', 'versions', 'savedSearches' or 'deletions' of a version 1 pull (docs/sync-protocol.md, \"Data shapes\"), once it has been decrypted. Decrypted, not checked: every field is as the server sent it, also one that the pull of today would refuse, reset or write differently, so convert before anything like that. Only these differ from what was sent. content, name, query and the filename of an attachment are the text that was encrypted, to the byte: a byte order mark stays. A filename that an old client sent unencrypted is that text. tags is one list with every tag, in order: each entry that was sent holds either one tag or a JSON list of them, and what is no text is left out. An item in which any of these can't be decrypted isn't given here at all: the move counts it as one that can't be converted. An attachment's data is its id again, and isn't looked at. showPreview is each device's own, and isn't converted.",
+    "MISSING. These may be missing, and null is as good as missing. Of a note: the flags, archivedAt, lockedAt, deletedAt, wordWrap, syntaxLanguage, showPreview, color, contentHash, parentHash and hashChain. Of a version: syncedAt, syntaxLanguage, wordWrap, showPreview, color, reason, contentHash and parentHash. Of a search: order, deleted and deletedAt. A flag that is missing is false, a reason is 'sync', an order 0, and a version's syncedAt its createdAt. The rest stays absent, word wrap too, although it is on for every client: then a device that also has none sees no difference. An empty text is no hash, language, colour or reason. A search has no hash in version 1.",
+    "WHAT IT GIVES. Either 'body', the exact text that is sealed, byte for byte, or 'cannotConvert', the field to blame: of several the first of id, noteId, versionKey, attachments and the date. The text is JSON in UTF-8 with the fields of docs/sealed-body-fixture.json, sorted by name, the same inside an attachment, without spaces and without absent fields. In a string only the quotation mark, the backslash and what is below U+0020 is escaped: \\b, \\t, \\n, \\f and \\r by letter, the others as \\u and four digits, a to f in lower case. A slash isn't. An id is never changed, and its letters keep their case.",
+    "DATES. A date is read if it is YYYY-MM-DD, or that and a T or one space, hh:mm, perhaps :ss, after which up to nine decimals may follow, and perhaps Z or an offset as +hh:mm or -hh:mm. T and Z are capitals, the digits are 0 to 9, the day and the time of day have to exist (no 24:00, no second 60), and the year is 0001 to 9999 once in UTC. Without a timezone it is in UTC: read in a device's own, two devices would get two times. Any other text nobody can read, even if one client's library would. It is written in UTC with Z, to the nanosecond, with no decimals, three, six or nine, as few as hold it. Nothing is lost for want of a date: a note's or a search's createdAt and modifiedAt stand in for each other, and so do a version's createdAt and syncedAt. An archivedAt, lockedAt or deletedAt that can't be read is left out. An item has 'cannotConvert' if neither of the two can be read; so has a deletion if its one date can't, as nobody could say then whether an edit came later. Under 'dates', each is the modifiedAt of the first case's note, without contentHash, parentHash and hashChain: 'gives' is the modifiedAt of its body, or null if nobody can read it, and then the body has the createdAt; 'token' is its contentHash.",
+    "TOKENS. A hash is kept as it is. An item without one gets the legacy token of docs/sealed-item-fixture.json, under syncKey, from its kind (a deletion's is 'note'), its id (a version's is its versionKey) and its date: modifiedAt, a version's createdAt, a deletion's deletedAt. RFC 3339 with a timezone, as sealed-body-fixture.json has it under 'date', goes in as its instant in UTC, cut to milliseconds and with exactly three decimals, because the clients write one instant differently. Any other text goes in as it is, although the body may have a date that was understood, or one that stood in. A text with a line feed can't go in: then the date that the body has goes in instead. A contentHash that is no token as sealed-body-fixture.json has it counts as none, or its item could never be sent. So does a parentHash, and an entry of a chain.",
+    "CHAINS. A chain is repaired as in docs/sealed-chain-fixture.json: the item's own hash first, then the parentHash if the chain lacks it, then the rest, 50 in all. The hash is the last that a server accepted. The chain of a note or a search without a hash holds just its token, and it has no parentHash, even if there was a chain or a parent all the same. A version has no chain, and keeps its parentHash.",
+    "WHAT CAN'T BE CONVERTED. An id has to be a UUID; a version's key a UUID, or its note's id, a colon and anything, at most 200 bytes and without control characters (general category Cc). A file with another id refuses the note or the version that names it: left out, the file would be gone without a word."
+  ],
+  "syncKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "cases": [
+    {
+      "name": "note: as the web client writes it",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: as iOS writes it, with ids in capitals",
+      "kind": "note",
+      "item": {"id": "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D", "createdAt": "2025-01-01T14:30:00.123Z", "modifiedAt": "2025-01-02T09:15:00.456Z", "content": "Milk", "tags": [], "attachments": [{"id": "C56A4180-65AA-42EC-A945-5FD21DEC0538", "filename": "Photo.HEIC", "mimeType": "image/heic", "size": 1048576, "data": "C56A4180-65AA-42EC-A945-5FD21DEC0538"}], "pinned": false, "archived": true, "archivedAt": "2025-01-02T09:14:59.999Z", "locked": true, "lockedAt": "2025-01-02T09:15:00.000Z", "deleted": false, "deletedAt": null, "version": 1, "wordWrap": false, "syntaxLanguage": "plain", "showPreview": false, "color": null, "contentHash": "Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM=", "parentHash": null, "hashChain": ["Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM="]},
+      "body": "{\"archived\":true,\"archivedAt\":\"2025-01-02T09:14:59.999Z\",\"attachments\":[{\"filename\":\"Photo.HEIC\",\"id\":\"C56A4180-65AA-42EC-A945-5FD21DEC0538\",\"mimeType\":\"image/heic\",\"size\":1048576}],\"content\":\"Milk\",\"contentHash\":\"Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM=\",\"createdAt\":\"2025-01-01T14:30:00.123Z\",\"deleted\":false,\"hashChain\":[\"Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM=\"],\"id\":\"A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D\",\"locked\":true,\"lockedAt\":\"2025-01-02T09:15:00Z\",\"modifiedAt\":\"2025-01-02T09:15:00.456Z\",\"pinned\":false,\"syntaxLanguage\":\"plain\",\"tags\":[],\"version\":1,\"wordWrap\":false}"
+    },
+    {
+      "name": "note: as the TUI writes it, with microseconds",
+      "kind": "note",
+      "item": {"id": "550e8400-e29b-41d4-a716-446655440000", "createdAt": "2025-01-01T14:30:00.123456Z", "modifiedAt": "2025-01-02T09:15:00.654321Z", "content": "fn main() {}\n", "tags": ["rust", "Work"], "attachments": [], "pinned": false, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 3, "wordWrap": true, "syntaxLanguage": "rust", "showPreview": null, "color": "red", "contentHash": "kZZ9LxbeiU7PikwCOnN25Z8TikfDYC8X/TgpzShTYYs=", "parentHash": "jc1ZAVKUKTE9mzseUKqm48Cn6Runj3fr4KqqRgXA8ow=", "hashChain": ["kZZ9LxbeiU7PikwCOnN25Z8TikfDYC8X/TgpzShTYYs=", "jc1ZAVKUKTE9mzseUKqm48Cn6Runj3fr4KqqRgXA8ow=", "Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM="]},
+      "body": "{\"archived\":false,\"attachments\":[],\"color\":\"red\",\"content\":\"fn main() {}\\n\",\"contentHash\":\"kZZ9LxbeiU7PikwCOnN25Z8TikfDYC8X/TgpzShTYYs=\",\"createdAt\":\"2025-01-01T14:30:00.123456Z\",\"deleted\":false,\"hashChain\":[\"kZZ9LxbeiU7PikwCOnN25Z8TikfDYC8X/TgpzShTYYs=\",\"jc1ZAVKUKTE9mzseUKqm48Cn6Runj3fr4KqqRgXA8ow=\",\"Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM=\"],\"id\":\"550e8400-e29b-41d4-a716-446655440000\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.654321Z\",\"parentHash\":\"jc1ZAVKUKTE9mzseUKqm48Cn6Runj3fr4KqqRgXA8ow=\",\"pinned\":false,\"syntaxLanguage\":\"rust\",\"tags\":[\"rust\",\"Work\"],\"version\":3,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: text that JSON can write in more than one way: only the quotation mark, the backslash and the control characters below U+0020 are escaped",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "\ufeff\"quoted\" \\ / <b>&amp;</b> '\t\r\n\b\f\u0000\u0001\u001f\u007f\u0085\u2028\u2029 é é ☕ 🖋️", "tags": ["\ufeff\"quoted\" \\ / <b>&amp;</b> '\t\r\n\b\f\u0000\u0001\u001f\u007f\u0085\u2028\u2029 é é ☕ 🖋️", "", " "], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"\ufeff\\\"quoted\\\" \\\\ / <b>&amp;</b> '\\t\\r\\n\\b\\f\\u0000\\u0001\\u001f\u007f\u0085\u2028\u2029 é é ☕ 🖋️\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"\ufeff\\\"quoted\\\" \\\\ / <b>&amp;</b> '\\t\\r\\n\\b\\f\\u0000\\u0001\\u001f\u007f\u0085\u2028\u2029 é é ☕ 🖋️\",\"\",\" \"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: in the bin",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": true, "deletedAt": "2025-01-02T09:15:00.250Z", "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":true,\"deletedAt\":\"2025-01-02T09:15:00.250Z\",\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: no hash, so it gets the token made from its modifiedAt, alone in its chain",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": null, "hashChain": null},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"V48L4F37LtINeF4mNw9SWQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"V48L4F37LtINeF4mNw9SWQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: an empty hash is none",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "", "parentHash": "", "hashChain": [""]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"V48L4F37LtINeF4mNw9SWQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"V48L4F37LtINeF4mNw9SWQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: no hash, but a parent and a chain: they go, and the chain holds just the token",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["nDwx3evHe+wIswdSxg8Yq+qqgl9RIhMOlvOEUnQz97Q=", "EEZ7ct6s+h0IJORLWgKMtFzlqDN3hjHmsY5usLqJmU8="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"V48L4F37LtINeF4mNw9SWQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"V48L4F37LtINeF4mNw9SWQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: no chain: its hash and its parent make one",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a chain of null",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": null, "hashChain": null},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: an empty chain",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": null, "hashChain": []},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a chain that lacks the note's own hash",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a chain that has the note's own hash further on",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a parent that the chain lacks goes behind the hash",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a full chain that lacks both the hash and the parent: they are put in, and the two oldest go",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=", "hv8vmCoO4W0aDVcvKf3t9fynHi5N6pXsS+qDITR+O+I=", "ygXy0CZyLbjGQMGIVY2gWdJopfyumvUvxsZvgVQ6qg0=", "XlymJbK4GGun7Jzf+1yi10ZbuPlpAeltbzMD8WreEI8=", "5z2n6KK3pFyb0oNHWbxDYAUlsaZ0CnRIAMw+1pVKsVE=", "hpNh0qBw4hC2LCnkGD6SB6sd7VlHhlS3cq2GH6DsZQE=", "uZjRjjofI09dld7L2uC66juAeL+k/Bzps5zofTWq3kM=", "1lKxTP7DMqcibbwNmgww+yrpsyik2pajgS5p3eoLIGI=", "VCzbLYH3rNHWYEy6stIYNgiAv6Sl/Cxg0DJSc/wl27E=", "RFd1MZqzi9F3LQ4fjB9IhP/98RSS55CNponUvPpeFhY=", "VYedoBirmpukENdbS2DmLfe/AoyohNCQ9Jl09dYgyjc=", "SylIJPL7gC76rpKxrQj6sn1BmtxqMsnc1fMa4LshW44=", "aTkODWPMtcCfCNqANROjhuIm0p/eVPIa65B9ncMWvcs=", "GETsSFydIrUY/UDbc1OuNI+UMw6rT2XMPNK72PEAeQE=", "wN1AWMDyRxJ69ZbG5jVr1h35geJ/5FMAsCSiG+E/d58=", "C7fgWgPfNYA0mmEdo7Ong1/sH3RyKakHxHcJLo9mdnQ=", "L0MqRWR3aAuhjKM1YzKBJ0FZ7JRJ4V3Pft5eR1SGOs4=", "46Dy1gXNCPAqPc4p4SbkuCTAH7eRiIc6hoglt7IZqk4=", "Uzgjg+6VI9WfxoyTyzgWnMFIOJ6JQK75GDtD9DgJtFw=", "my4ZheCvHb3WMlkP2dbHnPlN71FkTlc1yzKnnBFEwGM=", "rYs2Ktc3gIv9A5w2GdENxSinT6avEPoYp7ZByRyM624=", "crYrseubl4hFGMrxI15oyY/kR6Kt5cFCiBs6nC9eDLg=", "TAR98s5cGfF2WwdHhXlyU6Awr/1seo6QLFmI8GdCc5s=", "1qk8tHJW89Yn08339s+nkpfm2XDb/1m/9uoIYL+dfCk=", "jBK6HEhQDz6FaCnItz9DyxByObNcuRdgLVWRioLHKS8=", "tw5RyDoY8InQ8Pj/20Cj1mzQXHwmWsnLavrwr9mNEvQ=", "IAY9uhyiHmyRStaoBTx8bSzw4uo6Sdg7k33S+PZkKCI=", "hMUKQkFJlu8NGgwreBwz+oci4LJTu9Jgxp53/LR/2gQ=", "um4FmU+oPkUs6zSk1rVHajR7OkJv1kyK4cLvaP3fAeg=", "3piCaPHTUr+pZIKc8WREUbIdBOOkNnDkY9OBZp2zA4A=", "x3QdzRfdBaPb/q8e9JHDt8l7UUBollclVvNRhN7qsTE=", "Z+3z0NyR5XVLk4XvL0PfcIy4O+BB/nG1tZhTQqJ39Zw=", "m/KodDMJRVlVR/RV5OSSYanyucAoByQ6KSX2Ae98N7I=", "bkOiEejYQ8h2FuFWwgNohh2TNCdQiGpBI04SWxxOpkg=", "xmsgObs7kJuW6zpCKusiCsbZG8lvXV5a9sTjby8l1yc=", "BpeJt501ZVm2ZYqKOfPZr54o+XBXmBMpdIYcNIwLv9I=", "VMcVLnu8L+kZELmxy0uQiBhnt26/RCFsNfMZ50YVqz0=", "DohqStbTsW8pAcOPzXVl8ziJRT+n1WRFUnCZGaHwC7U=", "jA7/A6u4+tV4x5LF7QaXVuua3kSB0FEULmJ//PA0bR8=", "H/dIdxyUh5RkKe8vqAEJ6q/nqvrQ4bDCL2lFAilKNzo=", "eaFuHQPIMWQTV+JQGD4OEaA8UHN2efow6Bj0h4/bcgY=", "rX5boQNuB564ruPyBwNLSyjSwz8YwvCnJvxMjXESalg=", "25COGvh/qgrm875IhuL2SMhlkWikIAm8drxIyvT5z1M=", "3dWh/WcD8aws32GZ91uZGBQxf0llAgeNVgVNNPvhzMo=", "3PRqt5PP1S+U7SU7VTjHDOofDBnOsNBFp1GCNVni0Bs=", "eRFeVn9+db5QWP/z7kMaX1MSCzxaAASbldANFD15e0Q=", "JvNMUajhS5h0EdZaJSnf96JkFGb95W8fdkbIIauWqqc=", "DUa5K6X5m16b0hC53XYQvU84aL810jxPBiGvVwrukiA=", "dbFqnV9I0I/zDURJq3rEm3nO5Cyhi0fTompp8yzZHmA=", "CYWz+owdG1q5ntTCApT4QqQDYMFE1kCzmA6dFMGPVaM="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=\",\"hv8vmCoO4W0aDVcvKf3t9fynHi5N6pXsS+qDITR+O+I=\",\"ygXy0CZyLbjGQMGIVY2gWdJopfyumvUvxsZvgVQ6qg0=\",\"XlymJbK4GGun7Jzf+1yi10ZbuPlpAeltbzMD8WreEI8=\",\"5z2n6KK3pFyb0oNHWbxDYAUlsaZ0CnRIAMw+1pVKsVE=\",\"hpNh0qBw4hC2LCnkGD6SB6sd7VlHhlS3cq2GH6DsZQE=\",\"uZjRjjofI09dld7L2uC66juAeL+k/Bzps5zofTWq3kM=\",\"1lKxTP7DMqcibbwNmgww+yrpsyik2pajgS5p3eoLIGI=\",\"VCzbLYH3rNHWYEy6stIYNgiAv6Sl/Cxg0DJSc/wl27E=\",\"RFd1MZqzi9F3LQ4fjB9IhP/98RSS55CNponUvPpeFhY=\",\"VYedoBirmpukENdbS2DmLfe/AoyohNCQ9Jl09dYgyjc=\",\"SylIJPL7gC76rpKxrQj6sn1BmtxqMsnc1fMa4LshW44=\",\"aTkODWPMtcCfCNqANROjhuIm0p/eVPIa65B9ncMWvcs=\",\"GETsSFydIrUY/UDbc1OuNI+UMw6rT2XMPNK72PEAeQE=\",\"wN1AWMDyRxJ69ZbG5jVr1h35geJ/5FMAsCSiG+E/d58=\",\"C7fgWgPfNYA0mmEdo7Ong1/sH3RyKakHxHcJLo9mdnQ=\",\"L0MqRWR3aAuhjKM1YzKBJ0FZ7JRJ4V3Pft5eR1SGOs4=\",\"46Dy1gXNCPAqPc4p4SbkuCTAH7eRiIc6hoglt7IZqk4=\",\"Uzgjg+6VI9WfxoyTyzgWnMFIOJ6JQK75GDtD9DgJtFw=\",\"my4ZheCvHb3WMlkP2dbHnPlN71FkTlc1yzKnnBFEwGM=\",\"rYs2Ktc3gIv9A5w2GdENxSinT6avEPoYp7ZByRyM624=\",\"crYrseubl4hFGMrxI15oyY/kR6Kt5cFCiBs6nC9eDLg=\",\"TAR98s5cGfF2WwdHhXlyU6Awr/1seo6QLFmI8GdCc5s=\",\"1qk8tHJW89Yn08339s+nkpfm2XDb/1m/9uoIYL+dfCk=\",\"jBK6HEhQDz6FaCnItz9DyxByObNcuRdgLVWRioLHKS8=\",\"tw5RyDoY8InQ8Pj/20Cj1mzQXHwmWsnLavrwr9mNEvQ=\",\"IAY9uhyiHmyRStaoBTx8bSzw4uo6Sdg7k33S+PZkKCI=\",\"hMUKQkFJlu8NGgwreBwz+oci4LJTu9Jgxp53/LR/2gQ=\",\"um4FmU+oPkUs6zSk1rVHajR7OkJv1kyK4cLvaP3fAeg=\",\"3piCaPHTUr+pZIKc8WREUbIdBOOkNnDkY9OBZp2zA4A=\",\"x3QdzRfdBaPb/q8e9JHDt8l7UUBollclVvNRhN7qsTE=\",\"Z+3z0NyR5XVLk4XvL0PfcIy4O+BB/nG1tZhTQqJ39Zw=\",\"m/KodDMJRVlVR/RV5OSSYanyucAoByQ6KSX2Ae98N7I=\",\"bkOiEejYQ8h2FuFWwgNohh2TNCdQiGpBI04SWxxOpkg=\",\"xmsgObs7kJuW6zpCKusiCsbZG8lvXV5a9sTjby8l1yc=\",\"BpeJt501ZVm2ZYqKOfPZr54o+XBXmBMpdIYcNIwLv9I=\",\"VMcVLnu8L+kZELmxy0uQiBhnt26/RCFsNfMZ50YVqz0=\",\"DohqStbTsW8pAcOPzXVl8ziJRT+n1WRFUnCZGaHwC7U=\",\"jA7/A6u4+tV4x5LF7QaXVuua3kSB0FEULmJ//PA0bR8=\",\"H/dIdxyUh5RkKe8vqAEJ6q/nqvrQ4bDCL2lFAilKNzo=\",\"eaFuHQPIMWQTV+JQGD4OEaA8UHN2efow6Bj0h4/bcgY=\",\"rX5boQNuB564ruPyBwNLSyjSwz8YwvCnJvxMjXESalg=\",\"25COGvh/qgrm875IhuL2SMhlkWikIAm8drxIyvT5z1M=\",\"3dWh/WcD8aws32GZ91uZGBQxf0llAgeNVgVNNPvhzMo=\",\"3PRqt5PP1S+U7SU7VTjHDOofDBnOsNBFp1GCNVni0Bs=\",\"eRFeVn9+db5QWP/z7kMaX1MSCzxaAASbldANFD15e0Q=\",\"JvNMUajhS5h0EdZaJSnf96JkFGb95W8fdkbIIauWqqc=\",\"DUa5K6X5m16b0hC53XYQvU84aL810jxPBiGvVwrukiA=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a hash that is no token is none, as nothing could be sent under it",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "abc", "parentHash": null, "hashChain": ["abc"]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"V48L4F37LtINeF4mNw9SWQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"V48L4F37LtINeF4mNw9SWQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a parent and entries of a chain that are no tokens are left out",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "abc", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "not a token at all", "", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: everything missing that may be: a flag is false, and word wrap, language and colour stay absent",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "version": 2},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"content\":\"# Title\\nSome text\",\"contentHash\":\"V48L4F37LtINeF4mNw9SWQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"V48L4F37LtINeF4mNw9SWQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":false,\"tags\":[\"Work\",\"café\"],\"version\":2}"
+    },
+    {
+      "name": "note: null is as good as missing",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": null, "archived": null, "archivedAt": null, "locked": null, "lockedAt": null, "deleted": null, "deletedAt": null, "version": 2, "wordWrap": null, "syntaxLanguage": null, "showPreview": null, "color": null, "contentHash": null, "parentHash": null, "hashChain": null},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"content\":\"# Title\\nSome text\",\"contentHash\":\"V48L4F37LtINeF4mNw9SWQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"V48L4F37LtINeF4mNw9SWQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"pinned\":false,\"tags\":[\"Work\",\"café\"],\"version\":2}"
+    },
+    {
+      "name": "note: an empty language and colour are none",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "", "showPreview": true, "color": "", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a language, a colour and a MIME type that are no names go in as they are: whoever reads the body drops them",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "c sharp", "showPreview": true, "color": "#ff0000", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text\",\"size\":256}],\"color\":\"#ff0000\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"c sharp\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: counts that no client takes become the nearest",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": -1, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 4294967296, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":0}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2147483647,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a version below 0",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": -1, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":0,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: dates without a timezone are in UTC, but the token is made from the text as it is",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30", "modifiedAt": "2025-01-02 09:15:00", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": true, "archivedAt": "2025-01-02", "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": null, "hashChain": null},
+      "body": "{\"archived\":true,\"archivedAt\":\"2025-01-02T00:00:00Z\",\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"HMI6Lhj7XEPjCSA8UKS0qQ\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"HMI6Lhj7XEPjCSA8UKS0qQ\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: dates with an offset are written in UTC",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T23:30:00-05:30", "modifiedAt": "2025-01-02T10:15:00.250+01:00", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-02T05:00:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a createdAt that nobody can read: modifiedAt stands in",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "yesterday", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-02T09:15:00.250Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a modifiedAt that nobody can read: createdAt stands in",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "yesterday", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-01T14:30:00Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: a modifiedAt that nobody can read, and no hash: the token is made from the text all the same",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "yesterday", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": null, "hashChain": null},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"YCNedanIX8T18gVETMorew\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"YCNedanIX8T18gVETMorew\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-01T14:30:00Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: no hash, and a modifiedAt with a line feed, which no token can be made from: it is made from the date that stands in",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00Z\n", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": null, "hashChain": null},
+      "body": "{\"archived\":false,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"8ZANEit-81fF2u_JoRAn-Q\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":false,\"hashChain\":[\"8ZANEit-81fF2u_JoRAn-Q\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":false,\"modifiedAt\":\"2025-01-01T14:30:00Z\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: the other dates are left out if nobody can read them, and the flags stay",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": true, "archivedAt": "2025-02-30T00:00:00Z", "locked": true, "lockedAt": "", "deleted": true, "deletedAt": "yesterday", "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "body": "{\"archived\":true,\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"# Title\\nSome text\",\"contentHash\":\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"createdAt\":\"2025-01-01T14:30:00Z\",\"deleted\":true,\"hashChain\":[\"oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=\",\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\"],\"id\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"locked\":true,\"modifiedAt\":\"2025-01-02T09:15:00.250Z\",\"parentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"pinned\":true,\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\",\"café\"],\"version\":2,\"wordWrap\":true}"
+    },
+    {
+      "name": "note: neither date can be read",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "", "modifiedAt": "yesterday", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "cannotConvert": "modifiedAt"
+    },
+    {
+      "name": "note: an id that is no UUID",
+      "kind": "note",
+      "item": {"id": "note-1", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "cannotConvert": "id"
+    },
+    {
+      "name": "note: an id with a line feed, and no hash",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\n", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "cannotConvert": "id"
+    },
+    {
+      "name": "note: a file whose id is no UUID: without it, the note would lose the file unnoticed",
+      "kind": "note",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}, {"id": "file-1", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "file-1"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "cannotConvert": "attachments"
+    },
+    {
+      "name": "version: as the web client writes it, under its old key",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: as iOS writes it, with ids in capitals",
+      "kind": "version",
+      "item": {"versionKey": "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D:12", "noteId": "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D", "version": 12, "createdAt": "2025-01-01T18:00:00.123Z", "syncedAt": "2025-01-01T18:00:00.123Z", "content": "As it was", "tags": ["Work"], "attachments": [], "syntaxLanguage": "plain", "wordWrap": false, "showPreview": true, "color": null, "reason": "manual-sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": null},
+      "body": "{\"attachments\":[],\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:00.123Z\",\"noteId\":\"A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D\",\"reason\":\"manual-sync\",\"syncedAt\":\"2025-01-01T18:00:00.123Z\",\"syntaxLanguage\":\"plain\",\"tags\":[\"Work\"],\"version\":12,\"versionKey\":\"A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D:12\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: as the TUI writes it, with microseconds and no hash: the token is made from its key and its createdAt",
+      "kind": "version",
+      "item": {"versionKey": "550e8400-e29b-41d4-a716-446655440000:3", "noteId": "550e8400-e29b-41d4-a716-446655440000", "version": 3, "createdAt": "2025-01-01T18:00:00.123456Z", "syncedAt": "2025-01-01T18:00:01.654321Z", "content": "As it was", "tags": ["Work"], "attachments": [], "syntaxLanguage": "rust", "wordWrap": true, "showPreview": null, "color": null, "reason": "sync", "contentHash": null, "parentHash": null},
+      "body": "{\"attachments\":[],\"content\":\"As it was\",\"contentHash\":\"9R_cmSff_0WKDpMnVaTnKw\",\"createdAt\":\"2025-01-01T18:00:00.123456Z\",\"noteId\":\"550e8400-e29b-41d4-a716-446655440000\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:01.654321Z\",\"syntaxLanguage\":\"rust\",\"tags\":[\"Work\"],\"version\":3,\"versionKey\":\"550e8400-e29b-41d4-a716-446655440000:3\",\"wordWrap\":true}"
+    },
+    {
+      "name": "version: under a UUID",
+      "kind": "version",
+      "item": {"versionKey": "e4eaaaf2-d142-41b3-b9d6-c5d2f3a1b0c9", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"e4eaaaf2-d142-41b3-b9d6-c5d2f3a1b0c9\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: a key that has more than a number behind the id of its note",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:local:e4eaaaf2-d142-41b3-b9d6-c5d2f3a1b0c9", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:local:e4eaaaf2-d142-41b3-b9d6-c5d2f3a1b0c9\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: everything missing that may be",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}]},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"content\":\"As it was\",\"contentHash\":\"bstp7hM99ulppQeYw3o0hA\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:00Z\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\"}"
+    },
+    {
+      "name": "version: empty names, an empty reason and a hash and a parent that are no tokens",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "", "wordWrap": false, "showPreview": true, "color": "", "reason": "", "contentHash": "abc", "parentHash": "abc"},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"content\":\"As it was\",\"contentHash\":\"bstp7hM99ulppQeYw3o0hA\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: a createdAt that nobody can read: syncedAt stands in, and the hash stays",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "yesterday", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:05.500Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: a createdAt that nobody can read, and no hash",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "yesterday", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": null, "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"nmRMjVuaOO2dLCj0OZyqPw\",\"createdAt\":\"2025-01-01T18:00:05.500Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: a syncedAt that nobody can read: createdAt stands in",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-13-01T00:00:00Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:00Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: neither date can be read",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "yesterday", "syncedAt": "", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "createdAt"
+    },
+    {
+      "name": "version: the id of its note is no UUID",
+      "kind": "version",
+      "item": {"versionKey": "note-1:1", "noteId": "note-1", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "noteId"
+    },
+    {
+      "name": "version: a key made from another note's id",
+      "kind": "version",
+      "item": {"versionKey": "550e8400-e29b-41d4-a716-446655440000:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "versionKey"
+    },
+    {
+      "name": "version: a key in other letters than the id of its note, which is another id",
+      "kind": "version",
+      "item": {"versionKey": "3F2B8C1A-9D4E-4F6A-8B2C-1A5E7D9F0B34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "versionKey"
+    },
+    {
+      "name": "version: a key with a control character",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1\u0085", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "versionKey"
+    },
+    {
+      "name": "version: a key of 200 bytes",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "body": "{\"attachments\":[{\"filename\":\"résumé.txt\",\"id\":\"9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d\",\"mimeType\":\"text/plain\",\"size\":256}],\"color\":\"blue\",\"content\":\"As it was\",\"contentHash\":\"J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=\",\"createdAt\":\"2025-01-01T18:00:00Z\",\"noteId\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\",\"parentHash\":\"HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk=\",\"reason\":\"sync\",\"syncedAt\":\"2025-01-01T18:00:05.500Z\",\"syntaxLanguage\":\"markdown\",\"tags\":[\"Work\"],\"version\":1,\"versionKey\":\"3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé1\",\"wordWrap\":false}"
+    },
+    {
+      "name": "version: a key of 201 bytes",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "versionKey"
+    },
+    {
+      "name": "version: a file whose id is no UUID",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "2025-01-01T18:00:00.000Z", "syncedAt": "2025-01-01T18:00:05.500Z", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "file-1", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "file-1"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "attachments"
+    },
+    {
+      "name": "version: several fields to blame: the id of its note comes first",
+      "kind": "version",
+      "item": {"versionKey": "x", "noteId": "note-1", "version": 1, "createdAt": "", "syncedAt": "", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "file-1", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "file-1"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "noteId"
+    },
+    {
+      "name": "version: several fields to blame: then its key",
+      "kind": "version",
+      "item": {"versionKey": "x", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "", "syncedAt": "", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "file-1", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "file-1"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "versionKey"
+    },
+    {
+      "name": "version: several fields to blame: then its files, and its dates come last",
+      "kind": "version",
+      "item": {"versionKey": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "noteId": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "version": 1, "createdAt": "", "syncedAt": "", "content": "As it was", "tags": ["Work"], "attachments": [{"id": "file-1", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "file-1"}], "syntaxLanguage": "markdown", "wordWrap": false, "showPreview": true, "color": "blue", "reason": "sync", "contentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "parentHash": "HuvqyJht63UFNTspKeNRqZWI2XA/+1zpsLFz+Me4Frk="},
+      "cannotConvert": "attachments"
+    },
+    {
+      "name": "search: as the web client writes it: none has a hash, so each gets the token made from its modifiedAt",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "2025-01-04T11:00:00.000Z", "deleted": false, "deletedAt": null, "version": 3},
+      "body": "{\"contentHash\":\"H5bq6fWq_F-LZkeYIwhpow\",\"createdAt\":\"2025-01-04T10:00:00Z\",\"deleted\":false,\"hashChain\":[\"H5bq6fWq_F-LZkeYIwhpow\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T11:00:00Z\",\"name\":\"Work, café\",\"order\":2,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: as iOS writes it, with its id in capitals",
+      "kind": "search",
+      "item": {"id": "B2B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 0, "createdAt": "2025-01-04T10:00:00.456Z", "modifiedAt": "2025-01-04T11:00:00.123Z", "deleted": false, "deletedAt": null, "version": 3},
+      "body": "{\"contentHash\":\"xyj7un-KDUX_CqjRAWEbPg\",\"createdAt\":\"2025-01-04T10:00:00.456Z\",\"deleted\":false,\"hashChain\":[\"xyj7un-KDUX_CqjRAWEbPg\"],\"id\":\"B2B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D\",\"modifiedAt\":\"2025-01-04T11:00:00.123Z\",\"name\":\"Work, café\",\"order\":0,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: as the TUI writes it, with microseconds",
+      "kind": "search",
+      "item": {"id": "550e8400-e29b-41d4-a716-446655440000", "name": "Work, café", "query": "#work -\"old stuff\"", "order": -1, "createdAt": "2025-01-04T10:00:00.123456Z", "modifiedAt": "2025-01-04T11:00:00.654321Z", "deleted": false, "deletedAt": null, "version": 3},
+      "body": "{\"contentHash\":\"9kvd5byB8QWKBhq-m-xjJw\",\"createdAt\":\"2025-01-04T10:00:00.123456Z\",\"deleted\":false,\"hashChain\":[\"9kvd5byB8QWKBhq-m-xjJw\"],\"id\":\"550e8400-e29b-41d4-a716-446655440000\",\"modifiedAt\":\"2025-01-04T11:00:00.654321Z\",\"name\":\"Work, café\",\"order\":-1,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: deleted, which is a state of the search and no deletion for good",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "2025-01-04T11:00:00.000Z", "deleted": true, "deletedAt": "2025-01-04T11:00:00.000Z", "version": 3},
+      "body": "{\"contentHash\":\"H5bq6fWq_F-LZkeYIwhpow\",\"createdAt\":\"2025-01-04T10:00:00Z\",\"deleted\":true,\"deletedAt\":\"2025-01-04T11:00:00Z\",\"hashChain\":[\"H5bq6fWq_F-LZkeYIwhpow\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T11:00:00Z\",\"name\":\"Work, café\",\"order\":2,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: everything missing that may be",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "2025-01-04T11:00:00.000Z", "version": 3},
+      "body": "{\"contentHash\":\"H5bq6fWq_F-LZkeYIwhpow\",\"createdAt\":\"2025-01-04T10:00:00Z\",\"deleted\":false,\"hashChain\":[\"H5bq6fWq_F-LZkeYIwhpow\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T11:00:00Z\",\"name\":\"Work, café\",\"order\":0,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: a place that no client takes is none, and a version is the nearest that they take",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 9007199254740992, "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "2025-01-04T11:00:00.000Z", "deleted": false, "deletedAt": null, "version": -3},
+      "body": "{\"contentHash\":\"H5bq6fWq_F-LZkeYIwhpow\",\"createdAt\":\"2025-01-04T10:00:00Z\",\"deleted\":false,\"hashChain\":[\"H5bq6fWq_F-LZkeYIwhpow\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T11:00:00Z\",\"name\":\"Work, café\",\"order\":0,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":0}"
+    },
+    {
+      "name": "search: a createdAt that nobody can read: modifiedAt stands in",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "", "modifiedAt": "2025-01-04T11:00:00.000Z", "deleted": false, "deletedAt": null, "version": 3},
+      "body": "{\"contentHash\":\"H5bq6fWq_F-LZkeYIwhpow\",\"createdAt\":\"2025-01-04T11:00:00Z\",\"deleted\":false,\"hashChain\":[\"H5bq6fWq_F-LZkeYIwhpow\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T11:00:00Z\",\"name\":\"Work, café\",\"order\":2,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: a modifiedAt that nobody can read: createdAt stands in",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "yesterday", "deleted": false, "deletedAt": null, "version": 3},
+      "body": "{\"contentHash\":\"YPmqrkQxH1JYqXhNZ6lQwA\",\"createdAt\":\"2025-01-04T10:00:00Z\",\"deleted\":false,\"hashChain\":[\"YPmqrkQxH1JYqXhNZ6lQwA\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T10:00:00Z\",\"name\":\"Work, café\",\"order\":2,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: a deletedAt that nobody can read is left out",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "2025-01-04T11:00:00.000Z", "deleted": true, "deletedAt": "yesterday", "version": 3},
+      "body": "{\"contentHash\":\"H5bq6fWq_F-LZkeYIwhpow\",\"createdAt\":\"2025-01-04T10:00:00Z\",\"deleted\":true,\"hashChain\":[\"H5bq6fWq_F-LZkeYIwhpow\"],\"id\":\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"modifiedAt\":\"2025-01-04T11:00:00Z\",\"name\":\"Work, café\",\"order\":2,\"query\":\"#work -\\\"old stuff\\\"\",\"version\":3}"
+    },
+    {
+      "name": "search: neither date can be read",
+      "kind": "search",
+      "item": {"id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "", "modifiedAt": "", "deleted": false, "deletedAt": null, "version": 3},
+      "cannotConvert": "modifiedAt"
+    },
+    {
+      "name": "search: an id that is no UUID",
+      "kind": "search",
+      "item": {"id": "search-1", "name": "Work, café", "query": "#work -\"old stuff\"", "order": 2, "createdAt": "2025-01-04T10:00:00.000Z", "modifiedAt": "2025-01-04T11:00:00.000Z", "deleted": false, "deletedAt": null, "version": 3},
+      "cannotConvert": "id"
+    },
+    {
+      "name": "deletion: as the web client writes it",
+      "kind": "deletion",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "body": "{\"contentHash\":\"3GNBOGAns5Zz7DMiSUWkKQ\",\"deletedAt\":\"2025-01-05T12:00:00Z\",\"gone\":true,\"hashChain\":[\"3GNBOGAns5Zz7DMiSUWkKQ\"]}"
+    },
+    {
+      "name": "deletion: as iOS writes it, with its id in capitals",
+      "kind": "deletion",
+      "item": {"id": "A1B2C3D4-E5F6-4A7B-8C9D-0E1F2A3B4C5D", "deletedAt": "2025-01-05T12:00:00.123Z"},
+      "body": "{\"contentHash\":\"4FA5-FMLZd9BcMwFPGxKRA\",\"deletedAt\":\"2025-01-05T12:00:00.123Z\",\"gone\":true,\"hashChain\":[\"4FA5-FMLZd9BcMwFPGxKRA\"]}"
+    },
+    {
+      "name": "deletion: as the TUI writes it, with microseconds",
+      "kind": "deletion",
+      "item": {"id": "550e8400-e29b-41d4-a716-446655440000", "deletedAt": "2025-01-05T12:00:00.123456+00:00"},
+      "body": "{\"contentHash\":\"qG9HF-9KOuJms1rFSMAErw\",\"deletedAt\":\"2025-01-05T12:00:00.123456Z\",\"gone\":true,\"hashChain\":[\"qG9HF-9KOuJms1rFSMAErw\"]}"
+    },
+    {
+      "name": "deletion: a date without a timezone",
+      "kind": "deletion",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05 12:00:00"},
+      "body": "{\"contentHash\":\"EVlhK7tT8IL_kJnx-WloCg\",\"deletedAt\":\"2025-01-05T12:00:00Z\",\"gone\":true,\"hashChain\":[\"EVlhK7tT8IL_kJnx-WloCg\"]}"
+    },
+    {
+      "name": "deletion: a date that nobody can read: nothing stands in, and without a deletion the note stays",
+      "kind": "deletion",
+      "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "yesterday"},
+      "cannotConvert": "deletedAt"
+    },
+    {
+      "name": "deletion: an id that is no UUID",
+      "kind": "deletion",
+      "item": {"id": "note-1", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "cannotConvert": "id"
+    }
+  ],
+  "dates": [
+    {"date": "2025-01-02T09:15:00Z", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T09:15:00.000Z", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T09:15:00+00:00", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T09:15:00.000000Z", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T09:15:00.000000000+00:00", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T09:15:00-00:00", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T10:15:00+01:00", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T03:45:00.000-05:30", "gives": "2025-01-02T09:15:00Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2025-01-02T09:15:00.123Z", "gives": "2025-01-02T09:15:00.123Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T10:15:00.123+01:00", "gives": "2025-01-02T09:15:00.123Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T09:15:00.123456Z", "gives": "2025-01-02T09:15:00.123456Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T09:15:00.123999+00:00", "gives": "2025-01-02T09:15:00.123999Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T09:15:00.123456789Z", "gives": "2025-01-02T09:15:00.123456789Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T09:15:00.123456000Z", "gives": "2025-01-02T09:15:00.123456Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T09:15:00.1234Z", "gives": "2025-01-02T09:15:00.123400Z", "token": "ETUIo0m-IJhPGt-WUKJjbg"},
+    {"date": "2025-01-02T09:15:00.5Z", "gives": "2025-01-02T09:15:00.500Z", "token": "qpr1N6pXhDhm8v4E9poqmw"},
+    {"date": "2025-01-02T09:15:00.0000001Z", "gives": "2025-01-02T09:15:00.000000100Z", "token": "_Md_S6_VkaQtAbUVVy77qg"},
+    {"date": "2024-12-31T23:30:00-01:00", "gives": "2025-01-01T00:30:00Z", "token": "TGHOLAKHV0bKXk1t0XG4RA"},
+    {"date": "2024-03-01T00:30:00.25+01:00", "gives": "2024-02-29T23:30:00.250Z", "token": "BVFB3lA5Z3LWOIz9rxx8Aw"},
+    {"date": "0001-01-01T00:00:00Z", "gives": "0001-01-01T00:00:00Z", "token": "50-EDeYGmuB9uDPznmudmw"},
+    {"date": "9999-12-31T23:59:59.999999999Z", "gives": "9999-12-31T23:59:59.999999999Z", "token": "7OlrBmy8yle1B_y0yG61DQ"},
+    {"date": "2025-01-02T09:15:00", "gives": "2025-01-02T09:15:00Z", "token": "nwnQOgDGWTfBdbnoUa9Faw"},
+    {"date": "2025-01-02T09:15:00.5", "gives": "2025-01-02T09:15:00.500Z", "token": "3kaE4lKkJOZiI61BqD3IVg"},
+    {"date": "2025-01-02 09:15:00.123456", "gives": "2025-01-02T09:15:00.123456Z", "token": "XpZhPCRBDkgFJtFC1_nfDg"},
+    {"date": "2025-01-02 10:15:00+01:00", "gives": "2025-01-02T09:15:00Z", "token": "K3gj6WASph-pPhy7zHpzxg"},
+    {"date": "2025-01-02T09:15", "gives": "2025-01-02T09:15:00Z", "token": "k48rdxxP2WxalaemScsMNw"},
+    {"date": "2025-01-02 09:15Z", "gives": "2025-01-02T09:15:00Z", "token": "BBN4ua7NbPX96jsc62XoAA"},
+    {"date": "2025-01-02", "gives": "2025-01-02T00:00:00Z", "token": "ODOrvmGXUCh-s2a1vl5kmw"},
+    {"date": "", "gives": null, "token": "v5rMUNY3nGMCAAniNO5nBA"},
+    {"date": "yesterday", "gives": null, "token": "YCNedanIX8T18gVETMorew"},
+    {"date": "1735809300000", "gives": null, "token": "_JFEOG6TsHPSn6APxb2TAg"},
+    {"date": "Thu, 02 Jan 2025 09:15:00 GMT", "gives": null, "token": "fSB4wb-FWI6YdpD091cCYw"},
+    {"date": "Jan 2, 2025", "gives": null, "token": "fwr_qnrUJiyEWnd5gGWKpg"},
+    {"date": "2025-01-02t09:15:00z", "gives": null, "token": "7hjO_uAu79mNrec9JAxtgA"},
+    {"date": " 2025-01-02T09:15:00Z", "gives": null, "token": "sMRdhpNE-s9EO7FcvZ61KA"},
+    {"date": "2025-01-02T09:15:00Z ", "gives": null, "token": "KqvUiorfIAxOqFXzplR4bg"},
+    {"date": "2025-01-02T09:15:00+0100", "gives": null, "token": "5Nt-wMVWmIpyWlmOefFa4A"},
+    {"date": "2025-01-02T09:15:00+01", "gives": null, "token": "-Ug-twALDlrbf5pSyTdpzA"},
+    {"date": "2025-01-02T09:15:00,5Z", "gives": null, "token": "qWsBUmT5_Da2tMH-YoM91Q"},
+    {"date": "2025-01-02T09:15:00.Z", "gives": null, "token": "kxoyXv-VNe9eDivV4h9oFw"},
+    {"date": "2025-01-02T09:15.5Z", "gives": null, "token": "1zU7lO1wH5OmATppqK9yhQ"},
+    {"date": "2025-01-02Z", "gives": null, "token": "vmBRdDnjgz4wkcV8MD9GSw"},
+    {"date": "2025-1-2T09:15:00Z", "gives": null, "token": "dq0Tu41ST6bHUQKoN-K9JQ"},
+    {"date": "2025-01-02T9:15:00Z", "gives": null, "token": "nqwEL50o75GFrCsxh1qWSA"},
+    {"date": "+2025-01-02T09:15:00Z", "gives": null, "token": "M5NjOoac881wD690ph9Lhg"},
+    {"date": "٢٠٢٥-01-02T09:15:00Z", "gives": null, "token": "oOWw-8JNN3uSw-NDWEV44A"},
+    {"date": "2025-02-29T09:15:00Z", "gives": null, "token": "sNnEjp3Aq_DQWTZYnC-poA"},
+    {"date": "2025-04-31", "gives": null, "token": "fqrgC1KS3PHjZd9kjIUxrg"},
+    {"date": "2025-13-01T09:15:00Z", "gives": null, "token": "E-iJawckqBr9ELUucc-34w"},
+    {"date": "2025-00-01T09:15:00Z", "gives": null, "token": "-Ozr6iCHP3UYxT_XTSRu-Q"},
+    {"date": "2025-01-02T24:00:00Z", "gives": null, "token": "5Nk6Jb5XtC0cBRWdHja28w"},
+    {"date": "2025-01-02T09:60:00Z", "gives": null, "token": "1HG9C2MJIhBlVZu6D7Fzhg"},
+    {"date": "2025-01-02T09:15:60Z", "gives": null, "token": "nT7roQufwfCjeOweIMrCxw"},
+    {"date": "2025-01-02T09:15:00+24:00", "gives": null, "token": "H7YWuPxqGjM4AeoRGlW0Kg"},
+    {"date": "2025-01-02T09:15:00.1234567890Z", "gives": null, "token": "aMCAp3jwz-fUJaKbBFtGQA"},
+    {"date": "0000-06-01T00:00:00Z", "gives": null, "token": "zmUmsXtUriQrCnyNSd67_A"},
+    {"date": "0001-01-01T00:30:00+01:00", "gives": null, "token": "qX94jHKa2RcmRRP14KIHnQ"},
+    {"date": "9999-12-31T23:30:00-01:00", "gives": null, "token": "VYfNum6xQHZjzzdjcMBD7A"}
+  ]
+}

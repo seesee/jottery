@@ -444,11 +444,11 @@ struct SealedItems: Sendable {
         }
     }
 
-    private func stored(_ text: String) throws -> String {
+    func stored(_ text: String) throws -> String {
         try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(text, key: key))
     }
 
-    private func stored(_ tags: [String]) throws -> String {
+    func stored(_ tags: [String]) throws -> String {
         try CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(tags, key: key))
     }
 
@@ -458,7 +458,7 @@ struct SealedItems: Sendable {
 
     /// `held` is the list it replaces. Where this device keeps the file and its thumbnail
     /// is its own business. The name is kept as it came: it's made safe whenever it's read.
-    private func stored(_ attachments: [AttachmentBody], held: String?) throws -> String {
+    func stored(_ attachments: [AttachmentBody], held: String?) throws -> String {
         let held = held.flatMap { try? JSONDecoder().decode([AttachmentRef].self, from: Data($0.utf8)) } ?? []
         let refs = try attachments.map { body in
             let own = held.first { $0.id.hasSameBytes(as: body.id) }

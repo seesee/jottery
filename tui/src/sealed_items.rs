@@ -271,6 +271,10 @@ impl<'a> SealedItems<'a> {
         Self { key, keys, crypto: CryptoService::new() }
     }
 
+    pub fn sync_keys(&self) -> &'a SyncKeys {
+        self.keys
+    }
+
     // ------------------------------------------------------------ From a row to a body
 
     fn text(&self, stored: &str) -> Result<String> {
@@ -439,7 +443,7 @@ impl<'a> SealedItems<'a> {
 
     // ------------------------------------------------------------ From a body to a row
 
-    fn encrypted(&self, text: &str) -> Result<String> {
+    pub fn encrypted(&self, text: &str) -> Result<String> {
         Ok(serde_json::to_string(&self.crypto.encrypt_text(text, self.key)?)?)
     }
 
