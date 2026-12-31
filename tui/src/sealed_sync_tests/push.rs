@@ -745,6 +745,25 @@ fn a_skipped_version_of_a_note_that_the_server_lost_brings_the_note_back() {
     assert!(!device.is_unsent(&note));
 }
 
+/// The server has taken nothing of the note, so nothing counts as taken until it has it again.
+#[test]
+fn a_note_that_the_server_lost_has_no_accepted_token_until_it_is_there_again() {
+    let (account, device, note) = shared("One");
+    keep_version(&device, &note);
+    account.server.vault(&account.on_server, |vault| vault.lose("note", &note));
+    let mut pushes = 0;
+    account.server.before(move |seen| {
+        pushes += seen.is("POST sync/push") as usize;
+        (seen.is("POST sync/push") && pushes == 2).then(|| Answer::refused(503))
+    });
+    device.try_sync();
+    assert!(account.note(&note).is_none() && device.is_unsent(&note));
+    assert_eq!(device.note(&note).accepted_token, None);
+    account.server.behave();
+    device.sync();
+    assert_eq!(device.note(&note).accepted_token, Some(device.token(&note)));
+}
+
 #[test]
 fn a_skipped_version_of_a_note_that_was_deleted_elsewhere_brings_nothing_back() {
     for is_pulled in [true, false] {

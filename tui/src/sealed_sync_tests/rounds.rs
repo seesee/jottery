@@ -225,6 +225,28 @@ fn a_record_of_a_bad_version_goes_with_its_note() {
     assert!(!is_recorded(&device));
 }
 
+/// Its note may be on the pages that didn't come.
+#[test]
+fn a_record_of_a_bad_version_stays_when_the_pull_didn_t_get_to_its_end() {
+    let (account, device) = new();
+    device.sync();
+    let version = account.put_version(super::device::version_body(&id(8), &id(2), "Bad", &token("v")));
+    let first = Answer::json(json!({
+        "items": [super::server::WireItem { id: id(9), ..version }], "nextCursor": "v2.1.2", "hasMore": true, "remaining": 1, "inboxCount": 0,
+    }));
+    let mut pulls = 0;
+    account.server.before(move |seen| {
+        if !seen.is("POST sync/pull") {
+            return None;
+        }
+        pulls += 1;
+        Some(if pulls == 1 { first.clone() } else { Answer::refused(503) })
+    });
+    let outcome = device.try_sync();
+    assert!(!outcome.has_pulled);
+    assert!(outcome.unverified.iter().any(|item| item.id == id(9)), "{outcome:?}");
+}
+
 #[test]
 fn two_syncs_of_one_vault_at_once_are_impossible_and_one_that_ended_leaves_nothing_behind() {
     let (account, device) = new();
