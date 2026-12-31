@@ -20,13 +20,6 @@ struct Sent {
     searches: BTreeMap<String, Body>,
 }
 
-fn note_of(body: &Body) -> &str {
-    match body {
-        Body::Version(version) => &version.note_id,
-        _ => "",
-    }
-}
-
 impl Household {
     fn sent(&self) -> Sent {
         let mut sent = Sent { notes: BTreeMap::new(), gone: BTreeSet::new(), versions: BTreeMap::new(), searches: BTreeMap::new() };
@@ -128,8 +121,8 @@ impl Household {
         assert!(deletions.iter().all(|deletion| deletion.sent || deletion.kind != ItemKind::Note), "{}", home.name);
     }
 
-    /// Whether this device has the versions that the server has. If not, only for a note that came
-    /// back; and one that only a device has is counted, of such a note as well.
+    /// Whether this device has the versions that the server has. `comebacks` has to know of each that
+    /// it lacks, and of each that only it has, which is counted.
     fn has_same_history(&self, home: &Home, sent: &Sent, is_last: bool) -> bool {
         let items = SealedItems::new(&home.device.key, &self.account.keys);
         let mut here: BTreeMap<String, Body> = BTreeMap::new();
@@ -140,20 +133,20 @@ impl Household {
                 here.insert(version.version_key, body);
             }
         }
-        let is_back = |body: &Body| self.ever_gone.borrow().contains(note_of(body));
+        let comebacks = self.comebacks.borrow();
         for (key, body) in &here {
             match sent.versions.get(key) {
                 Some(there) => assert_eq!(body, there, "{} and the version {key}", home.name),
                 None => {
-                    assert!(is_back(body), "only {} has {body:?}", home.name);
+                    assert!(comebacks.may_be_alone_with(home, key), "only {} has {body:?}", home.name);
                     if is_last || sent.versions.keys().all(|key| here.contains_key(key)) {
                         self.count_allowed("15(a) versions of a note that is back, on one device only");
                     }
                 }
             }
         }
-        let lacks: Vec<&Body> = sent.versions.iter().filter(|(key, _)| !here.contains_key(*key)).map(|(_, body)| body).collect();
-        assert!(lacks.iter().all(|body| is_back(body)), "{} lacks {lacks:#?}", home.name);
+        let lacks: Vec<(&String, &Body)> = sent.versions.iter().filter(|(key, _)| !here.contains_key(*key)).collect();
+        assert!(lacks.iter().all(|(key, _)| comebacks.may_lack(home, key)), "{} lacks {lacks:#?}", home.name);
         lacks.is_empty()
     }
 

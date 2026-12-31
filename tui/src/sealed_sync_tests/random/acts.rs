@@ -287,12 +287,13 @@ impl Household {
             vault.purge_expired_bin(later);
             vault.purge_remote_deletions(later);
         });
-        self.ever_gone.borrow_mut().extend(binned);
+        self.comebacks.borrow_mut().ever_gone.extend(binned);
+        self.look_at_gone(home);
         self.count("bins emptied");
     }
 
     fn import(self: &Rc<Self>, home: &Rc<Home>) {
-        let known: Vec<String> = home.note_ids().into_iter().chain(self.ever_gone.borrow().iter().cloned()).collect();
+        let known: Vec<String> = home.note_ids().into_iter().chain(self.comebacks.borrow().ever_gone.iter().cloned()).collect();
         let Some(id) = self.pick(&known) else { return };
         let (_, text) = self.texts.borrow_mut().new_text();
         let strategy = [ImportStrategy::Replace, ImportStrategy::Replace, ImportStrategy::Newer, ImportStrategy::Merge][self.throw(4)];

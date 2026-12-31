@@ -7,6 +7,7 @@ use std::sync::atomic::Ordering;
 
 use rusqlite::params;
 
+use super::comebacks::ComeBacks;
 use super::texts::{numbers_in, FileGone, Gone, InHistory, Texts};
 use super::{Counts, Dice};
 use crate::backup::BackupData;
@@ -35,9 +36,9 @@ pub struct Home {
     pub device: Device,
     /// The texts on the screen that aren't saved
     pub on_screen: RefCell<BTreeSet<u32>>,
-    /// It's in the middle of a sync, so that what it does comes in between
     /// The files that the open note had, and this device too, when it was opened
     pub files_open: RefCell<BTreeSet<String>>,
+    /// It's in the middle of a sync, so that what it does comes in between
     pub is_syncing: Cell<bool>,
     /// Its versions' texts, which don't change
     read: RefCell<HashMap<String, BTreeSet<u32>>>,
@@ -48,6 +49,7 @@ pub struct Home {
 struct There {
     texts: BTreeSet<u32>,
     in_history: BTreeSet<u32>,
+    versions: BTreeSet<String>,
     is_gone: bool,
 }
 
@@ -61,8 +63,7 @@ pub struct Household {
     there: RefCell<BTreeMap<String, There>>,
     /// Items that were opened, by kind, id and revision
     opened: RefCell<HashMap<Revision, OpenedItem>>,
-    /// Notes that were deleted for good at some time, wherever
-    pub ever_gone: RefCell<BTreeSet<String>>,
+    pub comebacks: RefCell<ComeBacks>,
     /// Whether a device was replaced by a backup of it: 26(f)
     pub has_replaced: Cell<bool>,
     /// The last device doesn't sync before this many acts
@@ -112,6 +113,12 @@ impl Home {
         texts
     }
 
+    /// Those of a note that every device is to have
+    pub fn versions_of(&self, note: &str) -> BTreeSet<String> {
+        self.device.conn().prepare_cached("SELECT version_key FROM note_versions WHERE note_id = ?1 AND version_key NOT LIKE '%:local:%'").unwrap()
+            .query_map([note], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
     pub fn in_histories(&self) -> BTreeSet<InHistory> {
         self.histories().into_iter().flat_map(|(note, texts)| texts.into_iter().map(move |text| (note.clone(), text))).collect()
     }
@@ -150,7 +157,7 @@ impl Household {
         let household = Rc::new(Self {
             account, homes: RefCell::new(homes), dice: RefCell::new(dice), texts: RefCell::default(), saved: RefCell::default(),
             said: RefCell::new(vec![format!("seed {seed}: {count} devices, {notes} notes")]), there: RefCell::default(),
-            opened: RefCell::default(), ever_gone: RefCell::default(), has_replaced: Cell::default(), away_until, acts: Cell::default(), is_offline: Cell::default(),
+            opened: RefCell::default(), comebacks: RefCell::default(), has_replaced: Cell::default(), away_until, acts: Cell::default(), is_offline: Cell::default(),
             names: Cell::new(count),
         });
         for number in 1..=notes {
@@ -193,8 +200,9 @@ impl Household {
 
     // ------------------------------------------------------------ The server
 
-    /// Open what has come there since the last look, and see what was deleted for good.
-    fn look_there(&self) {
+    /// Open what has come there since the last look, which this device sent, and see what was
+    /// deleted for good or came back.
+    fn look_there(&self, home: &Home) {
         let items = self.account.server.vault(&self.account.on_server, |vault| vault.all());
         let mut there: BTreeMap<String, There> = BTreeMap::new();
         let mut opened = self.opened.borrow_mut();
@@ -209,18 +217,26 @@ impl Household {
             of_note.texts.extend(texts.iter());
             of_note.is_gone |= item.gone;
             if item.kind == "version" {
+                of_note.versions.insert(item.id.clone());
                 of_note.in_history.extend(texts.iter());
                 self.texts.borrow_mut().was_in_history(note, texts.iter().copied());
             }
         }
         let before = self.there.replace(there);
+        let was_gone = |note: &String| before.get(note).is_some_and(|before| before.is_gone);
+        let back = self.there.borrow().iter().filter(|(note, now)| !now.is_gone && was_gone(note)).map(|(note, _)| note.clone()).collect();
+        self.came_back(home, &back);
         for (note, _) in self.there.borrow().iter().filter(|(_, now)| now.is_gone) {
-            self.ever_gone.borrow_mut().insert(note.clone());
+            self.comebacks.borrow_mut().ever_gone.insert(note.clone());
             if let Some(before) = before.get(note).filter(|before| !before.is_gone) {
                 self.texts.borrow_mut().allow(before.texts.iter().copied(), Gone::DeletedUnseen);
                 self.texts.borrow_mut().allow_in_history(before.in_history.iter().map(|text| (note.clone(), *text)), Gone::DeletedUnseen);
             }
         }
+    }
+
+    pub fn versions_there(&self, note: &str) -> BTreeSet<String> {
+        self.there.borrow().get(note).map(|there| there.versions.clone()).unwrap_or_default()
     }
 
     pub fn texts_there(&self) -> BTreeSet<u32> {
@@ -379,7 +395,8 @@ impl Household {
         for seen in self.account.server.seen().iter().filter(|seen| seen.path.contains("/blobs/")) {
             self.say(format!("  {}", seen.line()));
         }
-        self.look_there();
+        self.look_there(home);
+        self.look_at_gone(home);
         self.check_outcome(home, &outcome, may_stop);
 
         let after = home.texts();
@@ -409,6 +426,8 @@ impl Household {
     fn act_during(self: &Rc<Self>, home: &Rc<Home>) {
         self.count("acts during a sync");
         self.say("  meanwhile".to_string());
+        self.look_there(home);
+        self.look_at_gone(home);
         let homes = self.homes();
         let other = &homes[self.throw(homes.len())];
         if Rc::ptr_eq(home, other) || self.throw(2) == 0 {
