@@ -158,8 +158,9 @@ struct NoteRepository: Sendable {
     /// `addAttachment`, `removeAttachment`, `replaceAttachment` and
     /// `restoreVersion` change them.
     ///
-    /// `seen` is what the change was made to, if the caller knows. A device that has joined a
-    /// sealed account then writes only what was changed, by `merge`.
+    /// `seen` is what the change was made to, if the caller knows. If a sync has stored something
+    /// else since, that goes into history first. A device that has joined a sealed account then
+    /// writes only what was changed, by `merge`.
     ///
     /// Throws `noteNotFound` if the note has gone since it was read, or into the bin: a sync does
     /// that before any list has heard of it.
@@ -178,9 +179,12 @@ struct NoteRepository: Sendable {
             }
             try recordChange(
                 id: note.id, key: key,
-                // First-edit snapshot: at version 0, the original state goes into history
-                // and the note advances to version 1
-                keepingAs: { $0.version == 0 ? "manual-sync" : nil }, in: db
+                keepingAs: { stored in
+                    if let seen, replacesUnseen(NoteEditorFields(note: note), over: seen, stored, key: key) { return "pre-overwrite" }
+                    // First-edit snapshot: at version 0, the original state goes into history
+                    // and the note advances to version 1
+                    return stored.version == 0 ? "manual-sync" : nil
+                }, in: db
             ) { record, isJoined in
                 // A date that hasn't changed stays as it's written, which may not be how
                 // this client writes one. Not joined, it's written afresh, as always.
@@ -211,6 +215,24 @@ struct NoteRepository: Sendable {
         case fields(NoteEditorFields)
         /// It has been changed since, and there's nothing to tell by what.
         case another
+    }
+
+    /// Whether storing `edit` whole puts something else in place of text or settings that its writer
+    /// hasn't seen. If the stored note can't be read, it does: Keep Server may still mend it.
+    private func replacesUnseen(_ edit: NoteEditorFields, over seen: Seen, _ record: NoteRecord, key: SymmetricKey) -> Bool {
+        guard let note = try? decrypt(record, key: key) else { return true }
+        let stored = NoteEditorFields(note: note)
+        let before: NoteEditorFields? = if case .fields(let fields) = seen { fields } else { nil }
+        // The pages of a drawing are saved by themselves, and `edit` has them as they are
+        let isDrawing = edit.syntaxLanguage == NoteType.drawing && stored.syntaxLanguage == NoteType.drawing
+        func replaces<Value: Equatable>(_ field: KeyPath<NoteEditorFields, Value>) -> Bool {
+            edit[keyPath: field] != stored[keyPath: field] && before?[keyPath: field] != stored[keyPath: field]
+        }
+        let replacesText = !isDrawing && !edit.content.hasSameBytes(as: stored.content)
+            && before?.content.hasSameBytes(as: stored.content) != true
+        // The preview is this device's own affair
+        return replacesText || replaces(\.tags) || replaces(\.syntaxLanguage)
+            || replaces(\.wordWrap) || replaces(\.color)
     }
 
     /// Change a note that was read before `db`'s transaction. A sync may have stored something

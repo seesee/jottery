@@ -177,8 +177,8 @@ struct JoinedWritesTests {
 
     // MARK: - Not joined
 
-    /// Today's writes, to the letter.
-    @Test func aDeviceThatHasNotJoinedWritesAsBefore() async throws {
+    /// Whole, as today's sync has it, but what it replaces unseen is in history.
+    @Test func aDeviceThatHasNotJoinedWritesTheNoteWhole() async throws {
         let (state, ids) = try await app(joined: false)
         var fields = NoteEditorFields(note: try #require(state.displayedNote(id: ids[0])))
         fields.content = "typed"
@@ -186,6 +186,6 @@ struct JoinedWritesTests {
         try state.saveEditorFields(fields)
         let stored = try note(ids[0], state)
         #expect(stored.content == "typed" && stored.tags.isEmpty && stored.color == nil && !stored.pinned)
-        #expect(try history(ids[0], state).isEmpty)
+        #expect(try history(ids[0], state) == ["theirs"])
     }
 }

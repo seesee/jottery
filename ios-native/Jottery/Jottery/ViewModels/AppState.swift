@@ -915,7 +915,6 @@ final class AppState {
             // The list may show a newer note by now than the editor had
             let shown = displayedNote(id: pending.id).flatMap { $0.modifiedAt == pending.modifiedAt ? $0 : nil }
             let base = pendingBase(ofNote: pending.id) ?? shown.map { NoteEditorFields(note: $0) }
-            try keepUnseen(ofNote: pending.id, over: base)
             do {
                 try noteRepo.update(
                     latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: base.map { .fields($0) } ?? .another,
@@ -1447,7 +1446,6 @@ final class AppState {
         // A drawing's pages aren't the editor's: see `applied`
         let base = loaded.map { NoteEditorFields(note: $0.applied(to: latest)) }
         guard let base, base != NoteEditorFields(note: latest) else { return try saveNote(fields.applied(to: latest)) }
-        try keepUnseen(ofNote: fields.noteId, over: base)
         try saveNote(fields.applied(to: latest), over: base)
         // It can have more than was saved to it now
         refreshNoteFromStore(id: fields.noteId)
@@ -1455,14 +1453,6 @@ final class AppState {
 
     private func pendingBase(ofNote id: String) -> NoteEditorFields? {
         pendingEditorNote?.id == id && pendingEditorBase?.noteId == id ? pendingEditorBase : nil
-    }
-
-    /// An edit is saved whole by a device that hasn't joined a sealed account. If the note isn't what
-    /// the edit was made to, it goes into history first. One that has joined sees to that itself.
-    private func keepUnseen(ofNote id: String, over base: NoteEditorFields?) throws {
-        guard let base, let latest = displayedNote(id: id), base != NoteEditorFields(note: latest),
-              try syncRepo?.isJoined() == false else { return }
-        try keepCurrentVersion(ofNote: id)
     }
 
     /// Save what the editor holds, for the editor's own saves, which have no

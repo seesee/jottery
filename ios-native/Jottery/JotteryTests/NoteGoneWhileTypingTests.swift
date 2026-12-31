@@ -296,6 +296,40 @@ struct NoteGoneWhileTypingTests {
         #expect(try other.text(id) == "typed start" && other.conflict(id) == nil && other.historyTexts(id).contains("theirs"))
     }
 
+    /// A sync has stored another text, and the staged edit is saved before the list hears of it.
+    @Test(arguments: [true, false], ["content", "tags"])
+    func aStagedEditOverWhatHasArrivedLeavesItInHistory(joined: Bool, typedIn: String) async throws {
+        let (state, id) = try await app(joined: joined)
+        var staged = try #require(state.displayedNote(id: id))
+        let base = NoteEditorFields(note: staged)
+        if typedIn == "tags" { staged.tags = ["one", "two"] } else { staged.content = "typed" }
+        (state.pendingEditorNote, state.pendingEditorBase) = (staged, base)
+        try TestVaults.execute(state, """
+            UPDATE notes SET content = ?, content_hash = 'theirs', sync_hash = 'theirs', hash_chain = '["theirs"]', needs_sync = 0 WHERE id = ?
+            """, [try ChangeVault.sealed("theirs"), id])
+        #expect(state.flushPendingEditorNote())
+        let note = try stored(id, state)
+        #expect(note.tags == staged.tags && !note.deleted)
+        let history = try #require(state.versionRepo).getVersions(noteId: id).map { try ChangeVault.opened($0.content) }
+        // Joined, only what was changed is written
+        #expect(note.content == (joined && typedIn == "tags" ? "theirs" : staged.content))
+        #expect(note.content == "theirs" || history.count { $0 == "theirs" } == 1)
+    }
+
+    /// Most saves find the note as it was, and then history gets nothing.
+    @Test(arguments: [true, false]) func anEditOverNothingNewAddsNoHistory(joined: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        for text in ["a", "ab", "abc"] {
+            #expect(state.saveEditorEdit(try edit(id, text, state)))
+            var staged = try #require(state.displayedNote(id: id))
+            staged.content = text + "."
+            state.pendingEditorNote = staged
+            #expect(state.flushPendingEditorNote())
+            try await state.loadNotes()
+        }
+        #expect(try #require(state.versionRepo).getVersions(noteId: id).allSatisfy { $0.reason != "pre-overwrite" })
+    }
+
     /// The user is asked about all that a sync removed as soon as that is a lot, and then only about more.
     @Test func removedNotesAreAskedAboutOnce() async throws {
         let device = try SealedDevice()
