@@ -57,7 +57,7 @@ A move by another device (`move.mine` false) doesn't stop a sync. It is shown wh
 The design's seven steps, as stages that are stored (`joining`: none, `prepare`, `pull`, `compare`), so that a device stopped at any point goes on from there:
 
 1. **Key.** Unwrap, then `join` as plan 3 has it (key, generation, key id; cursor, `sent` marks and records cleared), and the stage becomes `prepare`, in one transaction. A conflict from before is replaced at the first pull.
-2. **Prepare.** Every unsent note and search gets a new token on its repaired chain; one without a hash first gets its legacy token. A deletion waiting from before is kept if the note's `modifiedAt` isn't later, and otherwise dropped; one that is kept gets its token on top of the server's chain when the pull brings the note. One transaction, with the stage `pull`.
+2. **Prepare.** Every unsent note and search gets a new token on its repaired chain; one without a hash first gets its legacy token. One transaction, with the stage `pull`. A deletion waiting from before is settled when the pull brings the server's note: if that note's `modifiedAt` isn't later than the deletion, the deletion gets a token on top of the note's chain and is sent; otherwise it is dropped and the note comes back. If the pull brings no such note, the deletion is sent with a chain of its own token.
 3. **Pull** from the beginning, in *joining* mode (rule 10 takes the server's flags under an equal token). Each note and search that the pull brings is marked in the transaction that stores its page.
 4. **Compare**, once the pull got to its end: a note or search without the mark becomes unsent, unless the server sent a deletion for it or it is held as deleted elsewhere. An item without a hash gets its legacy token first. Versions and files count as unsent after step 1 already. The marks go, and the stage becomes none, in one transaction.
 5. An ordinary sync.
@@ -131,7 +131,7 @@ The clients' tasks follow, each client on its own branch, in the order 2, 3, 4, 
 
 **Files:** web `services/sealedJoin.ts` (new), `syncService.ts`, `syncLock.ts`, `sealedPull.ts`; TUI `src/sealed_sync/join.rs` (new), `sealed_sync/pull.rs`, `ui/operations/{auth,sync}.rs`; iOS `Services/SealedJoin.swift` (new), `SealedSync+Pull.swift`, `SyncService.swift`.
 
-**Interfaces:** Produces `join(password?) -> joined | needsPassword | wrongPassword | syncIsRunning | stopped(reason)`; it carries on where it was stopped. Consumes task 2's functions and task 1's rules.
+**Interfaces:** Produces `joinWith(syncKey, generation, keyId)`, for a first key and a move that this device finished, and `join(password?) -> joined | needsPassword | wrongPassword | syncIsRunning | stopped(reason)`; it carries on where it was stopped. Consumes task 2's functions and task 1's rules.
 
 - [ ] **Step 1: Write the failing tests**: a device with clean, unsent, binned, deleted, conflicting and hashless items joins an account that holds the same, older, newer, other and none of them, with the end state of both sides; stopped after every request and transaction, and carried on; the server's notes emptied, and a second key change, while joining; an account joined by a device with a vault of its own; a device that was held at version 1 for months; what the server lacks goes up, and nothing that was deleted does; two devices that join at once; today's sync running as joining starts, and the other way round.
 - [ ] **Step 2: Run**, FAIL; **implement; run**, PASS, whole suite, and the random devices of plan 3 with joining among what they do.
