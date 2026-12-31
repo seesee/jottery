@@ -139,6 +139,7 @@ extension SealedSync {
         hasUntoldConflicts = hasUntoldConflicts || effects.hasNewConflicts
         hasMoreToPush = hasMoreToPush || effects.hasMoreToPush
         outcome.conflictNoteIds.formUnion(effects.conflictNoteIds)
+        outcome.lostByServer.formUnion(effects.lostByServer)
         outcome.pushed += effects.pushed
         outcome.pulled += effects.pulled
     }

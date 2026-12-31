@@ -35,7 +35,7 @@ struct SealedSyncKeepsTests {
         try device.plant(id, "theirs", chain: [SyncKeys.newToken(), before])
         let outcome = try await device.synced()
         #expect(try device.text(id) == "theirs" && outcome.conflictNoteIds.isEmpty)
-        #expect(try device.historyTexts(id).contains("an hour of work"))
+        #expect(try device.historyTexts(id).contains("an hour of work") && outcome.lostByServer == [id])
         // And goes up, so that the other devices have it too
         let other = try device.another()
         try await other.synced()
@@ -45,8 +45,37 @@ struct SealedSyncKeepsTests {
     @Test func aNoteThatIsDeletedWithoutItIsHeld() async throws {
         let (device, id, before) = try await forgotten()
         try device.plantDeletion(id, chain: [SyncKeys.newToken(), before])
-        try await device.synced()
+        #expect(try await device.synced().lostByServer == [id])
         #expect(try device.text(id) == "bin: an hour of work" && device.stored(id)?.deletedElsewhere == true)
+    }
+
+    /// One from before there were hashes, which the server had taken under the token made for it.
+    @Test func aNoteWithoutAHashIsKeptToo() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("an hour of work")
+        try await device.synced()
+        try device.write { db in
+            try db.execute(sql: "UPDATE notes SET content_hash = NULL, parent_hash = NULL, hash_chain = NULL, sync_hash = NULL")
+            try db.execute(sql: "DELETE FROM note_versions")
+        }
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken()])
+        let outcome = try await device.synced()
+        #expect(try device.text(id) == "theirs" && device.historyTexts(id).contains("an hour of work"))
+        #expect(outcome.lostByServer == [id])
+    }
+
+    /// A bad copy stays on the server whatever this device has. But if the user has put this
+    /// device's in its place, the record goes with that.
+    @Test func aRecordOfABadCopyStays() async throws {
+        let device = try SealedDevice()
+        let ids = [try device.note("one"), try device.note("two")]
+        try await device.synced()
+        try device.write { db in
+            for (id, isReplaced) in zip(ids, [false, true]) {
+                try UnverifiedItem(kind: "note", id: id, rev: "bad", reason: "sealed", isReplaced: isReplaced).save(db)
+            }
+        }
+        #expect(try await device.synced().unverified.map(\.id) == [ids[0]])
     }
 
     /// A note in the bin for another device's deletion has the deletion's token, but the text is this
@@ -86,6 +115,16 @@ struct SealedSyncKeepsTests {
     }
 
     /// A pin that was lost is no text.
+    /// The token that is held changes nothing, whatever comes with it.
+    @Test func theSameTokenWithOtherContentsReplacesNothing() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("mine")
+        try await device.synced()
+        try device.plant(id, "other", chain: [try #require(try device.stored(id)?.contentHash)])
+        try await device.synced()
+        #expect(try device.text(id) == "mine" && device.stored(id)?.needsSync == false)
+    }
+
     @Test func equalContentsNeedNoCopy() async throws {
         let device = try SealedDevice()
         let id = try device.note("text")

@@ -151,6 +151,7 @@ actor SealedSync {
             var isWhole = try await sending { try await self.push() }
             await tell()
             try await pull()
+            outcome.hasPulled = true
             try await askForDoubted()
             try await fetchFiles()
             await tell()
@@ -182,7 +183,15 @@ actor SealedSync {
     }
 
     /// The first one is told, unless something else ends the sync.
-    func setBack(by stop: SealedSyncStop) { setback = setback ?? stop }
+    func setBack(by stop: SealedSyncStop) {
+        setback = setback ?? stop
+        noteWait(stop)
+    }
+
+    private func noteWait(_ stop: SealedSyncStop?) {
+        guard let wait = stop?.requestedWait else { return }
+        outcome.requestedWait = max(wait, outcome.requestedWait ?? 0)
+    }
 
     /// The line is there, so an upload that was lost before this may have been the file's fault.
     func requestGotThrough() throws {
@@ -216,6 +225,9 @@ actor SealedSync {
             do { try await checkVault() } catch { stop = SealedSyncStop(error) }
         }
         if stop == .cancelled, store.isStopped.withLock({ $0 }) { stop = .locked }
+        noteWait(stop)
+        // What passes can wait, but about a full account the user can do something
+        if let ending = stop, ending.isPassing, isFullForFiles || outcome.stop == .overQuota { stop = .overQuota }
         outcome.stop = stop
         if stop == nil {
             outcome.failure = error

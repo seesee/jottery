@@ -161,6 +161,7 @@ actor SyncService {
         sealedSync = nil
         sealedOutcome = outcome
         tooLarge = findTooLarge(heldBack: outcome.heldBack)
+        if let wait = outcome.requestedWait { retryNotBefore = Date().addingTimeInterval(wait) }
         if let error = outcome.error { throw error }
 
         // The stored one belongs to version 1's sync

@@ -133,6 +133,11 @@ extension SealedSync {
     }
 
     private func refused(_ id: String, _ error: SealedSyncError) throws -> Upload {
+        // A refusal is an answer
+        switch error {
+        case .tooLarge, .badRequest, .storageQuotaExceeded: try requestGotThrough()
+        default: break
+        }
         switch error {
         case .tooLarge:
             try hold(id, HeldBackItem.tooLarge)

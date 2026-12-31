@@ -123,12 +123,19 @@ struct SealedSyncOutcome: Sendable {
     /// part of it couldn't be done, that is told here too.
     var stop: SealedSyncStop?
     var failure: (any Error)?
+    /// Whether everything that the server had was pulled, whatever became of the rest.
+    var hasPulled = false
+    /// How long the server asked to be left alone, though `stop` may name something else.
+    var requestedWait: TimeInterval?
     /// Items that the server took, and that were stored here.
     var pushed = 0
     var pulled = 0
     var changes = SyncChanges()
     /// Notes this sync put into a conflict, or whose conflict has another server's side now.
     var conflictNoteIds: Set<String> = []
+    /// Notes that the server had taken as they were here, and then had no trace of. This device's
+    /// side is in their history, or the note in the bin.
+    var lostByServer: Set<String> = []
     /// Everything that is known not to be in step, from earlier syncs too.
     var unverified: [UnverifiedItem] = []
     var heldBack: [HeldBackItem] = []

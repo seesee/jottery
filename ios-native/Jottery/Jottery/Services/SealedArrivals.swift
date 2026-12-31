@@ -10,6 +10,8 @@ struct SealedEffects: Sendable {
     var conflictNoteIds: Set<String> = []
     /// Whether the user is to be asked about something else than before.
     var hasNewConflicts = false
+    /// Notes that the server had taken as they were, and then lost.
+    var lostByServer: Set<String> = []
     var hasMoreToPush = false
     var pushed = 0
     var pulled = 0
@@ -17,6 +19,7 @@ struct SealedEffects: Sendable {
     mutating func merge(_ other: SealedEffects) {
         changes.merge(other.changes)
         conflictNoteIds.formUnion(other.conflictNoteIds)
+        lostByServer.formUnion(other.lostByServer)
         hasNewConflicts = hasNewConflicts || other.hasNewConflicts
         hasMoreToPush = hasMoreToPush || other.hasMoreToPush
         pushed += other.pushed

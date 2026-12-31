@@ -65,6 +65,7 @@ extension SealedArrivals {
             try markVersionsUnsent(of: id)
         case .delete:
             guard let note else { return }
+            if isLost(note, local, remote) { effects.lostByServer.insert(id) }
             try bin(note, remote)
         case .resendDeletion: try resend(deletion, local, over: remote)
         }
@@ -129,9 +130,15 @@ extension SealedArrivals {
         effects.hasMoreToPush = true
     }
 
-    /// A state that a server accepted, and then lost: it was put back from a backup, or lied. The
-    /// other side never saw it, so it goes into history, and up from there. (A deletion leaves
-    /// the note in the bin, so that needs none.)
+    /// Whether a server accepted this state and then lost it, as it was put back from a backup, or
+    /// lied: the other side never saw it.
+    private func isLost(_ note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) -> Bool {
+        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token else { return false }
+        return !remote.chain.contains(accepted)
+    }
+
+    /// A state that the server lost goes into history, and up from there. (A deletion leaves the
+    /// note in the bin, so that needs none.)
     ///
     /// So does the text of a note that is in the bin for another device's deletion. It has the
     /// deletion's token, which the other side knows, but nothing says that it knew the text.
@@ -139,8 +146,8 @@ extension SealedArrivals {
         _ note: NoteRecord, _ local: LocalItem, over arrived: NoteRecord, _ remote: RemoteItem
     ) throws {
         let hasOthersToken = note.deletedElsewhere && !note.isMarkedUnsent
-        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
-              hasOthersToken || !remote.chain.contains(accepted),
+        let isLost = isLost(note, local, remote)
+        guard hasOthersToken || isLost,
               !BodyComparison(key: key).isSame(NoteVersionRecord.from(note, reason: ""), as: arrived) else { return }
         var kept = note
         if hasOthersToken { kept.contentHash = SyncKeys.newToken() }
@@ -148,6 +155,7 @@ extension SealedArrivals {
         // It can be there already, and have been lost with the note
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
+        if isLost { effects.lostByServer.insert(note.id) }
     }
 
     private mutating func ask(

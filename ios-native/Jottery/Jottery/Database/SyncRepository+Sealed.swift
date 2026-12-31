@@ -315,10 +315,11 @@ extension SyncRepository {
                 UNION SELECT id FROM note_deletions WHERE kind = 'search' AND sent = 0))
             OR (kind = 'version' AND id NOT IN (SELECT version_key FROM note_versions WHERE sent = 0))
             """
-        // The server refused a push and gave no copy to go by, so that is about what was sent
+        // Of what is unverified, that's what the user has replaced, and a push that was refused with
+        // no copy to go by
         try db.execute(sql: """
             DELETE FROM sealed_held_back WHERE \(hasNothingUnsent);
-            DELETE FROM sealed_unverified WHERE is_replaced = 0 AND reason IN ('noHead', 'contradiction') AND (\(hasNothingUnsent));
+            DELETE FROM sealed_unverified WHERE (is_replaced = 1 OR reason IN ('noHead', 'contradiction')) AND (\(hasNothingUnsent));
             """)
 
         let ofFiles = Set(try String.fetchAll(db, sql: """

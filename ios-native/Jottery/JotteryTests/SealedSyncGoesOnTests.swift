@@ -106,6 +106,92 @@ struct SealedSyncGoesOnTests {
     }
 
     /// It asks for all of them to be left alone, and says nothing about this one.
+    /// It isn't understood, which counts like a failure. A refusal of another file is an answer too:
+    /// the line is there.
+    @Test(arguments: [413, 507]) func aRefusalCountsAnUploadThatWasLostBeforeIt(status: Int) async throws {
+        let device = try SealedDevice()
+        let (lost, refused) = (try device.file("lost"), try device.file("refused"))
+        for file in [lost, refused] { try device.note("text", files: [file]) }
+        for turn in 1...3 {
+            device.server.change { $0.before = { request in
+                guard request.method == "PUT" else { return .failure(.networkConnectionLost) }
+                return request.path.contains(lost.id) ? .status(404) : FakeSealedServer.refuse(status, "storage_quota_exceeded")
+            } }
+            // Only the files are asked about
+            let vault = device.server.requests.count
+            device.server.change { state in
+                let files = state.before
+                state.before = { $0.name == "v2/vault" ? nil : files($0) }
+            }
+            try device.write { try $0.execute(sql: "DELETE FROM sealed_held_back WHERE id = ?", arguments: [refused.id]) }
+            let outcome = try await device.reopened().syncing()
+            #expect(outcome.heldBack.contains { $0.id == lost.id && $0.reason == "connectionLost" } == (turn == 3))
+            #expect(device.server.requests.dropFirst(vault).count { $0.method == "PUT" } == 2)
+        }
+    }
+
+    /// Several are called bad, and then the push ends for something else.
+    @Test func whatIsCalledBadBeforeThePushFailsIsForgotten() async throws {
+        let (device, files, _, theirs) = try await device(files: 2)
+        device.server.change { $0.before = { request in
+            if request.method == "PUT" { return FakeSealedServer.refuse(400) }
+            return request.name == "v2/sync/push" ? .status(500) : nil
+        } }
+        let outcome = try await device.syncing()
+        #expect(outcome.stop == .serverFault && outcome.heldBack.isEmpty && puts(device).count == files.count)
+        #expect(try device.sync.heldBackItems().isEmpty && device.text(theirs) == "theirs")
+    }
+
+    /// Whether everything has come is a thing of its own.
+    @Test func theOutcomeSaysWhetherAllWasPulled() async throws {
+        let (device, _, notes, _) = try await device()
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? .status(500) : nil } }
+        var outcome = try await device.syncing()
+        #expect(outcome.stop == .serverFault && outcome.hasPulled)
+
+        device.server.change { $0.before = { $0.name == "v2/sync/pull" ? .status(500) : nil } }
+        outcome = try await device.syncing()
+        #expect(outcome.stop == .serverFault && !outcome.hasPulled)
+
+        // A later round can fail, but the first has got everything
+        device.server.change { $0.before = { _ in nil } }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        try other.edit(notes[0], "theirs")
+        try await other.synced()
+        try device.plantDeletion(notes[1], chain: [SyncKeys.newToken()])
+        try device.edit(notes[1], "goes on")
+        let before = device.server.requests.count
+        device.server.change { $0.before = { [server = device.server] request in
+            let pulls = server.requests.dropFirst(before).count { $0.name == "v2/sync/pull" }
+            return request.name == "v2/sync/pull" && pulls > 1 ? .status(500) : nil
+        } }
+        outcome = try await device.syncing()
+        #expect(outcome.stop == .serverFault && outcome.hasPulled)
+    }
+
+    /// Of all that passes, a full account is what the user can do something about.
+    @Test func aFullAccountIsToldBeforeAnythingThatPasses() async throws {
+        let (device, _, _, _) = try await device(files: 1)
+        device.server.change { $0.before = { request in
+            if request.method == "PUT" { return FakeSealedServer.refuse(507, "storage_quota_exceeded") }
+            return request.name == "v2/sync/pull" ? .status(503, headers: ["Retry-After": "7"]) : nil
+        } }
+        let outcome = try await device.syncing()
+        #expect(outcome.stop == .overQuota && !outcome.hasPulled && outcome.requestedWait == 7)
+        // And it's left alone for as long as it asked
+        let requests = device.server.requests.count
+        _ = try? await device.service.sync()
+        #expect(device.server.requests.count == requests)
+        // But what doesn't pass comes first
+        device.server.change { $0.before = { request in
+            if request.method == "PUT" { return FakeSealedServer.refuse(507, "storage_quota_exceeded") }
+            return request.name == "v2/sync/pull" ? FakeSealedServer.refuse(403) : nil
+        } }
+        #expect(try await device.reopened().syncing().stop == .disabled)
+    }
+
     @Test func aBusyServerIsNoFaultOfTheFile() async throws {
         let (device, _, _, _) = try await device(files: 1)
         device.server.change { $0.before = { $0.method == "PUT" ? .status(429) : nil } }
