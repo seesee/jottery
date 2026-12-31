@@ -155,6 +155,36 @@ struct SealedSyncPushTests {
         #expect(try device.textOnServer(id) == "deleted" && device.stored(id) == nil)
     }
 
+    /// The same for a search.
+    @Test(arguments: [false, true]) func aSearchChangedMeanwhileStaysUnsent(isDeleted: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.search("first")
+        try await device.synced()
+        @Sendable func rename(_ name: String) throws {
+            try device.write { db in
+                try device.searches.recordChange(id: id, key: SealedDevice.key, in: db) { $0.name = try ChangeVault.sealed(name) }
+            }
+        }
+        try rename("second")
+        let pushed = try #require(try device.storedSearch(id)?.contentHash)
+        device.server.change { $0.after = { request, _ in
+            guard request.pushed.contains(where: { $0.name == "search \(id)" }) else { return nil }
+            device.server.change { $0.after = { _, _ in nil } }
+            if isDeleted { _ = try? device.searches.delete(id: id, key: SealedDevice.key) } else { try? rename("third") }
+            device.server.change { $0.before = { $0.name == "v2/sync/pull" ? .failure(.networkConnectionLost) : nil } }
+            return nil
+        } }
+        #expect(try await device.syncing().stop == .connectionLost)
+        #expect(try device.storedSearch(id).map { $0.needsSync && $0.syncHash == pushed && $0.contentHash != pushed } == true)
+
+        device.server.change { $0.before = { _ in nil } }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        #expect(try other.searchName(id) == (isDeleted ? "second" : "third") && other.storedSearch(id)?.deleted == isDeleted)
+        #expect(try await device.pushed { try await device.synced() } == [])
+    }
+
     /// The mark that another device deleted the note goes only with the change that restored it.
     @Test func restoredFromAnotherDevicesDeletion() async throws {
         for isChangedMeanwhile in [false, true] {

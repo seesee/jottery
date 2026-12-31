@@ -221,6 +221,51 @@ struct SealedSyncStopTests {
         }
     }
 
+    enum Midway: String, CaseIterable, Sendable { case page, fileThatComes, fileThatGoes }
+
+    /// The app's time in the background is over, or it locks, while a page or a file is on its way.
+    /// What came before is kept, nothing is half stored, and the next service goes on from there.
+    @Test(arguments: Midway.allCases)
+    func timeRunsOutMidway(_ midway: Midway) async throws {
+        let first = try SealedDevice()
+        let theirs = try first.file("theirs")
+        try first.note("with a file", files: [theirs])
+        for number in 0..<150 { try first.search("search \(number)") }
+        try await first.synced()
+        let device = try first.another()
+        let mine = try device.file("mine")
+        let id = try device.note("of this device", files: [mine])
+
+        let pages = OSAllocatedCounter()
+        device.server.change { $0.before = { [service = device.service] request in
+            let isIt = switch midway {
+            case .page: request.name == "v2/sync/pull" && pages.next() == 1
+            case .fileThatComes: request.method == "GET" && request.name == "v2/blobs"
+            case .fileThatGoes: request.method == "PUT"
+            }
+            guard isIt else { return nil }
+            Task { await service.stop() }
+            return .never
+        } }
+        #expect(try await device.syncing().stop == .locked)
+        let searches = try device.searches.listAll(key: Self.key).count
+        #expect(midway == .page ? (50...100).contains(searches) : searches == (midway == .fileThatGoes ? 0 : 150))
+        #expect(try device.files.listBlobIds() == [mine.data])
+        // A service that was stopped does nothing more
+        let count = device.server.requests.count
+        _ = try? await device.service.sync()
+        #expect(device.server.requests.count == count)
+
+        Self.undisturb(device)
+        let next = device.reopened()
+        let requests = try await next.requests { try await next.synced() }
+        #expect(try next.searches.listAll(key: Self.key).count == 150)
+        #expect(try next.fileText(theirs) == "theirs" && next.textOnServer(id) == "of this device")
+        #expect(device.server.vault(of: device.account).blobs.count == 2)
+        // From the page after the last one that was stored
+        #expect(requests.count { $0 == "v2/sync/pull" } == (midway == .fileThatGoes ? 2 : 1))
+    }
+
     private struct Doing: Sendable, CustomTestStringConvertible {
         let testDescription: String
         /// What the note says afterwards. Nil if it's gone.
