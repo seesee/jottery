@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use super::vault::{Vault, PASSWORD};
 use crate::crypto::CryptoService;
 use crate::db::Database;
-use crate::models::Note;
+use crate::models::{Note, SyntaxLanguage};
 use crate::repository::NoteRepository;
 use crate::ui::app::App;
 use crate::ui::state::AppState;
@@ -32,7 +32,8 @@ fn stay_away(app: &mut App) {
 /// One note, open, with a text that `$EDITOR` left there and a tag that was typed
 fn with_a_note_open() -> Vault {
     let mut vault = Vault::empty();
-    let note = Note::new("As stored".to_string());
+    let mut note = Note::new("As stored".to_string());
+    note.syntax_language = SyntaxLanguage::Python;
     vault.notes().create(&note, &vault.key).unwrap();
     vault.select(&note.id);
     let app = &mut vault.app;
@@ -274,6 +275,7 @@ fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() 
         } else {
             assert_stored(&vault, told);
         }
+        assert!(stored(&vault).iter().all(|note| note.syntax_language == SyntaxLanguage::Python), "what the old one was");
     }
 }
 
