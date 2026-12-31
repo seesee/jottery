@@ -737,6 +737,39 @@ fn a_full_pull_that_is_begun_during_a_pull_isn_t_forgotten() {
     }
 }
 
+/// How much a server may send goes by what it says is left, which is another number then.
+#[test]
+fn a_full_pull_that_is_begun_during_a_small_one_isn_t_too_long() {
+    const PAGES: usize = 21;
+    let account = Account::new();
+    let device = account.device();
+    device.sync();
+    device.sealed().set_cursor(Some("end")).unwrap();
+    account.server.before(move |seen| {
+        if !seen.is("POST sync/pull") {
+            return None;
+        }
+        let (count, next, left) = match seen.json()["cursor"].as_str().unwrap() {
+            "end" => (1, "end".to_string(), 0),
+            cursor => {
+                let page = cursor.strip_prefix('c').map_or(1, |page| page.parse::<usize>().unwrap() + 1);
+                (500, format!("c{page}"), (PAGES - page) * 500)
+            }
+        };
+        Some(Answer::json(json!({
+            "items": vec![json!({ "kind": "other", "id": "x" }); count], "nextCursor": next, "hasMore": left > 0, "remaining": left, "inboxCount": 0,
+        })))
+    });
+    device.once_answered(&account.server, "POST sync/pull", |vault| {
+        crate::repository::sealed::SealedSyncRepository::new(vault.conn()).begin_full_pull().unwrap();
+    });
+    account.server.seen();
+    device.sync();
+    Device::at_no_points();
+    assert_eq!(cursors(&account).len(), 1 + PAGES);
+    assert!(!device.sealed().device().unwrap().unwrap().is_pulling_all);
+}
+
 #[test]
 fn a_search_under_the_same_token_is_taken_if_it_says_something_else() {
     let account = Account::new();

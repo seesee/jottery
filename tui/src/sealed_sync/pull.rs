@@ -106,6 +106,7 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
             // the middle of a pull
             (cursor, is_whole) = begin(run)?;
             followed.clear();
+            (seen, limit) = (0, None);
             continue;
         }
         if !page.has_more {
