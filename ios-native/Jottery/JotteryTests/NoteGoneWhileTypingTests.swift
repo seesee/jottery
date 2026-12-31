@@ -7,6 +7,7 @@ import Testing
 
 /// Another device deletes a note while someone types in it here. A sync stores the deletion before
 /// the list hears of it, and until then the editor goes on. What is typed goes into a new note.
+/// These run the real editor on the app's state, and some a whole sync with it.
 @MainActor
 struct NoteGoneWhileTypingTests {
     private let key = SealedDevice.key
@@ -188,6 +189,36 @@ struct NoteGoneWhileTypingTests {
         try TestVaults.execute(state, "DROP TRIGGER no_notes", [])
         #expect(state.flushPendingEditorNote())
         try expectNewNote("typed", not: id, in: state)
+    }
+
+    /// The same if it isn't deleted but changed: what arrived is kept beside what was typed.
+    @Test func aSyncThatChangesTheNoteLosesNothing() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("start")
+        try device.write { try $0.execute(sql: "UPDATE notes SET show_preview = 0") }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        try other.edit(id, "theirs")
+        try await other.synced()
+
+        let state = try await app(on: device)
+        state.selectedNoteId = id
+        let editor = await openEditor(nil, in: state)
+        await state.follow(device.service)
+        await device.service.setUnsavedTextHandler {
+            await state.flushPendingEditorNote()
+            guard await state.displayedNote(id: id)?.content == "start" else { return }
+            try? await editor.typeText("typed ")
+        }
+        try await device.synced()
+        await editor.leave()
+        #expect(state.notes.map(\.content) == ["typed start"] && state.userErrorMessage == nil)
+        #expect(try device.text(id) == "typed start" && device.historyTexts(id).contains("theirs"))
+
+        try await device.synced()
+        try await other.synced()
+        #expect(try other.text(id) == "typed start" && other.conflict(id) == nil && other.historyTexts(id).contains("theirs"))
     }
 
     /// The user is asked about all that a sync removed as soon as that is a lot, and then only about more.

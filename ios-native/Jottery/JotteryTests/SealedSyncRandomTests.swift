@@ -6,8 +6,8 @@ import Testing
 
 @testable import Jottery
 
-/// One note, two devices, and a third that changes it on the server in the middle of a sync. What
-/// the two users do, when, and where the app is closed, is drawn from a seed, so a run that fails
+/// One note, three devices, and a fourth that changes it on the server in the middle of a sync. What
+/// the users do, when, and where the app is closed, is drawn from a seed, so a run that fails
 /// does so again. `RANDOM_SEEDS=from-to` runs others than the usual ones.
 struct SealedSyncRandomTests {
     private static let key = SealedDevice.key
@@ -33,9 +33,14 @@ struct SealedSyncRandomTests {
         let device: SealedDevice
         /// The text that was typed last. Nil once the note was deleted for good by hand.
         var last: String?
+        /// The note as an editor loaded it, and as a backup has it, some time ago.
+        var loaded: NoteEditorFields?
+        var backup: NoteRecord?
     }
 
-    private enum Act: CaseIterable, Sendable { case type, typeOn, pin, bin, restore, purge, importOver }
+    private enum Act: CaseIterable, Sendable {
+        case type, typeOn, pin, bin, restore, purge, importOver, load, saveLoaded, backUp, restoreBackup, attach
+    }
 
     /// Everything that the closures of a run share, on whichever thread they are called.
     private struct Run: Sendable {
@@ -48,6 +53,8 @@ struct SealedSyncRandomTests {
         var steps = 0
         var closesAt: Int?
         var isActing = false
+        /// A file that was deleted for good before it went up can't be anywhere.
+        var hasPurged = false
 
         mutating func act(_ act: Act, by who: Int) throws {
             let device = users[who].device
@@ -73,12 +80,34 @@ struct SealedSyncRandomTests {
                 guard note != nil else { return }
                 try device.notes.permanentlyDelete(id: id, key: key)
                 users[who].last = nil
+                hasPurged = true
             case .importOver:
                 var imported = try device.record(id, text, chain: [SyncKeys.newToken()])
                 (imported.contentHash, imported.parentHash, imported.hashChain, imported.syncHash) = (nil, nil, nil, nil)
                 (imported.needsSync, imported.syncedAt) = (true, nil)
                 try device.notes.recordImport(imported, key: key)
                 users[who].last = text
+            case .load: users[who].loaded = try device.notes.get(id: id, key: key).map(NoteEditorFields.init)
+            case .saveLoaded:
+                // The editor saves to what it loaded, however long ago that was
+                guard let loaded = users[who].loaded, note?.deleted == false,
+                      let latest = try device.notes.get(id: id, key: key) else { return }
+                var edit = loaded
+                edit.content = text
+                try device.notes.update(edit.applied(to: latest), over: .fields(loaded), key: key)
+                users[who].loaded = edit
+                users[who].last = text
+            case .backUp: users[who].backup = note
+            case .restoreBackup:
+                guard var backup = users[who].backup else { return }
+                // Half of them are newer than what is here
+                if Bool.random(using: &random) { backup.modifiedAt = "2030-01-01T00:00:00.000Z" }
+                if try device.notes.restore([backup], key: key).restored == 1 {
+                    users[who].last = try ChangeVault.opened(backup.content)
+                }
+            case .attach:
+                guard note?.deleted == false else { return }
+                try device.notes.addAttachment(noteId: id, ref: device.file(text), key: key)
             }
         }
 
@@ -135,17 +164,25 @@ struct SealedSyncRandomTests {
             state.before = { _ in run.withLock { $0.pass(by: who) } ? .failure(.networkConnectionLost) : nil }
             state.after = { _, _ in run.withLock { $0.pass(by: who) } ? .failure(.networkConnectionLost) : nil }
         }
-        device.around.state.withLock { $0.passes = { _ in if run.withLock({ $0.pass(by: who) }) { throw Closed() } } }
+        device.around.state.withLock { around in
+            around.passes = { _ in if run.withLock({ $0.pass(by: who) }) { throw Closed() } }
+            // Before a page or the server's side is stored, which is a good time to settle a conflict
+            around.typing = {
+                guard run.withLock({ Int.random(in: 0..<3, using: &$0.random) == 0 }) else { return }
+                try? await settle(who, on: device, in: run)
+            }
+        }
         let outcome = try await device.syncing()
         device.server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
+        // They hold the run, which holds the device, and its database would stay open
+        device.around.state.withLock { $0 = SealedDevice.Around.State() }
         let wasClosed = run.withLock { $0.closesAt.map { [steps = $0.steps] in steps >= $0 } ?? false }
         // It's an honest server
         #expect(outcome.lostByServer.isEmpty, "\(run.withLock { $0.log })")
         if !wasClosed { #expect(outcome.stop == nil && outcome.failure == nil, "\(run.withLock { $0.log })") }
     }
 
-    private static func settle(_ who: Int, in run: OSAllocatedUnfairLock<Run>) async throws {
-        let device = run.withLock { $0.users[who].device.reopened() }
+    private static func settle(_ who: Int, on device: SealedDevice, in run: OSAllocatedUnfairLock<Run>) async throws {
         guard try device.conflict(id) != nil else { return }
         let strategy = run.withLock { run in
             let strategy = [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth].randomElement(using: &run.random)!
@@ -169,25 +206,25 @@ struct SealedSyncRandomTests {
         let first = try SealedDevice()
         _ = try first.notes.create(id: id, content: "first", tags: [], key: key)
         try await first.synced()
-        let second = try first.another()
-        try await second.synced()
+        let devices = [first, try first.another(), try first.another()]
+        for device in devices.dropFirst() { try await device.synced() }
         let run = OSAllocatedUnfairLock(initialState: Run(
-            random: Seeded(state: seed), users: [User(name: "A", device: first), User(name: "B", device: second)]
+            random: Seeded(state: seed), users: zip(["A", "B", "C"], devices).map { User(name: $0, device: $1) }
         ))
-        for _ in 0..<8 {
+        for _ in 0..<10 {
             let who = try run.withLock { run in
-                let who = Int.random(in: 0..<2, using: &run.random)
+                let who = Int.random(in: 0..<3, using: &run.random)
                 for _ in 0..<Int.random(in: 0..<3, using: &run.random) {
                     try run.act(Act.allCases.randomElement(using: &run.random)!, by: who)
                 }
                 return who
             }
-            if run.withLock({ Bool.random(using: &$0.random) }) { try await settle(who, in: run) }
+            if run.withLock({ Bool.random(using: &$0.random) }) { try await settle(who, on: devices[who].reopened(), in: run) }
             try await sync(who, in: run)
         }
 
         for _ in 0..<3 {
-            for device in [first, second] {
+            for device in devices {
                 let outcome = try await device.reopened().syncing()
                 if outcome.stop != nil || outcome.failure != nil || !outcome.unverified.isEmpty || !outcome.heldBack.isEmpty {
                     return "it doesn't end: \(outcome) \(run.withLock { $0.log })"
@@ -214,6 +251,9 @@ struct SealedSyncRandomTests {
                 return "\(user.name) has another text under the same token: \(log)"
             } else if head.gone != note.deletedElsewhere {
                 return "\(user.name) doesn't know that it's deleted: \(log)"
+            } else if try !run.withLock({ $0.hasPurged }) && SyncService.decodeAttachments(note.attachments)
+                .contains(where: { try device.fileText($0) == nil }) {
+                return "\(user.name) lacks a file: \(log)"
             }
         }
         return nil
