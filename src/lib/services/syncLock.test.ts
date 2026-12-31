@@ -192,3 +192,57 @@ describe('with a second tab,', () => {
     expect(paths()).toContain('/api/v2/vault');
   });
 });
+
+describe('a sync that this device disconnects in the middle of', () => {
+  const metadata = () => syncRepository.getMetadata();
+  /** As the last thing that a sealed sync does, when nothing asks any more whether it has left */
+  const afterPull = (act: () => Promise<void>) => {
+    const read = syncRepository.getHeldBack.bind(syncRepository);
+    vi.spyOn(syncRepository, 'getHeldBack').mockImplementation(async () => {
+      const held = await read();
+      if (paths().includes('/api/v2/sync/pull')) await act();
+      return held;
+    });
+  };
+  /** Another server, by the same steps as in the app */
+  const connect = async () => syncRepository.updateMetadata({
+    syncEnabled: true, syncEndpoint: 'https://other.example.org', userId: ID(910), clientId: ID(911),
+    apiKey: JSON.stringify(await cryptoService.encryptText('another key', requireMasterKey())),
+  });
+
+  describe.each([
+    ['and that is all', async () => {}, () => null],
+    ['and connects again', async () => { await connect(); }, () => expect.objectContaining({ syncEndpoint: 'https://other.example.org' })],
+  ])('%s', (_what, then, left) => {
+    const expectNothingOfIt = async () => {
+      const stored = await metadata();
+      expect(stored).toEqual(left());
+      for (const field of ['lastSyncAt', 'lastPullAt', 'lastPushAt', 'pullCursor', 'cursorFullPullDone'] as const) expect(stored?.[field]).toBeUndefined();
+    };
+
+    it.each(['push', 'pull'] as const)('today, at a %s, leaves no time and no cursor for the next account', async at => {
+      await noteService.createNote('mine');
+      serveToday({ [at]: async () => { await syncRepository.clearAll(); await then(); } });
+      await syncService.syncNow();
+      await expectNothingOfIt();
+    });
+
+    it('in a sealed account, after its pull, leaves none either', async () => {
+      await join();
+      afterPull(async () => { await syncRepository.clearAll(); await then(); });
+      await syncService.syncNow();
+      await expectNothingOfIt();
+    });
+  });
+
+  it('in a sealed account, to join it again, leaves none for the new joining', async () => {
+    await join();
+    afterPull(async () => { await syncRepository.leave(); await join(); });
+    await syncService.syncNow();
+    expect((await metadata())?.lastSyncAt).toBeUndefined();
+
+    vi.restoreAllMocks();
+    expect(await syncService.syncNow()).toEqual({ success: true });
+    expect((await metadata())?.lastSyncAt).toBe(NOW);
+  });
+});

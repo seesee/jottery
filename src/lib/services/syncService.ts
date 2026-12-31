@@ -16,7 +16,7 @@ import type {
   SyncDeletion,
 } from '../types';
 import type { Attachment, AttachmentWarning, InboxItem, SyncMetadata, SyncPushResponse } from '../types';
-import { isInConflict, syncRepository } from './syncRepository';
+import { isInConflict, syncRepository, type Connection } from './syncRepository';
 import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
@@ -442,7 +442,7 @@ class SyncService {
         if (result === 'taken') return { success: false, error: 'Sync already in progress' };
         if (result !== 'joined') return result;
       }
-      return await this.syncJoined({ endpoint: metadata.syncEndpoint || '', apiKey });
+      return await this.syncJoined({ endpoint: metadata.syncEndpoint || '', apiKey }, metadata.apiKey);
     } catch (error) {
       console.error('[SyncService] Sync failed:', error);
       // Clear refresh flag immediately on error (no batches loading)
@@ -467,6 +467,8 @@ class SyncService {
   private async syncToday(
     metadata: SyncMetadata, apiKey: string, startedAt: string, forceFullSync: boolean
   ): Promise<{ success: boolean }> {
+    const connection: Connection = { apiKey: metadata.apiKey };
+
     // 1. Check server status (optional, but good for error detection)
     try {
       await getServerStatus(metadata.syncEndpoint || '', apiKey);
@@ -483,7 +485,7 @@ class SyncService {
     let pushError: unknown;
     await flushBeforeSync();
     try {
-      pushedCount = await this.push(metadata.syncEndpoint, apiKey, forceFullSync);
+      pushedCount = await this.push(metadata.syncEndpoint, apiKey, connection, forceFullSync);
     } catch (error) {
       console.warn('[SyncService] Push failed, pulling anyway:', error);
       pushError = error;
@@ -491,13 +493,11 @@ class SyncService {
 
     // 3. Pull remote changes
     await this.finishAcceptedInboxItems(metadata.syncEndpoint, apiKey);
-    const { pulledCount, serverTime } = await this.pull(metadata.syncEndpoint, apiKey);
+    const { pulledCount, serverTime } = await this.pull(metadata.syncEndpoint, apiKey, connection);
 
     // 4. Update last sync timestamp. The server filters on its own clock, and on
     // when the pull began: a push landing during a long pull must not be skipped.
-    await syncRepository.updateMetadata({
-      lastSyncAt: serverTime ?? startedAt,
-    });
+    await syncRepository.updateMetadata({ lastSyncAt: serverTime ?? startedAt }, connection);
     this.warnIfClockLooksWrong(serverTime ?? startedAt);
 
     // 5. Show what came of it
@@ -515,15 +515,16 @@ class SyncService {
    * The sync of a device in a sealed account, with the same signs to the user as today's.
    * What stopped it is a value for the caller to show, as this app has no words for most yet.
    */
-  private async syncJoined(server: SealedServer): Promise<{ success: boolean; error?: string }> {
+  private async syncJoined(server: SealedServer, storedApiKey: string): Promise<{ success: boolean; error?: string }> {
     this.isSealedSync = true;
     try {
       await flushBeforeSync();
+      const connection: Connection = { apiKey: storedApiKey, joining: await syncRepository.getJoining() };
       const outcome = await syncSealed(server, (applied, remaining) => {
         syncProgress.update(({ completed }) => ({ total: completed + applied + remaining, completed: completed + applied }));
       });
       const { stopped, retryAfterSeconds, hasPulled } = outcome;
-      if (hasPulled) await syncRepository.updateMetadata({ lastSyncAt: new Date().toISOString() });
+      if (hasPulled && stopped !== 'left') await syncRepository.updateMetadata({ lastSyncAt: new Date().toISOString() }, connection);
       // However it ended, what was stored is there. Once locked, there is no list to show it in
       if (!keyManager.isLocked() && stopped !== 'left') {
         await this.refreshNoteList(outcome.changedNoteIds, outcome.changedNoteIds.length, outcome.pushed);
@@ -1197,7 +1198,7 @@ class SyncService {
    * Push local changes to server (in batches to avoid memory limits)
    * @returns Number of notes accepted by server
    */
-  private async push(endpoint: string, apiKey: string, forceAll = false): Promise<number> {
+  private async push(endpoint: string, apiKey: string, connection: Connection, forceAll = false): Promise<number> {
     endpoint = normalizeEndpoint(endpoint);
 
     const modifiedNotes = forceAll
@@ -1257,7 +1258,7 @@ class SyncService {
     }
 
     console.log(`[SyncService] Push complete: ${totalAccepted} accepted, ${totalRejected} rejected`);
-    await syncRepository.updateMetadata({ lastPushAt: new Date().toISOString() });
+    await syncRepository.updateMetadata({ lastPushAt: new Date().toISOString() }, connection);
 
     // Last, so that every note they belong to is there, and a failure holds back no note
     await this.sendOwedBlobs(endpoint, apiKey, forceAll);
@@ -1870,7 +1871,7 @@ class SyncService {
    *
    * @returns How many notes changed, and the server's time when the pull began
    */
-  private async pull(endpoint: string, apiKey: string): Promise<{ pulledCount: number; serverTime?: string }> {
+  private async pull(endpoint: string, apiKey: string, connection: Connection): Promise<{ pulledCount: number; serverTime?: string }> {
     endpoint = normalizeEndpoint(endpoint);
     const metadata = await syncRepository.getMetadata();
 
@@ -1970,7 +1971,7 @@ class SyncService {
 
         fullPullDone = true;
         storedCursor = result.nextCursor;
-        await syncRepository.updateMetadata({ pullCursor: result.nextCursor, cursorFullPullDone: true });
+        await syncRepository.updateMetadata({ pullCursor: result.nextCursor, cursorFullPullDone: true }, connection);
 
         if (hasMore && result.nextCursor === request.cursor) {
           console.warn('[SyncService] Server reported more to pull without moving on, stopping');
@@ -1981,7 +1982,7 @@ class SyncService {
         // An older server, or one that has lost the cursor
         if (storedCursor !== undefined) {
           storedCursor = undefined;
-          await syncRepository.updateMetadata({ pullCursor: undefined });
+          await syncRepository.updateMetadata({ pullCursor: undefined }, connection);
         }
 
         if (hasMore && result.notes.length === 0) {
@@ -2001,7 +2002,7 @@ class SyncService {
     }
 
     console.log(`[SyncService] Pulled ${totalNotes} notes, ${totalAttachments} attachments, ${totalDeletions} deletions`);
-    await syncRepository.updateMetadata({ lastPullAt: new Date().toISOString() });
+    await syncRepository.updateMetadata({ lastPullAt: new Date().toISOString() }, connection);
 
     return { pulledCount: totalNotes, serverTime };
   }

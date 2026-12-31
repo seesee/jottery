@@ -190,6 +190,15 @@ const ACCOUNT_SCOPED_FIELDS: (keyof SyncMetadata)[] = [
   'lastSyncAt', 'pullCursor', 'cursorFullPullDone', 'serverKeyVerified', 'serverKeyStale', 'acceptedInboxIds',
 ];
 
+/**
+ * What a sync was started with, to tell whether that is still so: the stored key of the server,
+ * which is encrypted afresh for every connection, and the joining if there is one
+ */
+export interface Connection {
+  apiKey?: string;
+  joining?: string;
+}
+
 function isDifferentAccount(current: SyncMetadata, next: Partial<SyncMetadata>): boolean {
   const moved = (from?: string, to?: string) => !!from && !!to && from !== to;
   return moved(current.syncEndpoint, next.syncEndpoint) || moved(current.userId, next.userId);
@@ -225,8 +234,11 @@ class IndexedDBSyncRepository {
 
   /**
    * Update global sync metadata
+   * @param ifStill - For what a sync found out: store it only if this is still the connection, as
+   * the next one would go on from it
+   * @returns Null if it isn't, and nothing was stored
    */
-  async updateMetadata(metadata: Partial<SyncMetadata>): Promise<SyncMetadata> {
+  async updateMetadata(metadata: Partial<SyncMetadata>, ifStill?: Connection): Promise<SyncMetadata | null> {
     try {
       return await writeTogether(ACCOUNT_STORES, async tx => {
         const store = tx.objectStore(STORES.SYNC_METADATA);
@@ -234,6 +246,7 @@ class IndexedDBSyncRepository {
           syncEnabled: false,
           syncEndpoint: '',
         };
+        if (ifStill && (current.apiKey !== ifStill.apiKey || await joiningIn(tx) !== ifStill.joining)) return null;
         const kept = { ...current };
         if (isDifferentAccount(current, metadata)) {
           for (const field of ACCOUNT_SCOPED_FIELDS) {
@@ -432,6 +445,11 @@ class IndexedDBSyncRepository {
   /** Forget the sync key and everything about its account but the notes themselves */
   async leave(): Promise<void> {
     await writeTogether(ACCOUNT_STORES, leaveIn);
+  }
+
+  /** See `joiningIn` */
+  async getJoining(): Promise<string | undefined> {
+    return (await this.readDevice())?.wrappedSyncKey;
   }
 
   /** What a joined device knows about its account, apart from the key. Null if it hasn't joined */
