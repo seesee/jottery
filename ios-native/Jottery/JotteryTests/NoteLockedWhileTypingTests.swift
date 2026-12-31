@@ -180,18 +180,27 @@ struct NoteLockedWhileTypingTests {
         try expectNewNote("start", tags: ["one", "two"], besides: id, in: state)
     }
 
-    /// A colour or word wrap isn't text, though another text came with the lock.
-    @Test(arguments: [true, false], [nil, "theirs"]) func aSettingAloneDoesNot(joined: Bool, theirs: String?) async throws {
+    /// A colour or word wrap isn't text, and is saved in the note as it arrived, with whatever text came with the lock.
+    @Test(arguments: [true, false], [nil, "theirs"]) func aSettingAloneIsSavedInTheOldNote(joined: Bool, theirs: String?) async throws {
         let (state, id) = try await TypingApp.app(joined: joined)
         let base = NoteEditorFields(note: try #require(state.displayedNote(id: id)))
         var typed = base
         (typed.color, typed.wordWrap) = ("red", !base.wordWrap)
         try arrives(.locked, id, with: theirs, state)
-        let arrived = try row(id, state)
+        // Changed there as well, and not in the editor
+        try TestVaults.execute(state, "UPDATE notes SET syntax_language = 'swift' WHERE id = ?", [id])
+        let versions = try history(id, state)
         #expect(state.saveEditorEdit(typed, loaded: base))
+        // At most the note as it arrived
+        for version in try #require(state.versionRepo).getVersions(noteId: id) where !versions.contains(version.versionKey) {
+            #expect(try ChangeVault.opened(version.content) == theirs ?? "start")
+        }
         await state.applySyncChanges(SyncChanges(updatedIds: [id]))
         #expect(state.notes.map(\.id) == [id] && state.userErrorMessage == nil && state.pendingEditorNote == nil)
-        #expect(try row(id, state) == arrived)
+        for note in [try stored(id, state), try #require(state.displayedNote(id: id))] {
+            #expect(note.content == theirs ?? "start" && note.tags == ["one"] && note.locked && note.syntaxLanguage == "swift")
+            #expect(note.color == "red" && note.wordWrap == typed.wordWrap && note.needsSync)
+        }
     }
 
     @Test func filesComeAlong() async throws {

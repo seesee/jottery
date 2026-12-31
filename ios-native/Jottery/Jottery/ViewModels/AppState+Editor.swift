@@ -23,7 +23,8 @@ extension AppState {
     /// Another device deleted the note that is typed in, or locked or archived it. The bin has it as it
     /// was, or it stays as it arrived. What was typed before anybody could see that goes into a new
     /// note, with its tags and files. The user is told, and goes on there. `base` is what the edit was
-    /// made to, if that's known: one that only changes a setting has no text to lose.
+    /// made to, if that's known: one that only changes a setting has no text to lose, and is saved in the
+    /// old note if that is still in use.
     func saveEditInNewNote(_ edit: NoteEditorFields, over base: NoteEditorFields? = nil) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
@@ -48,7 +49,13 @@ extension AppState {
             let isDrawing = edit.syntaxLanguage == NoteType.drawing && other.syntaxLanguage == NoteType.drawing
             return (isDrawing || other.content.hasSameBytes(as: edit.content)) && other.tags == edit.tags
         }
-        if let base, hasNothing(over: base) { return }
+        if let base, hasNothing(over: base) {
+            guard let stored, isReadOnly else { return }
+            let changed = edit.settings(over: base, on: stored)
+            guard NoteEditorFields(note: changed) != NoteEditorFields(note: stored) else { return }
+            try noteRepo.update(changed, over: .fields(NoteEditorFields(note: stored)), key: key)
+            return refreshNoteFromStore(id: edit.noteId)
+        }
         if let stored, hasNothing(over: NoteEditorFields(note: stored)) { return }
         let before = base ?? stored.map { NoteEditorFields(note: $0) }
         guard !content.allSatisfy(\.isWhitespace) || !edit.tags.isEmpty && edit.tags != before?.tags else { return }
