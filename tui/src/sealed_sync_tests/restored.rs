@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use super::device::{id, long_ago, Account, Device};
+use super::device::{id, long_ago, version_body, Account, Device};
 use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
 use crate::change_tests::vault::{token, Vault};
 use crate::crypto::CryptoService;
@@ -357,4 +357,29 @@ fn a_restore_leaves_no_file_that_nothing_names() {
     assert_eq!(other.text(&id(1)), "Another note under that id");
     assert!(!other.files().is_held(&gone).unwrap());
     assert!(other.files().is_held(&kept).unwrap());
+}
+
+/// A backup gives each version a number that no other has. The account's own number for one comes
+/// back with it, or the two would differ for good.
+#[test]
+fn a_restored_version_has_the_number_that_the_account_has_for_it() {
+    let (account, device) = with_notes(1);
+    for number in [40, 41] {
+        account.put_version(version_body(&id(number), &id(1), &format!("Version {number}"), &token(&format!("v{number}"))));
+    }
+    device.sync();
+    let saved = back_up(&device);
+    let other = account.device();
+    restore(&other, &saved);
+    let numbers = |device: &Device| device.history(&id(1)).into_iter().map(|version| (version.version_key, version.version)).collect::<Vec<_>>();
+    assert_ne!(numbers(&other), numbers(&device));
+    other.sync();
+    let (mut found, mut expected) = (numbers(&other), numbers(&device));
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
+    account.pushes();
+    let before = other.keep();
+    other.sync();
+    assert!(account.pushes().concat().is_empty() && other.keep().is_same_but_for(&before, &["sync_metadata"]));
 }

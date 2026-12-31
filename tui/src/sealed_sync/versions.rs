@@ -22,7 +22,11 @@ fn store_version(run: &mut Run<'_>, body: &VersionBody) -> Result<()> {
     let held = versions.held(&body.version_key, run.key)?;
     let own = held.as_ref().map(|held| HeldVersion { id: &held.row.version_key, content_hash: Some(&held.token) });
     match resolve_version(own, PulledVersion { id: &body.version_key, content_hash: &body.content_hash }) {
-        VersionAction::Ignore => return versions.mark_pushed(std::slice::from_ref(&body.version_key)),
+        VersionAction::Ignore => {
+            // One from a backup can have got another number there
+            versions.set_number(&body.version_key, body.version)?;
+            return versions.mark_pushed(std::slice::from_ref(&body.version_key));
+        }
         VersionAction::Store => {}
         VersionAction::StoreAndRename => {
             versions.give_new_id(&body.version_key)?;

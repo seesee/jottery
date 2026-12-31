@@ -471,6 +471,11 @@ impl NoteVersionRepository<'_> {
         Ok(())
     }
 
+    pub fn set_number(&self, version_key: &str, number: i32) -> Result<()> {
+        self.conn.execute("UPDATE note_versions SET version = ?1 WHERE version_key = ?2 AND version <> ?1", params![number, version_key])?;
+        Ok(())
+    }
+
     /// Another device used a version's id for another state, so this one goes on under a new
     /// id, and is to be sent.
     pub fn give_new_id(&self, version_key: &str) -> Result<()> {
