@@ -38,7 +38,8 @@ impl Household {
             let sent = home.versions_of(note);
             comebacks.alone.retain(|(_, version)| !sent.contains(version));
             for other in self.homes().iter().filter(|other| other.name != home.name) {
-                comebacks.alone.extend(other.versions_of(note).difference(&sent).map(|version| (other.name.clone(), version.clone())));
+                let theirs = other.versions_of(note).into_iter().chain(other.waiting_versions_of(note));
+                comebacks.alone.extend(theirs.filter(|version| !sent.contains(version)).map(|version| (other.name.clone(), version)));
             }
         }
     }

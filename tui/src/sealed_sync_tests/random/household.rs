@@ -117,6 +117,12 @@ impl Home {
             .query_map([note], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
     }
 
+    /// Those that came while the note was gone here, and go into its history when it's back
+    pub fn waiting_versions_of(&self, note: &str) -> BTreeSet<String> {
+        self.device.conn().prepare_cached("SELECT id FROM waiting_versions WHERE note_id = ?1").unwrap()
+            .query_map([note], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
+
     pub fn in_histories(&self) -> BTreeSet<InHistory> {
         self.histories().into_iter().flat_map(|(note, texts)| texts.into_iter().map(move |text| (note.clone(), text))).collect()
     }
