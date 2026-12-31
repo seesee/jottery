@@ -79,11 +79,13 @@ pub struct Answer {
     pub retry_after: Option<u64>,
     /// The connection is closed instead
     pub is_lost: bool,
+    /// The body is sent over and over, until the client has had enough
+    pub is_endless: bool,
 }
 
 impl Answer {
     pub fn bytes(status: u16, body: Vec<u8>) -> Self {
-        Self { status, body, retry_after: None, is_lost: false }
+        Self { status, body, retry_after: None, is_lost: false, is_endless: false }
     }
 
     pub fn json(body: Value) -> Self {
@@ -102,12 +104,21 @@ impl Answer {
         Self { is_lost: true, ..Self::bytes(200, Vec::new()) }
     }
 
+    pub fn endless(byte: u8) -> Self {
+        Self { is_endless: true, ..Self::bytes(200, vec![byte; 256 * 1024]) }
+    }
+
     pub fn value(&self) -> Value {
         serde_json::from_slice(&self.body).unwrap_or_default()
     }
 
     fn write(&self, stream: &mut TcpStream) -> bool {
         if self.is_lost {
+            return false;
+        }
+        if self.is_endless {
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+            while stream.write_all(&self.body).is_ok() {}
             return false;
         }
         let retry_after = self.retry_after.map(|seconds| format!("Retry-After: {seconds}\r\n")).unwrap_or_default();
@@ -167,6 +178,15 @@ impl Vault {
     /// Lose an item, without a trace.
     pub fn lose(&mut self, kind: &str, id: &str) {
         self.items.remove(&(kind.to_string(), id.to_string()));
+    }
+
+    /// Have an item as it was in `earlier`, or not at all, as if it had never been pushed since.
+    pub fn undo(&mut self, earlier: &Vault, kind: &str, id: &str) {
+        let name = (kind.to_string(), id.to_string());
+        match earlier.items.get(&name) {
+            Some(held) => self.items.insert(name, held.clone()),
+            None => self.items.remove(&name),
+        };
     }
 
     /// Everything it has, in the order it came

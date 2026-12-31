@@ -7,6 +7,7 @@ mod busy;
 mod device;
 mod entries;
 mod files;
+mod hostile;
 mod open_note;
 mod pull;
 mod push;

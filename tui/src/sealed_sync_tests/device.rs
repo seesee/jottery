@@ -51,14 +51,23 @@ impl Account {
     }
 
     pub fn on(server: &FakeServer) -> Self {
+        Self::in_generation(server, 1)
+    }
+
+    /// One whose vault was moved before, if this isn't the first
+    pub fn in_generation(server: &FakeServer, generation: u64) -> Self {
         let sync_key = *generate_sync_key();
         let keys = SyncKeys::derive(&sync_key);
-        Self { server: server.clone(), on_server: server.account_of(1, keys.key_id()), sync_key, keys }
+        Self { server: server.clone(), on_server: server.account_of(generation, keys.key_id()), sync_key, keys }
     }
 
     /// One that a server has already, whose vault has this key
     pub fn existing(server: &FakeServer, on_server: TestAccount, sync_key: [u8; 32]) -> Self {
         Self { server: server.clone(), on_server, sync_key, keys: SyncKeys::derive(&sync_key) }
+    }
+
+    pub fn sync_key(&self) -> [u8; 32] {
+        self.sync_key
     }
 
     /// Another device of it, with nothing on it
