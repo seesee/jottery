@@ -15,7 +15,7 @@ use crate::models::sync::ConflictData;
 use crate::models::{Note, SyntaxLanguage, UnknownFields};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use crate::repository::sync::SyncRepository;
-use crate::repository::{NoteVersion, SavedSearch, SavedSearchRepository, VersionReason};
+use crate::repository::{History, NoteVersion, SavedSearch, SavedSearchRepository, VersionReason};
 use crate::ui::app::App;
 use crate::ui::operations::sync;
 use crate::ui::state::ViewMode;
@@ -320,6 +320,35 @@ fn a_snapshot_that_stays_on_this_device_does_not_stand_in_for_a_version() {
         let sent: Vec<_> = versions.iter().filter(|version| !version.version_key.contains(":local:")).collect();
         assert_eq!((versions.len(), sent.len()), (2, 1), "{}", name_of(id));
         assert_eq!((&sent[0].content, &sent[0].content_hash), (&before.content, &before.content_hash));
+    }
+}
+
+/// "js" is a name of another client's for a type that this one has too, and "made-up" is no
+/// type here.
+#[test]
+fn a_state_with_a_type_named_elsewhere_goes_into_the_history_once() {
+    for name in ["js", "made-up", "javascript"] {
+        let (vault, _) = Vault::joined();
+        vault.conn().execute("UPDATE notes SET syntax_language = ?1 WHERE id = ?2", params![name, PLAIN]).unwrap();
+        let keep = || {
+            vault.versions().create_version(&vault.note(PLAIN), Utc::now(), VersionReason::Sync, &vault.key).unwrap()
+        };
+        let set_colour = |colour: Option<&str>| {
+            vault.notes().change(&vault.note(PLAIN), &vault.key, History::Unchanged, |note| {
+                note.color = colour.map(String::from);
+                Ok(())
+            }).unwrap();
+        };
+        let colour = vault.note(PLAIN).color;
+        assert!(keep().is_some(), "{name}");
+        // The same state again, under another token
+        set_colour(Some("made of brass"));
+        set_colour(colour.as_deref());
+        assert_eq!(keep(), None, "{name}");
+
+        // Another name is another state, also of what is the same type here
+        vault.conn().execute("UPDATE notes SET syntax_language = 'jsx-ish', content_hash = ?1 WHERE id = ?2", params![token("another"), PLAIN]).unwrap();
+        assert!(keep().is_some(), "{name}");
     }
 }
 

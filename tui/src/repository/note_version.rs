@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -48,13 +50,13 @@ impl NoteVersion {
     }
 
     /// Whether it holds the state a note is in, whose token is given: all that a version keeps.
-    fn holds(&self, note: &Note, token: Option<&str>) -> bool {
+    /// `type_name` is the version's type as its row has it, as `syntax_language` can't say which
+    /// name another client gave it.
+    fn holds(&self, type_name: Option<&str>, note: &Note, token: Option<&str>) -> bool {
         if token.is_some() && self.content_hash.as_deref() == token {
             return true;
         }
-        // A type this client has no variant for reads as none, so it can't be compared
-        note.syntax_unknown.is_none()
-            && self.syntax_language == Some(note.syntax_language)
+        type_name == Some(note.syntax_name().as_str())
             && self.content == note.content
             && self.tags == note.tags
             && has_same_files(&self.attachments, &note.attachments)
@@ -208,8 +210,11 @@ impl<'a> NoteVersionRepository<'a> {
         let note_repo = NoteRepository::new(self.conn);
         if note_repo.is_joined()? {
             let standing = note_repo.standing(&note.id, key)?;
-            let is_held = versions.iter()
-                .any(|version| !version.is_device_only() && version.holds(note, standing.content_hash.as_deref()));
+            let type_names = self.type_names(&note.id)?;
+            let is_held = versions.iter().filter(|version| !version.is_device_only()).any(|version| {
+                let type_name = type_names.get(&version.version_key).and_then(|name| name.as_deref());
+                version.holds(type_name, note, standing.content_hash.as_deref())
+            });
             if is_held {
                 debug!("Skipping duplicate version for note {}", note.id);
                 return Ok(None);
@@ -290,6 +295,13 @@ impl<'a> NoteVersionRepository<'a> {
 
         debug!("Created version {} for note {}", note.version, note.id);
         Ok(())
+    }
+
+    /// The type of each of a note's versions, by key, as its row has it.
+    fn type_names(&self, note_id: &str) -> Result<HashMap<String, Option<String>>> {
+        let mut statement = self.conn.prepare("SELECT version_key, syntax_language FROM note_versions WHERE note_id = ?1")?;
+        let names = statement.query_map(params![note_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(names.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Whether a version has the key that the note's number makes.
