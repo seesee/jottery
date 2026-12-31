@@ -698,7 +698,8 @@ actor SyncService {
 
         // Handle rejected (conflicts) — queue for user resolution
         for rejected in response.rejected where inBatch.contains(rejected.id) {
-            guard !pendingConflicts.contains(where: { $0.id == rejected.id }),
+            // One whose other side can't be read has a chance of one that can
+            guard !pendingConflicts.contains(where: { $0.id == rejected.id && !$0.serverUnreadable }),
                   let record = try noteRepo.getRaw(id: rejected.id) else { continue }
             // Once this service has been stopped, the change can be the user settling
             // this very conflict in the next one. The note's next push says. Taking the
@@ -1205,7 +1206,7 @@ actor SyncService {
         // deliver this one again, and Keep Server has to take what's there now.
         if var waiting = pendingConflicts.first(where: { $0.id == syncNote.id }) {
             waiting.serverDeletedForGoodAt = nil
-            if syncNote.contentHash != waiting.serverContentHash,
+            if syncNote.contentHash != waiting.serverContentHash || waiting.serverUnreadable,
                let localRecord = try noteRepo.getRaw(id: syncNote.id) {
                 waiting = buildPullConflictInfo(localRecord: localRecord, syncNote: syncNote)
             }
@@ -1507,7 +1508,7 @@ actor SyncService {
     private func requireAsShown(
         _ conflict: ConflictInfo, _ shown: ConflictInfo, over stored: NoteRecord?, in db: Database
     ) throws {
-        let waiting = stored == nil ? conflict : try ConflictRepository.stored(noteId: conflict.id, key: key, in: db)
+        let waiting = stored == nil ? conflict : try ConflictRepository.shown(noteId: conflict.id, key: key, in: db)
         guard shown.serverSide == conflict.serverSide, waiting?.serverSide == conflict.serverSide else {
             throw ConflictResolutionError.changed
         }

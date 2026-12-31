@@ -113,6 +113,56 @@ struct SealedSyncConflictTests {
         #expect(try device.fileText(copy) == "mine too" && device.files.listBlobIds() == [copy.data])
     }
 
+    // MARK: - What can't be read
+
+    enum Damage: CaseIterable { case side, all }
+
+    /// Its other side is under a key that this vault doesn't have, or nothing of what is stored opens.
+    /// The note would wait for ever if it couldn't be shown.
+    @Test(arguments: Damage.allCases) func aConflictThatCannotBeReadCanBeSettledForMine(damage: Damage) async throws {
+        let (device, other, id) = try await inConflict()
+        try device.spoilConflict(id, damage == .all)
+        let reopened = device.reopened()
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(shown.id == id && shown.serverUnreadable && shown.localContent == "mine" && shown.serverContent.isEmpty)
+        #expect(shown.allows(.keepLocal) && !shown.allows(.keepServer) && !shown.allows(.keepBoth))
+
+        #expect(try await reopened.service.resolveConflict(noteId: id, strategy: .keepLocal, shown: shown))
+        #expect(try await reopened.synced().conflictNoteIds.isEmpty)
+        try await other.synced()
+        #expect(try other.text(id) == "mine" && reopened.conflict(id) == nil && reopened.stored(id)?.needsSync == false)
+        #expect(await reopened.service.pendingConflicts.isEmpty)
+    }
+
+    /// What the server has next can be read.
+    @Test(arguments: Damage.allCases) func aConflictThatCannotBeReadGetsTheNextSide(damage: Damage) async throws {
+        let (device, other, id) = try await inConflict()
+        try device.spoilConflict(id, damage == .all)
+        try other.edit(id, "theirs, later")
+        try await other.synced()
+        let reopened = device.reopened()
+        #expect(try await reopened.synced().conflictNoteIds == [id])
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(!shown.serverUnreadable && shown.serverContent == "theirs, later")
+    }
+
+    /// A deletion has no text that would have to be read, so either can be chosen.
+    @Test(arguments: Damage.allCases, [Strategy.keepLocal, .keepServer])
+    func aConflictThatCannotBeReadCanEndInADeletion(damage: Damage, strategy: Strategy) async throws {
+        let (device, other, id) = try await inConflict()
+        try device.spoilConflict(id, damage == .all)
+        try other.notes.permanentlyDelete(id: id, key: key)
+        try await other.synced()
+        let reopened = device.reopened()
+        #expect(try await reopened.synced().conflictNoteIds == [id])
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(shown.serverDeletedForGoodAt != nil && !shown.serverUnreadable)
+        #expect(try await reopened.service.resolveConflict(noteId: id, strategy: strategy, shown: shown))
+        for each in [reopened, other] { try await each.synced() }
+        #expect(try reopened.text(id) == (strategy == .keepLocal ? "mine" : "bin: mine"))
+        #expect(try reopened.textOnServer(id) == (strategy == .keepLocal ? "mine" : "deleted"))
+    }
+
     // MARK: - As it was shown
 
     /// The user looks at "theirs", and by the time of the choice there's something else.

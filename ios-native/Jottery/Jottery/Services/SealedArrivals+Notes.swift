@@ -141,12 +141,16 @@ extension SealedArrivals {
     /// deletion has no text to keep, and one that can't be read is no use.
     private mutating func keepOtherSide(of conflict: ConflictInfo?, over note: NoteRecord, _ remote: RemoteItem) throws {
         guard let conflict, conflict.serverDeletedForGoodAt == nil,
-              !(conflict.serverContentHash.map(remote.chain.contains) ?? false),
-              SyncService.decryptServerNoteForDisplay(
-                content: conflict.serverEncryptedContent, syncTags: conflict.serverEncryptedTags, key: key
-              ) != nil else { return }
+              !(conflict.serverContentHash.map(remote.chain.contains) ?? false), canRead(conflict) else { return }
         try SyncService.keepServerSideInHistory(of: conflict, over: note, syncedAt: now, key: key, in: db)
         effects.hasMoreToPush = true
+    }
+
+    /// Whether the other side of a conflict can be read.
+    private func canRead(_ conflict: ConflictInfo) -> Bool {
+        SyncService.decryptServerNoteForDisplay(
+            content: conflict.serverEncryptedContent, syncTags: conflict.serverEncryptedTags, key: key
+        ) != nil
     }
 
     /// What became of a state that the server had accepted.
@@ -255,7 +259,7 @@ extension SealedArrivals {
         if let conflict, conflict.serverContentHash == remote.token, conflict.serverDeletedForGoodAt != nil,
            try conflict.holdsServerSideWhole(in: db) { return }
         try keepOtherSide(of: conflict, over: note, remote)
-        var asked = try conflict ?? side(of: note)
+        var asked = try conflict.flatMap { canRead($0) ? $0 : nil } ?? side(of: note)
         asked.serverDeletedForGoodAt = body.deletedAt
         // One from before joining may lack them
         asked.serverCreatedAt = asked.serverCreatedAt ?? note.createdAt

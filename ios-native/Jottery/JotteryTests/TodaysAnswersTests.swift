@@ -100,6 +100,58 @@ extension SealedDevice {
         #expect(try device.stored(id) == nil && device.history(id).isEmpty)
     }
 
+    // MARK: - A conflict that can't be read
+
+    private func rejection(of note: SyncNote) -> SyncRejected {
+        SyncRejected(
+            id: note.id, reason: "conflict", serverModifiedAt: note.modifiedAt, serverContent: note.content, serverTags: [],
+            serverVersion: 3, serverAttachments: [], serverPinned: false, serverContentHash: note.contentHash,
+            serverHashChain: note.hashChain
+        )
+    }
+
+    enum Damage: CaseIterable { case foreign, side, all }
+
+    /// The server's side is under a key that this vault doesn't have, or what is stored of the conflict
+    /// doesn't open.
+    @Test(arguments: Damage.allCases) func aConflictThatCannotBeReadCanBeSettledForMine(damage: Damage) async throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("mine")
+        let foreign = try TestCiphertext.foreign()
+        device.answersToday(push: { request in
+            guard !request.notes.isEmpty else { return SealedDevice.accepting(request) }
+            var theirs = try device.today(id, "theirs", chain: ["theirs"])
+            if damage == .foreign { theirs = theirs.with(content: foreign) }
+            return SyncPushResponse(accepted: [], rejected: [rejection(of: theirs)])
+        })
+        try await device.service.sync()
+        if damage != .foreign { try device.spoilConflict(id, damage == .all) }
+
+        let reopened = device.reopened()
+        let shown = try #require(await reopened.service.pendingConflicts.first)
+        #expect(shown.serverUnreadable && shown.localContent == "mine" && shown.serverContent.isEmpty)
+        #expect(try await reopened.service.resolveConflict(noteId: id, strategy: .keepLocal, shown: shown))
+        #expect(try reopened.conflict(id) == nil && reopened.text(id) == "mine")
+        #expect(try reopened.stored(id)?.parentHash == "theirs" && reopened.stored(id)?.needsSync == true)
+    }
+
+    /// The note is pushed again with every sync, and the server's answer can be one that opens.
+    @Test func aConflictThatCannotBeReadGetsASideThatCan() async throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("mine")
+        device.answersToday(push: { request in
+            guard !request.notes.isEmpty else { return SealedDevice.accepting(request) }
+            return SyncPushResponse(accepted: [], rejected: [rejection(of: try device.today(id, "theirs", chain: ["theirs"]))])
+        })
+        try await device.service.sync()
+        try device.spoilConflict(id, true)
+        let reopened = device.reopened()
+        #expect(await reopened.service.pendingConflicts.first?.serverUnreadable == true)
+        try await reopened.service.sync()
+        #expect(await reopened.service.pendingConflicts.map(\.serverContent) == ["theirs"])
+        #expect(try reopened.conflict(id)?.serverContent == "theirs")
+    }
+
     // MARK: - An account that was left
 
     enum Answer: CaseIterable { case accepted, rejected, deleted, search, pulled }
@@ -161,7 +213,24 @@ extension SealedDevice {
     }
 }
 
+extension SyncNote {
+    func with(content: String) -> SyncNote {
+        SyncNote(
+            id: id, createdAt: createdAt, modifiedAt: modifiedAt, content: content, tags: tags, attachments: attachments,
+            pinned: pinned, archived: archived, deleted: deleted, version: version, contentHash: contentHash, hashChain: hashChain
+        )
+    }
+}
+
 extension SealedDevice {
+    /// Make a stored conflict one that can't be read, or only its other side.
+    func spoilConflict(_ id: String, _ isAll: Bool) throws {
+        var conflict = try #require(try conflict(id))
+        conflict.serverEncryptedContent = try TestCiphertext.foreign()
+        let data = isAll ? "damaged" : try ConflictRepository.sealed(conflict, key: Self.key)
+        try write { try $0.execute(sql: "UPDATE note_sync_metadata SET conflict_data = ? WHERE note_id = ?", arguments: [data, id]) }
+    }
+
     /// Every row of the tables that a sync writes to.
     func everything() throws -> [String] {
         try read { db in
