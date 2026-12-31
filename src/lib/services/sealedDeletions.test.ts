@@ -11,8 +11,10 @@ import { toast } from '../utils/toast.svelte';
 import { attachmentService } from './attachmentService';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
+import { requireMasterKey } from './keyManager';
 import { noteService } from './noteService';
 import { syncSealed } from './sealedSync';
+import { isInConflict, syncRepository } from './syncRepository';
 
 vi.mock('./db', async importOriginal => (await import('../../test/points')).watched(await importOriginal<typeof import('./db')>()));
 
@@ -299,7 +301,14 @@ it.each([['locked', { locked: true }], ['archived', { archived: true }]])('what 
     const label = `at ${point} of ${all.length}`;
     const isNew = session.noteId !== note.id;
     expect(told, label).toHaveBeenCalledTimes(isNew ? 1 : 0);
-    if (!isNew) continue; // It was saved before the other state came, which is a conflict as always
+    if (!isNew) {
+      // It was saved before the other state came, which is a conflict as always
+      const state = await syncRepository.getNoteSyncMetadata(note.id);
+      const texts = [(await noteOf(note.id))!, ...await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', note.id) as NoteVersion[]].map(({ content }) => content);
+      if (isInConflict(state)) texts.push(state!.conflictData!.serverContent);
+      expect(await Promise.all(texts.map(text => cryptoService.decryptText(JSON.parse(text), requireMasterKey()))), label).toContain('typed meanwhile');
+      continue;
+    }
     inNew++;
     expect(await noteService.getNote(note.id), label).toMatchObject({ content: 'base', needsSync: false, ...flags });
     expect(await serverBody<'note'>(vault, 'note', note.id), label).toMatchObject({ content: 'base', ...flags });
