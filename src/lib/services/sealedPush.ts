@@ -50,7 +50,8 @@ const itemOf = ({ item, token }: Outgoing): ItemName => ({ kind: item.kind as Se
 export async function push(run: SealedRun): Promise<void> {
   const { deletions, noteIds, searchIds, named } = await readWork(run);
   const held: Held = new Map((await syncRepository.getHeldBack()).map(record => [nameOf(record), record]));
-  await send(run, sealDeletions(run, held, deletions));
+  // Bad ones may be all that is there to go first. Whether the server makes sense is asked once others have an answer
+  await send(run, sealDeletions(run, held, deletions), false);
   await sendFiles(run, await filesToSend(run, named));
   await send(run, sealNotes(run, held, noteIds));
   await send(run, sealSearches(run, held, searchIds));
@@ -183,24 +184,24 @@ async function* sealAgain(run: SealedRun, names: ItemName[]): AsyncGenerator<Out
 // ---------------------------------------------------------------- Sending
 
 /** Send what is sealed, a request's worth at a time, so that neither all of it nor all answers are held at once */
-async function send(run: SealedRun, all: AsyncGenerator<Outgoing>): Promise<void> {
+async function send(run: SealedRun, all: AsyncGenerator<Outgoing>, isJudged = true): Promise<void> {
   let batch: Outgoing[] = [];
   let size = 0;
   for await (const outgoing of all) {
     const itsSize = countedSize(outgoing.item);
     if (batch.length > 0 && (size + itsSize > SYNC_PUSH_MAX_BYTES || batch.length >= MAX_ITEMS_AT_ONCE)) {
-      await sendBatch(run, batch);
+      await sendBatch(run, batch, isJudged);
       [batch, size] = [[], 0];
     }
     batch.push(outgoing);
     size += itsSize;
   }
-  if (batch.length > 0) await sendBatch(run, batch);
+  if (batch.length > 0) await sendBatch(run, batch, isJudged);
 }
 
-async function sendBatch(run: SealedRun, batch: Outgoing[]): Promise<void> {
+async function sendBatch(run: SealedRun, batch: Outgoing[], isJudged: boolean): Promise<void> {
   const headless = await sendOnce(run, batch);
-  requireSense(run);
+  if (isJudged) requireSense(run);
 
   // Their answer had no room for the server's copy. By itself each has
   for await (const again of sealAgain(run, headless)) {

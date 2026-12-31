@@ -838,6 +838,40 @@ describe('an item that the server calls bad', () => {
     expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', heldBack: [{ id: search.id }] });
   });
 
+  describe('and is a deletion like the others', () => {
+    /** Two notes deleted for good, whose deletions the server calls bad */
+    async function badDeletions(): Promise<void> {
+      for (const { id } of [await sharedNote('one'), await sharedNote('two')]) await noteService.permanentlyDeleteNote(id);
+    }
+
+    it('doesn\'t keep the notes from going up, and is held back as they are taken', async () => {
+      await badDeletions();
+      for (const text of ['good', 'good too']) await noteService.createNote(text);
+      vault.server.isBad = ({ gone }) => gone;
+      const outcome = await synced(vault);
+      expect(outcome).toMatchObject({ pushed: 2, hasPulled: true });
+      expect(outcome.heldBack.map(({ kind, reason }) => [kind, reason])).toEqual([['note', 'bad_request'], ['note', 'bad_request']]);
+      later(DAY);
+      await savedSearches.create('Work', '#work');
+      expect(await synced(vault)).toMatchObject({ pushed: 1, heldBack: [{ kind: 'note' }, { kind: 'note' }] });
+    });
+
+    it('is not to blame if the notes are called bad as well: the push ends with their first request', async () => {
+      await badDeletions();
+      await noteService.createNote('good');
+      await savedSearches.create('Work', '#work');
+      vault.server.isBad = () => true;
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, pushed: 0, heldBack: [] });
+      expect(pushes(vault).flat().filter(name => name.startsWith('search'))).toEqual([]);
+    });
+
+    it('is not to blame if there is nothing else to send', async () => {
+      await badDeletions();
+      vault.server.isBad = () => true;
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, heldBack: [] });
+    });
+  });
+
   it('and another are held back once the server has taken anything', async () => {
     await noteService.createNote('good');
     await savedSearches.create('one', 'x');
