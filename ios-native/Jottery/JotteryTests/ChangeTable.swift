@@ -47,7 +47,7 @@ struct ChangeVault: Sendable {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-change-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        db = try TestFolder.database(in: dir)
         versions = VersionRepository(db: db)
         notes = NoteRepository(db: db, versionRepo: versions)
         files = AttachmentRepository(db: db)

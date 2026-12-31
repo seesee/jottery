@@ -19,7 +19,7 @@ struct PendingEditorFlushTests {
             .appendingPathComponent("jottery-pending-flush-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
         state.keyManager.unlockWithKeyData(fixedKey)
         state.isLocked = false
         return state
@@ -74,7 +74,7 @@ struct PendingEditorFlushTests {
             .appendingPathComponent("jottery-pending-flush-unlock-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
 
         let password = "correct horse battery staple"
         try await state.createVault(password: password)

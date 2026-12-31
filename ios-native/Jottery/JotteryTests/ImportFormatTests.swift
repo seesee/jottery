@@ -17,7 +17,7 @@ struct ImportFormatTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-import-format-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         let versionRepo = VersionRepository(db: db)
         let noteRepo = NoteRepository(db: db, versionRepo: versionRepo)
         let attachmentRepo = AttachmentRepository(db: db)
@@ -205,7 +205,7 @@ struct ImportFormatTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-import-replace-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         return (db, NoteRepository(db: db, versionRepo: VersionRepository(db: db)), AttachmentRepository(db: db))
     }
 
