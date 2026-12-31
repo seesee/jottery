@@ -314,13 +314,14 @@ struct NoteRepository: Sendable {
     /// into history. The edit itself goes there instead, dated `heldAt`, if the note has
     /// changed since or could have (there's nothing to tell by), if it can't be read,
     /// which is for Keep Server to repair, or if the caller knows of something newer
-    /// (`historyOnly`). Returns false if the note isn't here.
+    /// (`historyOnly`). Returns false if the note isn't here, or is in the bin, which has it
+    /// without this edit.
     func saveWaitingEdit(
         _ edit: NoteEditorFields, baseHash: String?, base: NoteRecord? = nil, heldAt: String, historyOnly: Bool,
         key: SymmetricKey
     ) throws -> Bool {
         try db.dbPool.write { db in
-            guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId) else { return false }
+            guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId), historyOnly || !stored.deleted else { return false }
             let isUnchanged = if let baseHash = baseHash?.nonEmpty {
                 stored.contentHash == baseHash
             } else {

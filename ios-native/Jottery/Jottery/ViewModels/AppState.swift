@@ -1485,13 +1485,26 @@ final class AppState {
             let staged = pendingEditorNote.flatMap { $0.id == fields.noteId ? $0 : nil }
             // Once it has locked, nothing is on show
             let held = isLocked ? waitingEdits.last { $0.note.id == fields.noteId }?.note : nil
-            if let latest = displayedNote(id: fields.noteId) ?? staged ?? held {
-                let edited = fields.applied(to: latest)
-                if isLocked { holdForUnlock(edited) } else { (pendingEditorNote, pendingEditorBase) = (edited, base) }
-            }
+            let edited = fields.applied(to: displayedNote(id: fields.noteId) ?? staged ?? held ?? unlistedNote(fields))
+            if isLocked { holdForUnlock(edited) } else { (pendingEditorNote, pendingEditorBase) = (edited, base) }
             reportError(L.errorCouldntSaveNote)
             return false
         }
+    }
+
+    /// The note of an edit that no list has any more. It's as the edit found it: not in the bin.
+    private func unlistedNote(_ edit: NoteEditorFields) -> DecryptedNote {
+        if let noteRepo, let key = keyManager.masterKey, var note = try? noteRepo.get(id: edit.noteId, key: key) {
+            (note.deleted, note.deletedAt) = (false, nil)
+            return note
+        }
+        let now = Date()
+        return DecryptedNote(
+            id: edit.noteId, createdAt: now, modifiedAt: now, content: edit.content, tags: edit.tags, attachments: [],
+            pinned: false, archived: false, locked: false, deleted: false, version: 0, wordWrap: edit.wordWrap,
+            syntaxLanguage: edit.syntaxLanguage, showPreview: edit.showPreview, color: edit.color, hashChain: [],
+            needsSync: true, decryptedAt: now
+        )
     }
 
     /// Have an edit that a lock couldn't save wait for the unlock, apart from what is
@@ -1552,7 +1565,7 @@ final class AppState {
         if let failure { throw failure }
     }
 
-    /// If the note has been deleted for good, the text becomes a new one.
+    /// If the note has been deleted since it was typed in, the text becomes a new one.
     private func save(_ waiting: WaitingEdit) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
@@ -1565,6 +1578,8 @@ final class AppState {
             refreshNoteFromStore(id: edit.id)
             return
         }
+        guard waiting.historyOnly else { return try saveEditToGoneNote(NoteEditorFields(note: edit)) }
+        // There's no history to go into any more, and the newer edit has a new note already
         let note = try noteRepo.create(
             content: edit.content, tags: edit.tags, syntaxLanguage: edit.syntaxLanguage, key: key
         )

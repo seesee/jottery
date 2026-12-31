@@ -199,14 +199,71 @@ struct NoteGoneWhileTypingTests {
         typed.content = "typed"
         state.pendingEditorNote = typed
         try isDeletedElsewhere(id, state)
-        try TestVaults.execute(state, "CREATE TRIGGER no_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+        try makesNoNotes(true, state)
         await state.applySyncChanges(SyncChanges(updatedIds: [id]))
         #expect(state.notes.isEmpty && state.userErrorMessage == L.errorCouldntSaveNote)
         #expect(state.pendingEditorNote?.content == "typed")
 
-        try TestVaults.execute(state, "DROP TRIGGER no_notes", [])
+        try makesNoNotes(false, state)
         #expect(state.flushPendingEditorNote())
         try expectNewNote("typed", not: id, in: state)
+    }
+
+    /// Nothing of the edit was staged yet, and no list has the note any more.
+    @Test(arguments: [true, false], [true, false])
+    func aKeyStruckAsTheEditorGoesIsTriedAgainToo(joined: Bool, isRemoved: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        let typed = try edit(id, "typed", state)
+        if isRemoved {
+            try TestVaults.execute(state, "DELETE FROM notes", [])
+        } else {
+            try isDeletedElsewhere(id, state)
+        }
+        await state.applySyncChanges(isRemoved ? SyncChanges(deletedIds: [id]) : SyncChanges(updatedIds: [id]))
+        try makesNoNotes(true, state)
+        #expect(!state.saveEditorEdit(typed) && state.userErrorMessage == L.errorCouldntSaveNote)
+        try makesNoNotes(false, state)
+        #expect(state.flushPendingEditorNote())
+        #expect(state.notes.map(\.content) == ["typed"] && state.notes.first?.tags == ["one"])
+        #expect(state.notes.first?.id != id && state.userErrorMessage == L.editorDeletedSavedAsNew)
+        if !isRemoved { #expect(try stored(id, state).content == "start" && stored(id, state).deleted) }
+        try await state.loadNotes()
+        #expect(state.notes.count == 1)
+    }
+
+    /// The app locks before the new note could be made, so it's made at the unlock. Until then the
+    /// edit waits, and it isn't written into the note in the bin.
+    @Test(arguments: [true, false], [true, false])
+    func aLockThatCannotMakeTheNewNoteMakesItAtTheUnlock(joined: Bool, isTypedInTwoGoes: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        var typed = try #require(state.displayedNote(id: id))
+        typed.content = "typed"
+        state.pendingEditorNote = typed
+        try isDeletedElsewhere(id, state)
+        try makesNoNotes(true, state)
+        state.lock()
+        #expect(state.waitingEdits.count == 1)
+        if isTypedInTwoGoes {
+            // What the editor hands over as it goes, once it has locked
+            typed.content = "typed more"
+            #expect(!state.saveEditorEdit(NoteEditorFields(note: typed)))
+            #expect(state.waitingEdits.count == 2)
+        }
+        try makesNoNotes(false, state)
+
+        state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+        state.isLocked = false
+        #expect(state.flushPendingEditorNote())
+        try await state.loadNotes()
+        try expectNewNote(typed.content, not: id, in: state)
+        #expect(state.waitingEdits.isEmpty)
+    }
+
+    /// As if the disk was full.
+    private func makesNoNotes(_ isFull: Bool, _ state: AppState) throws {
+        try TestVaults.execute(state, isFull
+            ? "CREATE TRIGGER no_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            : "DROP TRIGGER no_notes", [])
     }
 
     /// The same if it isn't deleted but changed: what arrived is kept beside what was typed.
