@@ -2,6 +2,7 @@ use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::{atomically, sealed::SealedSyncRepository};
 use crate::models::sync::{ConflictData, NoteSyncMetadata, SyncMetadata, SyncStatus};
 
 /// A timestamp column. A value that won't parse fails the query rather than
@@ -10,6 +11,22 @@ fn stored_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTi
     row.get::<_, String>(index)?.parse().map_err(|e: chrono::ParseError| {
         rusqlite::Error::FromSqlConversionFailure(index, rusqlite::types::Type::Text, Box::new(e))
     })
+}
+
+/// What tells one connection to an account from another, also from a later one to the same
+/// account: a key is stored as ciphertext, which is never the same twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountConnection {
+    endpoint: String,
+    api_key: Option<String>,
+    joining: Option<String>,
+}
+
+impl AccountConnection {
+    /// The one of a device that hasn't joined a sealed account, as `metadata` has it.
+    pub fn of(metadata: &SyncMetadata) -> Self {
+        Self { endpoint: metadata.sync_endpoint.clone(), api_key: metadata.api_key.clone(), joining: None }
+    }
 }
 
 /// Repository for sync metadata operations
@@ -104,6 +121,26 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
+    /// The account that this device is connected to now.
+    pub fn connection(&self) -> Result<AccountConnection> {
+        let (endpoint, api_key) = self.conn
+            .query_row("SELECT sync_endpoint, api_key FROM sync_metadata WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .unwrap_or_default();
+        Ok(AccountConnection { endpoint, api_key, joining: SealedSyncRepository::new(self.conn).joining()? })
+    }
+
+    /// Connect to another server or account. What belonged to the last one goes with it, a
+    /// sealed account's sync key above all.
+    pub fn switch_account(&self, metadata: &SyncMetadata) -> Result<()> {
+        atomically(self.conn, || {
+            SealedSyncRepository::new(self.conn).leave()?;
+            self.update_metadata(metadata)
+        })
+    }
+
     /// Update specific sync metadata fields
     #[allow(dead_code)] // Only tests call this
     pub fn update_last_sync(&self, timestamp: DateTime<Utc>) -> Result<()> {
@@ -130,6 +167,13 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
+    /// Record that a sealed account was pulled to its end. Its place is with the account, and
+    /// version 1's stays what it is.
+    pub fn record_sealed_pull(&self, now: DateTime<Utc>) -> Result<()> {
+        self.conn.execute("UPDATE sync_metadata SET last_sync_at = ?1 WHERE id = 1", params![now.to_rfc3339()])?;
+        Ok(())
+    }
+
     /// Save how far the pull has got. A page and this go in one transaction, so a crash
     /// can only repeat a page, never lose one.
     pub fn set_pull_cursor(&self, cursor: Option<&str>) -> Result<()> {
@@ -140,11 +184,20 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
-    /// Clear all sync metadata (for re-registration)
+    /// Clear all sync metadata (for re-registration), and leave a sealed account. A conflict
+    /// goes with it, and can be all that says its note is unsent, so that gets marked.
     pub fn clear_all(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM sync_metadata WHERE id = 1", [])?;
-        self.conn.execute("DELETE FROM note_sync_metadata", [])?;
-        Ok(())
+        atomically(self.conn, || {
+            SealedSyncRepository::new(self.conn).leave()?;
+            self.conn.execute(
+                "UPDATE notes SET needs_sync = 1
+                 WHERE id IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict')",
+                [],
+            )?;
+            self.conn.execute("DELETE FROM sync_metadata WHERE id = 1", [])?;
+            self.conn.execute("DELETE FROM note_sync_metadata", [])?;
+            Ok(())
+        })
     }
 
     /// Get per-note sync metadata with conflict data
@@ -178,6 +231,7 @@ impl<'a> SyncRepository<'a> {
     /// Store conflict data for a note
     pub fn set_conflict(&self, note_id: &str, conflict_data: &ConflictData) -> Result<()> {
         let conflict_json = serde_json::to_string(conflict_data)?;
+        SealedSyncRepository::new(self.conn).free_files_of_conflict(note_id)?;
 
         // First check if record exists
         let exists: bool = self.conn.query_row(
@@ -206,6 +260,7 @@ impl<'a> SyncRepository<'a> {
 
     /// Clear conflict status for a note
     pub fn clear_conflict(&self, note_id: &str) -> Result<()> {
+        SealedSyncRepository::new(self.conn).free_files_of_conflict(note_id)?;
         self.conn.execute(
             "UPDATE note_sync_metadata SET last_sync_status = 'pending', conflict_data = NULL WHERE note_id = ?1",
             params![note_id],
@@ -235,5 +290,77 @@ fn parse_sync_status(s: &str) -> SyncStatus {
         "conflict" => SyncStatus::Conflict,
         "error" => SyncStatus::Error,
         _ => SyncStatus::Pending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::models::Note;
+    use crate::repository::NoteRepository;
+
+    /// As the release before sealed sync stored one.
+    const TODAYS_CONFLICT: &str = r#"{"noteId":"n","serverContent":"c","serverTags":["t"],"serverModifiedAt":"2026-01-01T00:00:00Z","serverVersion":2,"serverAttachments":[],"serverPinned":false,"serverArchived":false,"serverArchivedAt":null,"serverLocked":false,"serverLockedAt":null,"serverSyntaxLanguage":"markdown","serverWordWrap":true,"serverShowPreview":null,"serverColor":null,"detectedAt":"2026-01-01T00:00:00Z","serverContentHash":"h","serverParentHash":"g","serverHashChain":["h","g"]}"#;
+
+    fn conflicted_note(db: &Database) -> String {
+        let note = Note::new("Local".to_string());
+        NoteRepository::new(db.connection()).create(&note, &crate::crypto::CryptoService::new().generate_master_key()).unwrap();
+        note.id
+    }
+
+    #[test]
+    fn a_conflict_stored_by_the_last_release_is_read_and_written_as_it_was() {
+        let conflict: ConflictData = serde_json::from_str(TODAYS_CONFLICT).unwrap();
+
+        assert_eq!(conflict.server_extra, None);
+        assert_eq!(serde_json::to_string(&conflict).unwrap(), TODAYS_CONFLICT);
+    }
+
+    #[test]
+    fn a_conflict_keeps_the_rest_of_the_servers_side() {
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let repo = SyncRepository::new(db.connection());
+        let id = conflicted_note(&db);
+        let at: DateTime<Utc> = "2026-01-02T00:00:00Z".parse().unwrap();
+        let conflict = ConflictData {
+            server_created_at: Some(at),
+            server_in_bin: Some(true),
+            server_binned_at: Some(at),
+            server_extra: Some("ciphertext".to_string()),
+            server_key_id: None,
+            server_generation: None,
+            ..serde_json::from_str(TODAYS_CONFLICT).unwrap()
+        };
+
+        repo.set_conflict(&id, &conflict).unwrap();
+
+        let read = repo.get_note_sync(&id).unwrap().unwrap().conflict_data.unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), serde_json::to_value(&conflict).unwrap());
+        assert_eq!(read.server_hash_chain, Some(vec!["h".to_string(), "g".to_string()]));
+        assert_eq!((read.server_in_bin, read.server_binned_at, read.server_extra), (Some(true), Some(at), Some("ciphertext".to_string())));
+    }
+
+    /// A first sync sends notes with nothing marked as unsent, so a conflict can be all that
+    /// says one is. The conflict goes when the user disconnects.
+    #[test]
+    fn disconnecting_leaves_a_note_in_conflict_marked_as_unsent() {
+        let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
+        let (sync, notes) = (SyncRepository::new(db.connection()), NoteRepository::new(db.connection()));
+        let key = crate::crypto::CryptoService::new().generate_master_key();
+        let ids: Vec<String> = ["In conflict", "Settled"].iter().map(|text| {
+            let mut note = Note::new(text.to_string());
+            note.needs_sync = false;
+            note.synced_at = Some(Utc::now());
+            notes.create(&note, &key).unwrap();
+            note.id
+        }).collect();
+        sync.set_conflict(&ids[0], &serde_json::from_str(TODAYS_CONFLICT).unwrap()).unwrap();
+
+        sync.clear_all().unwrap();
+
+        assert!(sync.get_conflict_note_ids().unwrap().is_empty());
+        let pending: Vec<String> = notes.get_pending(&key).unwrap().notes.into_iter().map(|note| note.id).collect();
+        assert_eq!(pending, ids[..1]);
     }
 }

@@ -226,7 +226,7 @@ fn point_sync_at(app: &mut App, endpoint: &str) -> Result<()> {
             metadata.sync_endpoint = endpoint.to_string();
             metadata.pull_cursor = None;
             metadata.last_pull_at = None;
-            sync_repo.update_metadata(&metadata)?;
+            sync_repo.switch_account(&metadata)?;
         }
     }
     Ok(())
@@ -496,7 +496,7 @@ pub fn register_device(app: &mut App, endpoint: &str, email: &str, password: &st
     metadata.last_sync_at = None;
     metadata.last_pull_at = None;
     metadata.pull_cursor = None;
-    sync_repo.update_metadata(&metadata)?;
+    sync_repo.switch_account(&metadata)?;
     app.debug_log("[Register] Sync metadata saved to database");
 
     // Update app.settings and persist to database
@@ -520,9 +520,14 @@ pub fn save_pending_registration(app: &mut App, endpoint: &str, email: &str) -> 
 
     let sync_repo = SyncRepository::new(db.connection());
     let mut metadata = sync_repo.get_metadata()?.unwrap_or_default();
+    let another_server = metadata.sync_endpoint != endpoint;
     metadata.sync_endpoint = endpoint.to_string();
     metadata.pending_registration_email = Some(email.to_string());
-    sync_repo.update_metadata(&metadata)?;
+    if another_server {
+        sync_repo.switch_account(&metadata)?;
+    } else {
+        sync_repo.update_metadata(&metadata)?;
+    }
 
     app.debug_log("Saved pending registration");
 
@@ -561,7 +566,7 @@ pub fn clear_pending_registration(app: &mut App) -> Result<()> {
     metadata.user_id = None;
     metadata.sync_enabled = false;
     metadata.forget_server_state();
-    sync_repo.update_metadata(&metadata)?;
+    sync_repo.switch_account(&metadata)?;
 
     // Also clear app settings
     app.settings.sync_endpoint = None;
@@ -596,10 +601,7 @@ mod tests {
     use super::*;
 
     fn app() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.db");
-        std::mem::forget(dir);
-        App::new(path, None).unwrap()
+        App::in_test_folder()
     }
 
     #[test]
@@ -837,5 +839,90 @@ mod tests {
 
         assert_eq!(app.filtered_notes()[0].content, "second");
         assert_eq!(app.filtered_notes()[app.selected_note].content, "second");
+    }
+
+    fn join(app: &App) {
+        use crate::crypto::sealed::{generate_sync_key, SyncKeys};
+        use crate::repository::sealed::SealedSyncRepository;
+
+        let sync_key = generate_sync_key();
+        SealedSyncRepository::new(app.db.as_ref().unwrap().connection())
+            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), app.key.as_ref().unwrap())
+            .unwrap();
+    }
+
+    fn is_joined(app: &App) -> bool {
+        crate::repository::sealed::SealedSyncRepository::new(app.db.as_ref().unwrap().connection()).is_joined().unwrap()
+    }
+
+    /// The sync key belongs to one account on one server.
+    #[test]
+    fn changing_the_server_or_the_account_leaves_a_sealed_one() {
+        let mut app = connected_app("https://old.example.com");
+        join(&app);
+        app.selected_setting = 5;
+        app.setting_input = "https://old.example.com".to_string();
+        save_setting_value(&mut app).unwrap();
+        assert!(is_joined(&app));
+        app.setting_input = "https://new.example.com".to_string();
+        save_setting_value(&mut app).unwrap();
+        assert!(!is_joined(&app));
+
+        join(&app);
+        save_pending_registration(&mut app, "https://new.example.com", "me@example.com").unwrap();
+        assert!(is_joined(&app));
+        save_pending_registration(&mut app, "https://third.example.com", "me@example.com").unwrap();
+        assert!(!is_joined(&app));
+
+        join(&app);
+        clear_pending_registration(&mut app).unwrap();
+        assert!(!is_joined(&app));
+
+        let (endpoint, _) = revoke_server("204 No Content");
+        let mut app = connected_app(&endpoint);
+        join(&app);
+        disconnect_from_sync(&mut app).unwrap();
+        assert!(!is_joined(&app));
+    }
+
+    #[test]
+    fn registering_a_device_leaves_a_sealed_account() {
+        use std::io::Write;
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let Some(request) = crate::test_support::read_request(&mut stream) else {
+                    continue;
+                };
+                // An account without a key yet, which takes this vault's
+                let (status, reply) = if request.path.ends_with("/register-device") {
+                    let id = uuid::Uuid::new_v4().to_string();
+                    ("200 OK", serde_json::json!({
+                        "apiKey": "key", "clientId": id, "userId": id, "deviceName": "Laptop", "createdAt": "2026-01-01T00:00:00Z",
+                    }))
+                } else if request.method == "GET" {
+                    ("404 Not Found", serde_json::json!({}))
+                } else {
+                    ("200 OK", serde_json::json!({}))
+                };
+                let reply = reply.to_string();
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len(),
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+        });
+        let mut app = connected_app("https://old.example.com");
+        app.unlock_password = Some(zeroize::Zeroizing::new(uuid::Uuid::new_v4().to_string()));
+        join(&app);
+
+        register_device(&mut app, &endpoint, "me@example.com", &uuid::Uuid::new_v4().to_string(), "Laptop").unwrap();
+
+        assert!(!is_joined(&app));
+        assert_eq!(app.sync_metadata().unwrap().sync_endpoint, endpoint);
     }
 }

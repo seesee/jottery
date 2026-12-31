@@ -12,7 +12,7 @@ use chrono::{DateTime, Utc};
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
@@ -20,11 +20,13 @@ use std::path::Path;
 use crate::{
     crypto::{update_hash_chain, CryptoService, EncryptedData},
     db::Database,
-    models::{Attachment, Note, SyntaxLanguage, UserSettings},
+    models::{sync::SyncSavedSearch, Attachment, Note, SyntaxLanguage, UnknownFields, UserSettings},
     repository::{
-        attachment::AttachmentRepository, sync::SyncRepository, EncryptionRepository, NoteRepository,
-        NoteVersion, NoteVersionRepository, SettingsRepository, VersionReason,
+        attachment::AttachmentRepository, saved_search::SearchSyncState, sync::SyncRepository,
+        EncryptionRepository, NoteRepository, NoteVersion, NoteVersionRepository, SavedSearchRepository,
+        SettingsRepository, VersionReason,
     },
+    sealed_body::Extra,
     ui::operations::sync::filename_from_sync,
     vault,
 };
@@ -37,6 +39,9 @@ const NOTE_BATCH_SIZE: usize = 250;
 const ATTACHMENT_BATCH_SIZE: usize = 50;
 const VERSION_BATCH_SIZE: usize = 250;
 const SAVED_SEARCH_BATCH_SIZE: usize = 250;
+
+/// The longest id an item can have in sealed sync (docs/sync-protocol.md)
+const MAX_ID_BYTES: usize = 200;
 
 /// Most a batch may inflate to. Far above any real batch, and it stops a damaged or
 /// hostile file from filling memory.
@@ -178,6 +183,21 @@ struct BackupNote {
     parent_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hash_chain: Option<Vec<String>>,
+    /// The note has something no server had accepted. Web and iOS write this too. Backups
+    /// from TUIs before sealed sync don't say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    needs_sync: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    only_binned: bool,
+    /// The accepted token, by the web app's name for it. `sync_hash` is what the TUI has always
+    /// written, and only sometimes the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_hash: Option<String>,
+    /// `deletedElsewhere`, by the name the web app has always written
+    #[serde(default, rename = "deletionHeld", skip_serializing_if = "std::ops::Not::not")]
+    deleted_elsewhere: bool,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    extra: Value,
 }
 
 fn first_version() -> i32 {
@@ -188,7 +208,11 @@ fn first_version() -> i32 {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BackupVersion {
+    /// `<noteId>:<version>`, which is what released clients look a version up by
     version_key: String,
+    /// Its key in the vault, if that is another
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version_id: Option<String>,
     note_id: String,
     version: i32,
     created_at: String,
@@ -212,6 +236,25 @@ struct BackupVersion {
     content_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    extra: Value,
+}
+
+/// What a backup adds to a saved search's row, which is otherwise as today's sync sends it
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BackupSearchState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parent_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hash_chain: Option<Vec<String>>,
+    /// `sync_hash` here, by the web app's name for it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    server_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    extra: Value,
 }
 
 fn sync_reason() -> String {
@@ -234,6 +277,8 @@ struct BackupAttachmentRef {
     mime_type: String,
     size: i64,
     data: String,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    extra: Value,
 }
 
 /// Progress callback for backup operations
@@ -348,8 +393,36 @@ fn tags_for_backup(crypto: &CryptoService, tags: &[String], key: &[u8; 32]) -> R
     Ok(json!([blob]))
 }
 
+/// Fields this version doesn't know, as one encrypted JSON object, or null if there are none
+fn extra_for_backup(crypto: &CryptoService, extra: Option<&Extra>, key: &[u8; 32]) -> Result<Value> {
+    match extra {
+        Some(extra) if !extra.is_empty() => Ok(json!(serde_json::to_string(&crypto.encrypt_json(extra, key)?)?)),
+        _ => Ok(Value::Null),
+    }
+}
+
+/// The fields in `extra_for_backup`'s form. Whatever is there instead is no reason to lose
+/// the item it came with.
+fn read_extra(crypto: &CryptoService, extra: &Value, key: &[u8; 32]) -> Extra {
+    if extra.is_null() {
+        return Extra::default();
+    }
+    serde_json::from_str::<EncryptedData>(extra.as_str().unwrap_or_default())
+        .map_err(anyhow::Error::from)
+        .and_then(|encrypted| crypto.decrypt_json(&encrypted, key))
+        .unwrap_or_else(|e| {
+            warn!("[Backup] Skipping unknown fields that can't be read: {e}");
+            Extra::default()
+        })
+}
+
 /// Attachment references with encrypted filenames, as the web app stores them
-fn attachments_for_backup(crypto: &CryptoService, attachments: &[Attachment], key: &[u8; 32]) -> Result<Value> {
+fn attachments_for_backup(
+    crypto: &CryptoService,
+    attachments: &[Attachment],
+    extra: &UnknownFields,
+    key: &[u8; 32],
+) -> Result<Value> {
     let refs = attachments.iter()
         .map(|attachment| Ok(BackupAttachmentRef {
             id: attachment.id.clone(),
@@ -357,12 +430,15 @@ fn attachments_for_backup(crypto: &CryptoService, attachments: &[Attachment], ke
             mime_type: attachment.mime_type.clone(),
             size: attachment.size,
             data: attachment.id.clone(),
+            extra: extra_for_backup(crypto, extra.attachments.get(&attachment.id), key)?,
         }))
         .collect::<Result<Vec<_>>>()?;
     Ok(serde_json::to_value(refs)?)
 }
 
-fn note_for_backup(crypto: &CryptoService, note: &Note, key: &[u8; 32]) -> Result<Value> {
+/// `in_conflict` is for a conflict that isn't settled. A backup leaves the conflict out, so
+/// all it can say of this side is that it's unsent.
+fn note_for_backup(crypto: &CryptoService, note: &Note, in_conflict: bool, key: &[u8; 32]) -> Result<Value> {
     Ok(serde_json::to_value(BackupNote {
         id: note.id.clone(),
         created_at: note.created_at.to_rfc3339(),
@@ -370,7 +446,7 @@ fn note_for_backup(crypto: &CryptoService, note: &Note, key: &[u8; 32]) -> Resul
         synced_at: note.synced_at.map(|dt| dt.to_rfc3339()),
         content: encrypted_string(crypto, &note.content, key)?,
         tags: tags_for_backup(crypto, &note.tags, key)?,
-        attachments: attachments_for_backup(crypto, &note.attachments, key)?,
+        attachments: attachments_for_backup(crypto, &note.attachments, &note.extra, key)?,
         pinned: note.pinned,
         deleted: note.deleted,
         deleted_at: note.deleted_at.map(|dt| dt.to_rfc3339()),
@@ -387,19 +463,26 @@ fn note_for_backup(crypto: &CryptoService, note: &Note, key: &[u8; 32]) -> Resul
         content_hash: note.content_hash.clone(),
         parent_hash: note.parent_hash.clone(),
         hash_chain: note.hash_chain.clone(),
+        needs_sync: Some(note.needs_sync || in_conflict),
+        only_binned: note.only_binned,
+        server_hash: note.accepted_token.clone(),
+        deleted_elsewhere: note.deleted_elsewhere,
+        extra: extra_for_backup(crypto, Some(&note.extra.fields), key)?,
     })?)
 }
 
-fn version_for_backup(crypto: &CryptoService, version: &NoteVersion, key: &[u8; 32]) -> Result<Value> {
+fn version_for_backup(crypto: &CryptoService, version: &NoteVersion, number: i32, key: &[u8; 32]) -> Result<Value> {
+    let version_key = format!("{}:{}", version.note_id, number);
     Ok(serde_json::to_value(BackupVersion {
-        version_key: version.version_key.clone(),
+        version_id: (version.version_key != version_key).then(|| version.version_key.clone()),
+        version_key,
         note_id: version.note_id.clone(),
-        version: version.version,
+        version: number,
         created_at: version.created_at.to_rfc3339(),
         synced_at: version.synced_at.to_rfc3339(),
         content: encrypted_string(crypto, &version.content, key)?,
         tags: tags_for_backup(crypto, &version.tags, key)?,
-        attachments: attachments_for_backup(crypto, &version.attachments, key)?,
+        attachments: attachments_for_backup(crypto, &version.attachments, &version.extra, key)?,
         syntax_language: version.syntax_language.as_ref().map(|s| s.to_string()),
         word_wrap: version.word_wrap,
         show_preview: version.show_preview,
@@ -407,7 +490,88 @@ fn version_for_backup(crypto: &CryptoService, version: &NoteVersion, key: &[u8; 
         reason: version.reason.to_string(),
         content_hash: version.content_hash.clone(),
         parent_hash: version.parent_hash.clone(),
+        extra: extra_for_backup(crypto, Some(&version.extra.fields), key)?,
     })?)
+}
+
+/// The number each of a note's versions gets in a backup, where no two may share one: web up
+/// to 1.6.2 would give up the whole restore, and the TUI would leave one out. Here two can.
+///
+/// `versions` is newest first. The oldest of those with one number keeps it, and the others
+/// get the next free one, so they stay newer. The note's own number isn't free: released
+/// clients take a version with it for a copy of the note as it is.
+fn numbers_for_backup(versions: &[NoteVersion], current: i32) -> Vec<i32> {
+    let mut taken: HashSet<i32> = versions.iter().map(|version| version.version).chain([current]).collect();
+    let mut kept = HashSet::new();
+    let mut numbers: Vec<i32> = versions.iter().rev()
+        .map(|version| {
+            let mut number = version.version;
+            if !kept.insert(number) {
+                while !taken.insert(number) {
+                    number = number.wrapping_add(1);
+                }
+            }
+            number
+        })
+        .collect();
+    numbers.reverse();
+    numbers
+}
+
+/// The ids to restore versions under, for those whose `versionKey` isn't their own. An id that
+/// is malformed, another note's or not the only one of its kind is ignored.
+fn own_version_ids(items: &[Value]) -> Vec<Option<String>> {
+    fn text<'a>(item: &'a Value, field: &str) -> &'a str {
+        item.get(field).and_then(Value::as_str).unwrap_or_default()
+    }
+    // What a sealed body can have for a version of that note, within the protocol's limits
+    let is_id = |item: &Value, id: &str| {
+        let is_of_note = || id.strip_prefix(text(item, "noteId")).is_some_and(|rest| rest.starts_with(':'));
+        id.len() <= MAX_ID_BYTES && !id.chars().any(char::is_control)
+            && (crate::models::validation::is_uuid(id) || is_of_note())
+    };
+
+    let mut holders: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        holders.entry(text(item, "versionId")).or_default().push(index);
+    }
+    let mut ids: Vec<Option<String>> = vec![None; items.len()];
+    for (id, indices) in &holders {
+        if let [index] = indices[..] {
+            ids[index] = is_id(&items[index], id).then(|| id.to_string());
+        }
+    }
+
+    // One that goes by its versionKey after all has that name to itself
+    let mut by_key: Vec<usize> = (0..items.len()).filter(|index| ids[*index].is_none()).collect();
+    while let Some(index) = by_key.pop() {
+        for &other in holders.get(text(&items[index], "versionKey")).into_iter().flatten() {
+            if ids[other].take().is_some() {
+                by_key.push(other);
+            }
+        }
+    }
+    ids
+}
+
+fn saved_search_for_backup(
+    crypto: &CryptoService,
+    search: &SyncSavedSearch,
+    state: SearchSyncState,
+    key: &[u8; 32],
+) -> Result<Value> {
+    let mut item = serde_json::to_value(search)?;
+    let state = serde_json::to_value(BackupSearchState {
+        content_hash: state.content_hash,
+        parent_hash: state.parent_hash,
+        hash_chain: state.hash_chain,
+        server_hash: state.sync_hash,
+        extra: extra_for_backup(crypto, Some(&state.extra.fields), key)?,
+    })?;
+    if let (Some(item), Value::Object(state)) = (item.as_object_mut(), state) {
+        item.extend(state);
+    }
+    Ok(item)
 }
 
 /// Settings under the names the web app reads. `theme` means something else there,
@@ -480,13 +644,16 @@ pub fn create_backup(
     let listed = note_repo.list_everything(key)?; // Include deleted notes
     let mut skipped = listed.unreadable;
     let notes = listed.notes;
+    let in_conflict: HashSet<String> = SyncRepository::new(db.connection()).get_conflict_note_ids()?.into_iter().collect();
 
     let mut note_items = Vec::with_capacity(notes.len());
     let mut version_items = Vec::new();
     for (i, note) in notes.iter().enumerate() {
-        note_items.push(note_for_backup(&crypto, note, key)?);
-        for version in version_repo.get_versions_for_note(&note.id, key)? {
-            version_items.push(version_for_backup(&crypto, &version, key)?);
+        note_items.push(note_for_backup(&crypto, note, in_conflict.contains(&note.id), key)?);
+        let mut versions = version_repo.get_versions_for_note(&note.id, key)?;
+        versions.retain(|version| !version.is_device_only());
+        for (version, number) in versions.iter().zip(numbers_for_backup(&versions, note.version)) {
+            version_items.push(version_for_backup(&crypto, version, number, key)?);
         }
         report(i + 1, notes.len(), "notes");
     }
@@ -516,10 +683,14 @@ pub fn create_backup(
     add_batches(&mut batches, "attachments", &attachment_items, ATTACHMENT_BATCH_SIZE, key)?;
     add_batches(&mut batches, "versions", &version_items, VERSION_BATCH_SIZE, key)?;
 
-    let saved_search_items = crate::repository::SavedSearchRepository::new(db.connection()).list_stored()?
+    let saved_search_repo = SavedSearchRepository::new(db.connection());
+    let saved_search_items = saved_search_repo.list_stored()?
         .iter()
-        .map(serde_json::to_value)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+        .map(|search| {
+            let state = saved_search_repo.sync_state(&search.id, key)?.unwrap_or_default();
+            saved_search_for_backup(&crypto, search, state, key)
+        })
+        .collect::<Result<Vec<_>>>()?;
     add_batches(&mut batches, "saved_searches", &saved_search_items, SAVED_SEARCH_BATCH_SIZE, key)?;
 
     let settings = settings_for_backup(&settings_repo.get()?);
@@ -665,6 +836,14 @@ pub struct RestoreKeys {
     pub vault_key: [u8; 32],
     /// The password for a vault this restore creates. Absent when there's one already.
     new_vault_password: Option<String>,
+}
+
+#[cfg(test)]
+impl RestoreKeys {
+    /// For a vault and a backup that was made of it
+    pub fn within(key: [u8; 32]) -> Self {
+        Self { backup_key: key, vault_key: key, new_vault_password: None }
+    }
 }
 
 /// Work out where a backup's contents come from and where they're going.
@@ -821,8 +1000,13 @@ fn read_tags(crypto: &CryptoService, tags: &Value, key: &[u8; 32]) -> (Vec<Strin
 }
 
 /// Read attachment references, returning them with plain filenames and how many
-/// couldn't be read.
-fn read_attachment_refs(crypto: &CryptoService, attachments: &Value, key: &[u8; 32]) -> (Vec<Attachment>, usize) {
+/// couldn't be read. Fields this version doesn't know go in `extra`.
+fn read_attachment_refs(
+    crypto: &CryptoService,
+    attachments: &Value,
+    extra: &mut UnknownFields,
+    key: &[u8; 32],
+) -> (Vec<Attachment>, usize) {
     let refs: Vec<BackupAttachmentRef> = match attachments {
         Value::String(json) => serde_json::from_str(json).unwrap_or_default(),
         Value::Array(_) => serde_json::from_value(attachments.clone()).unwrap_or_default(),
@@ -832,6 +1016,10 @@ fn read_attachment_refs(crypto: &CryptoService, attachments: &Value, key: &[u8; 
     let mut read = Vec::with_capacity(refs.len());
     let mut failed = 0;
     for attachment in refs {
+        let unknown = read_extra(crypto, &attachment.extra, key);
+        if !unknown.is_empty() {
+            extra.attachments.insert(attachment.id.clone(), unknown);
+        }
         match filename_from_sync(crypto, &attachment.filename, key) {
             Ok(filename) => read.push(Attachment {
                 id: attachment.id,
@@ -864,8 +1052,8 @@ fn optional_time(text: Option<String>) -> Option<DateTime<Utc>> {
 /// A saved search from a backup, in this vault's key. A backup from an older web client
 /// can hold plaintext, so text that isn't ciphertext is taken as that, and ciphertext that
 /// won't open is an error. A deleted row is never shown, so it stays as it is.
-fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) -> Result<crate::models::sync::SyncSavedSearch> {
-    let mut search: crate::models::sync::SyncSavedSearch = serde_json::from_value(item)?;
+fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) -> Result<SyncSavedSearch> {
+    let mut search: SyncSavedSearch = serde_json::from_value(item)?;
     if !crate::models::validation::is_uuid(&search.id) {
         anyhow::bail!("Saved search has no usable id");
     }
@@ -890,6 +1078,20 @@ fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) ->
     Ok(search)
 }
 
+/// What a backup says of a saved search's sync. One that's restored is unsent, unless this
+/// device has joined a sealed account (`SavedSearchRepository::restore_joined`).
+fn read_search_state(crypto: &CryptoService, item: &Value, key: &[u8; 32]) -> SearchSyncState {
+    let state = BackupSearchState::deserialize(item).unwrap_or_default();
+    SearchSyncState {
+        content_hash: state.content_hash,
+        parent_hash: state.parent_hash,
+        hash_chain: state.hash_chain,
+        sync_hash: state.server_hash,
+        needs_sync: true,
+        extra: UnknownFields { fields: read_extra(crypto, &state.extra, key), ..Default::default() },
+    }
+}
+
 /// Mark a restored note in the bin so that the first sync sends it. That leaves out what
 /// `remote_deleted_at` says came to the bin from elsewhere, and a restored note has that for
 /// its 30 days. With the server's hash equal to its own, being in the bin is all that counts
@@ -902,6 +1104,28 @@ fn send_from_the_bin(crypto: &CryptoService, note: &mut Note, key: &[u8; 32]) {
     }
     note.sync_hash = note.content_hash.clone();
     note.needs_sync = true;
+    note.only_binned = true;
+}
+
+/// The last hash or token a server had accepted, as far as a backup tells. It isn't certain:
+/// the web app can record a hash as `serverHash` that the server refused.
+///
+/// For a note that isn't unsent it can also be out of date, because the web app leaves it as
+/// it was when the server accepts an edit. The note's own hash alone won't do either, as the
+/// web app also stops calling a note unsent when the server refused it. So there it only
+/// counts if the two are equal.
+///
+/// Released TUIs write only `syncHash`, which stays behind when a note moves on after it was
+/// in the bin, so the same goes for that. Those since say whether the note is unsent.
+fn accepted_token(note: &BackupNote) -> Option<String> {
+    if note.needs_sync == Some(true) {
+        return note.server_hash.clone();
+    }
+    let hash = match note.needs_sync {
+        None => note.server_hash.as_ref().or(note.sync_hash.as_ref()),
+        Some(_) => note.server_hash.as_ref(),
+    };
+    hash.filter(|hash| note.content_hash.as_ref() == Some(hash)).cloned()
 }
 
 fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Note, usize)> {
@@ -909,16 +1133,20 @@ fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Not
 
     let content = read_content(crypto, &note.content, key)?;
     let (tags, lost_tags) = read_tags(crypto, &note.tags, key);
-    let (attachments, lost_attachments) = read_attachment_refs(crypto, &note.attachments, key);
+    let mut extra = UnknownFields { fields: read_extra(crypto, &note.extra, key), ..Default::default() };
+    let (attachments, lost_attachments) = read_attachment_refs(crypto, &note.attachments, &mut extra, key);
 
     let (syntax_language, syntax_unknown) = note.syntax_language.as_deref()
         .map(SyntaxLanguage::from_name)
         .unwrap_or_default();
 
+    let accepted_token = accepted_token(&note);
+    let synced_at = optional_time(note.synced_at);
+
     Ok((Note {
         created_at: note.created_at.parse()?,
         modified_at: note.modified_at.parse()?,
-        synced_at: optional_time(note.synced_at),
+        synced_at,
         deleted_at: optional_time(note.deleted_at),
         archived_at: optional_time(note.archived_at),
         locked_at: optional_time(note.locked_at),
@@ -940,10 +1168,17 @@ fn read_note(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(Not
         parent_hash: note.parent_hash,
         hash_chain: note.hash_chain,
         show_preview: None,
-        // Settled when the restore finishes, by comparing with the last sync
-        needs_sync: false,
+        // An edit the backup says is unsent stays so, or a deletion made on another device
+        // could take it. The rest is settled when the restore finishes, by comparing with the
+        // last sync. That goes for a note no server had too: it can have been sent since, and
+        // edited or deleted for good elsewhere
+        needs_sync: note.needs_sync.unwrap_or(false) && synced_at.is_some(),
         // A backup from an older build can have lost a note's list
         attachments_complete: false,
+        only_binned: note.only_binned,
+        deleted_elsewhere: note.deleted_elsewhere,
+        accepted_token,
+        extra,
     }, lost_tags + lost_attachments))
 }
 
@@ -954,7 +1189,8 @@ fn read_version(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(
 
     let content = read_content(crypto, &version.content, key)?;
     let (tags, lost_tags) = read_tags(crypto, &version.tags, key);
-    let (attachments, lost_attachments) = read_attachment_refs(crypto, &version.attachments, key);
+    let mut extra = UnknownFields { fields: read_extra(crypto, &version.extra, key), ..Default::default() };
+    let (attachments, lost_attachments) = read_attachment_refs(crypto, &version.attachments, &mut extra, key);
 
     Ok((NoteVersion {
         created_at: version.created_at.parse()?,
@@ -972,6 +1208,7 @@ fn read_version(crypto: &CryptoService, item: Value, key: &[u8; 32]) -> Result<(
         reason: version.reason.parse().unwrap_or(VersionReason::Sync),
         content_hash: version.content_hash,
         parent_hash: version.parent_hash,
+        extra,
     }, lost_tags + lost_attachments))
 }
 
@@ -1034,6 +1271,8 @@ pub fn restore_backup(
         .is_none_or(|metadata| metadata.last_sync_at.is_none());
     let contents = read_contents(backup, &keys.backup_key);
     let mut summary = RestoreSummary { failed: contents.failed, ..Default::default() };
+    let is_joined = note_repo.is_joined()?;
+    let mut restored_versions = Vec::new();
     let total = contents.notes.len() + contents.versions.len() + contents.attachments.len();
     let mut done = 0;
     let report = |done: usize, item: &str| {
@@ -1052,19 +1291,30 @@ pub fn restore_backup(
         match read_note(&crypto, item, &keys.backup_key) {
             Ok((mut note, lost)) => {
                 summary.failed += lost;
-                if never_synced && note.deleted {
+                if !is_joined && never_synced && note.deleted && !note.needs_sync {
                     send_from_the_bin(&crypto, &mut note, &keys.vault_key);
                 }
                 references.extend(note.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
-                let stored = note_repo.create(&note, &keys.vault_key)
-                    .or_else(|_| note_repo.store(&note, &keys.vault_key));
-                // A backup can be old, and a note in its bin shouldn't vanish at the next
-                // unlock, with a tombstone behind it, because of a date from back then
-                let stored = stored.and_then(|()| match note.deleted {
-                    true => note_repo.mark_arrived_in_bin(&note.id),
-                    false => Ok(()),
-                });
+                let stored = if is_joined {
+                    note_repo.restore_joined(&note, Utc::now(), &keys.vault_key)
+                } else {
+                    note_repo.get_if_readable(&note.id, &keys.vault_key)
+                        .and_then(|here| match here {
+                            Some(here) => version_repo.keep_replaced_by_backup(&here, &note, Utc::now(), &keys.vault_key),
+                            None => Ok(()),
+                        })
+                        .and_then(|()| {
+                            note_repo.create_as_given(&note, &keys.vault_key)
+                                .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key))
+                        })
+                        // A backup can be old, and a note in its bin shouldn't vanish at the next
+                        // unlock, with a tombstone behind it, because of a date from back then
+                        .and_then(|()| match note.deleted {
+                            true => note_repo.mark_arrived_in_bin(&note.id),
+                            false => Ok(()),
+                        })
+                };
                 match stored {
                     Ok(()) => summary.notes += 1,
                     Err(e) => {
@@ -1080,20 +1330,46 @@ pub fn restore_backup(
         }
     }
 
-    for item in contents.versions {
+    let own_ids = own_version_ids(&contents.versions);
+    // Of the last note whose history was looked at, as its versions tend to come together
+    let mut history: (String, Vec<NoteVersion>) = Default::default();
+    for (item, own_id) in contents.versions.into_iter().zip(own_ids) {
         done += 1;
         report(done, "versions");
 
         match read_version(&crypto, item, &keys.backup_key) {
-            Ok((version, lost)) => {
+            Ok((mut version, lost)) => {
+                if let Some(id) = own_id {
+                    version.version_key = id;
+                }
                 summary.failed += lost;
                 references.extend(version.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
-                if version_repo.get_version_by_key(&version.version_key)?.is_some() {
-                    continue;
+                // Another state can have its id, as two histories can go on from one number. Before
+                // joining, an id of what a device kept to itself is for this one's own versions, and
+                // the next restore may drop those
+                let is_only_for_here = !is_joined && version.is_device_only();
+                if is_only_for_here || version_repo.get_version_by_key(&version.version_key)?.is_some() {
+                    if history.0 != version.note_id {
+                        history = (version.note_id.clone(), version_repo.get_versions_for_note(&version.note_id, &keys.vault_key)?);
+                    }
+                    // One that `keep_replaced_by_backup` made goes for the backup's
+                    let counts = |held: &&NoteVersion| is_joined || !held.is_device_only();
+                    if history.1.iter().filter(counts).any(|held| held.says_the_same(&version)) {
+                        continue;
+                    }
+                    version.rename();
+                    history.1.push(version.clone());
                 }
-                match version_repo.insert_version_from_sync(&version, &keys.vault_key) {
-                    Ok(()) => summary.versions += 1,
+                let stored = version_repo.insert_version_from_sync(&version, &keys.vault_key).and_then(|()| match is_joined {
+                    true => Ok(()),
+                    false => version_repo.drop_replaced_like(&version, &keys.vault_key),
+                });
+                match stored {
+                    Ok(()) => {
+                        summary.versions += 1;
+                        restored_versions.push(version.version_key);
+                    }
                     Err(e) => {
                         warn!("[Backup] Could not store version {}: {e}", version.version_key);
                         summary.failed += 1;
@@ -1118,6 +1394,11 @@ pub fn restore_backup(
             let Some(reference) = references.get(&attachment.id) else {
                 return Ok(false);
             };
+            // Of a note or version that stayed as it is here. An account's other devices don't keep
+            // such a file either
+            if is_joined && !note_repo.attachment_in_use(&attachment.id)? {
+                return Ok(false);
+            }
 
             let encrypted: EncryptedData = serde_json::from_slice(&STANDARD.decode(&attachment.blob)?)?;
             let data = crypto.decrypt_binary(&encrypted, &keys.backup_key)?;
@@ -1141,12 +1422,25 @@ pub fn restore_backup(
         }
     }
 
-    let saved_search_repo = crate::repository::SavedSearchRepository::new(&transaction);
+    let saved_search_repo = SavedSearchRepository::new(&transaction);
     for item in contents.saved_searches {
+        let state = read_search_state(&crypto, &item, &keys.backup_key);
         match read_saved_search(&crypto, item, keys) {
             // Pending, so that it reaches an account, and on a later time than a copy
             // already here it wins, as any restored change does
-            Ok(search) => match saved_search_repo.apply(&search, true, None) {
+            Ok(search) if is_joined => match saved_search_repo.restore_joined(&search, &state, &keys.vault_key) {
+                Ok(stored) => summary.saved_searches += stored as usize,
+                Err(e) => {
+                    warn!("[Backup] Could not store a saved search: {e}");
+                    summary.failed += 1;
+                }
+            },
+            Ok(search) => match saved_search_repo.apply_stored(&search, true, None).and_then(|stored| {
+                if stored {
+                    saved_search_repo.set_sync_state(&search.id, &state, &keys.vault_key)?;
+                }
+                Ok(stored)
+            }) {
                 Ok(stored) => summary.saved_searches += stored as usize,
                 Err(e) => {
                     warn!("[Backup] Could not store a saved search: {e}");
@@ -1167,8 +1461,12 @@ pub fn restore_backup(
     }
 
     // The server may not have what came from the backup
-    note_repo.mark_changed_since_last_sync()?;
-    version_repo.mark_all_unpushed()?;
+    if is_joined {
+        note_repo.compare_restored(&restored_versions)?;
+    } else {
+        note_repo.mark_changed_since_last_sync()?;
+        version_repo.mark_all_unpushed()?;
+    }
 
     transaction.commit()?;
 
@@ -1390,7 +1688,7 @@ mod tests {
         let repo = SavedSearchRepository::new(db.connection());
         repo.create("Work", "#work -done", &key).unwrap();
         let gone = repo.create("Gone", "old", &key).unwrap();
-        repo.delete(&gone.id).unwrap();
+        repo.delete(&gone.id, &key).unwrap();
 
         let backup = create_backup(&db, &key, None).unwrap();
         assert_eq!(backup.summary.as_ref().unwrap().saved_searches, 2);
@@ -1443,15 +1741,15 @@ mod tests {
         old.deleted_at = Some(Utc::now() - chrono::Duration::days(365));
         let repo = NoteRepository::new(db.connection());
         repo.create(&old, &key).unwrap();
-        repo.store(&old, &key).unwrap();
+        repo.store_as_given(&old, &key).unwrap();
         let backup = create_backup(&db, &key, None).unwrap();
 
         let restored = empty_database();
         restore_with(&restored, &backup, &password);
 
         let repo = NoteRepository::new(restored.connection());
-        repo.purge_expired_bin(Utc::now() - chrono::Duration::days(30)).unwrap();
-        repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(30)).unwrap();
+        repo.purge_expired_bin(Utc::now() - chrono::Duration::days(30), &key).unwrap();
+        repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(30), &key).unwrap();
         assert!(repo.get(&old.id, &key).unwrap().is_some());
         assert!(repo.get_pending_deletions().unwrap().is_empty());
     }
@@ -1797,5 +2095,731 @@ mod tests {
         let plaintext = decrypt_jwe(&jwe, &key).unwrap();
         let record: Value = serde_json::from_slice(&plaintext).unwrap();
         assert_eq!(record["data"]["test"], "value");
+    }
+
+    /// A vault that has joined, with one of everything that says so, and the sync key.
+    fn joined_vault() -> (Database, [u8; 32], String, zeroize::Zeroizing<[u8; 32]>) {
+        use crate::crypto::sealed::{generate_sync_key, SyncKeys};
+        use crate::repository::sealed::SealedSyncRepository;
+
+        let (db, key, password) = envelope_vault();
+        add_full_note(&db, &key);
+        let sync_key = generate_sync_key();
+        SealedSyncRepository::new(db.connection())
+            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), &key)
+            .unwrap();
+        (db, key, password, sync_key)
+    }
+
+    /// Everything a backup file says, in the clear: the file itself, and each batch opened.
+    fn all_text_of(backup: &BackupData, key: &[u8; 32]) -> String {
+        let mut text = serde_json::to_string(backup).unwrap();
+        for batch in &backup.batches {
+            text.push_str(&serde_json::to_string(&decrypt_batch(&batch.data, key).unwrap()).unwrap());
+        }
+        text
+    }
+
+    #[test]
+    fn the_sync_key_is_in_no_backup_and_no_export() {
+        let (db, key, _, sync_key) = joined_vault();
+        let stored: String = db.connection()
+            .query_row("SELECT sync_key FROM sealed_sync", [], |row| row.get(0)).unwrap();
+        let stored: EncryptedData = serde_json::from_str(&stored).unwrap();
+        let export = NamedTempFile::new().unwrap();
+        crate::export::export_notes(&db, &key, export.path(), true).unwrap();
+
+        for text in [
+            all_text_of(&create_backup(&db, &key, None).unwrap(), &key),
+            std::fs::read_to_string(export.path()).unwrap(),
+        ] {
+            assert!(text.contains("photo.png") || text.contains("attachment-1"), "the text should be the vault's");
+            for form in [
+                stored.ciphertext.clone(), STANDARD.encode(*sync_key), URL_SAFE_NO_PAD.encode(*sync_key), hex::encode(*sync_key),
+            ] {
+                assert!(!text.contains(&form));
+            }
+        }
+    }
+
+    #[test]
+    fn a_vault_made_from_a_backup_starts_not_joined() {
+        use crate::repository::sealed::SealedSyncRepository;
+
+        let (db, key, password, _) = joined_vault();
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        let restored = empty_database();
+        restore_with(&restored, &backup, &password);
+        assert!(!SealedSyncRepository::new(restored.connection()).is_joined().unwrap());
+    }
+
+    #[test]
+    fn merging_a_backup_leaves_the_device_joined_and_has_it_pull_everything() {
+        use crate::repository::sealed::{SealedDevice, SealedSyncRepository};
+
+        let (db, key, password, sync_key) = joined_vault();
+        let repo = SealedSyncRepository::new(db.connection());
+        repo.set_cursor(Some("v2.3.40")).unwrap();
+        let device = repo.device().unwrap().unwrap();
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        restore_with(&db, &backup, &password);
+
+        let expected = SealedDevice { cursor: None, is_pulling_all: true, full_pulls: 1, ..device };
+        assert_eq!(repo.device().unwrap(), Some(expected));
+        assert_eq!(repo.sync_key(&key).unwrap().unwrap(), sync_key);
+    }
+
+    /// The items of one kind in a backup, opened.
+    fn items_of(backup: &BackupData, kind: &str, key: &[u8; 32]) -> Vec<Value> {
+        backup.batches.iter()
+            .filter(|batch| batch.batch_type == kind)
+            .flat_map(|batch| decrypt_batch(&batch.data, key).unwrap())
+            .collect()
+    }
+
+    /// The backup with its notes changed, as another client or release would write them.
+    fn with_notes(backup: BackupData, key: &[u8; 32], change: impl Fn(&mut Value)) -> BackupData {
+        with_items(backup, "notes", key, change)
+    }
+
+    fn with_items(mut backup: BackupData, kind: &str, key: &[u8; 32], change: impl Fn(&mut Value)) -> BackupData {
+        for batch in backup.batches.iter_mut().filter(|batch| batch.batch_type == kind) {
+            let mut items = decrypt_batch(&batch.data, key).unwrap();
+            items.iter_mut().for_each(&change);
+            batch.data = encrypt_batch(&items, key).unwrap();
+        }
+        backup
+    }
+
+    /// The notes of a vault that has synced: one the server has, one edited since, and one
+    /// that was edited and then put in the bin.
+    fn synced_vault() -> (Database, [u8; 32], String) {
+        let (db, key, password) = envelope_vault();
+        let repo = NoteRepository::new(db.connection());
+        for name in ["edited", "edited, then binned"] {
+            repo.create(&Note::new(name.to_string()), &key).unwrap();
+        }
+        for note in repo.get_pending(&key).unwrap().notes {
+            repo.mark_pushed(&note, Utc::now()).unwrap();
+        }
+        for mut note in repo.list(false, &key).unwrap() {
+            if note.content.starts_with("edited") {
+                note.tags.push("new".to_string());
+                repo.update(&note, &key).unwrap();
+            }
+            if note.content.ends_with("binned") {
+                repo.delete(&note.id, &key).unwrap();
+            }
+        }
+        (db, key, password)
+    }
+
+    /// The notes of a vault with something the server hasn't got, by their text.
+    fn unsent_in(db: &Database, key: &[u8; 32]) -> Vec<String> {
+        let repo = NoteRepository::new(db.connection());
+        let mut unsent: Vec<String> = repo.list(true, key).unwrap().into_iter()
+            .filter(|note| repo.has_unsent_change(&note.id).unwrap())
+            .map(|note| note.content)
+            .collect();
+        unsent.sort();
+        unsent
+    }
+
+    /// Without the mark, a deletion made on another device would take the edit with it.
+    #[test]
+    fn a_note_the_backup_records_as_unsent_stays_unsent() {
+        let (db, key, password) = synced_vault();
+        let backup = create_backup(&db, &key, None).unwrap();
+        for item in items_of(&backup, "notes", &key) {
+            assert!(item["needsSync"].is_boolean());
+        }
+
+        let restored = empty_database();
+        restore_with(&restored, &backup, &password);
+
+        assert_eq!(unsent_in(&restored, &key), ["edited", "edited, then binned"]);
+    }
+
+    #[test]
+    fn a_backup_without_the_mark_restores_as_it_always_has() {
+        let (db, key, password) = synced_vault();
+        let backup = with_notes(create_backup(&db, &key, None).unwrap(), &key, |note| {
+            note.as_object_mut().unwrap().remove("needsSync").unwrap();
+        });
+
+        let restored = empty_database();
+        restore_with(&restored, &backup, &password);
+
+        assert!(unsent_in(&restored, &key).is_empty());
+        // The one in the bin is to be sent all the same, for being in the bin
+        let pending = NoteRepository::new(restored.connection()).get_pending(&key).unwrap().notes;
+        assert_eq!(pending.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["edited, then binned"]);
+        assert!(pending[0].only_binned);
+    }
+
+    /// Two histories can go on from one number, and the backup's is somebody's only copy.
+    #[test]
+    fn a_version_whose_id_is_taken_by_another_gets_one_of_its_own() {
+        let vaults = [
+            { let (db, key, password, _) = joined_vault(); (db, key, password) },
+            synced_vault(),
+        ];
+        for (db, key, password) in vaults {
+            let id = notes_in(&db, &key).remove(0).id;
+            let versions = NoteVersionRepository::new(db.connection());
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            let version = |number: i32, content: &str| NoteVersion {
+                version_key: format!("{id}:{number}"), note_id: id.clone(), version: number, content: content.to_string(),
+                created_at: Utc::now(), synced_at: Utc::now(), tags: vec!["Tag".to_string()], attachments: vec![],
+                syntax_language: None, word_wrap: Some(true), show_preview: None, color: None, reason: VersionReason::Sync,
+                content_hash: None, parent_hash: None, extra: Default::default(),
+            };
+            for (number, content) in [(1, "Both"), (2, "The backup's"), (3, "Moved")] {
+                versions.insert_version_from_sync(&version(number, content), &key).unwrap();
+            }
+            let backup = create_backup(&db, &key, None).unwrap();
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            // The third is there under another number
+            for (number, content) in [(1, "Both"), (2, "From here"), (3, "Another"), (4, "Moved")] {
+                versions.insert_version_from_sync(&version(number, content), &key).unwrap();
+            }
+
+            for _ in 0..2 {
+                assert_eq!(restore_with(&db, &backup, &password).failed, 0);
+                let kept = history_in(&db, &id, &key);
+                assert_eq!(kept.iter().map(|(content, _)| content.as_str()).collect::<Vec<_>>(), ["Another", "Both", "From here", "Moved", "The backup's"]);
+                assert_eq!(kept[2].1, format!("{id}:2"), "what is here keeps its id");
+                assert_is_uuid(&kept[4].1);
+            }
+        }
+    }
+
+    fn assert_is_uuid(id: &str) {
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+    }
+
+    /// The history's texts, each with the id of its version, sorted
+    fn history_in(db: &Database, note_id: &str, key: &[u8; 32]) -> Vec<(String, String)> {
+        let mut history: Vec<(String, String)> = NoteVersionRepository::new(db.connection())
+            .get_versions_for_note(note_id, key).unwrap()
+            .into_iter().map(|version| (version.content, version.version_key)).collect();
+        history.sort();
+        history
+    }
+
+    /// The web client names so what it keeps to itself, and its backup has it. Here that name says
+    /// that nobody else has it, which a restore may then take for what it kept itself.
+    #[test]
+    fn a_version_that_the_backups_device_kept_to_itself_gets_an_id_like_the_others() {
+        let (there, key, _) = envelope_vault();
+        let mut note = notes_in(&there, &key).remove(0);
+        let own_id = format!("{}:local:{}", note.id, uuid::Uuid::new_v4());
+        note.content = "Kept to itself".to_string();
+        NoteVersionRepository::new(there.connection()).create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap().unwrap();
+        let backup = with_items(create_backup(&there, &key, None).unwrap(), "versions", &key, |item| item["versionId"] = json!(own_id));
+
+        // The vault that it comes from, one that has never seen the note, and one where the restore
+        // replaces the same state
+        let (replaced, ..) = envelope_vault();
+        NoteRepository::new(replaced.connection()).create(&note, &key).unwrap();
+        for db in [there, empty_database(), replaced] {
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            assert_eq!(restore_backup(&db, &backup, &RestoreKeys::within(key), None).unwrap().failed, 0);
+            let history = history_in(&db, &note.id, &key);
+            assert_eq!(history.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>(), ["Kept to itself"]);
+            assert_is_uuid(&history[0].1);
+            for _ in 0..3 {
+                restore_backup(&db, &backup, &RestoreKeys::within(key), None).unwrap();
+                assert_eq!(history_in(&db, &note.id, &key), history);
+            }
+        }
+
+        // Once joined, a version has the id that every device knows it by
+        let (joined, joined_key, ..) = joined_vault();
+        let keys = RestoreKeys { vault_key: joined_key, ..RestoreKeys::within(key) };
+        restore_backup(&joined, &backup, &keys, None).unwrap();
+        assert_eq!(history_in(&joined, &note.id, &joined_key), [("Kept to itself".to_string(), own_id)]);
+    }
+
+    /// Or its text would be on this device only, and gone with it.
+    #[test]
+    fn a_version_that_was_given_an_id_of_its_own_is_in_the_next_backup() {
+        for (db, key) in [{ let (db, key, ..) = joined_vault(); (db, key) }, { let (db, key, _) = envelope_vault(); (db, key) }] {
+            let versions = NoteVersionRepository::new(db.connection());
+            let keys = RestoreKeys::within(key);
+            let mut note = add_full_note(&db, &key);
+            // Named by its number, as today's sync names them
+            let have_only = |note: &Note| {
+                db.connection().execute("DELETE FROM note_versions", []).unwrap();
+                versions.create_version(note, Utc::now(), VersionReason::Sync, &key).unwrap();
+                db.connection().execute("UPDATE note_versions SET version_key = note_id || ':1'", []).unwrap();
+            };
+            have_only(&note);
+            let first = create_backup(&db, &key, None).unwrap();
+            note.content = "From here".to_string();
+            have_only(&note);
+            restore_backup(&db, &first, &keys, None).unwrap();
+            let history = history_in(&db, &note.id, &key);
+            let texts: Vec<&str> = history.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(texts, ["From here", "Full note"]);
+            assert_is_uuid(&history[1].1);
+
+            let second = create_backup(&db, &key, None).unwrap();
+            let items = decrypt_batch(&second.batches.iter().find(|batch| batch.batch_type == "versions").unwrap().data, &key).unwrap();
+            let item = items.iter().find(|item| item["versionId"] == history[1].1.as_str()).unwrap();
+            let number = item["version"].as_i64().unwrap();
+            assert_eq!(item["versionKey"], format!("{}:{number}", note.id));
+            assert_eq!(items.iter().filter(|item| item["version"] == number).count(), 1, "released clients know it by its number");
+
+            let new = empty_database();
+            for (db, backup) in [(&db, &second), (&new, &second), (&db, &first), (&new, &first), (&new, &second)] {
+                assert_eq!(restore_backup(db, backup, &keys, None).unwrap().failed, 0);
+                assert_eq!(history_in(db, &note.id, &key), history);
+            }
+        }
+    }
+
+    /// A version can lack what the vault stores of every one, and have what this client doesn't
+    /// know. It's the same version the next time all the same.
+    #[test]
+    fn a_backup_restored_again_adds_no_version_that_is_there() {
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        for (db, key) in [{ let (db, key, ..) = joined_vault(); (db, key) }, { let (db, key, _) = envelope_vault(); (db, key) }] {
+            let unknown = json!({ "caption": "Unknown here", "sizes": [1, 2.5] }).as_object().unwrap().clone().into_iter().collect();
+            let unknown = extra_for_backup(&CryptoService::new(), Some(&unknown), &key).unwrap();
+            let as_others_write_it: [(&str, Change); 7] = [
+                ("as it is", &|_| {}),
+                ("no type", &|item| { item.as_object_mut().unwrap().remove("syntaxLanguage"); }),
+                ("an unknown type", &|item| item["syntaxLanguage"] = "rust".into()),
+                ("another name of a type", &|item| item["syntaxLanguage"] = "js".into()),
+                ("no word wrap", &|item| { item.as_object_mut().unwrap().remove("wordWrap"); }),
+                ("an unknown colour", &|item| item["color"] = "ultraviolet".into()),
+                ("unknown fields", &|item| {
+                    item["extra"] = unknown.clone();
+                    item["attachments"][0]["extra"] = unknown.clone();
+                }),
+            ];
+            let versions = NoteVersionRepository::new(db.connection());
+            let note = add_full_note(&db, &key);
+            for (name, change) in as_others_write_it {
+                db.connection().execute("DELETE FROM note_versions", []).unwrap();
+                versions.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap();
+                let backup = with_items(create_backup(&db, &key, None).unwrap(), "versions", &key, change);
+                db.connection().execute("DELETE FROM note_versions", []).unwrap();
+                let counts = [(); 3].map(|()| {
+                    assert_eq!(restore_backup(&db, &backup, &RestoreKeys::within(key), None).unwrap().failed, 0);
+                    versions.get_versions_for_note(&note.id, &key).unwrap().len()
+                });
+                assert_eq!(counts, [1, 1, 1], "{name}");
+            }
+        }
+    }
+
+    /// A backup carries no conflict, so all it can say of the local side is that it's unsent.
+    #[test]
+    fn a_note_in_conflict_is_unsent_in_the_backup() {
+        let (db, key, password) = synced_vault();
+        db.connection().execute(
+            "INSERT INTO note_sync_metadata (note_id, synced_at, sync_hash, server_version, last_sync_status)
+             SELECT id, '', '', 0, 'conflict' FROM notes WHERE needs_sync = 0",
+            [],
+        ).unwrap();
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        let restored = empty_database();
+        restore_with(&restored, &backup, &password);
+
+        assert_eq!(unsent_in(&restored, &key).len(), 3);
+    }
+
+    /// It can have been sent since the backup, and then edited or deleted for good on another
+    /// device. A mark would bring it back, or start a conflict.
+    #[test]
+    fn a_note_no_server_had_is_restored_without_the_mark() {
+        let (db, key, password) = envelope_vault();
+        let backup = create_backup(&db, &key, None).unwrap();
+        assert_eq!(items_of(&backup, "notes", &key)[0]["needsSync"], json!(true));
+
+        for last_sync_at in [None, Some("2099-01-01T00:00:00Z".parse().unwrap())] {
+            let restored = empty_database();
+            SyncRepository::new(restored.connection())
+                .update_metadata(&crate::models::sync::SyncMetadata { last_sync_at, ..Default::default() })
+                .unwrap();
+            restore_with(&restored, &backup, &password);
+
+            assert!(!notes_in(&restored, &key)[0].needs_sync, "last synced {last_sync_at:?}");
+        }
+    }
+
+    /// The accepted token of the one note in `backup`, once it's restored.
+    fn restored_token(backup: &BackupData, key: &[u8; 32], password: &str) -> Option<String> {
+        let restored = empty_database();
+        restore_with(&restored, backup, password);
+        let id = notes_in(&restored, key).remove(0).id;
+        NoteRepository::new(restored.connection()).accepted_token(&id).unwrap()
+    }
+
+    #[test]
+    fn the_accepted_token_comes_back_from_a_backup() {
+        let (db, key, password) = envelope_vault();
+        let repo = NoteRepository::new(db.connection());
+        let sent = repo.list(false, &key).unwrap().remove(0);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        let token = repo.accepted_token(&sent.id).unwrap();
+        assert!(token.is_some());
+        let mut edited = repo.get(&sent.id, &key).unwrap().unwrap();
+        edited.content.push_str(", edited");
+        repo.update(&edited, &key).unwrap();
+
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        assert_eq!(items_of(&backup, "notes", &key)[0]["serverHash"], json!(token));
+        assert_eq!(restored_token(&backup, &key, &password), token);
+    }
+
+    /// The token restored from a backup of a note whose own hash is "h2", where another client
+    /// or release wrote `state`.
+    fn token_from(state: Value) -> Option<String> {
+        let (db, key, password) = envelope_vault();
+        let repo = NoteRepository::new(db.connection());
+        let sent = repo.list(false, &key).unwrap().remove(0);
+        repo.mark_pushed(&sent, Utc::now()).unwrap();
+        let backup = with_notes(create_backup(&db, &key, None).unwrap(), &key, |note| {
+            let note = note.as_object_mut().unwrap();
+            for field in ["needsSync", "serverHash", "syncHash"] {
+                note.remove(field);
+            }
+            note.insert("contentHash".to_string(), json!("h2"));
+            note.extend(state.as_object().unwrap().clone());
+        });
+        restored_token(&backup, &key, &password)
+    }
+
+    #[test]
+    fn a_web_backups_server_hash_is_the_accepted_token_while_the_note_is_unsent() {
+        let h1 = Some("h1".to_string());
+        assert_eq!(token_from(json!({ "needsSync": true, "serverHash": "h1" })), h1);
+        assert_eq!(token_from(json!({ "needsSync": true })), None);
+    }
+
+    /// The web app sets it when a note with nothing unsent is edited, and leaves it there when
+    /// the server accepts the edit. h1 was accepted, then the edit to h2.
+    #[test]
+    fn a_web_backups_server_hash_from_before_the_last_push_is_not_the_accepted_token() {
+        assert_eq!(token_from(json!({ "needsSync": false, "serverHash": "h1" })), None);
+        assert_eq!(token_from(json!({ "serverHash": "h1" })), None);
+    }
+
+    /// Nor is the note's own hash: the web app also stops calling a note unsent when the
+    /// server has refused it.
+    #[test]
+    fn a_settled_note_in_a_web_backup_vouches_for_its_hash_only_with_the_server_hash() {
+        assert_eq!(token_from(json!({ "needsSync": false })), None);
+        assert_eq!(token_from(json!({ "needsSync": false, "serverHash": "h2" })), Some("h2".to_string()));
+    }
+
+    /// All that released TUIs write. It's set by putting a note in the bin, and can be older
+    /// than what the server has.
+    #[test]
+    fn a_released_tuis_sync_hash_is_the_accepted_token_only_if_it_is_the_notes_own() {
+        assert_eq!(token_from(json!({ "syncHash": "h2" })), Some("h2".to_string()));
+        assert_eq!(token_from(json!({ "syncHash": "h1" })), None);
+        assert_eq!(token_from(json!({})), None);
+    }
+
+    /// Whatever is known of the accepted token here is known after a restore, and no more.
+    #[test]
+    fn a_notes_sync_state_comes_back_exactly_from_this_clients_backup() {
+        let (db, key, password) = envelope_vault();
+        let conn = db.connection();
+        let own = |note: &Note| note.content_hash.clone();
+        let first = NoteRepository::new(conn).list(false, &key).unwrap().remove(0);
+        let synced_at = Some("2026-01-01T00:00:00Z".parse().unwrap());
+        for (needs_sync, token, sync_hash) in [
+            (false, own(&first), None),
+            (false, own(&first), Some("older".to_string())),
+            (false, None, own(&first)),
+            (false, None, None),
+            (true, Some("taken".to_string()), Some("older".to_string())),
+            (true, Some("taken".to_string()), own(&first)),
+            (true, None, own(&first)),
+            (true, own(&first), own(&first)),
+        ] {
+            let note = Note { needs_sync, synced_at, accepted_token: token.clone(), sync_hash: sync_hash.clone(), ..first.clone() };
+            NoteRepository::new(conn).store_as_given(&note, &key).unwrap();
+
+            let restored = empty_database();
+            restore_with(&restored, &create_backup(&db, &key, None).unwrap(), &password);
+
+            let read = notes_in(&restored, &key).remove(0);
+            assert_eq!((read.needs_sync, read.accepted_token, read.sync_hash), (needs_sync, token, sync_hash));
+        }
+    }
+
+    const OTHER_ID: &str = "0b9e4d6c-7a21-4f3e-8c55-1d2e3f4a5b6c";
+
+    fn unknown(field: &str) -> serde_json::Map<String, Value> {
+        json!({ field: "a secret" }).as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn what_sealed_sync_adds_to_items_comes_back_from_a_backup() {
+        use crate::models::UnknownFields;
+        use crate::repository::{saved_search::SearchSyncState, SavedSearchRepository};
+
+        let (db, key, password) = envelope_vault();
+        let note = add_full_note(&db, &key);
+        let extra = UnknownFields {
+            fields: unknown("later"),
+            attachments: [("attachment-1".to_string(), unknown("width"))].into(),
+        };
+        let conn = db.connection();
+        let notes = NoteRepository::new(conn);
+        let stored = notes.get(&note.id, &key).unwrap().unwrap();
+        notes.store_as_given(&Note { deleted: true, only_binned: true, deleted_elsewhere: true, extra: extra.clone(), ..stored }, &key).unwrap();
+
+        let versions = NoteVersionRepository::new(conn);
+        let mut version = versions.get_versions_for_note(&note.id, &key).unwrap().remove(0);
+        version.version_key = OTHER_ID.to_string();
+        version.extra = extra.clone();
+        version.content_hash = Some("token".to_string());
+        version.parent_hash = Some("before".to_string());
+        versions.insert_version_from_sync(&version, &key).unwrap();
+
+        let searches = SavedSearchRepository::new(conn);
+        let search = searches.create("Work", "#work", &key).unwrap();
+        let state = SearchSyncState {
+            content_hash: Some("token".to_string()),
+            parent_hash: Some("before".to_string()),
+            hash_chain: Some(vec!["token".to_string(), "before".to_string()]),
+            sync_hash: Some("before".to_string()),
+            needs_sync: true,
+            extra: UnknownFields { fields: unknown("later"), ..Default::default() },
+        };
+        searches.set_sync_state(&search.id, &state, &key).unwrap();
+
+        let backup = create_backup(&db, &key, None).unwrap();
+        assert!(!all_text_of(&backup, &key).contains("a secret"));
+        // Under the names the web app uses, the unknown fields of a file with the file
+        let item = &items_of(&backup, "notes", &key)[0];
+        assert_eq!((&item["onlyBinned"], &item["deletionHeld"]), (&json!(true), &json!(true)));
+        assert!(item["extra"].is_string() && item["attachments"][0]["extra"].is_string());
+        assert!(items_of(&backup, "versions", &key).iter().any(|version| version["attachments"][0]["extra"].is_string()));
+
+        let restored = empty_database();
+        assert_eq!(restore_with(&restored, &backup, &password).failed, 0);
+        let conn = restored.connection();
+        let read = NoteRepository::new(conn).get(&note.id, &key).unwrap().unwrap();
+        assert_eq!((read.only_binned, read.deleted_elsewhere, read.extra), (true, true, extra.clone()));
+        let read = NoteVersionRepository::new(conn).get_version_with_key(OTHER_ID, &key).unwrap().unwrap();
+        assert_eq!((read.content_hash, read.parent_hash, read.extra), (version.content_hash, version.parent_hash, extra));
+        assert_eq!(SavedSearchRepository::new(conn).sync_state(&search.id, &key).unwrap().unwrap(), state);
+    }
+
+    /// Unknown fields that won't open are no reason to lose the note.
+    #[test]
+    fn a_damaged_extra_costs_only_itself() {
+        let (db, key, password) = envelope_vault();
+        add_full_note(&db, &key);
+        for damaged in [json!("damaged"), json!({ "not": "text" })] {
+            let backup = with_notes(create_backup(&db, &key, None).unwrap(), &key, |note| {
+                note["extra"] = damaged.clone();
+                for attachment in note["attachments"].as_array_mut().unwrap() {
+                    attachment["extra"] = damaged.clone();
+                }
+            });
+
+            let restored = empty_database();
+            restore_with(&restored, &backup, &password);
+
+            let notes = notes_in(&restored, &key);
+            assert_eq!(notes.len(), 2);
+            assert!(notes.iter().all(|note| note.extra.is_empty()));
+            assert_eq!(notes.iter().map(|note| note.attachments.len()).sum::<usize>(), 1);
+        }
+    }
+
+    /// Nothing is added for a vault that hasn't joined, but the mark.
+    #[test]
+    fn a_backup_says_nothing_of_sealed_sync_where_there_is_nothing_to_say() {
+        let (db, key, _) = envelope_vault();
+        add_full_note(&db, &key);
+        crate::repository::SavedSearchRepository::new(db.connection()).create("Work", "#work", &key).unwrap();
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        for item in ["notes", "versions", "saved_searches"].iter().flat_map(|kind| items_of(&backup, kind, &key)) {
+            for field in ["extra", "onlyBinned", "deletionHeld"] {
+                assert!(item.get(field).is_none(), "{field}");
+            }
+        }
+        let search = &items_of(&backup, "saved_searches", &key)[0];
+        assert!(["contentHash", "parentHash", "hashChain", "serverHash"].iter().all(|field| search.get(field).is_none()));
+    }
+
+    /// A note at version 3 with four versions, newest first: three share the number 3, the
+    /// oldest of them from before sealed sync, and one has 1.
+    fn vault_with_shared_numbers() -> (Database, [u8; 32], String, Note, Vec<NoteVersion>) {
+        let (db, key, password) = envelope_vault();
+        let note = Note { version: 3, ..Note::new("Now".to_string()) };
+        NoteRepository::new(db.connection()).create(&note, &key).unwrap();
+        let repo = NoteVersionRepository::new(db.connection());
+        repo.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap();
+        let made = repo.get_version(&note.id, 3, &key).unwrap().unwrap();
+        db.connection().execute("DELETE FROM note_versions", []).unwrap();
+
+        let uuid = || uuid::Uuid::new_v4().to_string();
+        for (version_key, version, day) in [
+            (format!("{}:1", note.id), 1, 1), (format!("{}:3", note.id), 3, 2), (uuid(), 3, 3), (uuid(), 3, 4),
+        ] {
+            repo.insert_version_from_sync(&NoteVersion {
+                version_key,
+                version,
+                created_at: format!("2026-01-0{day}T00:00:00Z").parse().unwrap(),
+                content: format!("Day {day}"),
+                content_hash: Some(format!("token-{day}")),
+                ..made.clone()
+            }, &key).unwrap();
+        }
+        let versions = repo.get_versions_for_note(&note.id, &key).unwrap();
+        (db, key, password, note, versions)
+    }
+
+    /// Another client restoring it would send it under a number.
+    #[test]
+    fn a_version_only_this_device_has_is_not_in_a_backup() {
+        let (db, key, _, mut note, _) = vault_with_shared_numbers();
+        let before = items_of(&create_backup(&db, &key, None).unwrap(), "versions", &key);
+        let versions = NoteVersionRepository::new(db.connection());
+        // The oldest with its number, had it been counted
+        note.content = "Only here".to_string();
+        let made = versions.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap().unwrap();
+        db.connection().execute(
+            "UPDATE note_versions SET created_at = '2025-01-01T00:00:00Z' WHERE version_key = ?1", [&made],
+        ).unwrap();
+
+        let after = items_of(&create_backup(&db, &key, None).unwrap(), "versions", &key);
+
+        let named = |items: &[Value]| -> Vec<(Value, Value)> {
+            items.iter().map(|item| (item["versionKey"].clone(), item["versionId"].clone())).collect()
+        };
+        assert_eq!(named(&after), named(&before));
+        assert_eq!(versions.get_versions_for_note(&note.id, &key).unwrap().len(), before.len() + 1);
+    }
+
+    /// Released clients look a version up by its number.
+    #[test]
+    fn versions_in_a_backup_go_by_a_number_of_their_own() {
+        let (db, key, _, note, versions) = vault_with_shared_numbers();
+
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        let items = items_of(&backup, "versions", &key);
+        let written: Vec<(i64, Option<&str>)> = items.iter()
+            .map(|item| {
+                let number = item["version"].as_i64().unwrap();
+                assert_eq!(item["versionKey"], format!("{}:{number}", note.id));
+                (number, item.get("versionId").and_then(Value::as_str))
+            })
+            .collect();
+        assert_eq!(written, [
+            (5, Some(versions[0].version_key.as_str())), (4, Some(versions[1].version_key.as_str())), (3, None), (1, None),
+        ]);
+        // The vault is as it was
+        let numbers: Vec<i32> = NoteVersionRepository::new(db.connection()).get_versions_for_note(&note.id, &key).unwrap()
+            .iter().map(|version| version.version).collect();
+        assert_eq!(numbers, [3, 3, 3, 1]);
+    }
+
+    #[test]
+    fn versions_come_back_with_their_ids_hashes_and_order() {
+        let (db, key, password, note, versions) = vault_with_shared_numbers();
+        let backup = create_backup(&db, &key, None).unwrap();
+
+        let restored = empty_database();
+        assert_eq!(restore_with(&restored, &backup, &password).versions, 4);
+
+        let read = NoteVersionRepository::new(restored.connection()).get_versions_for_note(&note.id, &key).unwrap();
+        let history = |versions: &[NoteVersion]| -> Vec<(String, Option<String>, String)> {
+            versions.iter()
+                .map(|version| (version.version_key.clone(), version.content_hash.clone(), version.content.clone()))
+                .collect()
+        };
+        assert_eq!(history(&read), history(&versions));
+
+        // Again, into a vault that has them, adds nothing
+        assert_eq!(restore_with(&restored, &backup, &password).versions, 0);
+    }
+
+    /// Released clients take a version with the note's number for a copy of the note as it is.
+    #[test]
+    fn a_version_is_not_moved_to_the_notes_own_number() {
+        let (db, _, _, _, versions) = vault_with_shared_numbers();
+        drop(db);
+        let numbered = |numbers: &[i32]| -> Vec<NoteVersion> {
+            numbers.iter().map(|&version| NoteVersion { version, ..versions[0].clone() }).collect()
+        };
+
+        assert_eq!(numbers_for_backup(&numbered(&[2, 2]), 3), [4, 2]);
+        assert_eq!(numbers_for_backup(&numbered(&[2, 2]), 2), [3, 2]);
+        assert_eq!(numbers_for_backup(&numbered(&[3, 2, 1]), 3), [3, 2, 1]);
+    }
+
+    /// Only what shares a number moves, whatever that does to the order.
+    #[test]
+    fn a_version_with_a_number_to_itself_keeps_it() {
+        let (_, _, _, _, versions) = vault_with_shared_numbers();
+        let numbered = |numbers: &[i32]| -> Vec<NoteVersion> {
+            numbers.iter().map(|&version| NoteVersion { version, ..versions[0].clone() }).collect()
+        };
+
+        assert_eq!(numbers_for_backup(&numbered(&[5, 3, 2, 2, 1]), 5), [5, 3, 4, 2, 1]);
+    }
+
+    /// Neither gets it, though it would only do for one of them.
+    #[test]
+    fn a_version_id_on_versions_of_two_notes_is_ignored() {
+        let (one, two) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let item = |note: &str, number: i32| json!({
+            "versionKey": format!("{note}:{number}"), "noteId": note, "version": number, "versionId": format!("{one}:9"),
+        });
+
+        assert_eq!(own_version_ids(&[item(&one, 1), item(&two, 1)]), [None, None]);
+    }
+
+    #[test]
+    fn a_version_id_that_makes_no_sense_is_ignored() {
+        let (note, other) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let (good, twice) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+        let item = |number: i32, id: Value| json!({
+            "versionKey": format!("{note}:{number}"), "noteId": note, "version": number, "versionId": id,
+        });
+
+        let ids = own_version_ids(&[
+            item(1, json!(good)),
+            item(2, json!("nonsense")),
+            item(3, json!(7)),
+            item(4, json!(format!("{other}:1"))),
+            item(5, json!(twice)),
+            item(6, json!(twice)),
+            // Its id is that of one that has to go by its versionKey
+            item(7, json!(format!("{note}:2"))),
+            // And its id in turn is that of the one above
+            item(8, json!(format!("{note}:7"))),
+            // Free, as the first goes by its id
+            item(9, json!(format!("{note}:1"))),
+            item(10, Value::Null),
+            // As iOS names a version it keeps to itself
+            item(11, json!(format!("{note}:local:{other}"))),
+            item(12, json!(format!("{note}:{}", "9".repeat(200)))),
+            item(13, json!(format!("{note}:line\nbreak"))),
+        ]);
+
+        let mut expected = vec![None; 13];
+        expected[0] = Some(good);
+        expected[8] = Some(format!("{note}:1"));
+        expected[10] = Some(format!("{note}:local:{other}"));
+        assert_eq!(ids, expected);
     }
 }

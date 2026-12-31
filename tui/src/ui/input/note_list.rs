@@ -4,7 +4,7 @@ use anyhow::Result;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rust_i18n::t;
 
-use crate::repository::NoteRepository;
+use crate::repository::History;
 use crate::ui::app::App;
 use crate::ui::input::text_input::{handle_text_input, TextInputResult};
 use crate::ui::operations;
@@ -459,7 +459,8 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 if matches!(app.view_mode, ViewMode::VersionHistory) {
                     if !app.loaded_versions.is_empty() && app.selected_version < app.loaded_versions.len() {
                         let version_number = app.loaded_versions[app.selected_version].version;
-                        match operations::notes::restore_version(app, version_number) {
+                        let version_key = app.loaded_versions[app.selected_version].version_key.clone();
+                        match operations::notes::restore_version(app, &version_key) {
                             Ok(()) => {
                                 app.notify(t!("version.restored", number = version_number).to_string());
                                 app.view_mode = ViewMode::NoteList;
@@ -648,27 +649,24 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     let filtered = app.filtered_notes();
                     if !filtered.is_empty() && app.selected_note < filtered.len() {
                         let note_id = filtered[app.selected_note].id.clone();
-                        if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
-                            note.pinned = !note.pinned;
+                        let pinned = !filtered[app.selected_note].pinned;
+                        let changed = operations::notes::change_listed(app, &note_id, History::Unchanged, |note| {
                             // Note: Don't update modified_at for UI state changes (pinning)
                             // Only content/tag modifications should trigger timestamp updates
+                            note.pinned = pinned;
+                            Ok(())
+                        });
+                        if let Err(e) = changed {
+                            app.error = Some(t!("note.pin_failed", error = e.to_string()).to_string());
+                        }
 
-                            // Save to database
-                            if let (Some(db), Some(key)) = (&app.db, &app.key) {
-                                let repo = NoteRepository::new(db.connection());
-                                if let Err(e) = repo.update(note, key) {
-                                    app.error = Some(t!("note.pin_failed", error = e.to_string()).to_string());
-                                }
-                            }
+                        // Pinning changes the order
+                        app.invalidate_filter_cache();
+                        app.keep_selection_on_note();
 
-                            // Pinning changes the order
-                            app.invalidate_filter_cache();
-                            app.keep_selection_on_note();
-
-                            // Trigger sync to push pin change to server
-                            if app.settings.sync_enabled {
-                                app.trigger_sync();
-                            }
+                        // Trigger sync to push pin change to server
+                        if app.settings.sync_enabled {
+                            app.trigger_sync();
                         }
                     }
                 }
@@ -710,18 +708,15 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 if matches!(app.view_mode, ViewMode::NoteList) {
                     let filtered = app.filtered_notes();
                     if !filtered.is_empty() && app.selected_note < filtered.len() {
-                    let note_id = filtered[app.selected_note].id.clone();
-                    if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
-                        note.set_syntax(note.syntax_language.next());
-
-                        // Save to database
-                        if let (Some(db), Some(key)) = (&app.db, &app.key) {
-                            let repo = NoteRepository::new(db.connection());
-                            if let Err(e) = repo.update(note, key) {
-                                app.error = Some(t!("syntax.change_failed", error = e.to_string()).to_string());
-                            }
+                        let note_id = filtered[app.selected_note].id.clone();
+                        let language = filtered[app.selected_note].syntax_language.next();
+                        let changed = operations::notes::change_listed(app, &note_id, History::Unchanged, |note| {
+                            note.set_syntax(language);
+                            Ok(())
+                        });
+                        if let Err(e) = changed {
+                            app.error = Some(t!("syntax.change_failed", error = e.to_string()).to_string());
                         }
-                    }
                     }
                 }
             }
@@ -730,18 +725,15 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                 if matches!(app.view_mode, ViewMode::NoteList) {
                     let filtered = app.filtered_notes();
                     if !filtered.is_empty() && app.selected_note < filtered.len() {
-                    let note_id = filtered[app.selected_note].id.clone();
-                    if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
-                        note.set_syntax(note.syntax_language.prev());
-
-                        // Save to database
-                        if let (Some(db), Some(key)) = (&app.db, &app.key) {
-                            let repo = NoteRepository::new(db.connection());
-                            if let Err(e) = repo.update(note, key) {
-                                app.error = Some(t!("syntax.change_failed", error = e.to_string()).to_string());
-                            }
+                        let note_id = filtered[app.selected_note].id.clone();
+                        let language = filtered[app.selected_note].syntax_language.prev();
+                        let changed = operations::notes::change_listed(app, &note_id, History::Unchanged, |note| {
+                            note.set_syntax(language);
+                            Ok(())
+                        });
+                        if let Err(e) = changed {
+                            app.error = Some(t!("syntax.change_failed", error = e.to_string()).to_string());
                         }
-                    }
                     }
                 }
             }
@@ -772,16 +764,12 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                         let new_color = cycle_color_forward(current_color.as_ref(), app);
 
                         // Update note
-                        if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
+                        let changed = operations::notes::change_listed(app, &note_id, History::Unchanged, |note| {
                             note.color = new_color.clone();
-
-                            // Save to database
-                            if let (Some(db), Some(key)) = (&app.db, &app.key) {
-                                let repo = NoteRepository::new(db.connection());
-                                if let Err(e) = repo.update(note, key) {
-                                    app.error = Some(format!("Failed to update note color: {}", e));
-                                }
-                            }
+                            Ok(())
+                        });
+                        if let Err(e) = changed {
+                            app.error = Some(format!("Failed to update note color: {}", e));
                         }
 
                         // Show status message
@@ -835,16 +823,12 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     let new_color = cycle_color_backward(current_color.as_ref(), app);
 
                     // Update note
-                    if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
+                    let changed = operations::notes::change_listed(app, &note_id, History::Unchanged, |note| {
                         note.color = new_color.clone();
-
-                        // Save to database
-                        if let (Some(db), Some(key)) = (&app.db, &app.key) {
-                            let repo = NoteRepository::new(db.connection());
-                            if let Err(e) = repo.update(note, key) {
-                                app.error = Some(format!("Failed to update note color: {}", e));
-                            }
-                        }
+                        Ok(())
+                    });
+                    if let Err(e) = changed {
+                        app.error = Some(format!("Failed to update note color: {}", e));
                     }
 
                     // Show status message
@@ -891,20 +875,20 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
                     let filtered = app.filtered_notes();
                     if !filtered.is_empty() && app.selected_note < filtered.len() {
                         let note_id = filtered[app.selected_note].id.clone();
-                        if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
-                            note.toggle_lock();
-                            // Save to database
-                            if let (Some(db), Some(key)) = (&app.db, &app.key) {
-                                let repo = NoteRepository::new(db.connection());
-                                if let Err(e) = repo.update(note, key) {
-                                    app.error = Some(t!("note.lock_failed", error = e.to_string()).to_string());
-                                }
+                        let was_locked = filtered[app.selected_note].locked;
+                        let changed = operations::notes::change_listed(app, &note_id, History::Unchanged, |note| {
+                            if note.locked == was_locked {
+                                note.toggle_lock();
                             }
-
-                            // Locking touches the note, which changes the order
-                            app.invalidate_filter_cache();
-                            app.keep_selection_on_note();
+                            Ok(())
+                        });
+                        if let Err(e) = changed {
+                            app.error = Some(t!("note.lock_failed", error = e.to_string()).to_string());
                         }
+
+                        // Locking touches the note, which changes the order
+                        app.invalidate_filter_cache();
+                        app.keep_selection_on_note();
                     }
                 }
             }
@@ -1212,18 +1196,14 @@ pub fn handle_note_list_key(app: &mut App, key: KeyEvent) -> Result<()> {
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use tempfile::tempdir;
     use crate::models::Note;
+    use crate::repository::NoteRepository;
     use crate::ui::state::FocusedPanel;
 
     /// Create a test app with minimal setup
     fn create_test_app() -> App {
-        let temp_dir = tempdir().expect("Failed to create temp dir");
-        let db_path = temp_dir.path().join("test.db");
-        let mut app = App::new(db_path, None).expect("Failed to create app");
+        let mut app = App::in_test_folder();
         app.state = AppState::NoteList;
-        // Leak the temp_dir so it stays alive for the test
-        std::mem::forget(temp_dir);
         app
     }
 
@@ -1354,7 +1334,7 @@ mod tests {
         let key_bytes = app.key.unwrap();
         let mut synced = NoteRepository::new(db.connection()).get(&before.id, &key_bytes).unwrap().unwrap();
         synced.needs_sync = false;
-        NoteRepository::new(db.connection()).store(&synced, &key_bytes).unwrap();
+        NoteRepository::new(db.connection()).store_as_given(&synced, &key_bytes).unwrap();
 
         app.note_input = before.content.clone();
         app.current_tags = before.tags.clone();
@@ -1454,11 +1434,8 @@ mod tests {
 
     #[test]
     fn test_bracket_right_cycles_syntax_forward() {
-        let mut app = create_test_app();
-        // Add a test note
-        let mut note = Note::new("Test content".to_string());
-        note.syntax_language = crate::models::SyntaxLanguage::Plain;
-        app.notes.push(note);
+        let mut app = app_with_notes(&["Test content"]);
+        app.notes[0].syntax_language = crate::models::SyntaxLanguage::Plain;
         app.view_mode = ViewMode::NoteList;
 
         let initial_syntax = app.notes[0].syntax_language;
@@ -1470,11 +1447,8 @@ mod tests {
 
     #[test]
     fn test_bracket_left_cycles_syntax_backward() {
-        let mut app = create_test_app();
-        // Add a test note with a non-default syntax
-        let mut note = Note::new("Test content".to_string());
-        note.syntax_language = crate::models::SyntaxLanguage::Python;
-        app.notes.push(note);
+        let mut app = app_with_notes(&["Test content"]);
+        app.notes[0].syntax_language = crate::models::SyntaxLanguage::Python;
         app.view_mode = ViewMode::NoteList;
 
         let initial_syntax = app.notes[0].syntax_language;

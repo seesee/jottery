@@ -73,6 +73,10 @@ note:
   colour_set: "Cor: %{colour}"
   colour_none: "Cor removida"
   view_hint: "Enter/e: editar com $EDITOR | t: etiquetas | q/Esc: guardar e sair"
+  deleted_saved_as_new: "Esta nota foi excluída em outro dispositivo, por isso o que você estava digitando foi salvo como uma nova nota."
+  closed_saved_as_new: "Esta nota foi bloqueada ou arquivada em outro lugar, por isso o que você estava digitando foi salvo como uma nova nota."
+  changed_saved_as_new: "Esta nota foi alterada nesse meio-tempo, por isso o que você estava digitando foi salvo como uma nova nota."
+  kept_until_unlock: "Não foi possível salvar o que você estava digitando. O texto fica guardado, criptografado, até você desbloquear. Se sair agora, ele será perdido."
 archive:
   archived: "Arquivada"
   unarchived: "Desarquivada"

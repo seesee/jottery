@@ -7,16 +7,15 @@ use zeroize::Zeroize;
 
 use crate::ui::app::App;
 use crate::ui::operations;
-use crate::ui::state::AppState;
 
 /// Handle key events in locked screen
 pub fn handle_locked_key(app: &mut App, key: KeyEvent) -> Result<()> {
     match key.code {
         KeyCode::Esc => {
-            app.state = AppState::Quit;
+            app.quit_locked();
         }
         KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.state = AppState::Quit;
+            app.quit_locked();
         }
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             // Toggle remember password checkbox
@@ -75,11 +74,10 @@ pub fn handle_locked_key(app: &mut App, key: KeyEvent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::state::AppState;
 
     fn app_creating_a_vault(password: &str) -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         app.is_new_database = true;
         app.password_input = password.to_string();
         app.password_confirm = password.to_string();

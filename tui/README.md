@@ -381,7 +381,8 @@ in the system temp folder on disk, and Jottery says so the first time.
 
 The folder is emptied when the file closes, and if Jottery gets SIGHUP, SIGTERM or SIGINT,
 as it does when an SSH connection drops. If it's killed outright, or the power goes, the
-next run clears up.
+next run clears up. What was typed in an open note is saved before Jottery ends that way, if
+it can be within three seconds.
 
 vim and neovim are started with swap, backup, undo and viminfo turned off. Other editors
 keep their own copies, and those are up to you. Side files beside the note go with the

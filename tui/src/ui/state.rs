@@ -81,6 +81,33 @@ pub enum AppState {
     Quit,
 }
 
+impl AppState {
+    /// The screen this one was opened from, and goes back to
+    pub fn covered(&self) -> Option<&AppState> {
+        match self {
+            Self::Locked | Self::NoteList | Self::NoteView | Self::Quit => None,
+            Self::Settings { previous }
+            | Self::Help { previous, .. }
+            | Self::InputEmailForStatus { previous }
+            | Self::ShowRegistrationStatus { previous, .. }
+            | Self::RegisterInputEndpoint { previous }
+            | Self::RegisterInputEmail { previous, .. }
+            | Self::RegisterInputPassword { previous, .. }
+            | Self::RegisterPendingApproval { previous, .. }
+            | Self::RegisterInputDeviceName { previous, .. }
+            | Self::ChangePasswordCurrent { previous }
+            | Self::ChangePasswordNew { previous, .. }
+            | Self::ChangePasswordConfirm { previous, .. } => Some(previous),
+        }
+    }
+
+    /// Whether a note is open, on the screen or behind what is there now. Its text can be
+    /// unsaved then.
+    pub fn is_note_open(&self) -> bool {
+        matches!(self, Self::NoteView) || self.covered().is_some_and(Self::is_note_open)
+    }
+}
+
 /// Names the state and nothing else, because several states hold passwords, which
 /// `Zeroizing` prints in full.
 impl std::fmt::Debug for AppState {

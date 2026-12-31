@@ -2,12 +2,16 @@
 
 use anyhow::{Context, Result};
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    models::Note,
-    repository::{NoteRepository, NoteVersionRepository, VersionReason},
+    crypto::EncryptedData,
+    models::{add_tag, same_tag, Note, SyntaxLanguage},
+    repository::{atomically, attachment::AttachmentRepository, History, NoteRepository, NoteVersionRepository},
 };
 
+use super::sync::NoteAsOpened;
 use super::super::app::App;
 use super::super::state::{AppState, InputMode, ViewMode};
 
@@ -22,9 +26,9 @@ pub fn load_notes(app: &mut App) -> Result<()> {
         app.notes = list.notes;
         app.notes_loaded();
 
-        // A count that grew is news. One that stays the same is on the list's title.
+        // A count that grew is news, but not more than where a text went. It stays on the list's title.
         if list.unreadable > app.unreadable_notes {
-            app.error = Some(t!("note.unreadable", count = list.unreadable).to_string());
+            app.error.get_or_insert_with(|| t!("note.unreadable", count = list.unreadable).to_string());
         }
         app.unreadable_notes = list.unreadable;
 
@@ -48,15 +52,126 @@ pub fn load_current_view(app: &mut App) -> Result<()> {
     load_notes(app)
 }
 
+/// Change a note in the list and store it. The list has the change only once it's stored, or
+/// a retry could find nothing left to change.
+pub fn change_listed(
+    app: &mut App,
+    note_id: &str,
+    history: History,
+    change: impl FnOnce(&mut Note) -> Result<()>,
+) -> Result<()> {
+    let db = app.db.as_ref().context("Database not available")?;
+    let key = app.key.as_ref().context("Key not available")?;
+    let note = app.notes.iter_mut()
+        .find(|note| note.id == note_id)
+        .context("Note not found in memory")?;
+
+    *note = NoteRepository::new(db.connection()).change(note, key, history, change)?;
+    Ok(())
+}
+
 /// Save current note
 ///
 /// An existing note saves whatever the buffer holds, empty included: clearing a note is
 /// an edit like any other, and leaves a version behind. A new note with nothing in it
 /// isn't a note.
+///
+/// A text that its note can't take any more, as that has gone or been locked or archived since it
+/// was opened, goes into a new one, and the user is told.
 pub fn save_note(app: &mut App) -> Result<()> {
     let result = write_open_note(app);
     app.save_failed = result.is_err();
     result
+}
+
+/// What was typed in an open note, encrypted with the vault's key, as a lock couldn't save it
+pub struct KeptText {
+    pub sealed: EncryptedData,
+    /// Whether the user has tried to quit, and was told that it would be lost
+    pub is_quitting_told: bool,
+}
+
+/// What is in there
+#[derive(Serialize, Deserialize)]
+struct OpenNote {
+    id: Option<String>,
+    text: String,
+    tags: Vec<String>,
+    syntax: SyntaxLanguage,
+    opened: Option<Note>,
+}
+
+impl Drop for OpenNote {
+    fn drop(&mut self) {
+        self.text.zeroize();
+        self.tags.zeroize();
+        if let Some(note) = &mut self.opened {
+            note.content.zeroize();
+            note.tags.zeroize();
+        }
+    }
+}
+
+/// Keep what was typed over a lock, for `save_kept_text`. The buffers are the lock's to wipe.
+pub fn keep_text(app: &mut App) -> Result<()> {
+    let key = app.key.as_ref().context("Key not available")?;
+    let open = OpenNote {
+        id: app.editing_note_id.clone(),
+        text: app.note_input.clone(),
+        tags: app.current_tags.clone(),
+        syntax: app.note_syntax,
+        opened: app.opened_note.clone(),
+    };
+    let json = Zeroizing::new(serde_json::to_string(&open)?);
+    app.kept_text = Some(KeptText { sealed: app.crypto.encrypt_text(&json, key)?, is_quitting_told: false });
+    Ok(())
+}
+
+/// Save what a lock kept, now that the vault is open again. If it still can't be, the note is
+/// open with it.
+pub fn save_kept_text(app: &mut App) {
+    let (Some(kept), Some(key)) = (&app.kept_text, &app.key) else {
+        return;
+    };
+    let opened = app.crypto.decrypt_text(&kept.sealed, key).map(Zeroizing::new)
+        .and_then(|json| Ok(serde_json::from_str::<OpenNote>(&json)?));
+    let mut open = match opened {
+        Ok(open) => open,
+        Err(e) => {
+            app.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
+            return;
+        }
+    };
+    app.kept_text = None;
+    app.editing_note_id = open.id.take();
+    app.note_input = std::mem::take(&mut open.text);
+    app.current_tags = std::mem::take(&mut open.tags);
+    app.note_syntax = open.syntax;
+    app.opened_note = open.opened.take();
+    app.is_kept_text_open = true;
+
+    match save_note(app) {
+        Ok(()) => {
+            app.editing_note_id = None;
+            app.note_input.zeroize();
+            app.current_tags.zeroize();
+        }
+        Err(e) => {
+            app.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
+            app.state = AppState::NoteView;
+            app.input_mode = InputMode::Normal;
+        }
+    }
+}
+
+/// Where the text of an open note went
+enum Written {
+    There(Box<Note>),
+    /// Another device, or another copy of the program, has deleted, locked, archived or changed the
+    /// note meanwhile. With what the user is told of it
+    InNewNote(String, &'static str),
+    /// The same, and nothing was left of it here as well
+    Nowhere,
 }
 
 fn write_open_note(app: &mut App) -> Result<()> {
@@ -64,42 +179,103 @@ fn write_open_note(app: &mut App) -> Result<()> {
         let repo = NoteRepository::new(db.connection());
 
         if let Some(note_id) = &app.editing_note_id {
-            // Update existing note
-            let Some(note) = app.notes.iter_mut().find(|n| &n.id == note_id) else {
-                return Ok(());
-            };
+            // Update existing note. A sync that deleted it has taken it off the list, but what
+            // it was when it was opened is still known. The list can also be newer than that, and
+            // what was typed is what differs from the note that the user saw
+            let listed = app.notes.iter().find(|n| &n.id == note_id);
+            let is_listed = listed.is_some();
+            let opened = app.opened_note.as_ref().filter(|n| &n.id == note_id);
+            let is_kept = app.is_kept_text_open;
+            let note = &opened.or(listed).cloned().unwrap_or_else(|| Note::new(String::new()));
 
             // Opening a note and closing it again isn't an edit. Saving it anyway
             // would date it now, and let it beat a newer edit from elsewhere.
-            if note.content == app.note_input && note.tags == app.current_tags {
+            let text = (note.content != app.note_input).then(|| app.note_input.clone());
+            let tags = (note.tags != app.current_tags).then(|| app.current_tags.clone());
+            if text.is_none() && tags.is_none() {
                 return Ok(());
             }
 
-            if note.locked {
-                anyhow::bail!("{}", t!("note.locked_cannot_edit"));
+            // Whether it's still there is asked in the transaction that stores the text
+            let (note, typed) = (note.clone(), app.note_input.clone());
+            let files = AttachmentRepository::new(db.connection());
+            let written = atomically(db.connection(), || {
+                let has_gone = !is_listed || repo.has_gone_since(&note)?;
+                // One that can't be read, which would fail here each time, has gone too
+                let stored = if has_gone { None } else { repo.get_if_readable(&note.id, key)? };
+                let has_same = |stored: &Note| stored.content == typed && stored.tags == app.current_tags;
+                let told = match &stored {
+                    None => Some("note.deleted_saved_as_new"),
+                    Some(stored) if NoteAsOpened::new(&note.id, Some(&note)).is_closed_by(stored.locked, stored.archived) => {
+                        if has_same(stored) {
+                            return Ok(Written::Nowhere);
+                        }
+                        Some("note.closed_saved_as_new")
+                    }
+                    Some(stored) if is_kept && text.is_some() && (stored.content != note.content || stored.tags != note.tags) => {
+                        Some("note.changed_saved_as_new")
+                    }
+                    Some(_) => None,
+                };
+                let Some(told) = told else {
+                    // What another copy of the program changed meanwhile stays, or is in the history
+                    let shown = stored.as_ref().unwrap_or(&note);
+                    let tags = tags.map(|tags| if shown.tags == note.tags { tags } else { with_the_same_changes(&shown.tags, &note.tags, &tags) });
+                    // The state before it goes into the history, so that it can be got back
+                    return repo.change(shown, key, History::KeepAsSynced, |stored| {
+                        if stored.locked || note.locked {
+                            anyhow::bail!("{}", t!("note.locked_cannot_edit"));
+                        }
+                        if let Some(text) = text {
+                            stored.content = text;
+                        }
+                        if let Some(tags) = tags {
+                            stored.tags = tags;
+                        }
+                        // Only before the device joins can it have gone into the bin meanwhile
+                        // and be here: the save brings it back
+                        if !note.deleted {
+                            stored.deleted = false;
+                            stored.deleted_at = None;
+                        }
+                        stored.touch();
+                        Ok(())
+                    }).map(|stored| Written::There(Box::new(stored)));
+                };
+                if typed.trim().is_empty() {
+                    return Ok(Written::Nowhere);
+                }
+                let mut new = Note::new(typed);
+                new.tags = app.current_tags.clone();
+                new.syntax_language = note.syntax_language;
+                // The text may show them. One that hasn't come yet can still, for as long as a note has it
+                for file in note.attachments {
+                    let is_to_come = stored.as_ref().is_some_and(|stored| stored.attachments.iter().any(|other| other.id == file.id));
+                    if is_to_come || files.is_held(&file.id)? {
+                        new.attachments.push(file);
+                    }
+                }
+                repo.create(&new, key)?;
+                Ok(Written::InNewNote(new.id, told))
+            })?;
+            app.is_kept_text_open = false;
+            match written {
+                Written::There(stored) => {
+                    if let Some(listed) = app.notes.iter_mut().find(|n| n.id == stored.id) {
+                        *listed = *stored;
+                    }
+                }
+                Written::InNewNote(id, told) => {
+                    let new = repo.get(&id, key)?.context("Note not found")?;
+                    app.notes.insert(0, new);
+                    app.editing_note_id = Some(id);
+                    note_saved(app);
+                    // Where a failure is told, as that stays: the sync that starts now has the other line
+                    app.error = Some(t!(told).to_string());
+                    return Ok(());
+                }
+                Written::Nowhere => return Ok(()),
             }
-
-            // Before editing, create a version snapshot if one doesn't exist
-            // This ensures we can revert to the pre-edit state
-            let version_repo = NoteVersionRepository::new(db.connection());
-            let version_key = format!("{}:{}", note.id, note.version);
-            if version_repo.get_version_by_key(&version_key)?.is_none() {
-                // No snapshot exists for current version, create one
-                version_repo.create_version(
-                    note,
-                    note.synced_at.unwrap_or_else(chrono::Utc::now),
-                    VersionReason::ManualSync,
-                    key,
-                )?;
-            }
-
-            let mut edited = note.clone();
-            edited.content = app.note_input.clone();
-            edited.tags = app.current_tags.clone();
-            edited.touch();
-            repo.update(&edited, key)?;
-            // Only once it's stored, or a retry would find the text unchanged and drop it
-            *note = edited;
         } else if !app.note_input.is_empty() {
             // Create new note
             let mut note = Note::new(app.note_input.clone());
@@ -111,15 +287,29 @@ fn write_open_note(app: &mut App) -> Result<()> {
             return Ok(());
         }
 
-        // Invalidate filter cache since notes changed
-        app.invalidate_filter_cache();
-
-        // Trigger sync to push changes to server
-        if app.settings.sync_enabled {
-            app.trigger_sync();
-        }
+        note_saved(app);
     }
     Ok(())
+}
+
+/// `tags` with what was added and removed between `before` and `after`
+fn with_the_same_changes(tags: &[String], before: &[String], after: &[String]) -> Vec<String> {
+    let removed: Vec<_> = before.iter().filter(|tag| !after.contains(tag)).collect();
+    let mut tags: Vec<_> = tags.iter().filter(|tag| !removed.iter().any(|removed| same_tag(removed, tag))).cloned().collect();
+    for added in after.iter().filter(|tag| !before.contains(tag)) {
+        add_tag(&mut tags, added);
+    }
+    tags
+}
+
+fn note_saved(app: &mut App) {
+    // Invalidate filter cache since notes changed
+    app.invalidate_filter_cache();
+
+    // Trigger sync to push changes to server
+    if app.settings.sync_enabled {
+        app.trigger_sync();
+    }
 }
 
 /// Go to the note a link points at. If the search hides it, the search goes.
@@ -227,23 +417,17 @@ fn write_to_clipboard(text: &str) -> Result<()> {
 
 /// Turn word wrap on or off for the highlighted note.
 pub fn toggle_word_wrap(app: &mut App) -> Result<()> {
-    let Some(note_id) = highlighted_note(app).map(|note| note.id.clone()) else {
+    let Some((note_id, wrapped)) = highlighted_note(app).map(|note| (note.id.clone(), !note.word_wrap)) else {
         return Ok(());
     };
 
-    let db = app.db.as_ref().context("Database not available")?;
-    let key = app.key.as_ref().context("Key not available")?;
-    let note = app.notes.iter_mut()
-        .find(|note| note.id == note_id)
-        .context("Note not found in memory")?;
-
-    if note.locked {
-        anyhow::bail!("{}", t!("note.locked_cannot_edit"));
-    }
-
-    note.word_wrap = !note.word_wrap;
-    let wrapped = note.word_wrap;
-    NoteRepository::new(db.connection()).update(note, key)?;
+    change_listed(app, &note_id, History::Unchanged, |note| {
+        if note.locked {
+            anyhow::bail!("{}", t!("note.locked_cannot_edit"));
+        }
+        note.word_wrap = wrapped;
+        Ok(())
+    })?;
 
     app.notify(if wrapped { t!("note.word_wrap_on") } else { t!("note.word_wrap_off") }.to_string());
     if app.settings.sync_enabled {
@@ -260,19 +444,29 @@ pub fn duplicate_selected(app: &mut App) -> Result<()> {
         return Ok(());
     };
 
-    let mut copy = Note::new(original.content.clone());
-    copy.tags = original.tags.clone();
-    copy.attachments = original.attachments.clone();
-    copy.attachments_complete = true;
-    copy.word_wrap = original.word_wrap;
-    copy.show_preview = original.show_preview;
-    copy.syntax_language = original.syntax_language;
-    copy.syntax_unknown = original.syntax_unknown.clone();
-    copy.color = original.color.clone();
-
     let db = app.db.as_ref().context("Database not available")?;
     let key = app.key.as_ref().context("Key not available")?;
-    NoteRepository::new(db.connection()).create(&copy, key)?;
+    let repo = NoteRepository::new(db.connection());
+    let copy = atomically(db.connection(), || {
+        let is_joined = repo.is_joined()?;
+        // As it's stored by now, once joined: see `NoteRepository::change`
+        let original = if is_joined { repo.get(&original.id, key)?.context("Note not found")? } else { original };
+
+        let mut copy = Note::new(original.content);
+        copy.tags = original.tags;
+        copy.attachments = original.attachments;
+        copy.attachments_complete = true;
+        copy.word_wrap = original.word_wrap;
+        copy.show_preview = original.show_preview;
+        copy.syntax_language = original.syntax_language;
+        copy.syntax_unknown = original.syntax_unknown;
+        copy.color = original.color;
+        if is_joined {
+            copy.extra = original.extra;
+        }
+        repo.create(&copy, key)?;
+        Ok(copy)
+    })?;
 
     app.selected_note_id = Some(copy.id.clone());
     app.notes.push(copy);
@@ -330,8 +524,8 @@ pub fn load_versions_for_note(app: &mut App, note_id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Restore a specific version of a note
-pub fn restore_version(app: &mut App, version_number: i32) -> Result<()> {
+/// Restore a specific version of a note, by its key: two can have the same number
+pub fn restore_version(app: &mut App, version_key: &str) -> Result<()> {
     let db = app.db.as_ref().context("Database not available")?;
     let key = app.key.as_ref().context("Key not available")?;
 
@@ -342,43 +536,32 @@ pub fn restore_version(app: &mut App, version_number: i32) -> Result<()> {
 
     // Get the version to restore
     let version_repo = NoteVersionRepository::new(db.connection());
-    let version = version_repo.get_version(&note_id, version_number, key)?
-        .context(format!("Version {} not found", version_number))?;
+    let version = version_repo.get_version_with_key(version_key, key)?
+        .context(format!("Version {} not found", version_key))?;
 
-    // Find the current note in memory
-    let note_in_list = app.notes.iter_mut()
-        .find(|n| n.id == note_id)
-        .context("Note not found in memory")?;
-
-    // Create a snapshot of the current state before restoring
-    version_repo.create_version(
-        note_in_list,
-        chrono::Utc::now(),
-        VersionReason::ManualSync,
-        key,
-    )?;
-
-    // Restore the version data
-    note_in_list.content = version.content;
-    note_in_list.tags = version.tags;
-    note_in_list.attachments = version.attachments;
     // A version pulled by an older build can still hold encrypted filenames
-    for attachment in &mut note_in_list.attachments {
+    let mut attachments = version.attachments;
+    for attachment in &mut attachments {
         if let Ok(filename) = super::sync::filename_from_sync(&app.crypto, &attachment.filename, key) {
             attachment.filename = filename;
         }
     }
-    // A version of a type this client doesn't know leaves the note's type as it is
-    if let Some(language) = version.syntax_language {
-        note_in_list.set_syntax(language);
-    }
-    note_in_list.word_wrap = version.word_wrap.unwrap_or(true);
-    note_in_list.modified_at = chrono::Utc::now();
-    note_in_list.version += 1;
 
-    // Update in database
-    let note_repo = NoteRepository::new(db.connection());
-    note_repo.update(note_in_list, key)?;
+    // The current state goes into the history first
+    change_listed(app, &note_id, History::KeepAsOfNow, |note| {
+        note.content = version.content;
+        note.tags = version.tags;
+        note.attachments = attachments;
+        // A version of a type this client doesn't know leaves the note's type as it is
+        if let Some(language) = version.syntax_language {
+            note.set_syntax(language);
+        }
+        note.word_wrap = version.word_wrap.unwrap_or(true);
+        // The files bring their unknown fields. The note keeps its own
+        note.extra.attachments.extend(version.extra.attachments);
+        note.touch();
+        Ok(())
+    })?;
 
     // Reload versions to show the new snapshot
     load_versions_for_note(app, &note_id)?;
@@ -388,17 +571,12 @@ pub fn restore_version(app: &mut App, version_number: i32) -> Result<()> {
 
 /// Move a note in or out of the archive.
 pub fn set_archived(app: &mut App, note_id: &str, archived: bool) -> Result<()> {
-    let db = app.db.as_ref().context("Database not available")?;
-    let key = app.key.as_ref().context("Key not available")?;
-
-    let note = app.notes.iter_mut()
-        .find(|n| n.id == note_id)
-        .context("Note not found in memory")?;
-
-    note.archived = archived;
-    note.archived_at = archived.then(chrono::Utc::now);
-    note.touch();
-    NoteRepository::new(db.connection()).update(note, key)?;
+    change_listed(app, note_id, History::Unchanged, |note| {
+        note.archived = archived;
+        note.archived_at = archived.then(chrono::Utc::now);
+        note.touch();
+        Ok(())
+    })?;
 
     app.invalidate_filter_cache();
     app.keep_selection_on_note();
@@ -433,7 +611,8 @@ pub fn toggle_archive_selected(app: &mut App) {
 /// Delete a note (soft delete). The highlight moves to the note that takes its place.
 pub fn delete_note(app: &mut App, note_id: &str) -> Result<()> {
     if let Some(db) = &app.db {
-        NoteRepository::new(db.connection()).delete(note_id)?;
+        let key = app.key.as_ref().context("Key not available")?;
+        NoteRepository::new(db.connection()).delete(note_id, key)?;
         app.notes.retain(|note| note.id != note_id);
         app.invalidate_filter_cache();
         app.keep_selection_on_note();
@@ -463,24 +642,18 @@ pub fn restore_note(app: &mut App) -> Result<()> {
         return Ok(());
     };
 
-    if let (Some(db), Some(key)) = (&app.db, &app.key) {
-        // Restore the note by setting deleted = false
-        if let Some(note) = app.notes.iter_mut().find(|n| n.id == note_id) {
-            note.restore();
+    change_listed(app, &note_id, History::Unchanged, |note| {
+        note.restore();
+        Ok(())
+    })?;
 
-            // Save to database
-            let repo = NoteRepository::new(db.connection());
-            repo.update(note, key)?;
-        }
+    // Reload deleted notes to refresh the list
+    load_deleted_notes(app)?;
+    app.keep_selection_on_note();
 
-        // Reload deleted notes to refresh the list
-        load_deleted_notes(app)?;
-        app.keep_selection_on_note();
-
-        // Trigger sync to push restore to server
-        if app.settings.sync_enabled {
-            app.trigger_sync();
-        }
+    // Trigger sync to push restore to server
+    if app.settings.sync_enabled {
+        app.trigger_sync();
     }
     Ok(())
 }
@@ -488,8 +661,8 @@ pub fn restore_note(app: &mut App) -> Result<()> {
 /// Permanently delete all notes in recycle bin
 pub fn empty_trash(app: &mut App) -> Result<()> {
     if let Some(db) = &app.db {
-        let repo = NoteRepository::new(db.connection());
-        let count = repo.empty_trash()?;
+        let key = app.key.as_ref().context("Key not available")?;
+        let count = NoteRepository::new(db.connection()).empty_trash(key)?;
 
         // Clear the notes list
         app.notes.clear();
@@ -518,14 +691,13 @@ mod tests {
     use crate::ui::operations::sync::SyncOutcome;
     use super::*;
     use crate::db::Database;
+    use crate::repository::VersionReason;
     use crate::ui::input::note_view::handle_note_view_key;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     /// An unlocked app holding one note, whose saves can be made to fail.
     fn unlocked_app() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
 
         let key = crate::crypto::CryptoService::new().generate_master_key();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
@@ -638,6 +810,43 @@ mod tests {
         assert!(save_note(&mut app).is_err());
 
         assert_eq!(stored_note(&app, &id).content, before);
+    }
+
+    /// Enter opens `$EDITOR` at once, and what comes back is saved before the note view shows
+    #[test]
+    fn a_text_from_the_editor_goes_into_a_new_note_if_its_own_was_closed_meanwhile() {
+        for closed in ["locked", "archived"] {
+            let mut app = unlocked_app();
+            let id = app.notes[0].id.clone();
+            app.current_tags = app.notes[0].tags.clone();
+            // As another copy of the program does it while the editor has the terminal
+            app.db.as_ref().unwrap().connection().execute_batch(&format!("UPDATE notes SET {closed} = 1")).unwrap();
+
+            save_edit(&mut app, "Written in the editor".to_string());
+
+            let old = stored_note(&app, &id);
+            assert_eq!((old.content.as_str(), old.locked || old.archived), ("Original", true), "{closed}");
+            let new: Vec<_> = app.notes.iter().filter(|note| note.id != id).map(|note| (note.content.as_str(), note.locked, note.archived)).collect();
+            assert_eq!(new, [("Written in the editor", false, false)], "{closed}");
+            assert_eq!(app.error.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()), "{closed}");
+            assert_eq!(app.editing_note_id, None);
+        }
+    }
+
+    /// The same for one that went into the bin: until the device joins, a save brings it back
+    #[test]
+    fn a_text_from_the_editor_brings_its_note_back_from_the_bin() {
+        let mut app = unlocked_app();
+        let (id, key) = (app.notes[0].id.clone(), *app.key.as_ref().unwrap());
+        app.current_tags = app.notes[0].tags.clone();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&id, &key).unwrap();
+
+        save_edit(&mut app, "Written in the editor".to_string());
+
+        let note = stored_note(&app, &id);
+        assert_eq!((note.content.as_str(), note.deleted, note.deleted_at), ("Written in the editor", false, None));
+        assert_eq!(app.notes.iter().map(|note| &note.id).collect::<Vec<_>>(), [&id]);
+        assert_eq!(app.error, None);
     }
 
     #[test]
@@ -890,5 +1099,51 @@ mod tests {
         save_edit(&mut app, "My edit".to_string());
 
         assert!(!app.save_failed);
+    }
+
+    #[test]
+    fn an_edit_keeps_the_text_before_it_though_its_number_is_taken() {
+        let mut app = unlocked_app();
+        let (id, before) = (app.notes[0].id.clone(), app.notes[0].content.clone());
+        let key = app.key.unwrap();
+        {
+            let repo = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+            let other = Note { content: "From another device".to_string(), ..app.notes[0].clone() };
+            repo.create_version(&other, chrono::Utc::now(), VersionReason::Sync, &key).unwrap();
+        }
+
+        save_edit(&mut app, "My edit".to_string());
+
+        load_versions_for_note(&mut app, &id).unwrap();
+        let mut history: Vec<&str> = app.loaded_versions.iter().map(|version| version.content.as_str()).collect();
+        history.sort();
+        let mut expected = ["From another device", before.as_str()];
+        expected.sort();
+        assert_eq!(history, expected);
+    }
+
+    /// Two devices can each make a version 2, and the list shows both.
+    #[test]
+    fn restoring_one_of_two_versions_with_the_same_number_takes_the_chosen_one() {
+        let mut app = unlocked_app();
+        let id = app.notes[0].id.clone();
+        let key = app.key.unwrap();
+        {
+            let repo = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+            let original = Note { version: 2, ..app.notes[0].clone() };
+            repo.create_version(&original, chrono::Utc::now(), VersionReason::Sync, &key).unwrap();
+            let mut other = repo.get_versions_for_note(&id, &key).unwrap().remove(0);
+            other.version_key = uuid::Uuid::new_v4().to_string();
+            other.content = "From another device".to_string();
+            repo.insert_version_from_sync(&other, &key).unwrap();
+        }
+        load_versions_for_note(&mut app, &id).unwrap();
+        assert_eq!(app.loaded_versions.len(), 2);
+        let chosen = app.loaded_versions.iter().find(|version| version.content == "From another device").unwrap();
+        let version_key = chosen.version_key.clone();
+
+        restore_version(&mut app, &version_key).unwrap();
+
+        assert_eq!(stored_note(&app, &id).content, "From another device");
     }
 }

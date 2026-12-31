@@ -173,6 +173,27 @@ unsent is unsent again once restored, if it also has a `syncedAt`. One that no s
 the backup was made may have been sent since then, and changed or deleted on another device,
 so it is restored like any other. iOS writes `serverHash` whether or not anything is unsent.
 
+The TUI writes `needsSync` on every note, and `serverHash` (the last hash or token a server
+accepted) whenever it knows it, not only while something is unsent. `onlyBinned` (putting the
+note in the bin is its only unsent change) and `deletionHeld` are there where they are true.
+In a TUI's backup `deletionHeld` can be on a note outside the bin: another device deleted it,
+the user kept it, and no server has accepted that yet.
+
+`syncHash`, which only the TUI writes, is the hash a note had when it was last put in the bin
+with nothing else unsent. It can be older than what the server has. TUIs up to 1.6.2 write it
+and none of the fields above.
+
+The TUI takes `serverHash` for the last accepted hash as it is only with `needsSync: true`.
+Otherwise it does so only if it equals `contentHash`, and treats a `syncHash` without any of
+the fields above in the same way. If they differ, it isn't known what the server had last:
+web leaves `serverHash` as it was when the server accepts an edit.
+
+When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note stays unsent,
+so that a deletion made on another device doesn't take the change with it. Any other note
+counts as sent, unless it changed after the device's last sync. That includes one that no
+server had at the time (`needsSync: true` without `syncedAt`): it can have been sent since,
+and then edited or deleted for good on another device.
+
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
 JSON-encoded string, so a reader has to accept both. Soft-deleted notes are included.
@@ -235,6 +256,9 @@ field. The number stays as it is in the backup. **It keeps the version under its
 - appears on more than one version in the backup, whichever notes they are of. None of them
   gets it;
 - is the key under which another version is kept.
+
+The TUI can hold a version that exists only on that device, because another version already had
+its number. It leaves those out of a backup.
 
 `reason` says why the version was kept:
 

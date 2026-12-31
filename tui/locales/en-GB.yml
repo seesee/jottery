@@ -74,6 +74,10 @@ note:
   colour_set: "Colour: %{colour}"
   colour_none: "Colour removed"
   view_hint: "Enter/e: edit with $EDITOR | t: tags | q/Esc: save & quit"
+  deleted_saved_as_new: "This note was deleted on another device, so what you were typing was saved as a new note."
+  closed_saved_as_new: "This note was locked or archived elsewhere, so what you were typing was saved as a new note."
+  changed_saved_as_new: "This note was changed meanwhile, so what you were typing was saved as a new note."
+  kept_until_unlock: "What you were typing couldn't be saved. It's kept, encrypted, until you unlock. If you quit now, it's lost."
 
 # Archive operations
   duplicated: "Note duplicated"

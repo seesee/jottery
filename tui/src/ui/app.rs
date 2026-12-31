@@ -46,6 +46,7 @@ use crate::{
 
 
 use super::state::{AppState, InputMode, ViewMode};
+use super::operations::sync::NoteAsOpened;
 use super::rendering;
 use super::input;
 
@@ -134,6 +135,14 @@ pub struct App {
     pub preview_scroll_offset: usize,
     /// Currently editing note ID (None = creating new note)
     pub(crate) editing_note_id: Option<String>,
+    /// That note as it was when it was opened, for when it goes from the list meanwhile
+    pub(crate) opened_note: Option<Note>,
+    /// Whether the open text was kept over a lock, so that its note can be newer than `opened_note`
+    pub(crate) is_kept_text_open: bool,
+    /// What a quit from an open note leaves to be told once the terminal is the shell's again
+    told_at_the_end: Option<String>,
+    /// What was typed in it, if a lock couldn't save it. The next unlock does.
+    pub(crate) kept_text: Option<crate::ui::operations::notes::KeptText>,
     /// Settings
     pub settings: UserSettings,
     /// Sync credentials input buffer (for manual paste)
@@ -155,6 +164,8 @@ pub struct App {
     pub(crate) sync_job: Option<crate::ui::operations::sync::BackgroundSync>,
     /// A sync was asked for that has to wait, and whether it's a forced one
     pub(crate) sync_requested: Option<bool>,
+    /// The last sync left something to do, and another was asked for because of that
+    pub(crate) sync_follows_up: bool,
     /// When the list last caught up with a running sync
     pub(crate) last_sync_absorb: Option<Instant>,
     /// Keeps a background sync and this thread from changing the vault at the same time
@@ -302,6 +313,9 @@ pub struct App {
     pub show_saved_search_delete_confirm: bool,
     /// What the query in the search bar is to be saved as
     pub saved_search_name_input: String,
+    /// Deleted with the app, after the vault in it has been closed
+    #[cfg(test)]
+    test_folder: Option<tempfile::TempDir>,
 }
 
 
@@ -316,6 +330,15 @@ impl Drop for App {
 }
 
 impl App {
+    /// An app for a test, in a folder of its own
+    #[cfg(test)]
+    pub fn in_test_folder() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = Self::new(folder.path().join("test.db"), None).unwrap();
+        app.test_folder = Some(folder);
+        app
+    }
+
     /// Create a new app
     pub fn new(db_path: PathBuf, debug_log: Option<Arc<Mutex<File>>>) -> Result<Self> {
         // Initialise password storage with migration from file to keychain if available
@@ -384,6 +407,10 @@ impl App {
             last_selected_index: None,
             preview_scroll_offset: 0,
             editing_note_id: None,
+            opened_note: None,
+            is_kept_text_open: false,
+            told_at_the_end: None,
+            kept_text: None,
             settings: UserSettings::default(),
             credential_input: String::new(),
             debug_log,
@@ -394,6 +421,7 @@ impl App {
             sync_in_background: false,
             sync_job: None,
             sync_requested: None,
+            sync_follows_up: false,
             last_sync_absorb: None,
             sync_gate: Default::default(),
             refused_uploads: Default::default(),
@@ -466,6 +494,8 @@ impl App {
             selected_saved_search: 0,
             show_saved_search_delete_confirm: false,
             saved_search_name_input: String::new(),
+            #[cfg(test)]
+            test_folder: None,
         }
     }
 
@@ -519,17 +549,58 @@ impl App {
         }
     }
 
+    /// Save what was typed in a note that is open, whatever covers it, as the user isn't there
+    /// to do it. Returns what they are to know of it.
+    fn save_open_note(&mut self) -> Result<Option<String>> {
+        if !self.state.is_note_open() {
+            return Ok(None);
+        }
+        let open = self.editing_note_id.clone();
+        crate::ui::operations::notes::save_note(self)?;
+        // It went into a new note
+        let is_elsewhere = open.is_some() && self.editing_note_id != open;
+        Ok(if is_elsewhere { self.error.take() } else { None })
+    }
+
+    /// Save what was typed as the program ends for another reason than a key: a signal, or a
+    /// terminal that is gone. Returns what the user is to know of it, or of a key's save.
+    pub fn save_before_ending(&mut self) -> Option<String> {
+        let gate = self.sync_gate.clone();
+        let _held = gate.hold();
+        crate::ui::operations::sync::absorb_sync_changes(self);
+
+        self.save_open_note()
+            .unwrap_or_else(|e| Some(t!("note.save_failed", error = e.to_string()).to_string()))
+            .or(self.told_at_the_end.take())
+    }
+
+    /// Quit from the lock screen. A text that only an unlock can save would be lost, so that is
+    /// said first.
+    pub(crate) fn quit_locked(&mut self) {
+        match &mut self.kept_text {
+            Some(kept) if !kept.is_quitting_told => {
+                kept.is_quitting_told = true;
+                self.error = Some(t!("note.kept_until_unlock").to_string());
+            }
+            _ => self.state = AppState::Quit,
+        }
+    }
+
     /// Lock the vault, keeping nothing of it in memory.
     ///
-    /// Text that hasn't been saved yet is saved first, or the lock would lose it.
+    /// Text that hasn't been saved yet is saved first, or the lock would lose it. If that
+    /// can't be done, it's kept encrypted until the next unlock.
     /// Anything held as a plain String is wiped, since dropping it would leave the
     /// bytes behind. Unlocking starts over from the database.
     pub fn lock(&mut self) {
-        if matches!(self.state, AppState::NoteView) {
-            if let Err(e) = crate::ui::operations::notes::save_note(self) {
-                self.debug_log(&format!("Lock - Could not save the open note: {}", e));
-            }
-        }
+        let told = self.save_open_note().unwrap_or_else(|e| {
+            self.debug_log(&format!("Lock - Could not save the open note: {e}"));
+            Some(match crate::ui::operations::notes::keep_text(self) {
+                Ok(()) => t!("note.kept_until_unlock").to_string(),
+                Err(e) => t!("note.save_failed", error = e.to_string()).to_string(),
+            })
+        });
+        self.wipe_opened_note();
 
         crate::ui::operations::sync::cancel_background_sync(self);
         self.stop_sse();
@@ -610,7 +681,7 @@ impl App {
         self.settings = UserSettings { theme, ..UserSettings::default() };
         self.sync_status = None;
         self.sync_status_set_at = None;
-        self.error = None;
+        self.error = told;
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget_told();
         self.save_failed = false;
         self.editing_note_id = None;
@@ -653,8 +724,27 @@ impl App {
 
         let result = self.dispatch_key(key);
 
-        self.sync_gate.set_open_note(self.editing_note_id.as_deref());
+        self.remember_open_note();
         result
+    }
+
+    /// Say which note is open, and keep it as it is now if it was opened just now. Until the gate
+    /// is let go of, no sync can take it off the list.
+    fn remember_open_note(&mut self) {
+        if self.opened_note.as_ref().map(|note| &note.id) != self.editing_note_id.as_ref() {
+            self.wipe_opened_note();
+            self.opened_note = self.notes.iter().find(|note| Some(&note.id) == self.editing_note_id.as_ref()).cloned();
+        }
+        let open = self.editing_note_id.as_ref().map(|id| NoteAsOpened::new(id, self.opened_note.as_ref()));
+        self.sync_gate.set_open_note(open);
+    }
+
+    fn wipe_opened_note(&mut self) {
+        self.is_kept_text_open = false;
+        if let Some(mut note) = self.opened_note.take() {
+            note.content.zeroize();
+            note.tags.zeroize();
+        }
     }
 
     /// Handle a mouse event, on the same terms as a key press.
@@ -665,7 +755,7 @@ impl App {
 
         input::mouse::handle_mouse(self, mouse);
 
-        self.sync_gate.set_open_note(self.editing_note_id.as_deref());
+        self.remember_open_note();
     }
 
     /// Handle key events
@@ -681,13 +771,20 @@ impl App {
         // The terminal is in raw mode, so this arrives as a key rather than a signal.
         // It means the same in every screen, and it isn't text for a prompt.
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if matches!(self.state, AppState::NoteView) {
-                if let Err(e) = crate::ui::operations::notes::save_note(self) {
+            match self.save_open_note() {
+                Ok(told) => self.told_at_the_end = told,
+                Err(e) => {
                     self.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
+                    // Where the message is seen, and the text
+                    self.state = AppState::NoteView;
                     return Ok(());
                 }
             }
-            self.state = AppState::Quit;
+            if matches!(self.state, AppState::Locked) {
+                self.quit_locked();
+            } else {
+                self.state = AppState::Quit;
+            }
             return Ok(());
         }
 
@@ -1138,7 +1235,7 @@ impl App {
     /// Whether the user has a note open, whose text is in a buffer rather than the
     /// database. A sync that starts now could change the note under them.
     pub(crate) fn is_editing(&self) -> bool {
-        matches!(self.state, AppState::NoteView) || self.editing_note_id.is_some()
+        self.state.is_note_open() || self.editing_note_id.is_some()
     }
 
     /// Wait a moment for a background sync on the way out, so that what was saved last
@@ -1437,9 +1534,7 @@ mod lock_tests {
 
     /// An app unlocked with a vault on disk, holding one note.
     fn unlocked_app() -> (App, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
 
         let password = uuid::Uuid::new_v4().to_string();
         app.password_input = password.clone();

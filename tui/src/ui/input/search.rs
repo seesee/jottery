@@ -308,9 +308,7 @@ mod tests {
     use crossterm::event::KeyEvent;
 
     fn app() -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         app.search_active = true;
         app
     }

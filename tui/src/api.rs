@@ -2,7 +2,8 @@
 // Handles user registration and device registration
 
 use anyhow::{Context, Result};
-use crate::http::{CappedBody, ACCOUNT_BODY_LIMIT};
+use crate::http::{CappedBody, ACCOUNT_BODY_LIMIT, CONNECT_TIMEOUT, SYNC_BODY_LIMIT};
+use crate::models::sync::InboxItem;
 use serde::{Deserialize, Serialize};
 
 /// Whether a password and an API key can go to this server without anyone on the way
@@ -640,6 +641,24 @@ impl SessionClient {
 
         Ok(result.has_token)
     }
+}
+
+/// The items can hold a megabyte each, and a sync asks for them, not a key press.
+const INBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The inbox of a device's account. An entry that isn't an item is left out, as from a pull.
+pub fn inbox_items(endpoint: &str, api_key: &str) -> Result<Vec<InboxItem>> {
+    let response = crate::http::client(endpoint, CONNECT_TIMEOUT, INBOX_TIMEOUT)?
+        .get(format!("{endpoint}/api/v1/inbox"))
+        .header("Authorization", format!("Bearer {api_key}"))
+        .send()
+        .context("Failed to fetch the inbox")?;
+    anyhow::ensure!(response.status().is_success(), "Failed to fetch the inbox: {}", response.status());
+    let entries: Vec<serde_json::Value> = response.json_capped(SYNC_BODY_LIMIT).context("Failed to read the inbox")?;
+    Ok(entries.into_iter()
+        .filter_map(|entry| serde_json::from_value::<InboxItem>(entry).ok())
+        .filter(InboxItem::is_valid)
+        .collect())
 }
 
 /// Delete an inbox item from the server (using device API key auth)

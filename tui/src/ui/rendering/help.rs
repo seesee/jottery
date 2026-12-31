@@ -378,9 +378,7 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     fn app_on_help(scroll_offset: usize) -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         app.state = AppState::Help { previous: Box::new(AppState::NoteList), scroll_offset };
         app
     }

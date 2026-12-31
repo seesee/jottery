@@ -1,6 +1,34 @@
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+use crate::sealed_body::Extra;
+
+/// Fields of an item's sealed body that this version doesn't know, as they came. They go
+/// back with the item, so that a later version can add one without losing it here.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnknownFields {
+    /// Of the item itself
+    pub fields: Extra,
+    /// Of its files, by their ids
+    pub attachments: BTreeMap<String, Extra>,
+}
+
+impl UnknownFields {
+    pub fn is_empty(&self) -> bool {
+        self.fields.is_empty() && self.attachments.values().all(Extra::is_empty)
+    }
+
+    /// Without those of a file the item no longer has
+    pub fn of_present(&self, attachments: &[Attachment]) -> Self {
+        let mut kept = self.clone();
+        kept.attachments.retain(|id, fields| !fields.is_empty() && attachments.iter().any(|attachment| attachment.id == *id));
+        kept
+    }
+}
 
 /// Represents a note in the system
 /// Content, tags, and attachments are encrypted
@@ -43,6 +71,19 @@ pub struct Note {
     /// This device can vouch that `attachments` is the note's whole list
     #[serde(default)]
     pub attachments_complete: bool,
+    /// Putting it in the bin is its only unsent change
+    #[serde(skip)]
+    pub only_binned: bool,
+    /// It's only still here although another device deleted it for good. That stays so when
+    /// it leaves the bin, until a server accepts the change. So it doesn't mean that the note
+    /// is in the bin
+    #[serde(skip)]
+    pub deleted_elsewhere: bool,
+    /// The hash or token of the last revision a server accepted, or that was taken from one
+    #[serde(skip)]
+    pub accepted_token: Option<String>,
+    #[serde(skip)]
+    pub extra: UnknownFields,
 }
 
 /// Syntax highlighting language options
@@ -76,6 +117,14 @@ impl SyntaxLanguage {
             Ok(language) => (language, None),
             Err(_) => (Self::Plain, Some(name.to_string())),
         }
+    }
+
+    /// Read a type out of a row. A sealed account's note can have one that this client knows by
+    /// another name, "js" for one, and that name is kept too: writing its own in place of it
+    /// would change the note.
+    pub fn from_stored(name: &str) -> (Self, Option<String>) {
+        let (language, unknown) = Self::from_name(name);
+        (language, unknown.or_else(|| (language.to_string() != name).then(|| name.to_string())))
     }
 
     /// Get the next syntax language in the cycle
@@ -208,6 +257,10 @@ impl Note {
             show_preview: None,
             needs_sync: true,
             attachments_complete: true,
+            only_binned: false,
+            deleted_elsewhere: false,
+            accepted_token: None,
+            extra: UnknownFields::default(),
         }
     }
 
