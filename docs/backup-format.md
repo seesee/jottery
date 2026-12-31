@@ -240,7 +240,7 @@ field. The number stays as it is in the backup. **It keeps the version under its
 |---|---|---|
 | `sync` | iOS, TUI | The note was synced |
 | `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time or restored. TUI: before an edit or a restore. iOS: before a note's first edit |
-| `pre-overwrite` | iOS | Before unsaved edits, an import, or the side kept in a conflict, replaced a copy, here or on the server |
+| `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |
 | `sync-conflict-resolved` | iOS | A conflict was settled with the server's copy |
@@ -326,8 +326,8 @@ The clients restore differently, and this is intended:
   only frees space when a database is deleted, so web deletes first, which is why
   everything is checked before that happens.
 - **iOS merges** the backup into the vault it is unlocked into. A note the vault already
-  has is replaced only if the backup's copy is newer. The backup's password may differ
-  from the vault's.
+  has is replaced only if the backup's copy is newer, and what it held goes into its
+  history, unless that has it already. The backup's password may differ from the vault's.
 - **The TUI merges** too (`jottery restore-backup`): a note the vault lacks is added, and
   a note it already has is overwritten by the backup's copy. Notes the backup lacks stay.
 
