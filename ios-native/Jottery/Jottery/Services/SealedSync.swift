@@ -71,6 +71,8 @@ actor SealedSync {
     /// Items that the server called bad, by themselves. They are only to blame if it takes something.
     var accused: [HeldBackItem] = []
     var hasServerTakenAny = false
+    /// Whether a part of this push ended early, as the server had called several items bad and taken none.
+    var hasStepsLeft = false
     /// What kept a part of this sync from being done, while the rest went on.
     var setback: SealedSyncStop?
     /// Files that the server lacks, though items that it has name them.

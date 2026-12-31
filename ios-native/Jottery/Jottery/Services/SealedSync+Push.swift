@@ -20,11 +20,15 @@ extension SealedSync {
         try settleNameless()
         if try store.read(SyncRepository.hasRecords) { try store.write(SyncRepository.dropSettledRecords) }
         let work = try store.read(Self.readWork)
+        hasStepsLeft = false
         // Bad ones among these say nothing yet: the notes may be another matter
         try await send(work.deletions)
         try await sendFiles()
         try await send(work.others)
         try requireSense()
+        // Only now is it known whether the server takes anything. In the next round nothing is
+        // stopped early, so this can't go on for ever
+        if hasStepsLeft, hasServerTakenAny { hasMoreToPush = true }
     }
 
     /// No other device can have an item with an id that is no UUID, so there's nobody to tell of
@@ -80,7 +84,7 @@ extension SealedSync {
         }
         if let error = queue.error { throw error }
         // It paused at the bad ones that filled a request, and the client took that for the end
-        if queue.hasMore, hasServerTakenAny { hasMoreToPush = true }
+        if queue.hasMore { hasStepsLeft = true }
         return headless.all
     }
 
@@ -382,7 +386,7 @@ extension SealedArrivals {
             deletion.chain = try NoteRecord.encoded(sent.state.chain)
             if kind == NoteRecord.kind {
                 try NoteRepository.deleteHistory(of: id, in: db)
-                try SyncRepository.clearUnverifiedVersions(of: id, in: db)
+                try SyncRepository.clearUnopenedVersions(of: id, in: db)
             }
         }
         try deletion.update(db)

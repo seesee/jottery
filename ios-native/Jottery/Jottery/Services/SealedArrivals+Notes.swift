@@ -7,7 +7,7 @@ extension SealedArrivals {
     mutating func applyNote(_ id: String, _ body: SealedBody, ancestor: VersionBody? = nil) throws {
         guard let remote = RemoteItem(body) else { return }
         // A server drops the versions of what is deleted
-        if case .gone = remote { try SyncRepository.clearUnverifiedVersions(of: id, in: db) }
+        if case .gone = remote { try SyncRepository.clearUnopenedVersions(of: id, in: db) }
         let note = try NoteRecord.fetchOne(db, key: id)
         let deletion = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": id])
         let isWaiting = try ConflictRepository.isWaiting(noteId: id, in: db)

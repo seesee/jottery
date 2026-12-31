@@ -245,9 +245,12 @@ extension SyncRepository {
         try db.execute(sql: "DELETE FROM sealed_unverified WHERE kind = ? AND id = ?", arguments: [kind, id])
     }
 
-    /// The versions of a note go with it.
-    static func clearUnverifiedVersions(of noteId: String, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM sealed_unverified WHERE kind = 'version' AND note_id = ?", arguments: [noteId])
+    /// The server's versions of a note go with it. What it said of those here is over once none of
+    /// them is unsent (`dropSettledRecords`): the note may be kept.
+    static func clearUnopenedVersions(of noteId: String, in db: Database) throws {
+        try db.execute(
+            sql: "DELETE FROM sealed_unverified WHERE kind = 'version' AND note_id = ? AND NOT \(isAboutPush)", arguments: [noteId]
+        )
     }
 
     /// The server's copy that this device's is to go over, though it doesn't open.

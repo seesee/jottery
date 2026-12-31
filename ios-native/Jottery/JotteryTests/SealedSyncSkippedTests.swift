@@ -94,6 +94,23 @@ struct SealedSyncSkippedTests {
         #expect(try device.history(id).allSatisfy(\.sent))
     }
 
+    /// Another device's deletion says nothing about it, while an edit here is still to bring the note back.
+    @Test func aSkippedVersionIsStillToldAfterADeletionElsewhere() async throws {
+        let (device, id) = try await withUnsentVersion()
+        device.server.change { $0.isSkipped = { _ in true } }
+        let told = try await device.synced().unverified
+        #expect(told.map(\.reason) == ["noHead"])
+        let token = try #require(try device.stored(id)?.contentHash)
+        try device.edit(id, "mine")
+        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token])
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? .status(500) : nil } }
+        #expect(try await device.syncing().unverified == told)
+        #expect(try device.text(id) == "mine")
+        // Until it goes up after all
+        device.server.change { ($0.before, $0.isSkipped) = ({ _ in nil }, { _ in false }) }
+        #expect(try await device.synced().unverified.isEmpty)
+    }
+
     /// The note may have come after the version was passed over, and then nothing is wrong.
     @Test func aVersionThatIsSkippedOnceGoesInTheSameSync() async throws {
         let (device, id) = try await withUnsentVersion()

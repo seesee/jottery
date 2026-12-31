@@ -206,6 +206,30 @@ struct SealedSyncGoesOnTests {
         #expect(try ids.suffix(20).allSatisfy { try device.storedSearch($0)?.needsSync == false })
     }
 
+    /// Deletions go first and alone, so nothing had been taken yet when theirs ended early.
+    @Test func whatComesAfterARequestOfBadDeletionsGoesUpToo() async throws {
+        let device = try SealedDevice()
+        let ids = (0..<1025).map { _ in UUID().uuidString.lowercased() }
+        try device.write { db in
+            for id in ids { try Self.unsentDeletion(id).insert(db) }
+        }
+        let note = try device.note("good")
+        let bad = Set(ids.prefix(1005))
+        device.server.change { $0.isBad = { bad.contains($0.id) } }
+        let outcome = try await device.synced()
+        #expect(try device.textOnServer(note) == "good" && outcome.heldBack.count == bad.count)
+        #expect(Set(try device.sync.deletions().filter { !$0.sent }.map(\.id)) == bad)
+        // Those wait for a day, and nothing goes round
+        #expect(try await device.requests { try await device.synced() } == ["v2/vault", "v2/sync/pull"])
+    }
+
+    private static func unsentDeletion(_ id: String) throws -> DeletionRecord {
+        let token = SyncKeys.newToken()
+        return DeletionRecord(
+            kind: "note", id: id, deletedAt: "2026-05-03T10:00:00.000Z", token: token, chain: try NoteRecord.encoded([token])
+        )
+    }
+
     /// Several are called bad, and then the push ends for something else.
     @Test func whatIsCalledBadBeforeThePushFailsIsForgotten() async throws {
         let (device, files, _, theirs) = try await device(files: 2)
