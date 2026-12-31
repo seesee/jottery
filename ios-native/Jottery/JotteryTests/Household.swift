@@ -36,7 +36,8 @@ final class Household: @unchecked Sendable {
         var isGivenUp = false
         /// Its save got to the end.
         var isSaved = false
-        /// By the same person, on the same device, in the same sitting.
+        /// By the same person, on the same device, in the same sitting: never saved, or until a save of
+        /// what is there instead had got to the end.
         var isTypedOver = false
         /// The app was closed, or the device lost, with it on the screen and not saved.
         var isUnsaved = false
@@ -60,6 +61,8 @@ final class Household: @unchecked Sendable {
         var fields: NoteEditorFields
         /// Typed in this sitting, and not typed over.
         var fresh: [Int] = []
+        /// Typed over on the screen, and still in the stored note until this is saved.
+        var typedOver: [(text: Int, isFresh: Bool)] = []
         var id: String { loaded.noteId }
     }
 
@@ -506,6 +509,7 @@ final class Household: @unchecked Sendable {
     private func cutOff(_ member: Member) {
         guard let editor = member.editor else { return }
         let shown = marks(editor.fields.content)
+        for (text, isFresh) in editor.typedOver where isFresh { typed[text].isCutOff = true }
         for text in editor.fresh {
             typed[text].isCutOff = true
             if !typed[text].isSaved, shown.contains(text) { typed[text].isUnsaved = true }
@@ -513,7 +517,7 @@ final class Household: @unchecked Sendable {
         member.editor = nil
     }
 
-    private func type(_ member: Member, saves: Int) throws {
+    private func type(_ member: Member, saves: Int, savesLast: Double = 0.7) throws {
         guard member.editor != nil else { return }
         if saves > Chain.maxLength { Self.count("a sitting longer than a chain") }
         for save in 1...saves {
@@ -524,18 +528,29 @@ final class Household: @unchecked Sendable {
             editor.fields.content = isKeeping ? "\(editor.fields.content)\n\(mark)" : mark
             if save == 1 { say("types \(mark)\(saves > 1 ? " and \(saves - 1) more" : "") in \(short(editor.id))", member) }
             if !isKeeping {
-                for old in before where editor.fresh.contains(old) { typed[old].isTypedOver = true }
-                editor.fresh = []
-                for old in before where !typed[old].isTypedOver && typed[old].inHistoryOf.isEmpty && typed[old].unkept == nil {
-                    // Another device's has been sent too
-                    guard typed[old].by == member.name, !typed[old].isSent else { continue }
-                    typed[old].unkept = typed[old].isImported ? .anImport : typed[old].isCutOff ? .closed : .earlier
+                for old in before {
+                    let isFresh = editor.fresh.contains(old)
+                    if isFresh, !typed[old].isSaved { typed[old].isTypedOver = true } else { editor.typedOver.append((old, isFresh)) }
                 }
+                editor.fresh = []
             }
             editor.fresh.append(text)
             member.editor = editor
             // The last may still be unsaved when something else happens
-            if save < saves || chance(0.7) { guard try self.save(member) else { return } }
+            if save < saves || chance(savesLast) { guard try self.save(member) else { return } }
+        }
+    }
+
+    /// The save got to the end, so what was typed over is gone from the note, which had `before` until then.
+    private func excuse(_ typedOver: [(text: Int, isFresh: Bool)], in before: [Int], _ member: Member) {
+        for (old, isFresh) in typedOver where before.contains(old) {
+            // What was sent has a version, and so has another device's
+            guard typed[old].inHistoryOf.isEmpty, typed[old].by == member.name, !typed[old].isSent else { continue }
+            if isFresh {
+                typed[old].isTypedOver = true
+            } else if typed[old].unkept == nil {
+                typed[old].unkept = typed[old].isImported ? .anImport : typed[old].isCutOff ? .closed : .earlier
+            }
         }
     }
 
@@ -543,14 +558,17 @@ final class Household: @unchecked Sendable {
     @discardableResult
     private func save(_ member: Member) throws -> Bool {
         guard var editor = member.editor, editor.fields != editor.loaded else { return true }
-        let repo = member.device.notes
+        let (repo, stored) = (member.device.notes, try member.device.notes.get(id: editor.id, key: key))
+        if !editor.typedOver.isEmpty { try look(member) }
         do {
-            guard let latest = try repo.get(id: editor.id, key: key) else { return false }
+            guard let latest = stored else { return false }
             let base = NoteEditorFields(note: editor.loaded.applied(to: latest))
             try repo.update(editor.fields.applied(to: latest), over: .fields(base), isTyped: true, key: key)
         } catch let error as AppStateError where error.meansNewNote {
             return false
         }
+        excuse(editor.typedOver, in: stored.map { marks($0.content) } ?? [], member)
+        editor.typedOver = []
         for text in marks(editor.fields.content) { typed[text].isSaved = true }
         guard let stored = try repo.get(id: editor.id, key: key) else { return true }
         editor.loaded = NoteEditorFields(note: stored)
@@ -759,10 +777,24 @@ final class Household: @unchecked Sendable {
                 try loseDevice(member)
             } else if chance(0.04) {
                 try await closeWhileTyping(member, others: members.filter { $0 !== member && $0 !== away })
+            } else if chance(0.05) {
+                try closeApp(member)
             } else {
                 try await act(member)
             }
         }
+    }
+
+    /// With something on the screen that isn't saved, mostly typed over what is.
+    private func closeApp(_ member: Member) throws {
+        if member.editor == nil { try openEditor(member) }
+        guard member.editor != nil else { return }
+        try type(member, saves: 1 + below(3), savesLast: 0)
+        Self.count("the app closed with something not saved")
+        say("closes the app", member)
+        cutOff(member)
+        member.device = member.device.reopened()
+        try look(member)
     }
 
     /// Another device locks or archives the note that is open here, and that comes down as somebody types.
