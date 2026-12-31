@@ -526,6 +526,8 @@ This section is what the server does: routes, fields, limits and refusals. For t
 - [sync-rules-fixture.json](sync-rules-fixture.json): what a client does with each pulled item.
 - [sealed-body-fixture.json](sealed-body-fixture.json): the fields inside a sealed item, and which bodies a client refuses.
 - [sealed-chain-fixture.json](sealed-chain-fixture.json): what a change does to a chain of revisions, and what a client does with a pulled version.
+- [sealed-convert-fixture.json](sealed-convert-fixture.json): what each item of version 1 becomes when its account moves, to the byte.
+- [sealed-join-fixture.json](sealed-join-fixture.json): what a device that joins does with what it has from before, and how it finds out what the account is.
 
 ### Conventions of version 2
 

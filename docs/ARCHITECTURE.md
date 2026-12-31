@@ -118,10 +118,12 @@ The contracts in `docs/` define behaviour clients must share. Each client's suit
 | [sync-rules-fixture.json](sync-rules-fixture.json) | What a client does with one pulled item, given what the device holds. Edited by hand | web `pullRules.test.ts`, TUI `src/pull_rules.rs`, iOS `PullRulesFixtureTests.swift`. Again through the real store: web `sealedRules.test.ts`, TUI `src/sealed_sync_tests/rules.rs`, iOS `SealedSyncPullTests.swift` |
 | [sealed-body-fixture.json](sealed-body-fixture.json) | The JSON inside a sealed item: every field with its default, what each body is read as, and what is refused. Edited by hand | web `sealedClientFixtures.test.ts`, TUI `src/sealed_fixtures.rs`, iOS `SealedClientFixtureTests.swift` |
 | [sealed-chain-fixture.json](sealed-chain-fixture.json) | What a change, a settled conflict or a repair does to a revision chain, and what becomes of a pulled version. Edited by hand | the same three |
+| [sealed-convert-fixture.json](sealed-convert-fixture.json) | What each item of version 1 becomes when its account moves to sealed sync, to the byte. Edited by hand | web `sealedConvert.test.ts`, TUI `src/sealed_convert.rs`, iOS `SealedConvertFixtureTests.swift` |
+| [sealed-join-fixture.json](sealed-join-fixture.json) | Joining a sealed account: the tokens of old items, what goes up after the first pull, old deletions, and what a device finds the account to be. Edited by hand | web `sealedJoinRules.test.ts`, TUI `src/sealed_join_rules.rs`, iOS `SealedJoinFixtureTests.swift` |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
-The three `sealed-…` fixtures and `sync-rules-fixture.json` are the contract of [sealed sync](#two-ways-to-sync), which isn't switched on. No released client uses the format or its rules yet.
+The five `sealed-…` fixtures and `sync-rules-fixture.json` are the contract of [sealed sync](#two-ways-to-sync), which isn't switched on. No released client uses the format or its rules yet.
 
 Change behaviour in one client and you change the contract: update the fixture, and make every client pass it.
 
