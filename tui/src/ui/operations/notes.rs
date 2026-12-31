@@ -231,6 +231,12 @@ fn write_open_note(app: &mut App) -> Result<()> {
                         if let Some(tags) = tags {
                             stored.tags = tags;
                         }
+                        // Only before the device joins can it have gone into the bin meanwhile
+                        // and be here: the save brings it back
+                        if !note.deleted {
+                            stored.deleted = false;
+                            stored.deleted_at = None;
+                        }
                         stored.touch();
                         Ok(())
                     }).map(|stored| Written::There(Box::new(stored)));
@@ -830,6 +836,22 @@ mod tests {
             assert_eq!(app.error.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()), "{closed}");
             assert_eq!(app.editing_note_id, None);
         }
+    }
+
+    /// The same for one that went into the bin: until the device joins, a save brings it back
+    #[test]
+    fn a_text_from_the_editor_brings_its_note_back_from_the_bin() {
+        let mut app = unlocked_app();
+        let (id, key) = (app.notes[0].id.clone(), *app.key.as_ref().unwrap());
+        app.current_tags = app.notes[0].tags.clone();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&id, &key).unwrap();
+
+        save_edit(&mut app, "Written in the editor".to_string());
+
+        let note = stored_note(&app, &id);
+        assert_eq!((note.content.as_str(), note.deleted, note.deleted_at), ("Written in the editor", false, None));
+        assert_eq!(app.notes.iter().map(|note| &note.id).collect::<Vec<_>>(), [&id]);
+        assert_eq!(app.error, None);
     }
 
     #[test]

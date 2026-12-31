@@ -335,6 +335,63 @@ fn a_save_leaves_what_another_copy_of_the_program_changed() {
     }
 }
 
+/// Before a device joins, a save brings back a note that went into the bin while it was open, as it
+/// always did. It's in the list still, so nobody would look for the text in the bin. Once joined, it
+/// goes into a new note.
+#[test]
+fn a_save_brings_a_note_back_from_the_bin_until_the_device_joins() {
+    type Bin = fn(&NoteRepository, &str, &[u8; 32]);
+    let bins: [(&str, Bin); 2] = [
+        ("by another copy of the program", |notes, id, key| notes.delete(id, key).unwrap()),
+        ("by another device, whose deletion another copy's sync brought", |notes, id, _| {
+            notes.hold_deletion(id).unwrap();
+            assert_eq!(notes.apply_held_deletions(chrono::Utc::now()).unwrap(), 1);
+        }),
+    ];
+    for (whose, bin) in bins {
+        for (how, end) in ENDS {
+            for (is_joined, is_typed) in [(false, true), (false, false), (true, true)] {
+                let name = format!("{whose}, {how}, joined: {is_joined}, typed: {is_typed}");
+                let mut vault = with_a_note_open();
+                if is_joined {
+                    vault.join(1);
+                }
+                if !is_typed {
+                    vault.app.note_input = "As stored".to_string();
+                }
+                let id = vault.app.notes[0].id.clone();
+                {
+                    let db = another(&vault);
+                    let notes = NoteRepository::new(db.connection());
+                    if whose.contains("device") {
+                        db.connection().execute_batch("UPDATE notes SET needs_sync = 0").unwrap();
+                    }
+                    bin(&notes, &id, &vault.key);
+                    assert!(stored(&vault).is_empty(), "{name}");
+                }
+
+                let told = is_joined.then(|| t!("note.deleted_saved_as_new").to_string());
+                assert_eq!(end(&mut vault.app), told, "{name}");
+
+                let text = if is_typed { "Typed for an hour" } else { "As stored" };
+                let notes: Vec<_> = stored(&vault).into_iter()
+                    .map(|note| (note.content, note.tags.join(" "), note.id == id, note.deleted_at, note.needs_sync))
+                    .collect();
+                assert_eq!(notes, [(text.to_string(), "new".to_string(), !is_joined, None, true)], "{name}");
+                if !is_joined {
+                    // Nothing says any more that its days in the bin have begun
+                    let db = another(&vault);
+                    let notes = NoteRepository::new(db.connection());
+                    let later = chrono::Utc::now() + chrono::Duration::days(60);
+                    notes.purge_expired_bin(later, &vault.key).unwrap();
+                    notes.purge_remote_deletions(later, &vault.key).unwrap();
+                    assert_eq!(stored(&vault).len(), 1, "{name}");
+                }
+            }
+        }
+    }
+}
+
 const DISK_FULL: &str = "CREATE TRIGGER full BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END;
     CREATE TRIGGER full_too BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
 const DISK_FREED: &str = "DROP TRIGGER full; DROP TRIGGER full_too;";
