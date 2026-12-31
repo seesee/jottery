@@ -1516,7 +1516,7 @@ struct EnvelopeServiceTests {
         #expect(FakeKeyServerProtocol.putCount == 0)
         #expect(try state.syncRepo?.getMetadata()?.serverKeyOpened == false)
         // Nor is the password changed twice at once
-        await #expect(throws: AppStateError.vaultBusy) {
+        await #expect(throws: AppStateError.passwordNotChanged) {
             try await state.changePassword(currentPassword: notesPassword, newPassword: "yet-another-password")
         }
         await gate.open()
@@ -1584,7 +1584,7 @@ struct EnvelopeServiceTests {
         let state = try await makeSyncedLegacyVault()
         let db = try #require(state.db)
         state.willReKey = { try? await db.dbPool.write { try $0.execute(sql: "UPDATE encryption_metadata SET salt = 'another'") } }
-        await #expect(throws: AppStateError.vaultBusy) {
+        await #expect(throws: isMerge ? AppStateError.vaultBusy : .passwordNotChanged) {
             if isMerge {
                 try await state.switchVaultToMasterKey(CryptoService.generateMasterKey(), notesPassword: notesPassword)
             } else {

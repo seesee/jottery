@@ -285,6 +285,7 @@ enum L {
     static var accountKeyPasswordChangedElsewhereMessage: String { String(localized: "accountKey.passwordChangedElsewhereMessage") }
     static var accountKeyPasswordMatchesAccountTitle: String { String(localized: "accountKey.passwordMatchesAccountTitle") }
     static var accountKeyPasswordMatchesAccountMessage: String { String(localized: "accountKey.passwordMatchesAccountMessage") }
+    static var changePasswordNotChanged: String { String(localized: "changePassword.notChanged") }
     static var changePasswordServerKeyPending: String { String(localized: "changePassword.serverKeyPending") }
     static var syncSetupRegisterAction: String { String(localized: "syncSetup.registerAction") }
     static var syncSetupAccountChoice: String { String(localized: "syncSetup.accountChoice") }

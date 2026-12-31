@@ -2684,6 +2684,15 @@ final class AppState {
     /// Change the vault password. With envelope encryption, only re-wraps the master key (fast).
     /// For legacy vaults, re-encrypts all notes, attachments, versions, and the verification token.
     func changePassword(currentPassword: String, newPassword: String) async throws {
+        do {
+            try await replacePassword(currentPassword, with: newPassword)
+        } catch AppStateError.vaultBusy {
+            // That one says that something will be saved later
+            throw AppStateError.passwordNotChanged
+        }
+    }
+
+    private func replacePassword(_ currentPassword: String, with newPassword: String) async throws {
         guard PasswordPolicy.violation(newNotesPassword: newPassword) == nil else {
             throw AppStateError.passwordTooShort
         }
@@ -3006,6 +3015,8 @@ enum AppStateError: LocalizedError, Equatable {
     case syncBusy
     /// The vault is being re-encrypted, so nothing can be saved for the moment.
     case vaultBusy
+    /// The vault was being re-encrypted, or got another password or key, as its password was to change.
+    case passwordNotChanged
     /// A new notes password is shorter than `PasswordPolicy` allows.
     case passwordTooShort
     /// A version can't be restored, as this file of its can't be had.
@@ -3026,6 +3037,7 @@ enum AppStateError: LocalizedError, Equatable {
         case .wrongPassword: return L.appErrorWrongPassword
         case .syncBusy: return L.appErrorSyncBusy
         case .vaultBusy: return L.vaultBusy
+        case .passwordNotChanged: return L.changePasswordNotChanged
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
         case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
         case .noteNotFound: return L.previewNoteNotFound
