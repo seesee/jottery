@@ -22,7 +22,7 @@ import { notes } from '../stores/appStore';
 import type { Attachment, DecryptedNote } from '../types';
 import { asOpened, createDrawingSaver, drawingErrorKey, insertAtPlace, OpenDrawing, PLACE } from './drawingFlow';
 import type { EditorHooks } from './drawingFlow';
-import { EditorSession, stateOf } from './editorSession';
+import { EditorSession, stateOf, type EditorState } from './editorSession';
 
 vi.mock('./inkRaster', () => ({ rasteriseInBrowser: async () => testPng(nodeCodec) }));
 
@@ -268,7 +268,7 @@ describe('saving a drawing', () => {
         return { drawing, change: (updates: Partial<typeof editor>) => { editor = { ...editor, ...updates }; } };
       }
 
-      it.each([
+      it.each<[string, Partial<EditorState>, string[]]>([
         ['nothing typed', {}, []],
         ['text typed', { content: 'typed' }, ['typed']],
         ['only word wrap changed', { wordWrap: false }, []],
