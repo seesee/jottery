@@ -75,6 +75,7 @@ note:
   view_hint: "Enter/e: $EDITOR で編集 | t: タグ | q/Esc: 保存して終了"
   deleted_saved_as_new: "このノートは別のデバイスで削除されたため、入力中の内容を新しいノートとして保存しました。"
   locked_saved_as_new: "このノートはその間にロックされたため、入力中の内容を新しいノートとして保存しました。"
+  changed_saved_as_new: "このノートはその間に変更されたため、入力中の内容を新しいノートとして保存しました。"
   kept_until_unlock: "入力中の内容を保存できませんでした。ロックを解除するまで暗号化して保持します。今終了すると失われます。"
 archive:
   archived: "アーカイブ済み"

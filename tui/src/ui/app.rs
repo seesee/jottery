@@ -136,6 +136,8 @@ pub struct App {
     pub(crate) editing_note_id: Option<String>,
     /// That note as it was when it was opened, for when it goes from the list meanwhile
     pub(crate) opened_note: Option<Note>,
+    /// Whether the open text was kept over a lock, so that its note can be newer than `opened_note`
+    pub(crate) is_kept_text_open: bool,
     /// What was typed in it, if a lock couldn't save it. The next unlock does.
     pub(crate) kept_text: Option<crate::ui::operations::notes::KeptText>,
     /// Settings
@@ -391,6 +393,7 @@ impl App {
             preview_scroll_offset: 0,
             editing_note_id: None,
             opened_note: None,
+            is_kept_text_open: false,
             kept_text: None,
             settings: UserSettings::default(),
             credential_input: String::new(),
@@ -717,6 +720,7 @@ impl App {
     }
 
     fn wipe_opened_note(&mut self) {
+        self.is_kept_text_open = false;
         if let Some(mut note) = self.opened_note.take() {
             note.content.zeroize();
             note.tags.zeroize();

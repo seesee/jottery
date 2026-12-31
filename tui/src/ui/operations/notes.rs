@@ -7,7 +7,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
     crypto::EncryptedData,
-    models::{Note, SyntaxLanguage},
+    models::{add_tag, same_tag, Note, SyntaxLanguage},
     repository::{atomically, attachment::AttachmentRepository, History, NoteRepository, NoteVersionRepository},
 };
 
@@ -152,6 +152,7 @@ pub fn save_kept_text(app: &mut App) {
     app.current_tags = std::mem::take(&mut open.tags);
     app.note_syntax = open.syntax;
     app.opened_note = open.opened.take();
+    app.is_kept_text_open = true;
 
     match save_for_absent_user(app) {
         Ok(()) => {
@@ -170,7 +171,7 @@ pub fn save_kept_text(app: &mut App) {
 /// Where the text of an open note went
 enum Written {
     There(Box<Note>),
-    /// Another device, or another copy of the program, has deleted or locked the note meanwhile.
+    /// Another device, or another copy of the program, has deleted, locked or changed the note meanwhile.
     /// With what the user is told of it
     InNewNote(String, &'static str),
     /// The same, and nothing was left of it here as well
@@ -186,8 +187,11 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
             // it was when it was opened is still known
             let listed = app.notes.iter().find(|n| &n.id == note_id);
             let is_listed = listed.is_some();
-            let opened = || app.opened_note.as_ref().filter(|n| &n.id == note_id);
-            let note = &listed.or_else(opened).cloned().unwrap_or_else(|| Note::new(String::new()));
+            let opened = app.opened_note.as_ref().filter(|n| &n.id == note_id);
+            // A kept text is from before the lock, and the list from after it
+            let is_kept = app.is_kept_text_open;
+            let known = if is_kept { opened.or(listed) } else { listed.or(opened) };
+            let note = &known.cloned().unwrap_or_else(|| Note::new(String::new()));
 
             // Opening a note and closing it again isn't an edit. Saving it anyway
             // would date it now, and let it beat a newer edit from elsewhere.
@@ -202,10 +206,24 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
             let files = AttachmentRepository::new(db.connection());
             let written = atomically(db.connection(), || {
                 let has_gone = !is_listed || repo.has_gone_since(&note)?;
-                let is_locked = || Ok::<_, anyhow::Error>(repo.get(&note.id, key)?.is_some_and(|note| note.locked));
-                if !has_gone && !(is_user_absent && is_locked()?) {
+                let stored = if is_user_absent || is_kept { repo.get(&note.id, key)? } else { None };
+                let is_locked = || is_user_absent && stored.as_ref().is_some_and(|stored| stored.locked);
+                let is_newer = || is_kept && text.is_some()
+                    && stored.as_ref().is_some_and(|stored| stored.content != note.content || stored.tags != note.tags);
+                let told = if has_gone {
+                    Some("note.deleted_saved_as_new")
+                } else if is_locked() {
+                    Some("note.locked_saved_as_new")
+                } else if is_newer() {
+                    Some("note.changed_saved_as_new")
+                } else {
+                    None
+                };
+                let Some(told) = told else {
+                    let shown = stored.as_ref().filter(|_| is_kept).unwrap_or(&note);
+                    let tags = tags.map(|tags| if is_kept { with_the_same_changes(&shown.tags, &note.tags, &tags) } else { tags });
                     // The state before it goes into the history, so that it can be got back
-                    return repo.change(&note, key, History::KeepAsSynced, |note| {
+                    return repo.change(shown, key, History::KeepAsSynced, |note| {
                         if note.locked {
                             anyhow::bail!("{}", t!("note.locked_cannot_edit"));
                         }
@@ -218,7 +236,7 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
                         note.touch();
                         Ok(())
                     }).map(|stored| Written::There(Box::new(stored)));
-                }
+                };
                 if typed.trim().is_empty() {
                     return Ok(Written::Nowhere);
                 }
@@ -232,9 +250,9 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
                     }
                 }
                 repo.create(&new, key)?;
-                let told = if has_gone { "note.deleted_saved_as_new" } else { "note.locked_saved_as_new" };
                 Ok(Written::InNewNote(new.id, told))
             })?;
+            app.is_kept_text_open = false;
             match written {
                 Written::There(stored) => {
                     if let Some(listed) = app.notes.iter_mut().find(|n| n.id == stored.id) {
@@ -266,6 +284,16 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
         note_saved(app);
     }
     Ok(())
+}
+
+/// `tags` with what was added and removed between `before` and `after`
+fn with_the_same_changes(tags: &[String], before: &[String], after: &[String]) -> Vec<String> {
+    let removed: Vec<_> = before.iter().filter(|tag| !after.contains(tag)).collect();
+    let mut tags: Vec<_> = tags.iter().filter(|tag| !removed.iter().any(|removed| same_tag(removed, tag))).cloned().collect();
+    for added in after.iter().filter(|tag| !before.contains(tag)) {
+        add_tag(&mut tags, added);
+    }
+    tags
 }
 
 fn note_saved(app: &mut App) {

@@ -209,7 +209,10 @@ const DISK_FREED: &str = "DROP TRIGGER full; DROP TRIGGER full_too;";
 
 /// Locked by the timer, with a text that nothing could be done with
 fn with_a_kept_text() -> Vault {
-    let mut vault = with_a_note_open();
+    keep(with_a_note_open())
+}
+
+fn keep(mut vault: Vault) -> Vault {
     crate::vault::store_local_envelope(vault.conn(), &CryptoService::new(), PASSWORD, &vault.key).unwrap();
     vault.app.is_new_database = false;
     vault.conn().execute_batch(DISK_FULL).unwrap();
@@ -277,6 +280,66 @@ fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() 
         }
         assert!(stored(&vault).iter().all(|note| note.syntax_language == SyntaxLanguage::Python), "what the old one was");
     }
+}
+
+/// Another process has stored something for the note between the lock and the unlock
+fn change_elsewhere(vault: &Vault, change: impl FnOnce(&mut Note)) -> String {
+    let db = another(vault);
+    db.connection().execute_batch(DISK_FREED).unwrap();
+    let notes = NoteRepository::new(db.connection());
+    let mut note = notes.list(false, &vault.key).unwrap().remove(0);
+    change(&mut note);
+    notes.update(&note, &vault.key).unwrap();
+    note.id
+}
+
+fn text_and_tags(vault: &Vault, first: &str) -> Vec<(String, String)> {
+    let mut notes = stored(vault);
+    notes.sort_by_key(|note| note.id != first);
+    notes.into_iter().map(|note| (note.content, note.tags.join(" "))).collect()
+}
+
+/// Or the newer one would be in the history only, with nobody told.
+#[test]
+fn a_kept_text_doesn_t_replace_a_newer_state_of_its_note() {
+    let changes: [(fn(&mut Note), _); 2] = [
+        (|note| note.content = "Newer, from elsewhere".to_string(), ("Newer, from elsewhere", "")),
+        (|note| note.tags = vec!["elsewhere".to_string()], ("As stored", "elsewhere")),
+    ];
+    for is_saved_at_once in [true, false] {
+        for (change, theirs) in changes {
+            let mut vault = with_a_kept_text();
+            let id = change_elsewhere(&vault, change);
+            if !is_saved_at_once {
+                another(&vault).connection().execute_batch(DISK_FULL).unwrap();
+            }
+            unlock(&mut vault.app, PASSWORD);
+            if !is_saved_at_once {
+                assert!(matches!(vault.app.state, AppState::NoteView));
+                vault.conn().execute_batch(DISK_FREED).unwrap();
+                press(&mut vault.app, KeyCode::Char('q'));
+            }
+            assert!(matches!(vault.app.state, AppState::NoteList));
+            assert_eq!(vault.app.error, Some(t!("note.changed_saved_as_new").to_string()));
+            let expected = [theirs, ("Typed for an hour", "new")].map(|(text, tags)| (text.to_string(), tags.to_string()));
+            assert_eq!(text_and_tags(&vault, &id), expected, "at once: {is_saved_at_once}");
+        }
+    }
+}
+
+/// A tag was all that was typed, so it's all that changes.
+#[test]
+fn a_kept_tag_leaves_a_newer_state_of_its_note_as_it_is() {
+    let mut vault = with_a_note_open();
+    vault.app.note_input = "As stored".to_string();
+    let mut vault = keep(vault);
+    let id = change_elsewhere(&vault, |note| {
+        note.content = "Newer, from elsewhere".to_string();
+        note.tags = vec!["elsewhere".to_string()];
+    });
+    unlock(&mut vault.app, PASSWORD);
+    assert_eq!(vault.app.error, None);
+    assert_eq!(text_and_tags(&vault, &id), [("Newer, from elsewhere".to_string(), "elsewhere new".to_string())]);
 }
 
 /// The user is there now, and can try again.

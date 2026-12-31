@@ -75,6 +75,7 @@ note:
   view_hint: "Enter/e: modifica con $EDITOR | t: tag | q/Esc: salva ed esci"
   deleted_saved_as_new: "Questa nota è stata eliminata su un altro dispositivo, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
   locked_saved_as_new: "Nel frattempo questa nota è stata bloccata, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
+  changed_saved_as_new: "Nel frattempo questa nota è stata modificata, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
   kept_until_unlock: "Non è stato possibile salvare ciò che stavi scrivendo. Il testo resta conservato, crittografato, fino allo sblocco. Se esci ora, andrà perso."
 archive:
   archived: "Archiviata"
