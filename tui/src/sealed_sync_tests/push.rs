@@ -1,6 +1,7 @@
 //! What this device has that goes up, and what it does with the answers.
 
 use std::collections::BTreeSet;
+use std::rc::Rc;
 
 use chrono::Duration;
 use serde_json::json;
@@ -989,4 +990,28 @@ fn the_tokens_that_go_up_are_those_the_store_knows_also_of_items_from_before_the
     }
     assert_eq!(account.note(&id(1)).unwrap().content_hash, device.token(&id(1)));
     assert!(SealedSyncRepository::new(device.conn()).held_back().unwrap().is_empty());
+}
+
+/// Whenever the user saves during a sync, the text goes up together with the one that it replaced.
+/// If this device were lost after that, nobody would have the older one.
+#[test]
+fn a_text_saved_during_a_sync_goes_up_with_the_one_before_it() {
+    for nth in 0..25 {
+        let account = Account::new();
+        let device = Rc::new(account.device());
+        device.write(&id(1), "First");
+        device.sync();
+        device.act(|vault| vault.press(&id(1), 'p'));
+        let (at_work, mut passed) = (device.clone(), 0);
+        Device::at_points(move |_| {
+            passed += 1;
+            if passed == nth + 1 {
+                at_work.edit(&id(1), "Second");
+            }
+        });
+        device.sync();
+        Device::at_no_points();
+        let there = account.note(&id(1)).unwrap().content;
+        assert!(there == "First" || account.version_texts().contains("First"), "at point {nth} the server has {there:?} and no more");
+    }
 }

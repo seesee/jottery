@@ -82,7 +82,8 @@ fn send_notes(run: &mut Run<'_>) -> Result<()> {
                 }
                 None => false,
             };
-            if with_versions.next_if(|id| *id == note.id).is_some() {
+            // A save since the list was made has put another one into the history
+            if with_versions.next_if(|id| *id == note.id).is_some() || goes {
                 send_versions(run, &mut batch, &note.id, goes)?;
             }
         }
@@ -95,8 +96,7 @@ fn send_notes(run: &mut Run<'_>) -> Result<()> {
 
 fn send_versions(run: &mut Run<'_>, batch: &mut Batch, note_id: &str, note_goes: bool) -> Result<()> {
     let ids = run.read(|| {
-        let held = run.notes().held(note_id, run.key)?;
-        if !note_goes && !is_on_server(run, &held) {
+        if !note_goes && !is_on_server(run, &run.notes().held(note_id, run.key)?) {
             return Ok(Vec::new());
         }
         run.versions().unsent_ids(note_id)
