@@ -100,24 +100,28 @@ actor SyncService {
         defer { isSyncing = false }
 
         do {
-            if try syncRepo.isJoined() { return try await syncSealed() }
-            await uploadPendingWrappedKey()
-            var (changes, pushError) = await pushCapturingFailure()
-            do {
-                changes.merge(try await pull())
-            } catch {
-                await reportStoredBeforeFailure()
-                throw pushError ?? error
-            }
-            changes.clockLooksWrong = clockLooksWrong
-            try await finalise()
-            await postSyncHandler?(changes)
-            if let pushError { throw pushError }
-            return changes
+            return if let changes = try await syncRepo.unlessJoined(syncToday) { changes } else { try await syncSealed() }
         } catch {
             noteFailure(error)
             throw error
         }
+    }
+
+    /// Version 1's, for a device that hasn't joined a sealed account.
+    private func syncToday() async throws -> SyncChanges {
+        await uploadPendingWrappedKey()
+        var (changes, pushError) = await pushCapturingFailure()
+        do {
+            changes.merge(try await pull())
+        } catch {
+            await reportStoredBeforeFailure()
+            throw pushError ?? error
+        }
+        changes.clockLooksWrong = clockLooksWrong
+        try await finalise()
+        await postSyncHandler?(changes)
+        if let pushError { throw pushError }
+        return changes
     }
 
     /// The first sync after setting up, with a word before each part of it. It
@@ -130,15 +134,17 @@ actor SyncService {
         isSyncing = true
         defer { isSyncing = false }
 
-        if try syncRepo.isJoined() {
-            _ = try await syncSealed()
-        } else {
+        let today: Void? = try await syncRepo.unlessJoined {
             _ = try await push()
             await isStarting(.pull)
             _ = try await pull()
+            await isStarting(.finish)
+            try await finalise()
         }
-        await isStarting(.finish)
-        if try !syncRepo.isJoined() { try await finalise() }
+        if today == nil {
+            _ = try await syncSealed()
+            await isStarting(.finish)
+        }
     }
 
     enum SetUpStep: Sendable { case push, pull, finish }
@@ -1979,37 +1985,38 @@ actor SyncService {
         defer { isSyncing = false }
 
         do {
-            if try syncRepo.isJoined() {
-                _ = try await syncSealed(pullsAll: true)
-                return
-            }
-            // Push local changes first
-            let (_, pushError) = await pushCapturingFailure()
-
-            // Pull everything: no position, and no blobs taken as known
-            do {
-                _ = try await runPull(
-                    cursor: "", lastSyncAt: nil, knownAttachmentIds: [], fullPullIfCursorsWork: false
-                )
-            } catch {
-                await reportStoredBeforeFailure()
-                throw pushError ?? error
-            }
-
-            try await finalise()
-            // Single reload (jottery-vn6f): forceFullSync()'s only caller,
-            // AppState.forceFullSync(), always performs its own explicit
-            // full reload right after this method returns. Firing
-            // postSyncHandler(.fullReload) here as well used to trigger a
-            // *second* one via handlePostSyncCompletion →
-            // applySyncChanges(.fullReload) — redundant, and its errors were
-            // silently swallowed (`try?`) unlike the caller's reload. Do not
-            // reinstate this call without also removing the caller's reload.
-            if let pushError { throw pushError }
+            let today: Void? = try await syncRepo.unlessJoined(syncAllToday)
+            if today == nil { _ = try await syncSealed(pullsAll: true) }
         } catch {
             noteFailure(error)
             throw error
         }
+    }
+
+    private func syncAllToday() async throws {
+        // Push local changes first
+        let (_, pushError) = await pushCapturingFailure()
+
+        // Pull everything: no position, and no blobs taken as known
+        do {
+            _ = try await runPull(
+                cursor: "", lastSyncAt: nil, knownAttachmentIds: [], fullPullIfCursorsWork: false
+            )
+        } catch {
+            await reportStoredBeforeFailure()
+            throw pushError ?? error
+        }
+
+        try await finalise()
+        // Single reload (jottery-vn6f): forceFullSync()'s only caller,
+        // AppState.forceFullSync(), always performs its own explicit
+        // full reload right after this method returns. Firing
+        // postSyncHandler(.fullReload) here as well used to trigger a
+        // *second* one via handlePostSyncCompletion →
+        // applySyncChanges(.fullReload) — redundant, and its errors were
+        // silently swallowed (`try?`) unlike the caller's reload. Do not
+        // reinstate this call without also removing the caller's reload.
+        if let pushError { throw pushError }
     }
 
     // MARK: - SSE

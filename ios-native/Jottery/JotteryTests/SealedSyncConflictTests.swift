@@ -69,6 +69,24 @@ struct SealedSyncConflictTests {
         }
     }
 
+    /// A web client sends what is being typed before it makes a version of it, so the server's side can
+    /// be in no history. It is once somebody settles for this one.
+    @Test func whatIsSettledAgainstIsInTheHistory() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        try device.edit(id, "mine")
+        let first = try #require(try device.stored(id)?.syncHash)
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken(), first])
+        try await device.synced()
+        #expect(try !device.historyTexts(id).contains("theirs"))
+        try await settle(id, .keepLocal, on: device)
+        #expect(try device.text(id) == "mine" && device.historyTexts(id).contains("theirs"))
+        let other = try device.another()
+        for each in [device, other] { try await each.synced() }
+        #expect(try other.historyTexts(id).contains("theirs"))
+    }
+
     /// Another device can have saved more often during a push than a chain holds: then the state before
     /// isn't the next in its chain. Under one token there is one state, on every device.
     @Test func theServersSideIsKeptAsItIsThere() async throws {

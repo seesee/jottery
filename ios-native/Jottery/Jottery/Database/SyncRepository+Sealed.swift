@@ -151,17 +151,40 @@ extension SyncRepository {
     }
 
     /// Hold `syncKey`, encrypted under the vault's `key`. Whatever an earlier key
-    /// or generation left is cleared first.
+    /// or generation left is cleared first. Throws `SyncIsRunning` while a sync of version 1 is, as
+    /// what its server answers would be taken for the sealed account's.
     func join(syncKey: Data, generation: Int, keyId: String, key: SymmetricKey) throws {
         guard try SyncKeys(syncKey: syncKey).keyId == keyId else { throw SealedDataError.unsupportedKey }
         let stored = try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(syncKey, key: key))
+        let turns = db.syncTurns
         try db.dbPool.write { db in
+            guard !turns.isVersion1Running else { throw SyncIsRunning() }
             try Self.leave(in: db)
             try Self.forgetUploads(in: db)
             try db.execute(
                 sql: "INSERT INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?, ?, ?)",
                 arguments: [stored, generation, keyId]
             )
+        }
+    }
+
+    /// Run something that stores what version 1 of the protocol answers. Nothing joins an account until
+    /// it has ended. Returns nil, not having run it, if this device has joined one.
+    func unlessJoined<Result>(
+        isolation: isolated (any Actor)? = #isolation, _ run: () async throws -> Result
+    ) async throws -> Result? {
+        guard try beginVersion1() else { return nil }
+        defer { db.syncTurns.endVersion1() }
+        return try await run()
+    }
+
+    /// In a write, as joining is one too: only one of the two can come first.
+    private func beginVersion1() throws -> Bool {
+        let turns = db.syncTurns
+        return try db.dbPool.write { db in
+            guard try !Self.isJoined(in: db) else { return false }
+            turns.beginVersion1()
+            return true
         }
     }
 

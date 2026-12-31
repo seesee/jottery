@@ -6,6 +6,7 @@ import GRDB
 final class DatabaseManager: Sendable {
 
     let dbPool: DatabasePool
+    let syncTurns = SyncTurns()
 
     /// Initialise with the default application support path.
     convenience init() throws {
