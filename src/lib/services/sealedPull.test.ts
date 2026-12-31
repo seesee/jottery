@@ -16,7 +16,7 @@ import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
 import { noteService } from './noteService';
-import type { NoteBody } from './sealedBody';
+import type { JsonObject, NoteBody } from './sealedBody';
 import { syncSealed } from './sealedSync';
 import * as savedSearches from './savedSearchRepository';
 import { isInConflict, syncRepository } from './syncRepository';
@@ -360,6 +360,17 @@ it.each([[false, 'theirs'], [true, 'mine']])('a search with another name under t
   // The same once more is nothing new
   await plant(sealed(vault.keys, searchBody({ ...body, name: 'theirs' })));
   if (!isUnsent) expect((await synced(vault)).pulled).toBe(0);
+});
+
+it('sees no difference in fields it doesn\'t know that another client wrote in another order', async () => {
+  const write = (extra: JsonObject, pinned: boolean) => plantNote({ id: ID(1), pinned, extra, hashChain: [token('same')] });
+  await write({ later: [{ zeta: 1, alpha: { b: 2, a: 3 } }] }, false);
+  await synced(vault);
+  await write({ later: [{ alpha: { a: 3, b: 2 }, zeta: 1 }] }, true);
+  await synced(vault);
+
+  expect(await noteOf(ID(1))).toMatchObject({ pinned: true });
+  expect(await versionsOf(ID(1))).toEqual([]);
 });
 
 describe('a conflict that waits', () => {
