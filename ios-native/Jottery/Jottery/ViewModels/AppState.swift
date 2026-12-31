@@ -191,6 +191,8 @@ final class AppState {
     /// Current unsaved editor state — NoteEditorView keeps this updated so
     /// `lock()` can flush pending changes before wiping the encryption key.
     @ObservationIgnored var pendingEditorNote: DecryptedNote?
+    /// What the editor had loaded when that was typed, which the list can be ahead of.
+    @ObservationIgnored var pendingEditorBase: NoteEditorFields?
     /// Edits that couldn't be saved as the app locked, or after a conflict resolution
     /// that failed, oldest first. Not in `pendingEditorNote`, which the editor takes for
     /// whatever is typed next. Saved with it at the next lock or unlock.
@@ -912,9 +914,11 @@ final class AppState {
             let latest = pending.syntaxLanguage == NoteType.drawing ? try noteRepo.get(id: pending.id, key: key) : nil
             // The list may show a newer note by now than the editor had
             let shown = displayedNote(id: pending.id).flatMap { $0.modifiedAt == pending.modifiedAt ? $0 : nil }
+            let base = pendingBase(ofNote: pending.id) ?? shown.map { NoteEditorFields(note: $0) }
+            try keepUnseen(ofNote: pending.id, over: base)
             do {
                 try noteRepo.update(
-                    latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: shown.map { .note($0) } ?? .another,
+                    latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: base.map { .fields($0) } ?? .another,
                     key: key
                 )
             } catch AppStateError.noteNotFound {
@@ -1040,6 +1044,7 @@ final class AppState {
         drawingPages = [:]
         textBeforeDrawing = [:]
         editInNewNote = nil
+        pendingEditorBase = nil
         presentedSheet = nil
         needsNotesPasswordForAccountKey = false
         pendingAccountKeyMerge = nil
@@ -1415,10 +1420,12 @@ final class AppState {
         return note
     }
 
-    func saveNote(_ note: DecryptedNote) throws {
+    /// `base` is what it was changed from, if that isn't what the list shows.
+    func saveNote(_ note: DecryptedNote, over base: NoteEditorFields? = nil) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
-        try noteRepo.update(note, over: displayedNote(id: note.id).map { .note($0) }, key: key)
+        let seen = base ?? displayedNote(id: note.id).map { NoteEditorFields(note: $0) }
+        try noteRepo.update(note, over: seen.map { .fields($0) }, key: key)
 
         // Update in-memory
         var updated = note
@@ -1431,12 +1438,31 @@ final class AppState {
     }
 
     /// Save what the editor holds onto the note as it stands now, so a pin, a lock
-    /// or new attachments that landed since the editor loaded it aren't undone.
-    func saveEditorFields(_ fields: NoteEditorFields) throws {
+    /// or new attachments that landed since the editor loaded it aren't undone. `loaded` is
+    /// what the editor had then. The list can show something newer by now.
+    func saveEditorFields(_ fields: NoteEditorFields, loaded: NoteEditorFields? = nil) throws {
         // While locked, no note is on show, which doesn't mean that it's gone.
         guard keyManager.masterKey != nil else { throw AppStateError.notInitialised }
         guard let latest = displayedNote(id: fields.noteId) else { throw AppStateError.noteNotFound }
-        try saveNote(fields.applied(to: latest))
+        // A drawing's pages aren't the editor's: see `applied`
+        let base = loaded.map { NoteEditorFields(note: $0.applied(to: latest)) }
+        guard let base, base != NoteEditorFields(note: latest) else { return try saveNote(fields.applied(to: latest)) }
+        try keepUnseen(ofNote: fields.noteId, over: base)
+        try saveNote(fields.applied(to: latest), over: base)
+        // It can have more than was saved to it now
+        refreshNoteFromStore(id: fields.noteId)
+    }
+
+    private func pendingBase(ofNote id: String) -> NoteEditorFields? {
+        pendingEditorNote?.id == id && pendingEditorBase?.noteId == id ? pendingEditorBase : nil
+    }
+
+    /// An edit is saved whole by a device that hasn't joined a sealed account. If the note isn't what
+    /// the edit was made to, it goes into history first. One that has joined sees to that itself.
+    private func keepUnseen(ofNote id: String, over base: NoteEditorFields?) throws {
+        guard let base, let latest = displayedNote(id: id), base != NoteEditorFields(note: latest),
+              try syncRepo?.isJoined() == false else { return }
+        try keepCurrentVersion(ofNote: id)
     }
 
     /// Save what the editor holds, for the editor's own saves, which have no
@@ -1444,10 +1470,11 @@ final class AppState {
     /// be saved, the edit stays staged and is retried at the next lock or unlock,
     /// and the user is told. Returns whether it was saved.
     @discardableResult
-    func saveEditorEdit(_ fields: NoteEditorFields) -> Bool {
+    func saveEditorEdit(_ fields: NoteEditorFields, loaded: NoteEditorFields? = nil) -> Bool {
+        let base = loaded ?? pendingBase(ofNote: fields.noteId)
         do {
             do {
-                try saveEditorFields(fields)
+                try saveEditorFields(fields, loaded: base)
             } catch AppStateError.noteNotFound {
                 try saveEditToGoneNote(fields)
             }
@@ -1460,7 +1487,7 @@ final class AppState {
             let held = isLocked ? waitingEdits.last { $0.note.id == fields.noteId }?.note : nil
             if let latest = displayedNote(id: fields.noteId) ?? staged ?? held {
                 let edited = fields.applied(to: latest)
-                if isLocked { holdForUnlock(edited) } else { pendingEditorNote = edited }
+                if isLocked { holdForUnlock(edited) } else { (pendingEditorNote, pendingEditorBase) = (edited, base) }
             }
             reportError(L.errorCouldntSaveNote)
             return false
@@ -2148,18 +2175,13 @@ final class AppState {
         if changes.hasNewConflicts { await showWaitingConflicts(of: service) }
         guard syncService === service else { return }
         if !changes.isFromFailedSync { lastSyncAt = Date() }
-        if changes.removedByServerIds.count >= Self.suspiciousRemovalCount {
+        if changes.removesManyNotes {
             notesRemovedByServer = Array(Set(notesRemovedByServer).union(changes.removedByServerIds))
         }
         if changes.clockLooksWrong {
             syncError = L.syncErrorClockAhead
         }
     }
-
-    /// How many notes in use one sync can remove before the user is asked. A
-    /// note normally reaches the bin first, so even a big clear-out on another
-    /// device doesn't get here.
-    private static let suspiciousRemovalCount = 10
 
     /// Set up the sync client. Pass `apiKey` directly after registration
     /// to avoid Keychain retrieval timing issues; otherwise reads from Keychain.

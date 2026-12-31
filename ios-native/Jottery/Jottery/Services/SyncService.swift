@@ -121,14 +121,15 @@ actor SyncService {
     }
 
     /// The first sync after setting up, with a word before each part of it. It
-    /// waits for one that is running, as that may have begun before all was set up.
+    /// waits for one that is running, as that may have begun before all was set up. Throws
+    /// `CancellationError` if the service has been stopped by then.
     func syncAfterSetUp(_ isStarting: @Sendable (SetUpStep) async -> Void) async throws {
+        await isStarting(.push)
         while isSyncing { try await Task.sleep(for: .milliseconds(50)) }
-        guard !isShutDown else { return }
+        guard !isShutDown else { throw CancellationError() }
         isSyncing = true
         defer { isSyncing = false }
 
-        await isStarting(.push)
         if try syncRepo.isJoined() {
             _ = try await syncSealed()
         } else {

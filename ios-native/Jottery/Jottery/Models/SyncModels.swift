@@ -333,6 +333,9 @@ struct SyncChanges: Sendable {
     /// deleted, and are now in the bin. Normally a note reaches the bin first,
     /// so a lot of these at once is suspicious.
     var removedByServerIds: Set<String> = []
+    /// How many of those the sync has had so far, if it hands over what it stores bit by bit.
+    /// Never set by `merge`.
+    var removedSoFar = 0
     var fullReloadRequired: Bool = false
     /// Something this cycle sent went unanswered, and was dated over a day
     /// ahead of the server's clock. Never set by `merge`: `sync()` decides it.
@@ -345,6 +348,16 @@ struct SyncChanges: Sendable {
     /// A note waits for the user to choose, or something else is to be chosen from.
     /// Never set by `merge`. Only sealed sync says so.
     var hasNewConflicts = false
+
+    /// How many notes in use one sync can remove before the user is asked. A
+    /// note normally reaches the bin first, so even a big clear-out on another
+    /// device doesn't get here.
+    static let suspiciousRemovalCount = 10
+
+    /// Whether to ask the user about `removedByServerIds`.
+    var removesManyNotes: Bool {
+        !removedByServerIds.isEmpty && max(removedByServerIds.count, removedSoFar) >= Self.suspiciousRemovalCount
+    }
 
     /// Whether anything in memory is out of date because of this.
     var isEmpty: Bool { updatedIds.isEmpty && deletedIds.isEmpty && !fullReloadRequired }

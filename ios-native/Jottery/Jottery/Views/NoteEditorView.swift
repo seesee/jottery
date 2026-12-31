@@ -587,7 +587,7 @@ struct NoteEditorView: View {
 
     private func updatePendingNote() {
         guard hasChanges, let latest = appState.displayedNote(id: baseline.noteId) else { return }
-        appState.pendingEditorNote = fields.applied(to: latest)
+        (appState.pendingEditorNote, appState.pendingEditorBase) = (fields.applied(to: latest), followedBaseline)
     }
 
     /// Flushes unsaved edits for the note being navigated *away from*, using the
@@ -620,7 +620,7 @@ struct NoteEditorView: View {
             return
         }
 
-        appState.saveEditorEdit(fields)
+        appState.saveEditorEdit(fields, loaded: followedBaseline)
         // Note: `didSaveDuringSession` is deliberately not set here — the
         // caller resets it to false for the
         // incoming note immediately after this call returns, so any
@@ -661,7 +661,7 @@ struct NoteEditorView: View {
         }
         guard hasChanges else { return }
         let saving = fields
-        guard appState.saveEditorEdit(saving) else { return }
+        guard appState.saveEditorEdit(saving, loaded: followedBaseline) else { return }
         baseline = saving
         didSaveDuringSession = true
     }

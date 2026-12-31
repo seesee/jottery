@@ -208,7 +208,7 @@ struct NoteRepository: Sendable {
 
     /// The note as it was when someone began to change it.
     enum Seen: Sendable {
-        case note(DecryptedNote)
+        case fields(NoteEditorFields)
         /// It has been changed since, and there's nothing to tell by what.
         case another
     }
@@ -220,7 +220,7 @@ struct NoteRepository: Sendable {
     private func merge(_ edit: NoteEditorFields, over seen: Seen, key: SymmetricKey, in db: Database) throws {
         guard let record = try NoteRecord.fetchOne(db, key: edit.noteId) else { return }
         let stored = NoteEditorFields(note: try decrypt(record, key: key))
-        let before: NoteEditorFields? = if case .note(let note) = seen { NoteEditorFields(note: note) } else { nil }
+        let before: NoteEditorFields? = if case .fields(let fields) = seen { fields } else { nil }
         var (merged, replacesUnseen) = (stored, false)
         func take<Value>(_ field: WritableKeyPath<NoteEditorFields, Value>, _ isSame: (Value, Value) -> Bool) {
             if let before, isSame(edit[keyPath: field], before[keyPath: field]) { return }
@@ -253,7 +253,7 @@ struct NoteRepository: Sendable {
         var changed = try current.map { try decrypt($0, key: key) } ?? note
         guard changed.deleted == note.deleted else { throw AppStateError.noteNotFound }
         let seen = changed
-        if change(&changed) { try update(changed, over: .note(seen), key: key) }
+        if change(&changed) { try update(changed, over: .fields(NoteEditorFields(note: seen)), key: key) }
     }
 
     /// Put a version's text, tags, attachments and display settings back on its

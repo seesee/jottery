@@ -94,6 +94,8 @@ actor SealedSync {
     /// What `hasStored` hasn't been told of.
     var untold = SyncChanges()
     var hasUntoldConflicts = false
+    /// Notes that were removed, as long as that was too few to ask about.
+    var fewRemoved: Set<String> = []
 
     var key: SymmetricKey { items.key }
     var keys: SyncKeys { items.keys }
@@ -243,8 +245,12 @@ actor SealedSync {
         guard !untold.isEmpty || hasUntoldConflicts else { return }
         outcome.changes.merge(untold)
         var changes = untold
-        // As a whole, as many notes that go at once are one thing to ask about
-        changes.removedByServerIds = outcome.changes.removedByServerIds
+        // Many notes that go at once are one thing to ask about, but each only once: the user may
+        // have answered before the next page
+        changes.removedSoFar = outcome.changes.removedByServerIds.count
+        fewRemoved.formUnion(changes.removedByServerIds)
+        changes.removedByServerIds = fewRemoved
+        if changes.removesManyNotes { fewRemoved = [] }
         let hasNewConflicts = hasUntoldConflicts
         (untold, hasUntoldConflicts) = (SyncChanges(), false)
         await store.surroundings.hasStored(changes, hasNewConflicts)

@@ -29,6 +29,17 @@ struct NoteGoneWhileTypingTests {
         return (state, note.id)
     }
 
+    /// The app on a device that syncs with the fake server.
+    private func app(on device: SealedDevice) async throws -> AppState {
+        let state = AppState()
+        try state.initialise(database: device.db)
+        state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+        state.isLocked = false
+        state.syncService = device.service
+        try await state.loadNotes()
+        return state
+    }
+
     /// What a sync stores for a deletion, before the list has been told.
     private func isDeletedElsewhere(_ id: String, _ state: AppState) throws {
         try TestVaults.execute(state, """
@@ -179,6 +190,35 @@ struct NoteGoneWhileTypingTests {
         try expectNewNote("typed", not: id, in: state)
     }
 
+    /// The user is asked about all that a sync removed as soon as that is a lot, and then only about more.
+    @Test func removedNotesAreAskedAboutOnce() async throws {
+        let device = try SealedDevice()
+        let ids = try (0..<230).map { try device.note("\($0)") }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        // Four at the end of the first page, and the rest after it
+        try other.write { db in try db.execute(sql: "UPDATE notes SET pinned = 1 WHERE id = ?", arguments: [ids[0]]) }
+        for id in ids[..<96] { try other.edit(id, "changed") }
+        try await other.synced()
+        for id in ids[100..<220] { try other.notes.permanentlyDelete(id: id, key: key) }
+        try await other.synced()
+
+        let state = try await app(on: device)
+        await state.follow(device.service)
+        var asked: [[String]] = []
+        await device.service.setUnsavedTextHandler {
+            await MainActor.run {
+                // Answered at once
+                if !state.notesRemovedByServer.isEmpty { asked.append(state.notesRemovedByServer) }
+                state.notesRemovedByServer = []
+            }
+        }
+        try await device.synced()
+        if !state.notesRemovedByServer.isEmpty { asked.append(state.notesRemovedByServer) }
+        #expect(asked.count > 1 && asked.joined().count == 120 && Set(asked.joined()) == Set(ids[100..<220]))
+    }
+
     /// All of it together: a sync stores the deletion while someone types.
     @Test func aSyncThatDeletesTheNoteLosesNothing() async throws {
         let device = try SealedDevice()
@@ -190,12 +230,7 @@ struct NoteGoneWhileTypingTests {
         try other.notes.permanentlyDelete(id: id)
         try await other.synced()
 
-        let state = AppState()
-        try state.initialise(database: device.db)
-        state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
-        state.isLocked = false
-        state.syncService = device.service
-        try await state.loadNotes()
+        let state = try await app(on: device)
         state.selectedNoteId = id
         let editor = await openEditor(nil, in: state)
         await state.follow(device.service)

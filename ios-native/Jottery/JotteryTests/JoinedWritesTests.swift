@@ -87,6 +87,44 @@ struct JoinedWritesTests {
         #expect(try history(ids[0], state).contains("theirs"))
     }
 
+    /// The list has it already, but the editor doesn't show it yet, and is made to save.
+    @Test(arguments: [true, false])
+    func anEditThatIsSavedBeforeTheEditorHasHeardKeepsWhatHasArrived(joined: Bool) async throws {
+        let (state, ids) = try await app(joined: joined)
+        try TestVaults.execute(state, "UPDATE notes SET show_preview = 0", [])
+        try await state.loadNotes()
+        let editor = await openEditor(ids[0], in: state)
+        try arrives("theirs", at: ids[0], state)
+        try await editor.typeText("typed ")
+        await state.applySyncChanges(SyncChanges(updatedIds: [ids[0]]))
+        #expect(state.displayedNote(id: ids[0])?.content == "theirs")
+        #expect(state.saveEditorEdits(toNotes: [ids[0]]))
+
+        #expect(try note(ids[0], state).content == "typed first 0" && history(ids[0], state).contains("theirs"))
+        // Joined, only what was changed is written, and the list shows the outcome
+        if joined { #expect(try note(ids[0], state).tags == ["theirs"] && note(ids[0], state).color == "red") }
+        let shown = try #require(state.displayedNote(id: ids[0]))
+        #expect(try NoteEditorFields(note: shown) == NoteEditorFields(note: note(ids[0], state)))
+        await editor.leave()
+        #expect(try note(ids[0], state).content == "typed first 0")
+    }
+
+    /// The same for one that a lock saves.
+    @Test func aStagedEditFromBeforeTheListHeardKeepsWhatHasArrived() async throws {
+        let (state, ids) = try await app()
+        try TestVaults.execute(state, "UPDATE notes SET show_preview = 0", [])
+        try await state.loadNotes()
+        let editor = await openEditor(ids[0], in: state)
+        try arrives("theirs", at: ids[0], state)
+        try await editor.typeText("typed ")
+        await state.applySyncChanges(SyncChanges(updatedIds: [ids[0]]))
+        #expect(state.flushPendingEditorNote())
+        let stored = try note(ids[0], state)
+        #expect(stored.content == "typed first 0" && stored.tags == ["theirs"] && stored.color == "red")
+        #expect(try history(ids[0], state).contains("theirs"))
+        await editor.leave()
+    }
+
     /// With nothing in between, an edit leaves nothing in history that wasn't there before.
     @Test func anOrdinaryEditIsAsItWas() async throws {
         let (state, ids) = try await app()

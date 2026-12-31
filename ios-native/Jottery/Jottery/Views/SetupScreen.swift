@@ -428,6 +428,12 @@ private struct ConnectToServerView: View {
                 // Clear the status message after a few seconds
                 try? await Task.sleep(for: .seconds(4))
                 appState.syncStatusMessage = nil
+            } catch is CancellationError {
+                // The app was locked, or sync turned off: nothing went wrong, and nothing is done
+                appState.syncStatusMessage = nil
+                appState.isSyncing = false
+                syncProgress = nil
+                isWorking = false
             } catch {
                 self.error = SyncEndpoint.describeSyncFailure(error)
                 appState.syncError = SyncEndpoint.describeSyncFailure(error)

@@ -122,6 +122,48 @@ struct SealedSyncEntryTests {
         #expect(await device.service.sealedOutcome == nil)
     }
 
+    /// A sync that waits in the middle of a page until the gate opens.
+    private func midway(_ device: SealedDevice) async throws -> (gate: AsyncGate, sync: Task<Void, Never>) {
+        try device.plant(UUID().uuidString.lowercased(), "theirs", chain: [SyncKeys.newToken()])
+        let (gate, isWaiting) = (AsyncGate(), OSAllocatedUnfairLock(initialState: false))
+        device.around.state.withLock { $0.typing = {
+            isWaiting.withLock { $0 = true }
+            await gate.wait()
+        } }
+        let sync = Task { _ = try? await device.syncing() }
+        await waitUntil { isWaiting.withLock { $0 } }
+        return (gate, sync)
+    }
+
+    /// Setting up says what it's at also while it waits for a sync that runs.
+    @Test func settingUpSaysSoWhileItWaits() async throws {
+        let device = try SealedDevice()
+        let (gate, running) = try await midway(device)
+        let steps = OSAllocatedUnfairLock(initialState: [SyncService.SetUpStep]())
+        let setUp = Task { try await device.service.syncAfterSetUp { step in steps.withLock { $0.append(step) } } }
+        await waitUntil { !steps.withLock { $0 }.isEmpty }
+        #expect(steps.withLock { $0 } == [.push])
+        await gate.open()
+        try await setUp.value
+        await running.value
+        #expect(steps.withLock { $0 } == [.push, .finish])
+    }
+
+    /// A lock ends it, and that's no success.
+    @Test func settingUpThatIsStoppedIsNotDone() async throws {
+        let device = try SealedDevice()
+        let (gate, running) = try await midway(device)
+        let setUp = Task { try await device.service.syncAfterSetUp { _ in } }
+        await device.service.stop()
+        await gate.open()
+        await #expect(throws: CancellationError.self) { try await setUp.value }
+        await running.value
+
+        let old = try SealedDevice(joined: false)
+        await old.service.stop()
+        await #expect(throws: CancellationError.self) { try await old.service.syncAfterSetUp { _ in } }
+    }
+
     /// The key that version 1 has on the server isn't the one that opens a sealed account.
     @MainActor @Test func theWrappedKeyOfVersion1IsLeftAlone() async throws {
         let server = FakeSealedServer()
