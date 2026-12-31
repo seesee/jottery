@@ -428,7 +428,8 @@ fn a_text_that_a_lock_can_t_save_is_saved_by_the_next_unlock() {
     let app = &vault.app;
     assert!(app.note_input.is_empty() && app.current_tags.is_empty() && app.editing_note_id.is_none());
     let kept = serde_json::to_string(&app.kept_text.as_ref().unwrap().sealed).unwrap();
-    assert!(!kept.contains("Typed") && !kept.contains("new"), "it's encrypted");
+    // Not the tag as well: three letters turn up in base64 by chance
+    assert!(!kept.contains("Typed for"), "it's encrypted");
     another(&vault).connection().execute_batch(DISK_FREED).unwrap();
 
     unlock(&mut vault.app, "not the password");
