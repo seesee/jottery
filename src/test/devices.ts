@@ -60,8 +60,10 @@ interface Typed {
    * with the app, or of one that still goes on at another device.
    */
   overLater?: 'an import' | 'a sitting that the app ended' | 'another device\'s sitting';
-  /** Some device had it in its history, which nothing may take out again but the note's deletion */
-  isInHistory: boolean;
+  /** The notes that had it in their history on some device. Nothing may take it out again but their deletion */
+  inHistoryOf: Set<string>;
+  /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
+  isTaken: boolean;
   /** Its note was deleted for good, or imported over, by somebody who had it in front of them */
   isDeleted: boolean;
   /** It was never saved, as the note is locked or archived, which the editor says */
@@ -95,6 +97,9 @@ export interface Device {
   backup?: Awaited<ReturnType<typeof createBatchedBackup>>;
   /** Files that nothing names, as the app was closed or a sync stopped before they could go. The app has a tidy-up for them */
   strays: Set<string>;
+  /** What each note said when it was last looked at, and the notes that were deleted for good here */
+  texts: Map<string, string>;
+  deleted: Set<string>;
 }
 
 export class Household {
@@ -150,7 +155,7 @@ export class Household {
     this.keys = await deriveSyncKeys(SYNC_KEY);
     for (let n = 0; n < count; n++) {
       const account = this.server.account(this.devices[0]?.account);
-      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(n + 1), account, strays: new Set() });
+      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(n + 1), account, strays: new Set(), texts: new Map(), deleted: new Set() });
       await this.use(this.devices[n]);
       await this.setUp();
     }
@@ -210,7 +215,7 @@ export class Household {
 
   /** Text that is like no other */
   private text(): Typed {
-    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isImported: false, isInHistory: false, isTypedOver: false, isDeleted: false, isRefused: false, isLeft: false };
+    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isImported: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, isRefused: false, isLeft: false };
     this.typed.push(typed);
     return typed;
   }
@@ -288,7 +293,11 @@ export class Household {
     bin: () => this.to(() => this.one(({ deleted, locked }) => !deleted && !locked), 'bins', id => noteService.deleteNote(id)),
     restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', id => noteService.restoreNote(id)),
     purge: () => this.to(() => this.one(({ deleted }) => deleted), 'deletes for good', id => this.purge([id], () => noteService.permanentlyDeleteNote(id))),
-    duplicate: () => this.to(this.live, 'duplicates', id => noteService.duplicateNote(id)),
+    duplicate: () => this.to(this.live, 'duplicates', async id => {
+      const lacking = await this.lackingFilesOf(id);
+      if (lacking === 0) await noteService.duplicateNote(id);
+      else await noteService.duplicateNote(id).then(() => { throw new Error('a note was duplicated without its files'); }, () => this.say('can\'t, as a file of it is still to come'));
+    }),
     goBack: async () => {
       const note = await this.editable();
       const versions: NoteVersion[] = note ? await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', note.id) : [];
@@ -378,14 +387,25 @@ export class Household {
     Household.count(chosen);
     this.pass(1000 + this.below(100_000));
     await this.acts[chosen]();
-    await this.lookAtHistory();
+    await this.lookAtTexts();
     // In the middle of a sync, that is still to clear up
     if (!this.isSyncing) await this.lookForLeaks();
   }
 
-  private async lookAtHistory(): Promise<void> {
-    const texts = (await Promise.all((await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[]).map(({ content }) => this.openText(content)))).join('\n');
-    for (const typed of this.typed) if (texts.includes(typed.mark)) typed.isInHistory = true;
+  /** What the notes here say, and said before, and what is in their history */
+  private async lookAtTexts(): Promise<void> {
+    const versions = await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[];
+    for (const { noteId, content } of versions) {
+      const text = await this.openText(content);
+      for (const typed of this.typed) if (text.includes(typed.mark)) typed.inHistoryOf.add(noteId);
+    }
+    const now = new Map<string, string>();
+    for (const { id, content } of await this.allNotes()) now.set(id, await this.openText(content));
+    for (const [id, text] of this.device.texts) {
+      if (now.has(id) || this.device.deleted.has(id)) continue;
+      for (const typed of this.typed) if (typed.by === this.device.name && text.includes(typed.mark)) typed.isTaken = true;
+    }
+    this.device.texts = now;
   }
 
   /** Nothing that a person does, nor a sync that got to its end, leaves a file that nothing names any more */
@@ -408,6 +428,11 @@ export class Household {
     this.say(`${what} ${this.name(note)}`);
     await act(note.id);
     await this.follow();
+  }
+
+  private async lackingFilesOf(id: string): Promise<number> {
+    const { attachments } = (await getDB().get(STORES.NOTES, id) as Note);
+    return (await Promise.all(attachments.map(({ data }) => getDB().getKey(STORES.ATTACHMENTS, data)))).filter(key => key === undefined).length;
   }
 
   /** Several of the notes in the list */
@@ -449,7 +474,7 @@ export class Household {
     for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
     if (gone.length < ids.length) throw new Error('a note is still there after it was deleted for good');
     for (const typed of this.typed) if (seen.includes(typed.mark)) typed.isDeleted = true;
-    ids.forEach(id => this.deleted.add(id));
+    ids.forEach(id => { this.deleted.add(id); this.device.deleted.add(id); });
   }
 
   // -------------------------------------------------------------- The editor
@@ -504,7 +529,7 @@ export class Household {
       if (!isKeeping) {
         editor.fresh.splice(0).forEach(typed => { typed.isTypedOver = true; });
         for (const typed of this.typed) {
-          if (!before.includes(typed.mark) || typed.isTypedOver || typed.isInHistory) continue;
+          if (!before.includes(typed.mark) || typed.isTypedOver || typed.inHistoryOf.size) continue;
           typed.overLater ??= typed.isImported ? 'an import' : typed.by === this.device.name ? 'a sitting that the app ended' : 'another device\'s sitting';
         }
       }
@@ -547,12 +572,14 @@ export class Household {
   async sync(): Promise<SealedOutcome> {
     const outcome = await syncSealed(this.device.account);
     if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
+    await this.lookAtTexts();
     if (outcome.error && !points.isClosed) throw outcome.error;
     return outcome;
   }
 
   /** One that nothing gets in the way of */
   async syncInPeace(): Promise<SealedOutcome> {
+    this.pass(1000);
     this.server.before = this.server.after = undefined;
     const outcome = await this.sync();
     this.judge(outcome);
@@ -625,11 +652,14 @@ export class Household {
     if (!device.backup) return;
     this.say('gets its backup back');
     Household.count('backup restored');
-    const here = (await this.textsHere()).map(({ text }) => text).join('\n');
+    const here = [...(await this.textsHere()).map(({ text }) => text), device.editor?.held.content].join('\n');
     device.editor?.stop();
     device.editor = undefined;
     closeDB();
     device.factory = new IDBFactory();
+    device.texts = new Map();
+    device.strays = new Set();
+    device.deleted = new Set();
     this.current = undefined;
     await this.use(device);
     await restoreFromBackup(device.backup, device.keyBytes);
@@ -737,13 +767,19 @@ export class Household {
   /** Those that are nowhere, and should be somewhere */
   async lostTexts(): Promise<string[]> {
     const texts = await this.everyText();
-    const gone = this.typed.filter(({ mark, isDeleted, isRefused, isLeft }) => !isDeleted && !isRefused && !isLeft && !texts.includes(mark));
-    for (const { overLater, isInHistory, isTypedOver } of gone) {
-      if (isInHistory || isTypedOver || !overLater) continue;
-      Household.count(`typed over: ${overLater}`);
+    const there = await this.onServer();
+    const lost: string[] = [];
+    for (const typed of this.typed) {
+      if (typed.isDeleted || typed.isRefused || typed.isLeft || texts.includes(typed.mark)) continue;
+      if (typed.inHistoryOf.size > 0) {
+        // A note's history goes with it, whether or not all of it had come to the device that deleted it
+        const isGone = [...typed.inHistoryOf].every(id => this.deleted.has(id) && there.get(`note ${id}`)?.type === 'deletion');
+        if (isGone && !typed.isTaken) Household.count('an old version that went with a note, unseen by who deleted it');
+        else lost.push(`${typed.mark}, which was in a history`);
+      } else if (typed.overLater) Household.count(`typed over: ${typed.overLater}`);
+      else if (!typed.isTypedOver) lost.push(typed.mark);
     }
-    return gone.filter(({ isInHistory, isTypedOver, overLater }) => isInHistory || !isTypedOver && !overLater)
-      .map(({ mark, isInHistory }) => isInHistory ? `${mark}, which was in a history` : mark);
+    return lost;
   }
 
   private async everyText(): Promise<string> {

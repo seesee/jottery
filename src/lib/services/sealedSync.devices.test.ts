@@ -28,9 +28,12 @@ const AT_ONCE = 25;
 let home: Household | undefined;
 afterEach(() => { home?.close(); home = undefined; });
 
-/** Without the deletions, and the count that a device's own history gives a note, which is no change to it */
+/**
+ * Without the deletions, and the numbers in a note's history: each device counts for itself, a
+ * backup gives a number that two versions share to one of them, and neither is a change
+ */
 const comparable = (all: Map<string, Body>) => Object.fromEntries([...all].filter(([, { type }]) => type !== 'deletion')
-  .map(([name, body]) => [name, body.type === 'note' ? { ...body, version: 0 } : body] as const).sort(([a], [b]) => a.localeCompare(b)));
+  .map(([name, body]) => [name, body.type === 'note' || body.type === 'version' ? { ...body, version: 0 } : body] as const).sort(([a], [b]) => a.localeCompare(b)));
 
 async function run(seed: number): Promise<void> {
   home = new Household(seed);
@@ -69,6 +72,9 @@ async function run(seed: number): Promise<void> {
     const onlyHere = lacking(server, here, false);
     if (onlyHere.length) Household.count('versions of a note that is back, which only one device has', onlyHere.length);
     onlyHere.forEach(name => { delete here[name]; });
+    const spell = (all: Record<string, Body>) => Object.entries(all).flatMap(([name, body]) => Object.entries(body).map(([field, value]) => `${name} ${field}: ${JSON.stringify(value)}`));
+    const there = new Set(spell(server));
+    expect(spell(here).filter(line => !there.has(line)), `what ${device.name} has otherwise than the server`).toEqual([]);
     expect(here, `${device.name} has what the server has`).toEqual(server);
 
     const { named, inNotes, stored } = await home.files();
