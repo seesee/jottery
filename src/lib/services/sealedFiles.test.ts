@@ -585,6 +585,15 @@ describe('files that come down', () => {
     });
   });
 
+  it('of a note go when an import replaces it, unless its history or another note names them', async () => {
+    const { note, files: [, shared, old] } = await noteWith('taken', 'shared', 'old');
+    await noteService.createNote('another', [], { attachments: [shared] });
+    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync' } as NoteVersion);
+    const brought = await file('brought');
+    await noteService.replaceNote(note.id, 'imported', [], { attachments: [brought] });
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([shared.id, old.id, brought.id].sort());
+  });
+
   it('for the server\'s side of a conflict go when both are kept, as the copy has files of its own', async () => {
     const { note, files: [taken] } = await noteWith('both');
     await synced(vault);

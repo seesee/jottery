@@ -181,7 +181,9 @@ class NoteService {
         const current = await readAgain(tx, read, prepared);
         return current && recordChange(tx, current, { ...current, ...change }, prepared, replacement.modifiedAt);
       });
-      if (note) return note;
+      if (!note) continue;
+      await deleteUnreferencedAttachments(attachmentIdsOf(read));
+      return note;
     }
   }
 
