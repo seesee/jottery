@@ -49,6 +49,59 @@ struct SealedSyncKeepsTests {
         #expect(try device.text(id) == "bin: an hour of work" && device.stored(id)?.deletedElsewhere == true)
     }
 
+    /// Chains keep 50 tokens, and every autosave makes one, so what a device that was away has can be
+    /// further back than that. The server has lost nothing.
+    @Test(arguments: [true, false], [true, false])
+    func aDeviceThatWasAwayMissesNothing(isDeleted: Bool, hasHistory: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let away = try device.another()
+        try await away.synced()
+        if !hasHistory { try away.write { try $0.execute(sql: "DELETE FROM note_versions") } }
+        for sitting in 1...3 {
+            for save in 1...20 { try device.edit(id, "\(sitting).\(save)") }
+            try await device.synced()
+        }
+        try device.edit(id, "last")
+        if isDeleted { try device.notes.permanentlyDelete(id: id, key: key) }
+        try await device.synced()
+
+        var outcome: SealedSyncOutcome?
+        #expect(try await away.pushed { outcome = try await away.synced() } == [])
+        #expect(outcome?.lostByServer == [])
+        #expect(try away.text(id) == (isDeleted ? "bin: first" : "last"))
+        #expect(outcome?.changes.removedByServerIds == (isDeleted ? [id] : []))
+        // The state that it had is in history once, under a name of this device's if nobody else had it there
+        guard !isDeleted else { return }
+        #expect(try away.history(id).filter { try ChangeVault.opened($0.content) == "first" }.map(\.isDeviceLocal) == [!hasHistory])
+        #expect(try await away.pushed { try await away.synced() } == [])
+    }
+
+    /// A chain that is cut still keeps, as its last, the token that a device had accepted when it settled
+    /// a conflict. One that was away can know that one too, and nothing is lost all the same.
+    @Test func aDeviceThatWasAwayDuringAConflictMissesNothing() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let (other, away) = (try device.another(), try device.another())
+        try await other.synced()
+        try other.edit(id, "second")
+        try await other.synced()
+        try await away.synced()
+        for save in 1...60 { try other.edit(id, "\(save)") }
+        try await other.synced()
+        // On top of the first state, which it still has
+        try device.edit(id, "mine")
+        #expect(try await device.synced().conflictNoteIds == [id])
+        _ = try await device.service.resolveConflict(noteId: id, strategy: .keepLocal)
+        try await device.synced()
+
+        var outcome: SealedSyncOutcome?
+        #expect(try await away.pushed { outcome = try await away.synced() } == [])
+        #expect(try outcome?.lostByServer == [] && away.text(id) == "mine")
+    }
+
     /// One from before there were hashes, which the server had taken under the token made for it.
     @Test func aNoteWithoutAHashIsKeptToo() async throws {
         let device = try SealedDevice()
@@ -62,6 +115,24 @@ struct SealedSyncKeepsTests {
         let outcome = try await device.synced()
         #expect(try device.text(id) == "theirs" && device.historyTexts(id).contains("an hour of work"))
         #expect(outcome.lostByServer == [id])
+    }
+
+    /// The server drops the versions of a note that is deleted.
+    @Test(arguments: [true, false]) func theRecordOfABadVersionGoesWithItsNote(isDeletedHere: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        var bad = try #require(device.server.vault(of: device.account).items.values.map(\.item).first { $0.isVersion })
+        (bad.id, bad.rev, bad.data) = (UUID().uuidString.lowercased(), try device.items.keys.revisionId(.note, id: "x", token: "bad"), WireItem.bytes(100))
+        device.server.plant(bad, in: device.account)
+        #expect(try await device.synced().unverified.map(\.id) == [bad.id])
+        #expect(try await device.synced().unverified.map(\.id) == [bad.id])
+        if isDeletedHere {
+            try device.notes.permanentlyDelete(id: id, key: key)
+        } else {
+            try device.plantDeletion(id, chain: [SyncKeys.newToken(), try #require(try device.stored(id)?.contentHash)])
+        }
+        #expect(try await device.synced().unverified.isEmpty)
     }
 
     /// A bad copy stays on the server whatever this device has. But if the user has put this
@@ -123,6 +194,19 @@ struct SealedSyncKeepsTests {
         try device.plant(id, "other", chain: [try #require(try device.stored(id)?.contentHash)])
         try await device.synced()
         #expect(try device.text(id) == "mine" && device.stored(id)?.needsSync == false)
+    }
+
+    /// Compared as a body gives it: one drops what no client could show.
+    @Test func whatABodyDropsNeedsNoCopy() async throws {
+        let (device, id, before) = try await forgotten()
+        let colour = String(repeating: "x", count: 5000)
+        try device.write { db in
+            try db.execute(sql: "UPDATE notes SET color = ?", arguments: [colour])
+            try db.execute(sql: "DELETE FROM note_versions")
+        }
+        try device.plant(id, "an hour of work", chain: [SyncKeys.newToken(), before])
+        try await device.synced()
+        #expect(try device.stored(id)?.color == nil && device.history(id).isEmpty)
     }
 
     @Test func equalContentsNeedNoCopy() async throws {

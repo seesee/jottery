@@ -30,12 +30,15 @@ struct VersionRepository: Sendable {
     /// stays so: it gets no number, and its state isn't stored again under a UUID. `key`
     /// is for a note from before there were hashes, which has its token as one then. A flag gives
     /// a note another token, but history shows none, so that alone makes no version.
-    static func createVersion(from record: NoteRecord, reason: String, key: SymmetricKey?, in db: Database) throws {
+    /// `staysHere`: joined too, it's to be this device's alone.
+    static func createVersion(
+        from record: NoteRecord, reason: String, key: SymmetricKey?, staysHere: Bool = false, in db: Database
+    ) throws {
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
         guard try !SyncRepository.isJoined(in: db) else {
             guard !history.contains(where: { $0.isSameState(as: record) }) else { return }
             var version = NoteVersionRecord.from(record, reason: reason)
-            version.versionKey = CryptoService.generateUUID()
+            version.versionKey = staysHere ? NoteVersionRecord.deviceLocalKey(noteId: record.id) : CryptoService.generateUUID()
             version.extra = record.extra
             if key != nil { version.contentHash = try record.ownToken(key: key, in: db) }
             guard !history.contains(where: { $0.contentHash != nil && $0.contentHash == version.contentHash

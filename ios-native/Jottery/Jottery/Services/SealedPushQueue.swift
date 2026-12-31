@@ -49,6 +49,7 @@ final class SealedPushQueue: Sequence, Sendable {
         var steps: [Step]
         var sent: [ItemKey: Sent] = [:]
         var error: (any Error)?
+        var isPaused = false
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -56,10 +57,12 @@ final class SealedPushQueue: Sequence, Sendable {
     private let items: SealedItems
     /// Not to be sent again in this sync.
     private let givenUp: Set<ItemKey>
+    let isOfDeletions: Bool
 
     init(_ steps: [Step], store: SealedStore, items: SealedItems, givenUp: Set<ItemKey>) {
         state = OSAllocatedUnfairLock(initialState: State(steps: steps.reversed()))
         (self.store, self.items, self.givenUp) = (store, items, givenUp)
+        isOfDeletions = if case .deletion? = steps.first { true } else { false }
     }
 
     func makeIterator() -> AnyIterator<OutgoingItem> { AnyIterator { self.next() } }
@@ -72,13 +75,17 @@ final class SealedPushQueue: Sequence, Sendable {
         state.withLock { $0.error = $0.error ?? error }
     }
 
+    /// Hand out nothing for as long as the server has taken nothing, but called several items bad. The
+    /// rest of the request that they were in may still say something better.
+    func pause(_ isPaused: Bool) { state.withLock { $0.isPaused = isPaused } }
+
     func isSent(_ key: ItemKey) -> Sent? { state.withLock { $0.sent[key] } }
     func forget(_ keys: [ItemKey]) { state.withLock { state in keys.forEach { state.sent[$0] = nil } } }
 
     // MARK: - Reading and sealing
 
     private func next() -> OutgoingItem? {
-        while let step = state.withLock({ $0.error == nil ? $0.steps.popLast() : nil }) {
+        while let step = state.withLock({ $0.error == nil && !$0.isPaused ? $0.steps.popLast() : nil }) {
             do {
                 if let item = try outgoing(step) { return item }
             } catch {

@@ -130,6 +130,30 @@ struct SealedSyncGoesOnTests {
         }
     }
 
+    /// Deletions alone don't say whether the server makes sense, so the notes still go.
+    @Test func deletionsThatAreCalledBadDoNotStopTheNotes() async throws {
+        let device = try SealedDevice()
+        let gone = try (0..<2).map { try device.note("\($0)") }
+        try await device.synced()
+        for id in gone { try device.notes.permanentlyDelete(id: id, key: key) }
+        device.server.change { $0.isBad = { $0.gone } }
+        var outcome = try await device.syncing()
+        #expect(outcome.stop == .unreadableReply && outcome.heldBack.isEmpty)
+
+        let id = try device.note("good")
+        outcome = try await device.synced()
+        #expect(try device.textOnServer(id) == "good" && Set(outcome.heldBack.map(\.id)) == Set(gone))
+    }
+
+    /// The first request decides, and all of it: what comes after the bad ones may be good.
+    @Test func aRequestThatStartsWithBadItemsIsJudgedWhole() async throws {
+        let device = try SealedDevice()
+        let ids = try (0..<8).map { try device.search("\($0)") }
+        device.server.change { $0.isBad = { ids.prefix(3).contains($0.id) } }
+        let outcome = try await device.synced()
+        #expect(Set(outcome.heldBack.map(\.id)) == Set(ids.prefix(3)) && outcome.pushed == 5)
+    }
+
     /// Several are called bad, and then the push ends for something else.
     @Test func whatIsCalledBadBeforeThePushFailsIsForgotten() async throws {
         let (device, files, _, theirs) = try await device(files: 2)
@@ -185,6 +209,14 @@ struct SealedSyncGoesOnTests {
         _ = try? await device.service.sync()
         #expect(device.server.requests.count == requests)
         // But what doesn't pass comes first
+        device.server.change { $0.before = { request in
+            if request.method == "PUT" { return FakeSealedServer.refuse(507, "storage_quota_exceeded") }
+            return request.name == "v2/sync/pull" ? .failure(.notConnectedToInternet) : nil
+        } }
+        // The file isn't tried again for a day
+        device.clock.pass(days: 2)
+        #expect(try await device.reopened().syncing().stop == .overQuota)
+        device.clock.pass(days: 2)
         device.server.change { $0.before = { request in
             if request.method == "PUT" { return FakeSealedServer.refuse(507, "storage_quota_exceeded") }
             return request.name == "v2/sync/pull" ? FakeSealedServer.refuse(403) : nil

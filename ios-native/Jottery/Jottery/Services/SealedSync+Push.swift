@@ -20,9 +20,11 @@ extension SealedSync {
         try settleNameless()
         if try store.read(SyncRepository.hasRecords) { try store.write(SyncRepository.dropSettledRecords) }
         let work = try store.read(Self.readWork)
+        // Bad ones among these say nothing yet: the notes may be another matter
         try await send(work.deletions)
         try await sendFiles()
         try await send(work.others)
+        try requireSense()
     }
 
     /// No other device can have an item with an id that is no UUID, so there's nobody to tell of
@@ -66,7 +68,6 @@ extension SealedSync {
         var headless = try await send(steps, isAgain: false)
         // The answer had no room for the server's copy. By itself each has
         while let step = headless.popLast() { _ = try await send([step], isAgain: true) }
-        try requireSense()
     }
 
     /// Returns what was refused without saying for what.
@@ -77,10 +78,7 @@ extension SealedSync {
         try await client.pushItems(queue) { answer in
             headless.add(try await self.take(answer, to: queue, isAgain: isAgain))
         }
-        if let error = queue.error {
-            try requireSense()
-            throw error
-        }
+        if let error = queue.error { throw error }
         return headless.all
     }
 
@@ -157,7 +155,7 @@ extension SealedSync {
         toAskAgain += again
         missingFiles.formUnion(answer.missingBlobs)
         accuse(accused)
-        if self.accused.count > 1, !hasServerTakenAny { queue.end(for: SealedSyncStop.unreadableReply) }
+        queue.pause(!queue.isOfDeletions && self.accused.count > 1 && !hasServerTakenAny)
         return headless
     }
 
@@ -173,6 +171,9 @@ extension SealedSync {
     /// The server passed over a version of a note that is in step here, so it lacks the note, or
     /// has deleted it. Only after a pull, which may have brought the deletion: a note that was
     /// sent again before that would come back.
+    ///
+    /// It still does if another device deletes it just after the server has said that it has none:
+    /// then this device's goes up as something new. That's accepted, as no text is lost by it.
     func askForDoubted() async throws {
         let doubted = doubtedNotes
         doubtedNotes = [:]
@@ -363,7 +364,10 @@ extension SealedArrivals {
         if try items.token(of: deletion) == sent.token {
             (deletion.token, deletion.sent) = (sent.token, true)
             deletion.chain = try NoteRecord.encoded(sent.state.chain)
-            if kind == NoteRecord.kind { try NoteRepository.deleteHistory(of: id, in: db) }
+            if kind == NoteRecord.kind {
+                try NoteRepository.deleteHistory(of: id, in: db)
+                try SyncRepository.clearUnverifiedVersions(of: id, in: db)
+            }
         }
         try deletion.update(db)
     }

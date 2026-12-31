@@ -71,10 +71,13 @@ struct UnverifiedItem: Codable, FetchableRecord, PersistableRecord, Equatable, S
     let reason: String
     /// The user has put this device's copy over it, which the server is still to take.
     var isReplaced = false
+    /// Of a version, if the server said it.
+    var noteId: String?
 
     enum CodingKeys: String, CodingKey {
         case kind, id, rev, reason
         case isReplaced = "is_replaced"
+        case noteId = "note_id"
     }
 }
 
@@ -219,14 +222,21 @@ extension SyncRepository {
         try db.dbPool.read { try UnverifiedItem.order(Column.rowID).fetchAll($0) }
     }
 
-    static func recordUnverified(kind: String, id: String, rev: String, reason: String, in db: Database) throws {
+    static func recordUnverified(
+        kind: String, id: String, noteId: String? = nil, rev: String, reason: String, in db: Database
+    ) throws {
         // The user's choice was about that very copy
         let isReplaced = try replacedRev(kind: kind, id: id, in: db) == rev
-        try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason, isReplaced: isReplaced).save(db)
+        try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason, isReplaced: isReplaced, noteId: noteId).save(db)
     }
 
     static func clearUnverified(kind: String, id: String, in db: Database) throws {
         try db.execute(sql: "DELETE FROM sealed_unverified WHERE kind = ? AND id = ?", arguments: [kind, id])
+    }
+
+    /// The versions of a note go with it.
+    static func clearUnverifiedVersions(of noteId: String, in db: Database) throws {
+        try db.execute(sql: "DELETE FROM sealed_unverified WHERE kind = 'version' AND note_id = ?", arguments: [noteId])
     }
 
     /// The server's copy that this device's is to go over, though it doesn't open.

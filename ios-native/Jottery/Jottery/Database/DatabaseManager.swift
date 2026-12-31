@@ -417,6 +417,7 @@ final class DatabaseManager: Sendable {
                 rev TEXT NOT NULL,
                 reason TEXT NOT NULL,
                 is_replaced INTEGER NOT NULL DEFAULT 0,
+                note_id TEXT,
                 PRIMARY KEY (kind, id)
             );
             CREATE TABLE sealed_held_back (

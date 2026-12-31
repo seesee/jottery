@@ -6,6 +6,8 @@ extension SealedArrivals {
     /// The note, its history, its conflict and its deletion change together.
     mutating func applyNote(_ id: String, _ body: SealedBody, ancestor: VersionBody? = nil) throws {
         guard let remote = RemoteItem(body) else { return }
+        // A server drops the versions of what is deleted
+        if case .gone = remote { try SyncRepository.clearUnverifiedVersions(of: id, in: db) }
         let note = try NoteRecord.fetchOne(db, key: id)
         let deletion = try DeletionRecord.fetchOne(db, key: ["kind": NoteRecord.kind, "id": id])
         let isWaiting = try ConflictRepository.isWaiting(noteId: id, in: db)
@@ -65,7 +67,7 @@ extension SealedArrivals {
             try markVersionsUnsent(of: id)
         case .delete:
             guard let note else { return }
-            if isLost(note, local, remote) { effects.lostByServer.insert(id) }
+            if fate(of: note, local, remote) == .lost { effects.lostByServer.insert(id) }
             try bin(note, remote)
         case .resendDeletion: try resend(deletion, local, over: remote)
         }
@@ -130,15 +132,24 @@ extension SealedArrivals {
         effects.hasMoreToPush = true
     }
 
-    /// Whether a server accepted this state and then lost it, as it was put back from a backup, or
-    /// lied: the other side never saw it.
-    private func isLost(_ note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) -> Bool {
-        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token else { return false }
-        return !remote.chain.contains(accepted)
+    /// What became of a state that the server had accepted.
+    private enum Fate { case known, tooFarBack, lost }
+
+    /// The other side was built on this state, if its chain has the token. If not, the server lost it:
+    /// it was put back from a backup, or lied. But a chain that is full says that only of what is no
+    /// older than its end. After a day of saves by another device it has nothing of this one's, but
+    /// for its last, which can be far older: `Chain.cut` keeps the token there that a device had
+    /// accepted when it settled a conflict.
+    private func fate(of note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) -> Fate {
+        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
+              !remote.chain.contains(accepted) else { return .known }
+        let isCut = remote.chain.count >= Chain.maxLength && Set(remote.chain.dropLast()).isDisjoint(with: local.chain)
+        return isCut ? .tooFarBack : .lost
     }
 
-    /// A state that the server lost goes into history, and up from there. (A deletion leaves the
-    /// note in the bin, so that needs none.)
+    /// A state that the server lost goes into history, and up from there. One that is only too far
+    /// back goes there for this device alone, as nobody can tell whether the others had it. (A
+    /// deletion leaves the note in the bin, so that needs none.)
     ///
     /// So does the text of a note that is in the bin for another device's deletion. It has the
     /// deletion's token, which the other side knows, but nothing says that it knew the text.
@@ -146,16 +157,27 @@ extension SealedArrivals {
         _ note: NoteRecord, _ local: LocalItem, over arrived: NoteRecord, _ remote: RemoteItem
     ) throws {
         let hasOthersToken = note.deletedElsewhere && !note.isMarkedUnsent
-        let isLost = isLost(note, local, remote)
-        guard hasOthersToken || isLost,
-              !BodyComparison(key: key).isSame(NoteVersionRecord.from(note, reason: ""), as: arrived) else { return }
+        let fate = fate(of: note, local, remote)
+        guard hasOthersToken || fate != .known else { return }
+        let own = readBack(note)
+        guard !BodyComparison(key: key).isSame(NoteVersionRecord.from(own, reason: ""), as: arrived) else { return }
         var kept = note
         if hasOthersToken { kept.contentHash = SyncKeys.newToken() }
-        try VersionRepository.createVersion(from: kept, reason: "pre-overwrite", key: key, in: db)
+        try VersionRepository.createVersion(
+            from: kept, reason: "pre-overwrite", key: key, staysHere: fate == .tooFarBack, in: db
+        )
+        guard fate != .tooFarBack else { return }
         // It can be there already, and have been lost with the note
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
-        if isLost { effects.lostByServer.insert(note.id) }
+        if fate == .lost { effects.lostByServer.insert(note.id) }
+    }
+
+    /// As another device would have it: a body leaves out what no client could show. As it is, if it
+    /// can't be sent.
+    private func readBack(_ note: NoteRecord) -> NoteRecord {
+        guard case .note(let body)? = try? items.outgoing(note).item.open(with: items.keys) else { return note }
+        return (try? items.note(from: body, held: note, at: now)) ?? note
     }
 
     private mutating func ask(

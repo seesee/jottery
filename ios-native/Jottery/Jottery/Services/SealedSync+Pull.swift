@@ -53,12 +53,12 @@ extension SealedSync {
 
     private func store(_ page: SealedPage, isLastOfAll: Bool) async throws {
         var opened: [(key: ItemKey, body: SealedBody)] = []
-        var refused: [(key: ItemKey, rev: String, reason: UnverifiedItem.Reason)] = []
+        var refused: [(key: ItemKey, noteId: String?, rev: String, reason: UnverifiedItem.Reason)] = []
         for received in page.items {
             switch received {
             case .unreadable(let kind, let id, let rev):
                 if let kind, let id, BodyItem.Kind(rawValue: kind) != nil {
-                    refused.append((ItemKey(kind: kind, id: id), rev ?? "", .unreadable))
+                    refused.append((ItemKey(kind: kind, id: id), nil, rev ?? "", .unreadable))
                 } else {
                     outcome.nameless += 1
                 }
@@ -66,7 +66,7 @@ extension SealedSync {
                 let key = ItemKey(kind: item.kind, id: item.id)
                 switch open(item) {
                 case .opened(let body): opened.append((key, body))
-                case .refused(let reason): refused.append((key, item.rev, reason))
+                case .refused(let reason): refused.append((key, item.noteId, item.rev, reason))
                 // From a later client: it means nothing here, and is no fault
                 case .unknown: break
                 }
@@ -82,7 +82,7 @@ extension SealedSync {
                 try arrivals.apply(kind: key.kind, id: key.id, body)
                 if !givenUp.contains(key) { try SyncRepository.clearUnverified(kind: key.kind, id: key.id, in: db) }
             }
-            for (key, rev, reason) in refused { try record(key, rev: rev, reason, in: db) }
+            for (key, noteId, rev, reason) in refused { try record(key, of: noteId, rev: rev, reason, in: db) }
             try SyncRepository.setSealedCursor(page.nextCursor, in: db)
             if isLastOfAll { try SyncRepository.setLastFullPull(store.now, in: db) }
             effects = arrivals.effects
@@ -129,8 +129,12 @@ extension SealedSync {
         }
     }
 
-    nonisolated func record(_ key: ItemKey, rev: String, _ reason: UnverifiedItem.Reason, in db: Database) throws {
-        try SyncRepository.recordUnverified(kind: key.kind, id: key.id, rev: rev, reason: reason.rawValue, in: db)
+    nonisolated func record(
+        _ key: ItemKey, of noteId: String? = nil, rev: String, _ reason: UnverifiedItem.Reason, in db: Database
+    ) throws {
+        try SyncRepository.recordUnverified(
+            kind: key.kind, id: key.id, noteId: noteId, rev: rev, reason: reason.rawValue, in: db
+        )
     }
 
     /// What a transaction has done, once it has gone through.

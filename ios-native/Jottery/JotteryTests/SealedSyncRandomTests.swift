@@ -35,7 +35,7 @@ struct SealedSyncRandomTests {
         var last: String?
     }
 
-    private enum Act: CaseIterable, Sendable { case type, pin, bin, restore, purge, importOver }
+    private enum Act: CaseIterable, Sendable { case type, typeOn, pin, bin, restore, purge, importOver }
 
     /// Everything that the closures of a run share, on whichever thread they are called.
     private struct Run: Sendable {
@@ -58,6 +58,12 @@ struct SealedSyncRandomTests {
             switch act {
             case .type:
                 guard let note, !note.deleted else { return }
+                try device.edit(id, text)
+                users[who].last = text
+            case .typeOn:
+                // More saves than a chain has room for, over a few of these
+                guard let note, !note.deleted else { return }
+                for save in 1...Int.random(in: 15...60, using: &random) { try device.edit(id, "\(text).\(save)") }
                 try device.edit(id, text)
                 users[who].last = text
             case .pin: if note != nil { try device.notes.togglePin(id: id, key: key) }
@@ -133,6 +139,8 @@ struct SealedSyncRandomTests {
         let outcome = try await device.syncing()
         device.server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
         let wasClosed = run.withLock { $0.closesAt.map { [steps = $0.steps] in steps >= $0 } ?? false }
+        // It's an honest server
+        #expect(outcome.lostByServer.isEmpty, "\(run.withLock { $0.log })")
         if !wasClosed { #expect(outcome.stop == nil && outcome.failure == nil, "\(run.withLock { $0.log })") }
     }
 

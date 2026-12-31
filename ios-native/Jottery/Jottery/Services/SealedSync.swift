@@ -227,7 +227,7 @@ actor SealedSync {
         if stop == .cancelled, store.isStopped.withLock({ $0 }) { stop = .locked }
         noteWait(stop)
         // What passes can wait, but about a full account the user can do something
-        if let ending = stop, ending.isPassing, isFullForFiles || outcome.stop == .overQuota { stop = .overQuota }
+        if let ending = stop, ending.isPassing || ending == .offline, isFullForFiles || outcome.stop == .overQuota { stop = .overQuota }
         outcome.stop = stop
         if stop == nil {
             outcome.failure = error
