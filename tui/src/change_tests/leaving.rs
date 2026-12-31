@@ -11,7 +11,7 @@ use super::vault::{Vault, PASSWORD};
 use crate::crypto::CryptoService;
 use crate::db::Database;
 use crate::models::{Note, SyntaxLanguage};
-use crate::repository::NoteRepository;
+use crate::repository::{NoteRepository, SettingsRepository};
 use crate::ui::app::App;
 use crate::ui::state::AppState;
 
@@ -340,6 +340,28 @@ fn a_kept_tag_leaves_a_newer_state_of_its_note_as_it_is() {
     unlock(&mut vault.app, PASSWORD);
     assert_eq!(vault.app.error, None);
     assert_eq!(text_and_tags(&vault, &id), [("Newer, from elsewhere".to_string(), "elsewhere new".to_string())]);
+}
+
+/// Saving it starts the first sync after the unlock, which is the one that sees to the server's key.
+#[test]
+fn the_sync_that_a_kept_text_starts_checks_the_key_on_the_server() {
+    let mut vault = with_a_kept_text();
+    {
+        let db = another(&vault);
+        db.connection().execute_batch(DISK_FREED).unwrap();
+        let settings = SettingsRepository::new(db.connection());
+        let mut synced = settings.get().unwrap();
+        synced.sync_enabled = true;
+        // Nobody answers there
+        synced.sync_endpoint = Some("http://127.0.0.1:1".to_string());
+        settings.update(&synced).unwrap();
+    }
+    vault.app.enable_background_sync();
+    unlock(&mut vault.app, PASSWORD);
+    assert_eq!(vault.app.all_notes()[0].content, "Typed for an hour");
+    let job = vault.app.sync_job.as_mut().unwrap();
+    assert!(job.is_server_key_checked);
+    job.thread().join().unwrap();
 }
 
 /// The user is there now, and can try again.

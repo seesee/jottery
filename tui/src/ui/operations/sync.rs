@@ -1913,6 +1913,8 @@ pub struct BackgroundSync {
     cancelled: Arc<AtomicBool>,
     force: bool,
     #[cfg(test)]
+    pub(crate) is_server_key_checked: bool,
+    #[cfg(test)]
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -1967,6 +1969,8 @@ fn start_background_sync(
         receiver,
         cancelled,
         force,
+        #[cfg(test)]
+        is_server_key_checked: app.server_key_check_owed,
         #[cfg(test)]
         thread: Some(thread),
     });

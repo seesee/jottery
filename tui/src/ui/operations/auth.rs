@@ -242,14 +242,15 @@ pub fn unlock(app: &mut App) -> Result<()> {
     app.password_confirm_focused = false;  // Reset focus
     app.remember_password_checkbox = false;  // Reset checkbox
     app.state = AppState::NoteList;
+
+    // Once the device has the password and a sync behind it, it can repair the server's
+    // copy of the key if an older client left it unreadable. That's for the first sync, which
+    // a kept text can start.
+    app.server_key_check_owed = true;
     super::notes::save_kept_text(app);
 
     // Start SSE connection for real-time sync notifications
     app.start_sse_if_enabled();
-
-    // Once the device has the password and a sync behind it, it can repair the server's
-    // copy of the key if an older client left it unreadable
-    app.server_key_check_owed = true;
 
     // Trigger an immediate sync to fetch inbox items and any pending changes
     app.trigger_sync();
