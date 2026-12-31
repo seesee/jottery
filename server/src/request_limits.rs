@@ -8,8 +8,14 @@ use axum::{
     Json,
 };
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
-use tokio::sync::Semaphore;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    time::Instant,
+};
 
 /// Requests handled at once. More are refused, not queued: the point is to stay up.
 /// An event stream only counts until its response starts.
@@ -74,6 +80,27 @@ impl RequestLimits {
     }
 }
 
+/// What a request holds while it runs, also to be found in its extensions. It is given
+/// back when the last copy goes, so whoever works on after the answer keeps one.
+#[derive(Clone)]
+pub(crate) struct Places {
+    _in_flight: Arc<OwnedSemaphorePermit>,
+    turn: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
+    until: Instant,
+}
+
+impl Places {
+    /// When the request's time is up.
+    pub(crate) fn until(&self) -> Instant {
+        self.until
+    }
+
+    /// Let the next bulk request have its turn, before this one has ended.
+    pub(crate) fn give_up_turn(&self) {
+        self.turn.lock().expect("turn lock").take();
+    }
+}
+
 fn refuse(status: StatusCode, message: &str) -> Response {
     (
         status,
@@ -87,7 +114,7 @@ fn refuse(status: StatusCode, message: &str) -> Response {
 /// busy isn't dead, and shouldn't get restarted for being busy.
 pub async fn enforce(
     State(limits): State<RequestLimits>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
     let path = request.uri().path();
@@ -95,20 +122,27 @@ pub async fn enforce(
         return next.run(request).await;
     }
 
-    let Ok(_permit) = limits.in_flight.clone().try_acquire_owned() else {
+    let Ok(in_flight) = limits.in_flight.clone().try_acquire_owned() else {
         tracing::warn!("Refusing a request: {} already in flight", MAX_IN_FLIGHT);
         return refuse(StatusCode::SERVICE_UNAVAILABLE, "The server is busy");
     };
 
-    let finished = if is_bulk(path) {
-        tokio::time::timeout(limits.bulk_timeout, async {
-            let _turn = limits.bulk_in_flight.acquire().await;
-            next.run(request).await
-        })
-        .await
-    } else {
-        tokio::time::timeout(limits.timeout, next.run(request)).await
-    };
+    let bulk = is_bulk(path);
+    let until = Instant::now() + if bulk { limits.bulk_timeout } else { limits.timeout };
+    let finished = tokio::time::timeout_at(until, async {
+        // The semaphore is never closed, so this can't fail
+        let turn = if bulk { limits.bulk_in_flight.acquire_owned().await.ok() } else { None };
+        let places = Places {
+            _in_flight: Arc::new(in_flight),
+            turn: Arc::new(Mutex::new(turn)),
+            until,
+        };
+        request.extensions_mut().insert(places.clone());
+        let response = next.run(request).await;
+        drop(places);
+        response
+    })
+    .await;
 
     finished.unwrap_or_else(|_| refuse(StatusCode::REQUEST_TIMEOUT, "The request took too long"))
 }
