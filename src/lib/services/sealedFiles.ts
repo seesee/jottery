@@ -4,6 +4,7 @@
  */
 
 import type { NoteVersion } from '../types';
+import { flushBeforeSync } from '../utils/pendingSave';
 import { getDB, STORES } from './db';
 import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
@@ -11,7 +12,7 @@ import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
 import { accuse, clearRecordsIn, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
 import { goOnWithout, isPassing, putRecords, stopFor, storeIn, type SealedRun, type SyncStopped } from './sealedRun';
 import { noteIn } from './sealedState';
-import { filesOf, filesToSend, lackingFiles, namedAmong, type Files } from './sealedWork';
+import { filesOf, filesToSend, lackingFiles, namedAmong, noteIdsOf, type Files } from './sealedWork';
 import { heldKey, lostUploadsKey, sentKey } from './syncRepository';
 
 /**
@@ -199,19 +200,30 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
 
 /**
  * Remove the files of notes that another device deleted, unless something still names them. That
- * takes a look at the whole vault, so it is done once, and in parts. What the person changes
- * meanwhile bears a later time, and is looked at again as the files go.
+ * takes a look at the whole vault, so it is done once, and in parts. What the person has done
+ * meanwhile is looked at again as the files go: a change is dated as it is stored, but a new note
+ * before it is made ready, so those are told by not having been there.
  */
 export async function removeFreed(run: SealedRun): Promise<void> {
   const freed = [...run.freed];
   run.freed.clear();
+  if (freed.length === 0) return;
+  // An editor that still shows a note that went saves what was typed in a new one, with the files that are there
+  await flushBeforeSync();
   const since = new Date().toISOString();
+  const known = new Set(await noteIdsOf(run));
   const named = await namedAmong(run, freed);
   const free = freed.filter(id => !named.has(id));
   if (free.length === 0) return;
   await storeIn(run, async tx => {
-    const changed = await tx.objectStore(STORES.NOTES).index('modifiedAt').getAll(IDBKeyRange.lowerBound(since));
-    const inUse = new Set(changed.flatMap(note => filesOf({ note })).map(({ id }) => id));
+    const notes = tx.objectStore(STORES.NOTES);
+    const changed = (await notes.index('modifiedAt').getAll(IDBKeyRange.lowerBound(since))).map(({ id }) => id);
+    const added = (await notes.getAllKeys()).map(String).filter(id => !known.has(id));
+    const inUse = new Set<string>();
+    for (const id of new Set([...changed, ...added])) {
+      const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
+      for (const { id: file } of [...filesOf(await noteIn(id)(tx)), ...versions.flatMap(({ attachments }) => attachments ?? [])]) inUse.add(file);
+    }
     for (const id of free) {
       if (inUse.has(id)) continue;
       await tx.objectStore(STORES.ATTACHMENTS).delete(id);

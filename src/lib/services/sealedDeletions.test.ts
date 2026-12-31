@@ -2,13 +2,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actAt, points, reset, type Point } from '../../test/points';
-import { closeVault, EARLIER, encrypt, ID, joinedVault, noteBody, sealed, sealedDeletion, serverBody, synced, token, type JoinedVault } from '../../test/sealedVault';
+import { closeVault, EARLIER, encrypt, ID, joinedVault, noteBody, NOW, sealed, sealedDeletion, serverBody, synced, token, type JoinedVault } from '../../test/sealedVault';
 import { isLocked } from '../stores/appStore';
 import type { Attachment, Note, NoteVersion } from '../types';
 import { createSaveQueue, EditorSession, stateOf } from '../utils/editorSession';
 import { registerPendingSave } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { attachmentService } from './attachmentService';
+import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import { syncSealed } from './sealedSync';
@@ -139,6 +140,82 @@ describe('the files of a note that is deleted', () => {
     expect(kept).toBeGreaterThan(5);
     expect(isLateEnough).toBe(true);
   }, 60_000);
+
+  it('are never taken from a note that was begun with them before it went, whenever it is stored', async () => {
+    /** Begin the note as the page comes, which dates it, and let it be stored at a point */
+    const beginning = async (point: number | undefined) => {
+      const [{ attachment }] = await deletedElsewhere(1);
+      const encryptText = cryptoService.encryptText.bind(cryptoService);
+      let release = () => {};
+      const isReleased = new Promise<void>(resolve => { release = resolve; });
+      vi.spyOn(cryptoService, 'encryptText').mockImplementation(async (text, key) => {
+        if (text === 'begun before') await isReleased;
+        return encryptText(text, key);
+      });
+      let making: Promise<Note> | undefined;
+      vault.server.after = async ({ path }) => {
+        if (path === '/api/v2/sync/pull' && !making) {
+          making = noteService.createNote('begun before', [], { attachments: [attachment] });
+          vi.setSystemTime(new Date(Date.parse(NOW) + 1000));
+        }
+        await points.pass?.('request');
+        return undefined;
+      };
+      const all: Point[] = [];
+      let isStored = false;
+      points.pass = async kind => {
+        if (all.push(kind) !== point) return;
+        points.pass = undefined;
+        if (!making || !(await isHere(attachment.id))) return;
+        release();
+        await making;
+        isStored = true;
+      };
+      await synced(vault);
+      reset();
+      release();
+      await making;
+      const isKept = !isStored || await isHere(attachment.id);
+      vi.restoreAllMocks();
+      return { count: all.length, isStored, isKept };
+    };
+
+    const { count } = await beginning(undefined);
+    let stored = 0;
+    for (let point = 1; point <= count; point++) {
+      await closeVault();
+      vault = await joinedVault();
+      const { isStored, isKept } = await beginning(point);
+      if (isStored) stored++;
+      expect(isKept, `at ${point} of ${count}`).toBe(true);
+    }
+    expect(stored).toBeGreaterThan(5);
+  }, 60_000);
+
+  it('stay if something typed into the note is still to be saved in a new one', async () => {
+    vi.spyOn(toast, 'info').mockImplementation(() => {});
+    isLocked.set(false);
+    const [{ note, attachment }] = await deletedElsewhere(1);
+    const shown = (await noteService.getNote(note.id))!;
+    let held = stateOf(shown);
+    const session = new EditorSession(shown, { read: () => held, write: state => { held = state; } });
+    const queue = createSaveQueue();
+    const stop = registerPendingSave(() => queue(async () => { await session.save(); }));
+    let isTyped = false;
+    points.pass = async () => {
+      if (isTyped || await noteOf(note.id)) return;
+      isTyped = true;
+      held = { ...held, content: 'typed as it went' };
+    };
+    await synced(vault);
+    reset();
+    await queue(() => session.save()); // The editor's pause is over
+    stop();
+    expect(isTyped).toBe(true);
+    expect(session.noteId).not.toBe(note.id);
+    expect((await noteOf(session.noteId))!.attachments.map(({ id }) => id)).toEqual([attachment.id]);
+    expect(await isHere(attachment.id)).toBe(true);
+  });
 });
 
 it('what is typed as the note goes is saved: in the note, or in a new one, and the person is told', async () => {

@@ -47,13 +47,15 @@ const versionsInParts = (run: SealedRun) => inParts<NoteVersion>(run, PART, ({ v
 const deletionsInParts = (run: SealedRun) => inParts<DeletionRecord>(run, KEYS_PART, ({ id }) => id, (tx, range, count) =>
   tx.objectStore(STORES.DELETIONS).getAll(range, count));
 
-async function keysOf(run: SealedRun, store: 'attachments' | 'note_versions' | 'sealed_sync', prefix = ''): Promise<string[]> {
+async function keysOf(run: SealedRun, store: 'attachments' | 'notes' | 'note_versions' | 'sealed_sync', prefix = ''): Promise<string[]> {
   const keys: string[] = [];
   const parts = inParts<string>(run, KEYS_PART, key => key, async (tx, range, count) =>
     (await tx.objectStore(store).getAllKeys(range, count)).map(String), prefix ? keysUnder(prefix) : undefined);
   for await (const part of parts) for (const key of part) keys.push(key.slice(prefix.length));
   return keys;
 }
+
+export const noteIdsOf = (run: SealedRun): Promise<string[]> => keysOf(run, STORES.NOTES);
 
 /** How many notes aren't in the bin. Counted in parts, it is as good as exact: only a guard asks */
 export async function countLive(run: SealedRun): Promise<number> {
