@@ -50,8 +50,6 @@ interface Typed {
   mark: string;
   /** Where it was typed */
   by: string;
-  /** It was imported over a note, which makes no version */
-  isImported: boolean;
   /** Its save had finished, so that the app may be closed */
   isSaved: boolean;
   /** The app was closed before that */
@@ -62,15 +60,15 @@ interface Typed {
   isTypedOver: boolean;
   /**
    * Somebody typed over it later who had it in front of them, when no history had it. A note gets
-   * a version as its editor closes, so there is none of an import, of a sitting that ended
+   * a version as its editor closes, so there is none of a sitting that ended
    * with the app, or of one that still goes on at another device.
    */
-  overLater?: 'an import' | 'a sitting that the app ended' | 'another device\'s sitting';
+  overLater?: 'a sitting that the app ended' | 'another device\'s sitting';
   /** The notes that had it in their history on some device. Nothing may take it out again but their deletion */
   inHistoryOf: Set<string>;
   /** Its note went from the device where it was typed, and was the note's text there, without anybody there deleting it */
   isTaken: boolean;
-  /** Its note was deleted for good, or imported over, by somebody who had it in front of them */
+  /** Its note was deleted for good by somebody who had it in front of them */
   isDeleted: boolean;
   /** It was only on a device that then got an old backup, or only there in a history */
   isLeft: boolean;
@@ -222,7 +220,7 @@ export class Household {
 
   /** Text that is like no other */
   private text(): Typed {
-    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isImported: false, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, isLeft: false, isHistoryLeft: false };
+    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isSaved: false, isUnsaved: false, isCutOff: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, isLeft: false, isHistoryLeft: false };
     this.typed.push(typed);
     return typed;
   }
@@ -347,7 +345,6 @@ export class Household {
       await this.leaveEditor();
       const note = this.chance(0.7) ? await this.editable() : undefined;
       const text = this.text();
-      text.isImported = !!note && strategy === 'replace';
       const at = new Date(this.clock - this.below(60) * DAY).toISOString();
       const data = {
         version: '1.0', exportDate: at,
@@ -355,10 +352,7 @@ export class Household {
           attachments: this.chance(0.5) ? [{ filename: 'imported.txt', mimeType: 'text/plain', data: btoa(`file ${++this.count}`) }] : [] }],
       } as unknown as ExportData;
       this.say(`imports ${text.mark} over ${note ? this.name(note) : 'nothing'}, ${strategy}`);
-      // It replaces all of the note but its history, which is what the person chose
-      const seen = note && strategy === 'replace' ? await this.openText(note.content) : '';
       const { imported } = await importNotes(data, strategy);
-      for (const typed of this.typed) if (seen.includes(typed.mark)) typed.isDeleted = true;
       if (!imported) this.typed.splice(this.typed.indexOf(text), 1);
     },
     search: async () => {
@@ -553,8 +547,7 @@ export class Household {
   }
 
   /** Why no version was made of a text by now. No reason, and it has to be somewhere */
-  private whyWithoutVersion({ mark, by, isImported, isCutOff }: Typed): Typed['overLater'] {
-    if (isImported) return 'an import';
+  private whyWithoutVersion({ mark, by, isCutOff }: Typed): Typed['overLater'] {
     if (isCutOff) return 'a sitting that the app ended';
     const isOpenElsewhere = this.devices.some(({ name, editor }) => name === by && editor !== this.device.editor && editor?.held.content.includes(mark));
     return isOpenElsewhere ? 'another device\'s sitting' : undefined;
