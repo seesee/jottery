@@ -313,14 +313,14 @@ private struct ConnectToServerView: View {
                 // Only the encryption password is ever tried: the server knows
                 // the server password, so it could wrap a key of its own with it.
                 var serverKeyData: Data?
-                var onboardingContext: (client: SyncClient, userId: String)?
+                var accountClient: SyncClient?
                 if let syncRepo = appState.syncRepo,
                    let syncMeta = try? syncRepo.getMetadata(),
                    let userId = syncMeta.userId, !userId.isEmpty,
                    let endpoint = appState.settings.syncEndpoint,
                    let apiKey = registeredApiKey {
                     let client = SyncClient(endpoint: endpoint, apiKey: apiKey)
-                    onboardingContext = (client, userId)
+                    accountClient = client
                     serverKeyData = try await EnvelopeService.accountKeyForNewVault(
                         syncClient: client,
                         userId: userId,
@@ -350,7 +350,7 @@ private struct ConnectToServerView: View {
                 // happen before setupSync, which triggers a background sync that
                 // would race with it. Adopting is purely local, so it cannot
                 // fail for a server reason now.
-                if let context = onboardingContext, let encryptionRepo = appState.encryptionRepo {
+                if let accountClient, let encryptionRepo = appState.encryptionRepo {
                     if let serverKeyData {
                         do {
                             _ = try EnvelopeService.adoptServerKey(
@@ -377,19 +377,15 @@ private struct ConnectToServerView: View {
                         // First device — no server key yet. Publish this vault's
                         // key, wrapped with the encryption password, so other
                         // devices can connect. Failure is retried on next unlock.
+                        // The notes are on the screen by now, so the password can be changed meanwhile.
                         Log.debug("[Envelope] No server key — this device is the first, publishing ours")
-                        do {
-                            try await EnvelopeService.uploadWrappedKey(
-                                syncClient: context.client,
-                                userId: context.userId,
-                                password: encryptionPassword,
-                                masterKeyData: masterKey.withUnsafeBytes { Data($0) },
-                                as: .firstUpload
-                            )
-                            try appState.syncRepo?.markServerKeyOpened()
-                        } catch {
-                            Log.debug("[Envelope] Publishing key failed (will retry on unlock): \(error)")
-                        }
+                        await EnvelopeService.tryEnvelopeSetup(
+                            appState: appState,
+                            password: encryptionPassword,
+                            masterKey: masterKey,
+                            syncClient: accountClient,
+                            vault: try? encryptionRepo.get()
+                        )
                     }
                 }
 
