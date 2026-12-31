@@ -188,7 +188,7 @@ describe('a server that sends back something other than it was given: it', () =>
     },
     'gives a note as a kind that nobody knows, and with fields that nobody knows': {
       turn: vault => changingPages(vault, items => [
-        ...items, { ...theirs(vault, 'changedThere'), kind: 'folder' }, { ...theirs(vault, 'newThere'), content: 'theirs', deleted: true } as WireItem,
+        ...items, { ...theirs(vault, 'changedThere'), kind: 'folder' }, { ...theirs(vault, 'changedThere'), kind: 'folder', id: ID(990) }, { ...theirs(vault, 'newThere'), content: 'theirs', deleted: true } as WireItem,
       ]),
     },
     'gives entries that are no items': {
@@ -283,6 +283,11 @@ describe('a server whose pull has no end or no sense: it', () => {
     'gives the same page for ever': unreadable(page((_, { body }) => ({ hasMore: true, nextCursor: (body as { cursor: string }).cursor }))),
     'goes round in a circle': unreadable(page((_, __, count) => ({ hasMore: true, nextCursor: `c${count % 3}` }))),
     'says that there is more, and gives none': unreadable(page(() => ({ hasMore: true, items: [], nextCursor: 'next' }))),
+    'says that there is more, and gives none under one new cursor after the other': unreadable(page((_, __, count) => {
+      // Or the test would never end either
+      if (count > 50) throw new Error('it was asked for ever');
+      return { hasMore: true, items: [], nextCursor: `c${count}` };
+    })),
     'gives more than it was asked for': unreadable(page(({ items }) => ({ items: Array.from({ length: 101 }, () => items[0]) }))),
     'gives a cursor that is none': unreadable(page(() => ({ nextCursor: '' }))),
     'gives a cursor without end': unreadable(page(() => ({ nextCursor: 'c'.repeat(2000) }))),
