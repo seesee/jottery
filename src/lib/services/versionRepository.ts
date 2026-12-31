@@ -14,7 +14,7 @@ interface SnapshotMetadata {
   reason: 'sync' | 'manual-sync';
   /** Whether this device has joined a sealed account. Other devices then choose numbers too, so the version gets an id */
   joined?: boolean;
-  /** An id without having joined. Today's sync leaves it out, so its number is in no other version's way */
+  /** An id without having joined. Today's sync leaves it out, so it stays here, and its number is in no other version's way */
   hasOwnId?: boolean;
   /** It is never sent, see `isOnlyHere` in sealedVersions.ts */
   isOnlyHere?: boolean;

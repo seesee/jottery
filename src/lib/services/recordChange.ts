@@ -26,7 +26,7 @@ import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
 import { acceptedTokenOf, isJoinedIn, isUnsent, syncRepository } from './syncRepository';
-import { deleteVersionsIn, versionRepository } from './versionRepository';
+import { deleteVersionsIn, isKeyedByNumber, versionRepository } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
 export type ChangeTransaction = Pick<IDBPTransaction<JotteryDB, ChangeStore[], 'readwrite'>, 'objectStore'>;
@@ -222,7 +222,7 @@ export async function prepareReplacing(read: Note, updated: Note): Promise<Repla
 
 /**
  * Put a note into its history before something takes its place, unless history has it. Moves
- * `updated` on to a number of its own then, and marks it if its first edit is to keep it.
+ * `updated` on to a number of its own then.
  * @param current - What `readAgain` gave, as it goes into history
  * @returns Whether that could be told: false if there are other versions now
  */
@@ -230,7 +230,7 @@ export async function keepReplaced(
   tx: ChangeTransaction,
   current: Note,
   updated: Note,
-  { versionKeys, isReplaced, isHeld, isUpdatedHeld }: Replacing,
+  { versionKeys, isReplaced, isHeld }: Replacing,
   joined: boolean
 ): Promise<boolean> {
   const versions = tx.objectStore(STORES.NOTE_VERSIONS);
@@ -243,8 +243,34 @@ export async function keepReplaced(
   );
   if (version) await versions.add(version);
   updated.version = noteVersion;
-  updated.importedAs = isUpdatedHeld ? undefined : noteVersion;
   return true;
+}
+
+/**
+ * Put what took a note's place into its history as well, unless that has it, in the same
+ * transaction.
+ *
+ * Not joined, a version goes to the other devices if its key is made from its number, but that can
+ * be the number of another device's, and then only one of them gets there. So it gets one only
+ * where the first edit would have kept the text under the number 0, and an id otherwise.
+ * @param note - As it is stored now, with its hash or token
+ * @returns The note with the version's number
+ */
+export async function keepImported(tx: ChangeTransaction, note: Note, { isReplaced, isUpdatedHeld }: Replacing, joined: boolean): Promise<Note> {
+  if (!isReplaced || isUpdatedHeld) return note;
+
+  const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+  const existing = await versions.index('noteId').getAll(note.id);
+  const hasOwnId = existing.some(version => isKeyedByNumber(version) && version.version === 0);
+  const { version } = versionRepository.buildSnapshot(
+    note, { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined, hasOwnId }, existing, false
+  );
+  if (!version) return note;
+
+  const kept: Note = { ...note, version: version.version };
+  await versions.add(version);
+  await tx.objectStore(STORES.NOTES).put(kept);
+  return kept;
 }
 
 // ---------------------------------------------------------------- Preparing a change
@@ -502,14 +528,14 @@ export async function recordNew(note: Note): Promise<Note> {
  *   when its chain has to go on
  */
 export async function recordNewOver(read: Note, note: Note): Promise<Note | null> {
-  const made: Note = { ...note, version: read.version, ...(read.importedAs !== undefined && { importedAs: read.importedAs }) };
+  const made: Note = { ...note, version: read.version };
   const replacing = await prepareReplacing(read, made);
   const prepared = await prepareNew(made, false);
   return writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {
     const current = await readAgain(tx, read, prepared);
     if (!current || !(await keepReplaced(tx, current, made, replacing, false))) return null;
     await tx.objectStore(STORES.NOTES).delete(note.id);
-    return addNew(tx, made, prepared);
+    return keepImported(tx, await addNew(tx, made, prepared), replacing, false);
   });
 }
 

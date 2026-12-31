@@ -1618,6 +1618,24 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "versionKey": "b0000000-0000-4000-8000-000000000001",
   "wordWrap": true
  },
+ "note_versions b0000000-0000-4000-8000-000000000002 (new)": {
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "b0000000-0000-4000-8000-000000000002",
+  "wordWrap": true
+ },
  "notes a0000000-0000-4000-8000-000000000001": {
   "attachments": [],
   "color": "(none)",
@@ -1626,7 +1644,6 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
-  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -1670,6 +1687,24 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "versionKey": "b0000000-0000-4000-8000-000000000001",
   "wordWrap": true
  },
+ "note_versions b0000000-0000-4000-8000-000000000002 (new)": {
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "b0000000-0000-4000-8000-000000000002",
+  "wordWrap": true
+ },
  "notes a0000000-0000-4000-8000-000000000001": {
   "attachments": [],
   "color": "(none)",
@@ -1678,7 +1713,6 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
-  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "parentHash": "(none)",
   "pinned": true,
@@ -1719,6 +1753,24 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "versionKey": "b0000000-0000-4000-8000-000000000001",
   "wordWrap": true
  },
+ "note_versions b0000000-0000-4000-8000-000000000002 (new)": {
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "b0000000-0000-4000-8000-000000000002",
+  "wordWrap": true
+ },
  "notes a0000000-0000-4000-8000-000000000001": {
   "attachments": [],
   "color": "(none)",
@@ -1727,7 +1779,6 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
-  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -1773,6 +1824,32 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "versionKey": "b0000000-0000-4000-8000-000000000002",
   "wordWrap": true
  },
+ "note_versions b0000000-0000-4000-8000-000000000003 (new)": {
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: imported",
+  "contentHash": "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "b0000000-0000-4000-8000-000000000003",
+  "wordWrap": true
+ },
  "notes a0000000-0000-4000-8000-000000000001": {
   "archived": true,
   "archivedAt": "2026-11-15T10:00:00.000Z",
@@ -1791,7 +1868,6 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
   ],
-  "importedAs": 2,
   "locked": true,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
@@ -1839,6 +1915,32 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "versionKey": "b0000000-0000-4000-8000-000000000002",
   "wordWrap": true
  },
+ "note_versions b0000000-0000-4000-8000-000000000003 (new)": {
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: imported",
+  "contentHash": "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "b0000000-0000-4000-8000-000000000003",
+  "wordWrap": true
+ },
  "notes a0000000-0000-4000-8000-000000000001": {
   "archived": true,
   "archivedAt": "2026-11-15T10:00:00.000Z",
@@ -1857,7 +1959,6 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
   ],
-  "importedAs": 2,
   "locked": true,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "parentHash": "(none)",
@@ -1902,6 +2003,32 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "versionKey": "b0000000-0000-4000-8000-000000000002",
   "wordWrap": true
  },
+ "note_versions b0000000-0000-4000-8000-000000000003 (new)": {
+  "attachments": [
+   {
+    "id": "b0000000-0000-4000-8000-000000000001",
+    "filename": "encrypted: a.txt",
+    "mimeType": "text/plain",
+    "size": 3,
+    "data": "b0000000-0000-4000-8000-000000000001"
+   }
+  ],
+  "content": "encrypted: imported",
+  "contentHash": "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000001",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "b0000000-0000-4000-8000-000000000003",
+  "wordWrap": true
+ },
  "notes a0000000-0000-4000-8000-000000000001": {
   "archived": true,
   "archivedAt": "2026-11-15T10:00:00.000Z",
@@ -1920,7 +2047,6 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
   ],
-  "importedAs": 2,
   "locked": true,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
@@ -2024,6 +2150,24 @@ exports[`not joined, what is stored is what it always was: > 'import as another'
 
 exports[`not joined, what is stored is what it always was: > 'import over a note in the bin', a note that is 'clean' 1`] = `
 "{
+ "note_versions a0000000-0000-4000-8000-000000000003:2 (new)": {
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000003",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000003:2",
+  "wordWrap": true
+ },
  "note_versions b0000000-0000-4000-8000-000000000001 (new)": {
   "attachments": [],
   "color": "blue",
@@ -2051,7 +2195,6 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
-  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -2068,6 +2211,24 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
 
 exports[`not joined, what is stored is what it always was: > 'import over a note in the bin', a note that is 'unsent' 1`] = `
 "{
+ "note_versions a0000000-0000-4000-8000-000000000003:2 (new)": {
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000003",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000003:2",
+  "wordWrap": true
+ },
  "note_versions b0000000-0000-4000-8000-000000000001 (new)": {
   "attachments": [],
   "color": "blue",
@@ -2095,7 +2256,6 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
-  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -2112,6 +2272,24 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
 
 exports[`not joined, what is stored is what it always was: > 'import over a note in the bin', a note that is 'without a hash' 1`] = `
 "{
+ "note_versions a0000000-0000-4000-8000-000000000003:2 (new)": {
+  "attachments": [],
+  "content": "encrypted: imported",
+  "contentHash": "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM=",
+  "createdAt": "2026-12-01T10:00:00.000Z",
+  "noteId": "a0000000-0000-4000-8000-000000000003",
+  "parentHash": "(none)",
+  "reason": "manual-sync",
+  "showPreview": false,
+  "syncedAt": "2026-12-01T10:00:00.000Z",
+  "syntaxLanguage": "markdown",
+  "tags": [
+   "encrypted: [\\"in\\"]"
+  ],
+  "version": 2,
+  "versionKey": "a0000000-0000-4000-8000-000000000003:2",
+  "wordWrap": true
+ },
  "note_versions b0000000-0000-4000-8000-000000000001 (new)": {
   "attachments": [],
   "color": "blue",
@@ -2139,7 +2317,6 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
-  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",

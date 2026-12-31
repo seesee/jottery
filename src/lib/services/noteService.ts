@@ -12,7 +12,7 @@ import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { isKeyedByNumber, versionRepository } from './versionRepository';
 import {
-  forHistory, keepReplaced, NOTE_CHANGE_STORES, prepareChange, prepareReplacing, readAgain, recordChange, recordNew, recordNewOver, recordVersion,
+  forHistory, keepImported, keepReplaced, NOTE_CHANGE_STORES, prepareChange, prepareReplacing, readAgain, recordChange, recordNew, recordNewOver, recordVersion,
 } from './recordChange';
 import { cryptoService, encryptStringArray, decryptStringArray } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
@@ -147,8 +147,9 @@ class NoteService {
 
   /**
    * Put new contents in place of a note's, as an import does: all of what the note held
-   * goes into its history, unless that has it, and the note comes out of the bin. Not a
-   * locked one, nor one whose text can't be read, which stay as they are.
+   * goes into its history, unless that has it, and so do the new contents, as the next edit
+   * may be another device's. The note comes out of the bin. Not a locked one, nor one
+   * whose text can't be read, which stay as they are.
    *
    * The result is a new note under the old id, which knows no sync of the old one. Once this
    * device has joined a sealed account it is a change to the note instead, which other
@@ -190,7 +191,7 @@ class NoteService {
         const current = await readAgain(tx, read, prepared);
         const updated: Note | null = current && { ...current, ...change };
         if (!current || !updated || !(await keepReplaced(tx, forHistory(current, prepared), updated, replacing, joined))) return null;
-        return recordChange(tx, current, updated, prepared, replacement.modifiedAt);
+        return keepImported(tx, await recordChange(tx, current, updated, prepared, replacement.modifiedAt), replacing, joined);
       });
       if (note) return attachmentIdsOf(read);
     }
@@ -481,15 +482,14 @@ class NoteService {
         // From the note as it is now: a sync may have recorded something since it was read
         const updated: Note = { ...current, ...changes };
 
-        // Before the first edit, keep the note as it was created or imported, so it can be restored
-        const isAsCreated = current.version === 0;
-        if ((isAsCreated || current.version === current.importedAs) && prepared.isChange) {
-          updated.version = current.version + 1;
+        // Before the first edit, keep the note as it was created, so it can be restored
+        if (current.version === 0 && prepared.isChange) {
+          updated.version = 1;
           const versions = tx.objectStore(STORES.NOTE_VERSIONS);
           const existing = await versions.index('noteId').getAll(id);
           const source = forHistory(current, prepared);
           // Another device's can have the number 0 too
-          const isKept = isAsCreated && existing.some(version =>
+          const isKept = existing.some(version =>
             isKeyedByNumber(version) ? version.version === 0 : version.contentHash === source.contentHash);
           if (!isKept) {
             const original = versionRepository.buildVersion(

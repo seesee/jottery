@@ -197,7 +197,10 @@ describe('joined, a change to a note is recorded with a new token:', () => {
       expect(version.versionKey).toMatch(UUID);
       expect(version.contentHash).toBeTruthy();
       const isServers = version.contentHash === 'server';
-      expect([version.contentHash, version.parentHash]).toEqual(isServers ? ['server', 'main old'] : [own, was.parentHash]);
+      // What an import brings goes into history as well, with the note's new token
+      const isBrought = name.startsWith('import') && version.content === note.content;
+      const [token, parent] = isServers ? ['server', 'main old'] : isBrought ? [note.contentHash, note.parentHash] : [own, was.parentHash];
+      expect([version.contentHash, version.parentHash]).toEqual([token, parent]);
     }
 
     const { extra } = joined.record === 'gone' ? was : note;
@@ -943,7 +946,7 @@ describe('joined, importing', () => {
     expect(await versionRepository.getVersionsForNote(MAIN)).toEqual(history);
   });
 
-  it('has what it replaced in the history once, to be sent with the rest, and its files stay', async () => {
+  it('has what it replaced and what it brought in the history once, to be sent with the rest, and their files stay', async () => {
     const { wasNote } = await joinedVault('unsent');
     const before = await versionRepository.getVersionsForNote(MAIN);
     const files = await getDB().getAllKeys(STORES.ATTACHMENTS);
@@ -952,12 +955,14 @@ describe('joined, importing', () => {
     for (let i = 0; i < 3; i++) await importOver({ content: `![in](attachment:${file.id})`, attachments: [file] });
 
     const kept = (await versionRepository.getVersionsForNote(MAIN)).filter(({ versionKey }) => !before.some(held => held.versionKey === versionKey));
-    expect(kept).toHaveLength(1);
-    expect(kept[0]).toMatchObject({ contentHash: wasNote(MAIN).contentHash, content: wasNote(MAIN).content, attachments: wasNote(MAIN).attachments });
-    expect(isOnlyHere(kept[0])).toBe(false);
-    // Those that the first two imports brought are named by nothing any more
-    const { attachments: [{ id: brought }] } = await stored(MAIN);
-    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([...files, brought].sort());
+    expect(kept).toHaveLength(2);
+    const [brought, replaced] = kept;
+    expect(replaced).toMatchObject({ contentHash: wasNote(MAIN).contentHash, content: wasNote(MAIN).content, attachments: wasNote(MAIN).attachments });
+    expect(kept.map(isOnlyHere)).toEqual([false, false]);
+    // History names the first one's. The second one's are named by nothing any more
+    const { attachments } = await stored(MAIN);
+    expect(attachments[0].id).not.toBe(brought.attachments[0].id);
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([...files, brought.attachments[0].id, attachments[0].id].sort());
   });
 
   it('leaves alone a note that was locked meanwhile', async () => {

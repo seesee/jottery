@@ -2319,7 +2319,7 @@ class SyncService {
 
     for (const note of notes) {
       // Get all versions for this note, but for those with a key of their own, from a sealed
-      // account or a backup. This server knows a version by its number, which can be another's
+      // account, a backup or an import. This server knows a version by its number, which can be another's
       const noteVersions = (await versionRepository.getVersionsForNote(note.id)).filter(isKeyedByNumber);
 
       // Convert to SyncNoteVersion format (versions are already encrypted in storage)
