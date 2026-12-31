@@ -52,6 +52,11 @@ final class Household: @unchecked Sendable {
     /// Files that somebody deleted with their note before they had gone up. If the note or a version that
     /// names one had, and another device brings the note back, nobody has the file.
     private(set) var deletedFiles: Set<String> = []
+    /// Files that somebody removed from their note as it was being sent, by the versions that name them:
+    /// it was sealed already, and that state's version not made yet. They were nowhere else.
+    private(set) var removedFiles: [String: Set<String>] = [:]
+    /// Those of the sync that runs that may turn out to be such, with their notes.
+    private var removing: [(file: String, noteId: String)] = []
     /// By device that was lost, the notes that its backup has brought back so.
     private var behind: [String: [String: ChainBehind]] = [:]
     private var random: SealedSyncRandomTests.Seeded
@@ -186,7 +191,7 @@ final class Household: @unchecked Sendable {
         case .removeFile:
             try to("removes a file from", { Self.isEditable($0) && !Self.isDrawing($0) && $0.attachments != "[]" }, closes: false) { id in
                 let file = pick(SyncService.decodeAttachments(try #require(try device.stored(id)).attachments))
-                try repo.removeAttachment(noteId: id, attachmentId: file.id, key: key)
+                try remove(file.id, of: id, member) { try repo.removeAttachment(noteId: id, attachmentId: file.id, key: key) }
             }
         case .retag, .wrap:
             if member.editor == nil { try openEditor(member) }
@@ -226,8 +231,10 @@ final class Household: @unchecked Sendable {
         case .removePage:
             try to("removes a page of", { Self.isEditable($0) && Self.isDrawing($0) && $0.attachments != "[]" }) { id in
                 let page = pick(SyncService.decodeAttachments(try #require(try device.stored(id)).attachments))
-                try repo.editTextAndAttachments(noteId: id, key: key) { content, files in
-                    (DrawingNoteText.removing(content, attachmentId: page.id), files.filter { $0.id != page.id })
+                try remove(page.id, of: id, member) {
+                    try repo.editTextAndAttachments(noteId: id, key: key) { content, files in
+                        (DrawingNoteText.removing(content, attachmentId: page.id), files.filter { $0.id != page.id })
+                    }
                 }
             }
         case .pin: try to("pins", { !$0.deleted }, closes: false) { try repo.togglePin(id: $0, key: key) }
@@ -655,9 +662,11 @@ final class Household: @unchecked Sendable {
             state.passes = { [unowned self] _ in if pass(member) { throw Closed() } }
             state.typing = { [unowned self] in await saveUnsaved(member) }
         }
+        removing = []
         let outcome = try await member.device.syncing()
         server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
         member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
+        try noteRemovedFiles(member)
 
         if how == .closes, steps >= closesAt {
             cutOff(member)
@@ -919,6 +928,41 @@ final class Household: @unchecked Sendable {
                 try named("SELECT attachments FROM note_versions UNION ALL SELECT attachments FROM notes WHERE deleted_elsewhere = 1"),
                 Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
             )
+        }
+    }
+
+    /// Neither on a device nor on the server.
+    private func isNowhere(_ file: String) throws -> Bool {
+        try server.vault(of: members[0].device.account).blobs[file] == nil && !members.contains { try storedFiles($0).contains(file) }
+    }
+
+    /// Take a file out of its note. During a sync it can be one that no version named, and that went with it.
+    private func remove(_ file: String, of noteId: String, _ member: Member, _ change: () throws -> Void) throws {
+        let isInVersion = try files(member).inVersions[file] != nil
+        let had = try storedFiles(member).contains(file)
+        try change()
+        if isActing, had, !isInVersion, try isNowhere(file) { removing.append((file, noteId)) }
+    }
+
+    /// Those of the sync that has ended. A version that names one now was made after it had gone, from what
+    /// was sealed before.
+    private func noteRemovedFiles(_ member: Member) throws {
+        for (file, noteId) in removing where try isNowhere(file) {
+            let versions = try member.device.history(noteId).filter {
+                SyncService.decodeAttachments($0.attachments).contains { $0.id == file }
+            }
+            for version in versions { removedFiles[file, default: []].insert(version.versionKey) }
+        }
+        removing = []
+    }
+
+    /// Whether nothing here names the file but those versions.
+    func isOnlyInVersionsMadeAsItWasRemoved(_ file: String, on member: Member) throws -> Bool {
+        guard let versions = removedFiles[file] else { return false }
+        return try member.device.read { db in
+            func named(_ attachments: String) -> Bool { SyncService.decodeAttachments(attachments).contains { $0.id == file } }
+            return try !NoteRecord.fetchAll(db).contains { named($0.attachments) }
+                && NoteVersionRecord.fetchAll(db).allSatisfy { !named($0.attachments) || versions.contains($0.versionKey) }
         }
     }
 

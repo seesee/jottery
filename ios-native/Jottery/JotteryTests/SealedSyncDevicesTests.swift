@@ -89,7 +89,10 @@ struct SealedSyncDevicesTests {
             let absent = files.inNotes.filter { !files.stored.contains($1) && !gone.contains($0) }.keys
             try check(absent.isEmpty, "\(name) lacks files: \(absent)")
             let nowhere = Set(files.inVersions.merging(files.inNotes) { $1 }.filter { !files.stored.contains($1) && blobs[$0] == nil }.keys)
-            try check(nowhere.isSubset(of: gone), "nobody has files that \(name)'s versions name: \(nowhere.subtracting(gone))")
+            let unaccounted = nowhere.subtracting(gone)
+            let removed = try unaccounted.filter { try home.isOnlyInVersionsMadeAsItWasRemoved($0, on: member) }
+            try check(removed == unaccounted, "nobody has files that \(name)'s versions name: \(unaccounted.subtracting(removed))")
+            if !removed.isEmpty { Household.count("allowed: files that were removed as their note was being sent", removed.count) }
             let deleted = nowhere.intersection(home.deletedFiles)
             if !deleted.isEmpty { Household.count("allowed: files that were deleted with their note before they had gone up", deleted.count) }
             let unnamed = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values)
