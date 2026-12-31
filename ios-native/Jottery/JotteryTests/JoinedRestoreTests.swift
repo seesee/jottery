@@ -265,4 +265,74 @@ struct JoinedRestoreTests {
         let stored = try #require(try device.stored(id))
         #expect(stored.contentHash == "hash" && stored.syncHash == "hash" && !stored.needsSync)
     }
+
+    /// An edit made here that no server has seen is nowhere else.
+    @Test func aRestoreKeepsTheUnsentTextThatItReplaces() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z")
+        try device.edit(id, "unsent")
+        let backup = try backup(id, "from the backup", chain: ["hash"], on: device)
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        #expect(try device.text(id) == "from the backup")
+        #expect(try device.historyTexts(id) == ["here", "unsent"])
+        #expect(try device.history(id).last.map { $0.isDeviceLocal && $0.reason == "pre-overwrite" } == true)
+        #expect(try device.notes.restore([backup], key: key).keptNewer == 1)
+        #expect(try device.history(id).count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func whatIsInHistoryAlreadyIsNotKeptTwice(isLocal: Bool) throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        if !isLocal { try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z") }
+        try device.versions.createVersion(from: #require(try device.stored(id)), reason: "sync")
+        #expect(try device.history(id).map(\.isDeviceLocal) == [isLocal])
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(try device.text(id) == "from the backup" && device.historyTexts(id) == ["here"])
+    }
+
+    /// Web clients of old put a version back without moving the hash on, and the server stored that.
+    @Test func anotherTextUnderAHashThatIsInHistoryIsKeptToo() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("first")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z")
+        var note = try #require(try device.stored(id))
+        try device.versions.createVersion(from: note, reason: "sync")
+        note.content = try ChangeVault.sealed("put back")
+        try device.notes.insertOrReplace(note)
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(try device.historyTexts(id).sorted() == ["first", "put back"])
+    }
+
+    /// So is another colour, which history shows.
+    @Test func anotherColourOfTheSameTextIsKept() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        var note = try #require(try device.stored(id))
+        try device.versions.createVersion(from: note, reason: "sync")
+        note.color = "red"
+        try device.notes.insertOrReplace(note)
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(Set(try device.history(id).map(\.color)) == [nil, "red"])
+    }
+
+    @Test func aNoteThatStaysGetsNoVersion() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        let old = try backup(id, "old", chain: ["hash"], at: "2020-01-01T00:00:00.000Z", on: device)
+        #expect(try device.notes.restore([old], key: key).keptNewer == 1)
+        #expect(try device.text(id) == "here" && device.history(id).isEmpty)
+    }
+
+    /// It has nothing to keep, and a version that can't be read would stop a change of the key.
+    @Test func aDamagedNoteIsReplacedWithNoVersion() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        var note = try #require(try device.stored(id))
+        note.content = "damaged"
+        try device.notes.insertOrReplace(note)
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(try device.text(id) == "from the backup" && device.history(id).isEmpty)
+    }
 }

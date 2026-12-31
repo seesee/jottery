@@ -172,6 +172,18 @@ struct BodyComparison {
             && sameText(version.content, note.content)
     }
 
+    /// Whether two versions show the same. Clients of old left out what they didn't know, so
+    /// that isn't a difference.
+    func isSame(_ version: NoteVersionRecord, as other: NoteVersionRecord) -> Bool {
+        (version.syntaxLanguage == nil || other.syntaxLanguage == nil || version.syntaxLanguage == other.syntaxLanguage)
+            && (version.wordWrap == nil || other.wordWrap == nil || version.wordWrap == other.wordWrap)
+            && sameName(version.color, other.color)
+            && sameAttachments(version.attachments, other.attachments)
+            && sameText(version.extra, other.extra)
+            && same(version.tags, other.tags) { try NoteRepository.decryptTags($0, key: $1).map { Data($0.utf8) } }
+            && sameText(version.content, other.content)
+    }
+
     private func binDifference(
         _ isOtherwiseSame: Bool, before: (deleted: Bool, at: String?), after: (deleted: Bool, at: String?)
     ) -> Difference {
