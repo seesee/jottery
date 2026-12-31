@@ -292,7 +292,7 @@ The clients treat the server as untrusted for the content of notes, but not for 
 
 ### Sealed Sync (Not Switched On)
 
-The clients and the server contain a second way to sync that closes most of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, nothing in the clients can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
+The clients and the server contain a second way to sync that closes several of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, nothing in the clients can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
 
 **What it will protect, for an account that uses it:**
 
@@ -320,7 +320,13 @@ Sealing proves who made an item, not that it is the latest one, or that it is al
 - **Fill storage with records.** A device records each item that it couldn't verify, and one genuine deletion sent under 10,000 ids leaves 10,000 records. Nothing limits them until the next full pull, which clears them.
 - **See** ids, kinds, sizes and times of arrival, which versions and files belong to which note, which items are deleted for good, and which revision follows which. Account email, device names, and inbox items until they are accepted, are plaintext as they are today.
 
-Two more limits stay as they are. The web client's own code comes from the server, so a web user has to trust it. And someone who has a device's storage and its old password can still open that device's vault.
+These limits stay as they are:
+
+- **The account password.** The server still receives it at every sign-in, so it must differ from the notes password.
+- **An old password.** Changing the notes password doesn't change the sync key. Whoever kept an old wrapped key, the server included, and knows the old password can still read everything, later notes too. Only a new sync key ends that, and no client can make one yet.
+- **A weak notes password.** The server holds the wrapped key, so it can guess at the password as often as it likes, without anybody noticing.
+- **The web client's code** comes from the server, so a web user has to trust it.
+- **A device's own vault** can be opened by someone who has the device's storage from before a password change, and the old password.
 
 ## Cryptographic Details
 
