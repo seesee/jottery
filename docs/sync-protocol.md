@@ -526,6 +526,8 @@ This section is what the server does: routes, fields, limits and refusals. For t
 - [sync-rules-fixture.json](sync-rules-fixture.json): what a client does with each pulled item.
 - [sealed-body-fixture.json](sealed-body-fixture.json): the fields inside a sealed item, and which bodies a client refuses.
 - [sealed-chain-fixture.json](sealed-chain-fixture.json): what a change does to a chain of revisions, and what a client does with a pulled version.
+- [sealed-convert-fixture.json](sealed-convert-fixture.json): what each item of version 1 becomes when its account moves, to the byte.
+- [sealed-join-fixture.json](sealed-join-fixture.json): what a device that joins does with what it has from before, and how it finds out what the account is.
 
 ### Conventions of version 2
 
@@ -943,6 +945,8 @@ For each page:
 If the record is lost, or may not match the cursor, begin again from `""` with an empty one and send everything again. That does no harm.
 
 **What can't be converted.** An item that doesn't open, that has an id which isn't allowed here, or that is over a limit by itself even with its [ancestors cut](#items), is recorded as such, and the move goes on. So is a file that doesn't open or is too large. At the end the device says how many there are, and leaves them behind only if the user agrees. The versions of such a note are sent all the same.
+
+**A note whose `modifiedAt` can't be read** gets its `createdAt` instead, and that is accepted to have one effect: a deletion of that note from before, still waiting on a device that joins, is then compared with the earlier date and can win over a later edit, where version 1 would have kept the note.
 
 **A kind you don't know** can't be converted, because its body may hold what only a newer client knows how to seal again. Stop: [give the move up](#giving-up) and tell the user to update Jottery on this device.
 

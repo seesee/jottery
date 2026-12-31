@@ -45,6 +45,25 @@ beforeEach(async () => {
 
 afterEach(() => keyManager.clearMasterKey());
 
+/** A client compares and stores them as text, and another can write them in any order */
+it('reads and stores fields it doesn\'t know sorted by name, at every depth', async () => {
+  const written = { later: [{ zeta: 1, alpha: { b: 2, a: [{ d: 4, c: 3 }] } }], early: 0 };
+  const sorted = '{"early":0,"later":[{"alpha":{"a":[{"c":3,"d":4}],"b":2},"zeta":1}]}';
+  const like = bodies.read.find(({ name }) => name === 'note: every field')!;
+  const [attachment] = like.body!.attachments as JsonObject[];
+  const text = JSON.stringify({ zeta: 1, ...like.body, attachments: [{ ...written, ...attachment }], alpha: written });
+
+  const read = await readBody(like, new TextEncoder().encode(text), keys);
+
+  if (!read.ok || read.body.type !== 'note') throw new Error('not read');
+  expect(JSON.stringify(read.body.extra)).toMatch(`"alpha":${sorted},`);
+  expect(Object.keys(read.body.extra)).toEqual(Object.keys(read.body.extra).sort());
+  expect(JSON.stringify(read.body.attachments[0].extra)).toBe(sorted);
+  const { extra, attachments } = await noteFrom(read.body);
+  expect(JSON.stringify(await decryptExtra(extra, key))).toBe(JSON.stringify(read.body.extra));
+  expect(JSON.stringify(await decryptExtra(attachments[0].extra, key))).toBe(sorted);
+});
+
 const encrypt = async (text: string) => JSON.stringify(await cryptoService.encryptText(text, key));
 const encryptTags = async (tags: string[]) => [JSON.stringify(await encryptStringArray(tags, key))];
 /** As it was encrypted: decryptText drops a byte order mark */
