@@ -2,8 +2,8 @@ import Foundation
 import GRDB
 import os
 
-/// What this device has that no server has taken goes up: files, then deletions by themselves,
-/// then notes with their versions, and searches.
+/// What this device has that no server has taken goes up: deletions by themselves, which make
+/// room, then files, then notes with their versions, and searches.
 ///
 /// Nothing says that a request was sent. If no answer comes, the next sync sends the same tokens
 /// again, and the server takes them as what it has already.

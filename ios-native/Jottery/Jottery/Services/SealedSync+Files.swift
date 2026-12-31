@@ -250,11 +250,12 @@ extension SealedSync {
         let blob = try SealedFiles.blob(of: file, key: key)
         try store.write { db in
             // The user may have removed it meanwhile
-            let isNamed = try lackingFiles(db).contains { $0.ref.id == ref.id }
-                || Bool.fetchOne(
-                    db, sql: "SELECT EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?) > 0)", arguments: [ref.id]
-                ) == true
-            guard isNamed else { return }
+            let isNamed = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM notes WHERE instr(attachments, ?1) > 0)
+                    OR EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?1) > 0)
+                """, arguments: [ref.id]) == true
+            // Only a conflict's list has to be opened to be read
+            guard try isNamed || lackingFiles(db).contains(where: { $0.ref.id == ref.id }) else { return }
             try AttachmentRepository.storeBlob(
                 id: ref.data, mimeType: ref.mimeType, size: file.count, data: blob, uploaded: true, in: db
             )
