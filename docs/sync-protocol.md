@@ -946,6 +946,8 @@ If the record is lost, or may not match the cursor, begin again from `""` with a
 
 **What can't be converted.** An item that doesn't open, that has an id which isn't allowed here, or that is over a limit by itself even with its [ancestors cut](#items), is recorded as such, and the move goes on. So is a file that doesn't open or is too large. At the end the device says how many there are, and leaves them behind only if the user agrees. The versions of such a note are sent all the same.
 
+**A note whose `modifiedAt` can't be read** gets its `createdAt` instead, and that is accepted to have one effect: a deletion of that note from before, still waiting on a device that joins, is then compared with the earlier date and can win over a later edit, where version 1 would have kept the note.
+
 **A kind you don't know** can't be converted, because its body may hold what only a newer client knows how to seal again. Stop: [give the move up](#giving-up) and tell the user to update Jottery on this device.
 
 #### 5. What the server takes
