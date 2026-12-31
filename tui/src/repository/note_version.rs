@@ -36,10 +36,10 @@ pub struct NoteVersion {
 impl NoteVersion {
     /// Whether its key is made from its number, as every version's was before sealed sync.
     ///
-    /// Two other kinds of key exist. A version from a sealed account can have a UUID. One
-    /// whose number was taken when this device made it, or restored it from a backup, has `<note id>:local:<uuid>`, which
-    /// `is_device_only` tells, and is in the history and nothing else: it's never sent, by
-    /// sealed sync either, nor put in a backup.
+    /// Two other kinds of key exist. A version from a sealed account can have a UUID, and so
+    /// has one out of a backup whose own key was taken. One whose number was taken when this
+    /// device made it has `<note id>:local:<uuid>`, which `is_device_only` tells, and is in the
+    /// history and nothing else: it's never sent, by sealed sync either, nor put in a backup.
     pub fn is_named_by_number(&self) -> bool {
         self.version_key == Self::key_for(&self.note_id, self.version)
     }
@@ -88,9 +88,10 @@ impl NoteVersion {
             && self.extra.of_present(&self.attachments) == other.extra.of_present(&other.attachments)
     }
 
-    /// Give it an id that no other version has, as its own is taken. Only this device has it then.
+    /// Give it an id that no other version has, as its own is taken. As iOS does, it's one that
+    /// a backup and sealed sync take along: this can be the only copy of its text.
     pub fn rename(&mut self) {
-        self.version_key = Self::device_only_key(&self.note_id);
+        self.version_key = uuid::Uuid::new_v4().to_string();
     }
 
     fn key_for(note_id: &str, number: i32) -> String {

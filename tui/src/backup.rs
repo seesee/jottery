@@ -2267,12 +2267,61 @@ mod tests {
 
             for _ in 0..2 {
                 assert_eq!(restore_with(&db, &backup, &password).failed, 0);
-                let mut kept: Vec<(String, String)> = versions.get_versions_for_note(&id, &key).unwrap().into_iter()
-                    .map(|version| (version.content, version.version_key)).collect();
-                kept.sort();
+                let kept = history_in(&db, &id, &key);
                 assert_eq!(kept.iter().map(|(content, _)| content.as_str()).collect::<Vec<_>>(), ["Another", "Both", "From here", "Moved", "The backup's"]);
                 assert_eq!(kept[2].1, format!("{id}:2"), "what is here keeps its id");
-                assert!(kept[4].1.starts_with(&format!("{id}:local:")), "{}", kept[4].1);
+                assert_is_uuid(&kept[4].1);
+            }
+        }
+    }
+
+    fn assert_is_uuid(id: &str) {
+        assert!(uuid::Uuid::parse_str(id).is_ok(), "{id}");
+    }
+
+    /// The history's texts, each with the id of its version, sorted
+    fn history_in(db: &Database, note_id: &str, key: &[u8; 32]) -> Vec<(String, String)> {
+        let mut history: Vec<(String, String)> = NoteVersionRepository::new(db.connection())
+            .get_versions_for_note(note_id, key).unwrap()
+            .into_iter().map(|version| (version.content, version.version_key)).collect();
+        history.sort();
+        history
+    }
+
+    /// Or its text would be on this device only, and gone with it.
+    #[test]
+    fn a_version_that_was_given_an_id_of_its_own_is_in_the_next_backup() {
+        for (db, key) in [{ let (db, key, ..) = joined_vault(); (db, key) }, { let (db, key, _) = envelope_vault(); (db, key) }] {
+            let versions = NoteVersionRepository::new(db.connection());
+            let keys = RestoreKeys::within(key);
+            let mut note = add_full_note(&db, &key);
+            // Named by its number, as today's sync names them
+            let have_only = |note: &Note| {
+                db.connection().execute("DELETE FROM note_versions", []).unwrap();
+                versions.create_version(note, Utc::now(), VersionReason::Sync, &key).unwrap();
+                db.connection().execute("UPDATE note_versions SET version_key = note_id || ':1'", []).unwrap();
+            };
+            have_only(&note);
+            let first = create_backup(&db, &key, None).unwrap();
+            note.content = "From here".to_string();
+            have_only(&note);
+            restore_backup(&db, &first, &keys, None).unwrap();
+            let history = history_in(&db, &note.id, &key);
+            let texts: Vec<&str> = history.iter().map(|(text, _)| text.as_str()).collect();
+            assert_eq!(texts, ["From here", "Full note"]);
+            assert_is_uuid(&history[1].1);
+
+            let second = create_backup(&db, &key, None).unwrap();
+            let items = decrypt_batch(&second.batches.iter().find(|batch| batch.batch_type == "versions").unwrap().data, &key).unwrap();
+            let item = items.iter().find(|item| item["versionId"] == history[1].1.as_str()).unwrap();
+            let number = item["version"].as_i64().unwrap();
+            assert_eq!(item["versionKey"], format!("{}:{number}", note.id));
+            assert_eq!(items.iter().filter(|item| item["version"] == number).count(), 1, "released clients know it by its number");
+
+            let new = empty_database();
+            for (db, backup) in [(&db, &second), (&new, &second), (&db, &first), (&new, &first), (&new, &second)] {
+                assert_eq!(restore_backup(db, backup, &keys, None).unwrap().failed, 0);
+                assert_eq!(history_in(db, &note.id, &key), history);
             }
         }
     }

@@ -289,3 +289,44 @@ fn a_restore_during_the_first_page_undoes_no_deletion() {
         assert_eq!(other.text(&id(2)), "As backed up");
     }
 }
+
+/// Two histories can go on from one number. What the backup had gets an id of its own, and is
+/// as good a version as any.
+#[test]
+fn a_restored_version_whose_id_was_taken_reaches_the_other_devices() {
+    let (account, device) = with_notes(1);
+    let note = device.note(&id(1));
+    let version = |content: &str| crate::models::Note { content: content.to_string(), content_hash: None, ..note.clone() };
+    // Named by its number, as today's sync names them
+    let have_only = |content: &str| {
+        device.conn().execute("DELETE FROM note_versions", []).unwrap();
+        device.versions().create_version(&version(content), long_ago(), VersionReason::Sync, &device.key).unwrap();
+        device.conn().execute("UPDATE note_versions SET version_key = note_id || ':1'", []).unwrap();
+    };
+    have_only("The backup's");
+    let saved = back_up(&device);
+    have_only("From here");
+
+    restore(&device, &saved);
+    device.sync();
+    let renamed = device.history(&id(1)).into_iter().find(|version| version.content == "The backup's").unwrap();
+    assert!(uuid::Uuid::parse_str(&renamed.version_key).is_ok(), "{}", renamed.version_key);
+    assert!(account.body("version", &renamed.version_key).is_some());
+    assert_eq!(device.count("note_versions WHERE pushed = 0"), 0);
+    let other = account.device();
+    other.sync();
+    assert_eq!(other.history_texts(&id(1)), ["From here", "The backup's"].map(String::from).into());
+
+    // Nothing more comes of it, whoever restores what
+    let next = back_up(&device);
+    for saved in [&next, &saved] {
+        for device in [&device, &other] {
+            restore(device, saved);
+            device.sync();
+            assert_eq!(device.history(&id(1)).len(), 2);
+        }
+    }
+    let third = account.device();
+    third.sync();
+    assert_eq!(third.history(&id(1)).len(), 2);
+}

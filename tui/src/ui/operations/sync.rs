@@ -6303,6 +6303,39 @@ mod tests {
         (app, note, sealed)
     }
 
+    /// The server knows one version by that number, and another device can have sent it.
+    #[test]
+    fn a_restored_version_whose_id_was_taken_never_goes_to_a_server_of_today() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, "Now");
+        let own = format!("{}:3", note.id);
+        add_version(&app, &note, &own, 3, "The backup's");
+        let backup = {
+            let db = app.db.as_ref().unwrap();
+            crate::vault::store_local_envelope(db.connection(), &app.crypto, "notes password", key()).unwrap();
+            let backup = crate::backup::create_backup(db, key(), None).unwrap();
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            backup
+        };
+        add_version(&app, &note, &own, 3, "From here");
+        crate::backup::restore_backup(app.db.as_ref().unwrap(), &backup, &crate::backup::RestoreKeys::within(*key()), None).unwrap();
+        let mut renamed = unpushed_versions(&app, &note.id);
+        renamed.retain(|version_key| *version_key != own);
+        assert_eq!(renamed.len(), 1);
+        assert!(uuid::Uuid::parse_str(&renamed[0]).is_ok(), "{}", renamed[0]);
+
+        for text in ["Later", "Later still"] {
+            edit_note(&app, &note.id, |note| note.content = text.to_string());
+            perform_sync(&mut app, false).unwrap();
+            let push = server.last_push();
+            assert!(!sent_versions(&push, &note.id).contains(&renamed[0]));
+            assert!(!push.to_string().contains(&renamed[0]));
+            assert!(unpushed_versions(&app, &note.id).contains(&renamed[0]), "it waits for sealed sync");
+        }
+        assert!(history(&app, &note.id).contains(&"The backup's".to_string()));
+    }
+
     /// Under a number made up for it, it would take that number from the version another
     /// device makes later, whose text would then be in no history.
     #[test]
