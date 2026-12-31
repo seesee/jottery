@@ -4,7 +4,7 @@
  */
 import { DrawingTooLargeError } from '../../../ink/src';
 import type { Drawing } from '../../../ink/src';
-import { AttachmentNotOnNoteError, NoteChangedError, NoteReadOnlyError, NotFoundError } from '../errors';
+import { AttachmentNotOnNoteError, NoteChangedError, NoteReadOnlyError, NoteUnreadableError, NotFoundError } from '../errors';
 import { attachmentService } from '../services/attachmentService';
 import { newDrawingFile, saveDrawing } from '../services/inkService';
 import { noteService } from '../services/noteService';
@@ -116,6 +116,7 @@ const isOutdated = (error: unknown) =>
   error instanceof NoteChangedError
   || error instanceof AttachmentNotOnNoteError
   || error instanceof NoteReadOnlyError
+  || error instanceof NoteUnreadableError
   || error instanceof NotFoundError;
 
 /**
@@ -159,7 +160,7 @@ export class OpenDrawing {
     }
   }
 
-  /** The note as stored, with what the editor held */
+  /** The note as stored, with what the editor held. Null if it is gone, or can't be read, which counts as that */
   private async currentNote(): Promise<DecryptedNote | null> {
     if (!this.isElsewhere) {
       try {
@@ -169,7 +170,12 @@ export class OpenDrawing {
         if (!isOutdated(error)) throw error;
       }
     }
-    return noteService.getNote(this.noteId);
+    try {
+      return await noteService.getNote(this.noteId);
+    } catch (error) {
+      if (error instanceof NoteUnreadableError) return null;
+      throw error;
+    }
   }
 
   private async takeBack(opening: Drawing): Promise<SavedAs> {
