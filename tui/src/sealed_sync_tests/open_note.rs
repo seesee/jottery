@@ -141,16 +141,22 @@ fn a_note_that_another_device_locks_or_archives_while_it_is_open_stays_as_it_arr
     }
 }
 
-/// The next change comes while the note is open still, in a later round of the same sync. It isn't
-/// one for the user to choose about: both sides would be of other devices.
+/// The next change comes while the note is open still, in a later round of the same sync, or in
+/// another after a key press, when the list has the note locked by then. It isn't one for the user
+/// to choose about: both sides would be of other devices.
 #[test]
 fn a_change_after_the_lock_of_an_open_note_is_no_conflict() {
-    for closing in [(|body| body.locked = true) as fn(&mut NoteBody), |body| body.archived = true] {
+    let closings = [(|body| body.locked = true) as fn(&mut NoteBody), |body| body.archived = true];
+    for (closing, is_key_pressed) in closings.into_iter().flat_map(|closing| [(closing, false), (closing, true)]) {
         let (account, device, _) = open_while(Some("Typed for an hour"), |account| {
             account.change_there(&id(1), closing);
         });
         account.change_there(&id(1), |body| body.content = "One, and more".to_string());
         device.act(|vault| {
+            if is_key_pressed {
+                press(&mut vault.app, KeyCode::Char('j'));
+                assert!(vault.app.notes.iter().any(|note| note.id == id(1) && (note.locked || note.archived)));
+            }
             vault.app.settings.sync_enabled = true;
             sync_behind(&mut vault.app);
             vault.app.settings.sync_enabled = false;
