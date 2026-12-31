@@ -150,27 +150,32 @@ class NoteService {
    * The result is a new note under the old id, with no memory of the old one. Once this
    * device has joined a sealed account it is a change to the note instead, which other
    * devices can follow, and what this client doesn't know about the note stays.
+   *
+   * @returns The files that something else may still name, or nothing. The caller looks, once
+   *   for all that it replaces, as that reads the whole vault.
    */
-  async replaceNote(id: string, content: string, tags: string[], options: NewNoteOptions): Promise<Note> {
-    const replaced = await this.storeOver(await this.buildNote(content, tags, { ...options, id }));
+  async replaceNote(id: string, content: string, tags: string[], options: NewNoteOptions): Promise<string[]> {
+    const freed = await this.storeOver(await this.buildNote(content, tags, { ...options, id }));
 
     // Notify backup scheduler of note update (fire and forget)
     backupSchedulerService.onNoteUpdated().catch(() => {});
 
-    return replaced;
+    return freed;
   }
 
-  private async storeOver(replacement: Note): Promise<Note> {
+  private async storeOver(replacement: Note): Promise<string[]> {
     const { id } = replacement;
     for (;;) {
       const joined = await syncRepository.isJoined();
       const read = await noteRepository.getById(id);
-      if (!read) return recordNew(replacement);
+      if (!read) {
+        await recordNew(replacement);
+        return [];
+      }
       if (read.locked) throw new NoteReadOnlyError(id);
 
       if (!joined) {
-        const replaced = await recordNewOver(replacement);
-        if (replaced) return replaced;
+        if (await recordNewOver(replacement)) return [];
         continue;
       }
 
@@ -181,9 +186,7 @@ class NoteService {
         const current = await readAgain(tx, read, prepared);
         return current && recordChange(tx, current, { ...current, ...change }, prepared, replacement.modifiedAt);
       });
-      if (!note) continue;
-      await deleteUnreferencedAttachments(attachmentIdsOf(read));
-      return note;
+      if (note) return attachmentIdsOf(read);
     }
   }
 

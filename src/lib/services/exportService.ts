@@ -10,6 +10,7 @@ import { NoteReadOnlyError } from '../errors';
 import { keyManager } from './keyManager';
 import { cryptoService, decryptStringArray } from './crypto';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64';
+import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { isUuid, safeColour, safeLanguage, safeMimeType } from './syncValidation';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { toIsoTimestamp } from '../utils/timestamps';
@@ -289,6 +290,8 @@ export async function importNotes(
   }
 
   const totalNotes = data.notes.length;
+  /** Files of notes that were replaced */
+  const freed: string[] = [];
 
   for (let i = 0; i < data.notes.length; i++) {
     // A note from the recycle bin (a TUI export holds them) is not brought back
@@ -405,7 +408,7 @@ export async function importNotes(
       if (isReplacing && exportNote.id) {
         // One transaction, so the old note is still there if this can't be written (the
         // vault locked part-way, or storage is full)
-        await noteService.replaceNote(exportNote.id, content, exportNote.tags, options);
+        freed.push(...await noteService.replaceNote(exportNote.id, content, exportNote.tags, options));
       } else {
         await noteService.createNote(content, exportNote.tags, options);
       }
@@ -431,6 +434,7 @@ export async function importNotes(
     }
   }
 
+  await deleteUnreferencedAttachments(freed);
   return { imported, skipped, errors, attachments, tags };
 }
 

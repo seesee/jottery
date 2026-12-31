@@ -7,10 +7,11 @@ import type { WireItem } from '../../test/sealedAcceptance';
 import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, sealed, sealedDeletion, synced, token, type JoinedVault } from '../../test/sealedVault';
 import { getSent } from '../../test/sealedRecords';
 import { arrivedAttachments, settings } from '../stores/appStore';
-import type { Attachment, Note, NoteVersion } from '../types';
+import type { Attachment, ExportData, Note, NoteVersion } from '../types';
 import { attachmentService } from './attachmentService';
 import { resolveKeepBoth, resolveKeepMine, resolveKeepServer } from './conflictService';
 import { getDB, STORES } from './db';
+import { importNotes } from './exportService';
 import { noteService } from './noteService';
 import { sealFile } from './sealedItems';
 import { push } from './sealedPush';
@@ -36,6 +37,12 @@ const blobs = () => vault.server.vaultOf(vault.account).blobs;
 const later = (ms: number) => vi.setSystemTime(new Date(Date.now() + ms));
 const file = (text: string) => attachmentService.addAttachment(new File([text], `${text}.txt`, { type: 'text/plain' }));
 const contents = async (attachment: Attachment) => (await attachmentService.getAttachmentData(attachment)).text();
+const noteOf = async (id: string): Promise<Note> => (await getDB().get(STORES.NOTES, id))!;
+/** Import other contents over these notes, each with a file */
+const importOver = (notes: Note[]) => importNotes({
+  version: '1.0', exportDate: NOW,
+  notes: notes.map(({ id }) => ({ id, createdAt: NOW, modifiedAt: NOW, content: 'imported', tags: [], pinned: false, attachments: [{ filename: 'brought.txt', mimeType: 'text/plain', size: 7, data: btoa('brought') }] })),
+} as unknown as ExportData, 'replace');
 const inBody = ({ id }: { id: string }, over = {}) => ({ id, filename: 'a.txt', mimeType: 'text/plain', size: 5, createdAt: EARLIER, extra: {}, ...over });
 
 async function noteWith(...texts: string[]): Promise<{ note: Note; files: Attachment[] }> {
@@ -663,9 +670,18 @@ describe('files that come down', () => {
     const { note, files: [, shared, old] } = await noteWith('taken', 'shared', 'old');
     await noteService.createNote('another', [], { attachments: [shared] });
     await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync' } as NoteVersion);
-    const brought = await file('brought');
-    await noteService.replaceNote(note.id, 'imported', [], { attachments: [brought] });
+    await importOver([note]);
+    const [brought] = (await noteOf(note.id)).attachments;
     expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([shared.id, old.id, brought.id].sort());
+  });
+
+  it('of all notes that an import replaces are looked for once, at its end', async () => {
+    const all = [await noteWith('one'), await noteWith('two'), await noteWith('three')].map(({ note }) => note);
+    const reads = vi.spyOn(IDBObjectStore.prototype, 'getAll');
+    await importOver(all);
+    expect((reads.mock.contexts as IDBObjectStore[]).filter(store => store.name === STORES.NOTES && store.transaction.mode === 'readwrite')).toHaveLength(1);
+    const brought = await Promise.all(all.map(async ({ id }) => (await noteOf(id)).attachments[0].id));
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual(brought.sort());
   });
 
   it('for the server\'s side of a conflict go when both are kept, as the copy has files of its own', async () => {
