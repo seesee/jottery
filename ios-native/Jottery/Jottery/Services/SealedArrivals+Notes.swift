@@ -114,7 +114,7 @@ extension SealedArrivals {
     ) throws {
         try keepOtherSide(of: conflict, over: note, remote)
         var settled = note
-        try settled.accept(token: local.token, chain: local.chain, at: now)
+        try settled.accept(token: local.token, chain: remote.chain, at: now)
         try settled.update(db)
         try ConflictRepository.remove(noteId: note.id, in: db)
         changed(note.id, endsConflict: true)

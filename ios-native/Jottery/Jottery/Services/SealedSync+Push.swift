@@ -333,7 +333,8 @@ extension SealedArrivals {
             note.syncHash = sent.token
         } else if token == sent.token {
             note.syncHash = token
-            try note.accept(token: token, chain: Chain.repair(note.chainItem(token: token)), at: now)
+            // As it went up. Worked out again, it could lack what the server took before this
+            try note.accept(token: token, chain: sent.state.chain, at: now)
         } else if note.isMarkedUnsent {
             (note.syncHash, note.syncedAt, note.needsSync) = (sent.token, now, true)
             // Another device's deletion may take it along only if that is all that was done to it since
@@ -352,7 +353,7 @@ extension SealedArrivals {
         let token = try search.ownToken(keys: items.keys)
         if token == sent.token {
             search.syncHash = token
-            search.hashChain = try NoteRecord.encoded(Chain.repair(search.chainItem(token: token)))
+            search.hashChain = try NoteRecord.encoded(sent.state.chain)
             (search.contentHash, search.syncedAt, search.needsSync) = (token, now, false)
         } else if search.isMarkedUnsent {
             (search.syncHash, search.syncedAt, search.needsSync) = (sent.token, now, true)

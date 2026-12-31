@@ -140,6 +140,35 @@ struct SealedSyncPushTests {
         #expect(try device.conflict(id) == nil)
     }
 
+    /// Then its chain has no room for the token that the push took up, and still both sides have the same.
+    @Test func moreSavesThanAChainHoldsWhileAPushIsOnItsWay() async throws {
+        let (device, id) = try await settled()
+        let searchId = try device.search("first")
+        try await device.synced()
+        try device.edit(id, "second")
+        try device.write { db in
+            try device.searches.recordChange(id: searchId, key: SealedDevice.key, in: db) { $0.name = try ChangeVault.sealed("second") }
+        }
+        device.server.change { $0.after = { request, _ in
+            guard !request.pushed.isEmpty else { return nil }
+            device.server.change { $0.after = { _, _ in nil } }
+            for save in 0..<60 {
+                try? device.edit(id, "third \(save)")
+                try? device.write { db in
+                    try device.searches.recordChange(id: searchId, key: SealedDevice.key, in: db) { $0.name = try ChangeVault.sealed("third \(save)") }
+                }
+            }
+            return nil
+        } }
+        for _ in 0..<2 { try await device.synced() }
+        guard case .note(let note)? = try device.onServer("note", id),
+              case .search(let search)? = try device.onServer("search", searchId) else { return #expect(Bool(false)) }
+        #expect(note.content == "third 59" && note.hashChain.count == Chain.maxLength)
+        #expect(try device.stored(id)?.hashChain == NoteRecord.encoded(note.hashChain))
+        #expect(search.name == "third 59")
+        #expect(try device.storedSearch(searchId)?.hashChain == NoteRecord.encoded(search.hashChain))
+    }
+
     @Test func aNoteDeletedMeanwhileIsDeletedThereTheNextTime() async throws {
         let (device, id) = try await settled()
         try device.edit(id, "second")
