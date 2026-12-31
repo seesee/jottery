@@ -91,10 +91,17 @@ enum SealedJoinRules {
     /// nanosecond, with no decimals, three, six or nine. Without a timezone it is in UTC. Nil for
     /// one that not every client would read as the same time.
     static func readOldDate(_ stored: String?) -> String? {
-        // A day, perhaps with a time to the minute, the second or a part of one, and perhaps a timezone
-        let parts = #/([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[T\ ]([0-9]{2}:[0-9]{2})(?:(:[0-9]{2})(?:\.([0-9]{1,9}))?)?(Z|[+\-][0-9]{2}:[0-9]{2})?)?/#
-        guard let (_, day, time, seconds, fraction, zone) = stored?.wholeMatch(of: parts)?.output else { return nil }
-        let second = "\(day)T\(time ?? "00:00")\(seconds ?? ":00")\(zone ?? "Z")"
+        // A day, perhaps with a time to the minute, the second or a part of one, and perhaps a timezone.
+        // White space around it and before the timezone is passed over, and decimals after the ninth, as all three
+        // clients do in a stored date. Which characters are white space is written out: \s is another set in each client
+        let parts = #/
+            [\t-\r\ \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}-\u{200a}\u{202f}\u{205f}\u{3000}]* ([0-9]{4}-[0-9]{2}-[0-9]{2})
+            (?: [Tt\ ] ([0-9]{2}:[0-9]{2}) (?: (:[0-9]{2}) (?: \. ([0-9]{1,9}) [0-9]* )? )?
+                (?: [\t-\r\ \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}-\u{200a}\u{202f}\u{205f}\u{3000}]* (?: [Zz] | ([+\-][0-9]{2}) :? ([0-9]{2}) ) )? )?
+            [\t-\r\ \u{a0}\u{1680}\u{2000}\u{2001}\u{2002}-\u{200a}\u{202f}\u{205f}\u{3000}]*
+        /#.matchingSemantics(.unicodeScalar) // or a CR and an LF would be one character
+        guard let (_, day, time, seconds, fraction, hours, minutes) = stored?.wholeMatch(of: parts)?.output else { return nil }
+        let second = "\(day)T\(time ?? "00:00")\(seconds ?? ":00")\(hours ?? "+00"):\(minutes ?? "00")"
         guard FieldRules.isDate(second), let inUTC = FieldRules.canonicalDate(from: second) else { return nil }
 
         var decimals = String(fraction ?? "").padding(toLength: 9, withPad: "0", startingAt: 0)

@@ -18,8 +18,14 @@ import { legacyToken, SealedDataError, type SyncKeys } from './sealedFormat';
 
 // ---------------------------------------------------------------- Dates from before
 
-// A day, perhaps with a time to the minute, the second or a part of one, and perhaps a timezone
-const OLD_DATE = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?:(:\d\d)(?:\.(\d{1,9}))?)?(Z|[+-]\d\d:\d\d)?)?$/;
+// A day, perhaps with a time to the minute, the second or a part of one, and perhaps a timezone.
+// White space around it and before the timezone is passed over, and decimals after the ninth, as all three clients
+// do in a stored date. Which characters are white space is written out: \s is another set in each client
+const SPACE = '[\\t-\\r \\u00a0\\u1680\\u2000-\\u200a\\u202f\\u205f\\u3000]*';
+const OLD_DATE = new RegExp(
+  `^${SPACE}(\\d{4}-\\d\\d-\\d\\d)(?:[Tt ](\\d\\d:\\d\\d)(?:(:\\d\\d)(?:\\.(\\d{1,9})\\d*)?)?` +
+  `(?:${SPACE}(?:[Zz]|([+-]\\d\\d):?(\\d\\d)))?)?${SPACE}$`
+);
 
 /**
  * A date of version 1, in the one way that all clients write it in a body: in UTC, to the
@@ -27,8 +33,8 @@ const OLD_DATE = /^(\d{4}-\d\d-\d\d)(?:[T ](\d\d:\d\d)(?:(:\d\d)(?:\.(\d{1,9}))?
  * for one that not every client would read as the same time.
  */
 export function readOldDate(stored: string | null | undefined): string | undefined {
-  const [, day, time = '00:00', seconds = ':00', fraction = '', zone = 'Z'] = OLD_DATE.exec(stored ?? '') ?? [];
-  const second = `${day}T${time}${seconds}${zone}`;
+  const [, day, time = '00:00', seconds = ':00', fraction = '', hours, minutes] = OLD_DATE.exec(stored ?? '') ?? [];
+  const second = `${day}T${time}${seconds}${hours ? `${hours}:${minutes}` : 'Z'}`;
   if (!day || !isBodyDate(second)) return undefined;
   // Date keeps no more than milliseconds, so the decimals stay out of it
   const decimals = fraction.padEnd(9, '0').replace(/(?:000){1,3}$/, '');

@@ -14,8 +14,9 @@ import {
   convertDeletion, convertNote, convertSearch, convertVersion,
   type Converted, type OpenedDeletion, type OpenedNote, type OpenedSearch, type OpenedVersion,
 } from './sealedConvert';
-import { readBody, writeBody, type Body, type NoteBody } from './sealedBody';
-import { deriveSyncKeys, revisionId, type SyncKeys } from './sealedFormat';
+import { legacyDate, readBody, writeBody, type Body, type NoteBody } from './sealedBody';
+import { deriveSyncKeys, legacyToken, revisionId, type SyncKeys } from './sealedFormat';
+import { bodyOfNote, noteFrom } from './sealedItems';
 
 type Case = { name: string; body?: string; cannotConvert?: string } & (
   | { kind: 'note'; item: OpenedNote }
@@ -116,6 +117,20 @@ describe('sealed convert fixture', () => {
     expect(converted.ok).toBe(true);
     expect(converted.body.contentHash).toBe(token);
     expect(converted.body.modifiedAt).toBe(gives ?? converted.body.createdAt);
+    // A device that has such a note of its own makes the same one. From a line feed it can't make any
+    if (!date.includes('\n')) expect(await legacyToken(keys, 'note', item.id, legacyDate(date))).toBe(token);
+  });
+
+  it.each(['+0000', '+0100', '-0530', 'z', ' Z'])('a note stored with "%s" gets the same token when it is sent', async zone => {
+    const date = `2025-01-02 09:15:00${zone}`;
+    const { contentHash: _, parentHash: __, hashChain: ___, ...item } = fixture.cases[0].item as OpenedNote;
+    const converted = await convertNote({ ...item, modifiedAt: date }, keys) as { ok: true; body: NoteBody };
+
+    const stored = await noteFrom({ ...converted.body, modifiedAt: date });
+    const sent = await bodyOfNote({ ...stored, contentHash: undefined }, keys);
+
+    expect(sent.contentHash).toBe(converted.body.contentHash);
+    expect(Date.parse(sent.modifiedAt)).toBe(Date.parse(converted.body.modifiedAt));
   });
 
   it('is locked without the key, which is not the item\'s fault', async () => {

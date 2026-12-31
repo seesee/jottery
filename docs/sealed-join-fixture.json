@@ -72,6 +72,16 @@
       "token": "HMI6Lhj7XEPjCSA8UKS0qQ"
     },
     {
+      "name": "so does one with an offset without a colon, though it is read",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250+0000", "contentHash": null},
+      "token": "NCZSuQ8qPOV8Vz1oRUUznw"
+    },
+    {
+      "name": "a small t and z",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02t09:15:00.250z", "contentHash": null},
+      "token": "VoZN3stMcuaxc2uI5iLXFA"
+    },
+    {
       "name": "so does one that nobody can read",
       "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "yesterday", "contentHash": null},
       "token": "YCNedanIX8T18gVETMorew"
@@ -330,6 +340,19 @@
       "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
       "server": {"state": "live", "modifiedAt": "yesterday", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
       "outcome": "drop"
+    },
+    {
+      "name": "an offset without a colon in both dates: the note was changed later",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-06-01T12:00:00+0000"},
+      "server": {"state": "live", "modifiedAt": "2026-01-02T09:15:00+0000", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "an offset without a colon in both dates: the same instant",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00+0000"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T13:00:00+0100", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["u2QiG_H1z0Zg5BbbAyTVEg", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
     },
     {
       "name": "the note is in the bin, and older",

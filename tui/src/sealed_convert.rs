@@ -305,7 +305,7 @@ mod tests {
 
     use super::*;
     use crate::crypto::sealed::{RevisionKind, SyncKeys};
-    use crate::sealed_body::{read_body, write_body, Body, BodyItem, BodyKind};
+    use crate::sealed_body::{read_body, token_date, write_body, Body, BodyItem, BodyKind};
 
     // `deny_unknown_fields` throughout, so that what this file doesn't handle fails it
 
@@ -437,6 +437,11 @@ mod tests {
                     Ok(body) => body,
                     Err(error) => return Some(format!("{:?}: {error}", case.date)),
                 };
+                // A device that has such a note of its own makes the same one. From a line feed it can't
+                if !case.date.contains('\n') {
+                    let own = keys.legacy_token("note", &note.id, &token_date(&case.date)).unwrap();
+                    assert_eq!(own, case.token, "{:?}", case.date);
+                }
                 let written: Value = serde_json::from_slice(&write_body(&Body::Note(body)).unwrap()).unwrap();
                 let expected = case.gives.as_deref().or(written["createdAt"].as_str());
                 (written["modifiedAt"].as_str() != expected || written["contentHash"] != case.token.as_str())

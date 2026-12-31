@@ -106,9 +106,14 @@ enum SealedConvertFixture {
         guard case .note(var note)? = SealedConvertFixture.cases.first?.item else { throw CannotConvert(field: "the first case") }
         (note.modifiedAt, note.contentHash, note.parentHash, note.hashChain) = (date.date, nil, nil, nil)
 
-        let body = try SealedConvert.convertNote(note, with: SealedConvertFixture.items())
+        let items = try SealedConvertFixture.items()
+        let body = try SealedConvert.convertNote(note, with: items)
 
         #expect(body.contentHash == date.token)
+        // A device that has such a note of its own makes the same one. From a line feed it can't make any
+        if !date.date.utf8.contains(UInt8(ascii: "\n")) {
+            #expect(try items.keys.legacyToken(kind: "note", id: note.id, stored: date.date) == date.token)
+        }
         #expect(body.modifiedAt == date.gives ?? body.createdAt)
     }
 

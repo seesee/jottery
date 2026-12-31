@@ -116,14 +116,18 @@ pub enum Situation {
 
 // ---------------------------------------------------------------- Dates from before
 
-// A day, perhaps with a time to the minute, the second or a part of one, and perhaps a timezone
+// A day, perhaps with a time to the minute, the second or a part of one, and perhaps a timezone.
+// White space around it and before the timezone is passed over, and decimals after the ninth, as
+// all three clients do in a stored date. Which characters are white space is written out: `\s` is
+// another set in each client
 static OLD_DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"^([0-9]{4}-[0-9]{2}-[0-9]{2})",
-        r"(?:[T ]((?:[01][0-9]|2[0-3]):[0-5][0-9])(?:(:[0-5][0-9])(\.[0-9]{1,9})?)?",
-        r"(Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?)?$",
-    ))
-    .expect("a pattern")
+    let pattern = concat!(
+        r"^SPACE([0-9]{4}-[0-9]{2}-[0-9]{2})",
+        r"(?:[Tt ]((?:[01][0-9]|2[0-3]):[0-5][0-9])(?:(:[0-5][0-9])(?:(\.[0-9]{1,9})[0-9]*)?)?",
+        r"(?:SPACE(?:[Zz]|([+-](?:[01][0-9]|2[0-3])):?([0-5][0-9])))?)?SPACE$",
+    );
+    let space = r"[\t-\r \u{a0}\u{1680}\u{2000}-\u{200a}\u{202f}\u{205f}\u{3000}]*";
+    Regex::new(&pattern.replace("SPACE", space)).expect("a pattern")
 });
 
 /// A date of version 1, to the nanosecond. Without a timezone it is in UTC. None for one that
@@ -131,7 +135,8 @@ static OLD_DATE: LazyLock<Regex> = LazyLock::new(|| {
 pub fn read_old_date(stored: &str) -> Option<DateTime<Utc>> {
     let parts = OLD_DATE.captures(stored)?;
     let part = |index: usize, or: &'static str| parts.get(index).map_or(or, |part| part.as_str());
-    stored_date(&format!("{}T{}{}{}{}", part(1, ""), part(2, "00:00"), part(3, ":00"), part(4, ""), part(5, "Z")))
+    let zone = format!("{}:{}", part(5, "+00"), part(6, "00"));
+    stored_date(&format!("{}T{}{}{}{zone}", part(1, ""), part(2, "00:00"), part(3, ":00"), part(4, "")))
 }
 
 // ---------------------------------------------------------------- Before the pull
