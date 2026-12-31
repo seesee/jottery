@@ -98,7 +98,6 @@ describe('files that go up', () => {
     vault.server.after = async request => isPut(request) ? answer() : undefined;
     expect((await syncSealed(vault.account)).stopped).toBeDefined();
     expect(await syncRepository.getSent('file')).toEqual(new Set());
-    expect(paths(isPush)).toEqual([]);
     vault.server.after = undefined;
     vault.server.requests = [];
     await synced(vault);
@@ -139,81 +138,153 @@ describe('a file that the server doesn\'t take', () => {
     expect((await synced(vault)).heldBack).toMatchObject([{ kind: 'file', id: files[0].id, reason: 'bad_request' }]);
   });
 
-  it('for want of room is tried again once the deletions have made some', async () => {
+  it('for want of room is held back for a day, with that as the reason, and the notes go without it', async () => {
     const gone = await noteService.createNote('gone');
     await synced(vault);
+    vault.server.requests = [];
     await noteService.permanentlyDeleteNote(gone.id);
-    const { files } = await noteWith('one');
-    vault.server.isFull = true;
-    vault.server.after = async request => {
-      if (isPush(request)) vault.server.isFull = false;
-      return undefined;
-    };
-    await synced(vault);
-    expect(blobs().has(files[0].id)).toBe(true);
-    // The deletion, the file, and only then the note that names it
-    expect(vault.server.requests.filter(request => isPut(request) || isPush(request)).slice(-4).map(({ method }) => method)).toEqual(['PUT', 'POST', 'PUT', 'POST']);
-    vault.server.isFull = true;
-    await noteWith('two');
-    expect((await syncSealed(vault.account)).stopped).toBe('overQuota');
+    const { note, files } = await noteWith('one', 'two');
+    vault.server.before = async request => isPut(request) ? json({ code: 'storage_quota_exceeded' }, 507) : undefined;
+    const outcome = await syncSealed(vault.account);
+    expect(outcome).toMatchObject({
+      stopped: 'overQuota', hasPulled: true, pushed: 2, heldBack: [{ kind: 'file', id: files[0].id, reason: 'storage_quota_exceeded', at: NOW }],
+    });
+    expect(vault.server.held(vault.account, 'note', note.id)).toBeDefined();
+    // The deletion first, as it may make room, and by itself. Then one file, as the next would find no room either
+    expect(vault.server.requests.filter(request => isPut(request) || isPush(request)).map(({ method }) => method)).toEqual(['POST', 'PUT', 'POST']);
+
+    vault.server.requests = [];
+    await syncSealed(vault.account);
+    expect(paths(isPut)).toEqual([files[1].id]);
+    vault.server.requests = [];
+    expect((await synced(vault)).heldBack.map(({ id }) => id).sort()).toEqual(files.map(({ id }) => id).sort());
+    expect(paths(isPut)).toEqual([]);
+    later(DAY);
+    vault.server.before = undefined;
+    expect((await synced(vault)).heldBack).toEqual([]);
+    expect(blobs().size).toBe(2);
   });
 });
 
-describe('a file whose upload loses the connection', () => {
-  const lose = (id: string) => {
-    vault.server.before = async request => {
-      if (isPut(request) && request.path.endsWith(id)) throw new TypeError('Failed to fetch');
-      return undefined;
-    };
+describe('a file whose upload ends without an answer about it', () => {
+  type Bad = [string, () => Promise<Response>, string];
+  const LOST: Bad = ['a lost connection', async () => { throw new TypeError('Failed to fetch'); }, 'offline'];
+  const FAILED: Bad = ['a 502', async () => json({}, 502), 'serverError'];
+  const lose = (ids: string[], answer = LOST[1]) => {
+    vault.server.before = async request => isPut(request) && ids.some(id => request.path.endsWith(id)) ? answer() : undefined;
   };
   const lost = async (id: string) => (await getDB().get(STORES.SEALED_SYNC, lostUploadsKey(id)) as { lost: number } | undefined)?.lost;
+  const fromElsewhere = async () => vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
 
-  it('three times in a row is held back like one that is too large, and the rest goes on', async () => {
+  it.each([LOST, FAILED])('(%s) is left for this sync, and everything else goes on, which says why it isn\'t all', async (_what, answer, stopped) => {
     const { note, files } = await noteWith('huge', 'small');
-    lose(files[0].id);
-    expect((await syncSealed(vault.account)).stopped).toBe('offline');
-    expect((await syncSealed(vault.account)).stopped).toBe('offline');
-    expect(await lost(files[0].id)).toBe(2);
-    expect(vault.server.held(vault.account, 'note', note.id)).toBeUndefined();
-
-    const outcome = await synced(vault);
-    expect(outcome.heldBack).toEqual([{ kind: 'file', id: files[0].id, reason: 'offline', at: NOW }]);
+    await fromElsewhere();
+    lose([files[0].id], answer);
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped, hasPulled: true, pushed: 1, changedNoteIds: [ID(1)], heldBack: [] });
     expect(vault.server.held(vault.account, 'note', note.id)).toBeDefined();
-    expect(blobs().has(files[1].id)).toBe(true);
+    expect(paths(isPut)).toEqual(files.map(({ id }) => id)); // Though the answer to the push names the first again
+    vault.server.before = undefined;
+    vault.server.requests = [];
+    await synced(vault);
+    expect(paths(isPut)).toEqual([files[0].id]);
+  });
+
+  it.each([LOST, FAILED])('(%s) three times in a row is held back like one that is too large', async (_what, answer) => {
+    const { files } = await noteWith('huge');
+    lose([files[0].id], answer);
+    await syncSealed(vault.account);
+    await syncSealed(vault.account);
+    expect(await lost(files[0].id)).toBe(2);
+    const { heldBack } = await syncSealed(vault.account);
+    expect(heldBack).toEqual([{ kind: 'file', id: files[0].id, reason: expect.any(String), at: NOW }]);
     expect(await lost(files[0].id)).toBeUndefined();
+    vault.server.requests = [];
+    await synced(vault);
+    expect(paths(isPut)).toEqual([]);
 
     // A day later it has three tries again
     later(DAY);
-    expect((await syncSealed(vault.account)).stopped).toBe('offline');
+    await syncSealed(vault.account);
     expect(await lost(files[0].id)).toBe(1);
   });
 
-  it('counts only in a row: any other end starts again', async () => {
-    const { files } = await noteWith('huge');
-    lose(files[0].id);
-    await syncSealed(vault.account);
-    await syncSealed(vault.account);
-    vault.server.before = async request => isPut(request) ? json({}, 503) : undefined;
-    await syncSealed(vault.account);
-    expect(await lost(files[0].id)).toBeUndefined();
-    lose(files[0].id);
-    expect((await syncSealed(vault.account)).stopped).toBe('offline');
-    expect((await syncSealed(vault.account)).heldBack).toEqual([]);
+  it('ends the files after two of them in a row, for the whole sync, and only the notes go on', async () => {
+    const { note, files } = await noteWith('one', 'two', 'three');
+    lose(files.map(({ id }) => id));
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'offline', pushed: 1 });
+    expect(paths(isPut)).toEqual([files[0].id, files[1].id]);
+    expect(vault.server.held(vault.account, 'note', note.id)).toBeDefined();
   });
 
-  it('and then goes up starts again too', async () => {
+  it('doesn\'t end the files if one between two goes up', async () => {
+    const { files } = await noteWith('one', 'two', 'three', 'four');
+    lose([files[0].id, files[2].id]);
+    await syncSealed(vault.account);
+    expect([...blobs().keys()]).toEqual([files[1].id, files[3].id]);
+  });
+
+  it('counts only if a later request gets through: or it was the line, not the file', async () => {
     const { files } = await noteWith('huge');
-    lose(files[0].id);
+    let isGone = false;
+    vault.server.before = async request => {
+      isGone ||= isPut(request);
+      if (isGone) throw new TypeError('Failed to fetch');
+      return undefined;
+    };
+    for (let n = 0; n < 5; n++) {
+      isGone = false;
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'offline', heldBack: [] });
+    }
+    expect(await lost(files[0].id)).toBeUndefined();
+  });
+
+  it.each<[string, (request: FakeRequest) => Response | undefined]>([
+    ['another file goes up', () => undefined],
+    ['another file is refused', request => isPut(request) ? json({}, 413) : undefined],
+    ['only the push gets through', request => { if (isPut(request)) throw new TypeError('Failed to fetch'); return undefined; }],
+  ])('counts if %s, whatever comes after', async (_what, answer) => {
+    const { files } = await noteWith('huge', 'small');
+    let isGone = false;
+    vault.server.before = async request => {
+      if (isGone || request.path.endsWith(files[0].id)) throw new TypeError('Failed to fetch');
+      const reply = answer(request);
+      isGone = _what.startsWith('another') ? isPut(request) : isPush(request);
+      return reply;
+    };
+    await syncSealed(vault.account);
+    expect(await lost(files[0].id)).toBe(1);
+  });
+
+  it('starts again once it goes up', async () => {
+    const { files } = await noteWith('huge');
+    lose([files[0].id]);
     await syncSealed(vault.account);
     vault.server.before = undefined;
     await synced(vault);
     expect(await lost(files[0].id)).toBeUndefined();
   });
 
-  it('is not held back for a device that has no connection at all', async () => {
-    await noteWith('huge');
-    vault.server.before = async () => { throw new TypeError('Failed to fetch'); };
-    for (let n = 0; n < 5; n++) expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'offline', heldBack: [] });
+  it('as the server is busy counts for nothing, and ends the files only', async () => {
+    const { note, files } = await noteWith('one', 'two');
+    await fromElsewhere();
+    vault.server.before = async request => isPut(request) ? new Response('{}', { status: 503, headers: { 'Retry-After': '9' } }) : undefined;
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'busy', retryAfterSeconds: 9, hasPulled: true, pushed: 1, changedNoteIds: [ID(1)] });
+    expect(paths(isPut)).toEqual([files[0].id]);
+    expect(await lost(files[0].id)).toBeUndefined();
+    expect(vault.server.held(vault.account, 'note', note.id)).toBeDefined();
+  });
+
+  it.each<[string, () => Promise<Response>, string]>([
+    ['the device was revoked', async () => json({}, 401), 'revoked'],
+    ['the account is disabled', async () => json({}, 403), 'disabled'],
+    ['the vault is another', async () => json({ code: 'vault_changed' }, 409), 'moving'],
+  ])('ends the sync there if %s', async (_what, answer, stopped) => {
+    await noteWith('one');
+    vault.server.before = async request => isPut(request) || (stopped !== 'moving' && request.path === '/api/v1/sync/status') ? answer() : undefined;
+    const outcome = await syncSealed(vault.account);
+    expect(outcome.stopped).toBe(stopped);
+    expect(outcome.hasPulled).toBeUndefined();
+    expect(paths(isPush)).toEqual([]);
   });
 });
 
@@ -248,7 +319,7 @@ describe('files that the server says it lacks', () => {
       return json({ ...await response.json() as object, missingBlobs });
     };
     // Closed before everything was said, the note goes again
-    vault.server.before = async request => isPut(request) ? json({}, 500) : undefined;
+    vault.server.before = async request => isPut(request) ? json({}, 403) : undefined;
     await syncSealed(vault.account);
     expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: true });
     answers = 0;
@@ -362,11 +433,31 @@ describe('files that come down', () => {
       expect(paths(isBlobGet)).toEqual([bad, good]);
     });
 
-    it('for now doesn\'t keep the others from coming, but is why the sync ends', async () => {
-      const [, good] = await badly(['bad', 'good'], ['bad'], () => json({}, 500));
-      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', arrivedFiles: [good] });
+    it('for now keeps neither the others from coming nor the sync from its end, which says why', async () => {
+      const [bad, good] = await badly(['bad', 'good'], ['bad'], () => json({}, 500));
+      const mine = await noteService.createNote('mine');
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true, arrivedFiles: [good], lackingFiles: [] });
+      expect(vault.server.held(vault.account, 'note', mine.id)).toBeDefined();
       vault.server.before = undefined;
-      expect(await synced(vault)).toMatchObject({ lackingFiles: [], unverified: [] });
+      expect(await synced(vault)).toMatchObject({ lackingFiles: [], unverified: [], arrivedFiles: [bad] });
+    });
+
+    it('doesn\'t end the rounds, and isn\'t asked for in each', async () => {
+      const [bad] = await badly(['bad'], ['bad'], () => { throw new TypeError('Failed to fetch'); });
+      const note = await noteService.createNote('base');
+      vault.server.after = async request => {
+        if (isPush(request)) {
+          vault.server.after = undefined;
+          await noteService.updateNote(note.id, { content: 'typed since' });
+        }
+        return undefined;
+      };
+      await noteService.updateNote(note.id, { content: 'more' });
+      vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone')]));
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'offline', hasPulled: true });
+      expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: false });
+      expect(vault.server.held(vault.account, 'note', note.id)?.gone).toBe(false);
+      expect(paths(isBlobGet)).toEqual([bad]);
     });
 
     it('is not followed by all the others if the next can\'t either, and they come first the next time', async () => {
@@ -375,6 +466,18 @@ describe('files that come down', () => {
       expect(paths(isBlobGet)).toEqual([one, two]);
       expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', arrivedFiles: [three] });
       expect(paths(isBlobGet)).toEqual([one, two, three, one, two]);
+    });
+
+    it('as the server is busy ends the fetching at once', async () => {
+      const [one] = await badly(['one', 'two'], ['one', 'two'], () => json({}, 429));
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'busy', hasPulled: true });
+      expect(paths(isBlobGet)).toEqual([one]);
+    });
+
+    it('as the device was revoked ends the sync', async () => {
+      const [one] = await badly(['one', 'two'], ['one', 'two'], () => json({}, 403));
+      expect((await syncSealed(vault.account)).stopped).toBe('disabled');
+      expect(paths(isBlobGet)).toEqual([one]);
     });
   });
 

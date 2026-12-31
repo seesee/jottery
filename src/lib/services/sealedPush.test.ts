@@ -8,6 +8,7 @@ import {
   type JoinedVault,
 } from '../../test/sealedVault';
 import type { DeletionRecord, Note, NoteVersion, SavedSearch } from '../types';
+import { attachmentService } from './attachmentService';
 import { getConflictInfo, raiseConflictWithStoredNote } from './conflictService';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
@@ -630,7 +631,7 @@ describe('a push whose answer never comes', () => {
     'for a %s, by %s, is sent again with the same tokens, and taken as known', async (_kind, _end, make, answer) => {
       await make();
       vault.server.requests = [];
-      vault.server.after = async request => isPush(request) ? answer() : undefined;
+      vault.server.after = async request => isPush(request) || request.path === '/api/v2/sync/pull' ? answer() : undefined;
       expect((await syncSealed(vault.account)).stopped).toBeDefined();
       const revs = () => vault.server.requests.filter(isPush).flatMap(itemsOf).map(({ kind, id, rev }) => `${kind} ${id} ${rev}`);
       const first = revs();
@@ -646,6 +647,17 @@ describe('a push whose answer never comes', () => {
       expect(pushes(vault)).toEqual([]);
     }
   );
+
+  it.each(kinds)('for a %s is no trouble if the pull that follows brings it', async (_kind, make) => {
+    await make();
+    vault.server.after = async request => isPush(request) ? json({}, 502) : undefined;
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true, conflictNoteIds: [], lostByServer: [], changedNoteIds: [] });
+    vault.server.after = undefined;
+    expect(await synced(vault)).toMatchObject({ conflictNoteIds: [], unverified: [], lostByServer: [], changedNoteIds: [] });
+    vault.server.requests = [];
+    await synced(vault);
+    expect(pushes(vault)).toEqual([]);
+  });
 });
 
 describe('an account that is full', () => {
@@ -662,6 +674,63 @@ describe('an account that is full', () => {
     expect(pushes(vault)).toHaveLength(2);
     vault.server.isFull = false;
     expect(await synced(vault)).toMatchObject({ pushed: 1 });
+  });
+});
+
+describe('a push that ends early', () => {
+  const answers = (which: (request: FakeRequest) => boolean, answer: () => Response) => {
+    vault.server.before = async request => which(request) ? answer() : undefined;
+  };
+  it.each<[string, () => Response, string]>([
+    ['a fault of the server', () => json({}, 500), 'serverError'],
+    ['a lost connection', () => { throw new TypeError('Failed to fetch'); }, 'offline'],
+    ['a busy server', () => json({}, 429), 'busy'],
+    ['a reply that makes no sense', () => new Response('what'), 'unreadableReply'],
+    ['a full account', () => json({ code: 'storage_quota_exceeded' }, 507), 'overQuota'],
+  ])('by %s doesn\'t stop the pull, and is named', async (_what, answer, stopped) => {
+    await noteService.createNote('mine');
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+    answers(isPush, answer);
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped, hasPulled: true, pushed: 0, changedNoteIds: [ID(1)] });
+    expect(await textOf(ID(1))).toBe('theirs');
+    expect(pushes(vault)).toHaveLength(1);
+    vault.server.before = undefined;
+    expect(await synced(vault)).toMatchObject({ pushed: 1 });
+  });
+
+  it('is the last of its sync: nothing more goes up, nor in another round', async () => {
+    const attachments = [await attachmentService.addAttachment(new File(['one'], 'a.txt', { type: 'text/plain' }))];
+    const note = await noteService.createNote('with a file', [], { attachments });
+    await synced(vault);
+    vault.server.vaultOf(vault.account).blobs.clear();
+    vault.server.requests = [];
+    await changedElsewhere(note.id, { hashChain: [token('gone'), token('x')] });
+    await noteService.updateNote(note.id, { content: 'more' });
+    await noteService.createNote('another', [], { attachments });
+    await savedSearches.create('Work', '#work');
+    answers(request => isPush(request) && itemsOf(request).some(({ kind }) => kind === 'search'), () => json({}, 500));
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true });
+    expect(pushes(vault)).toHaveLength(2);
+    expect(vault.server.requests.filter(({ method }) => method === 'PUT')).toEqual([]);
+  });
+
+  it('is named by what the pull ends with, if that ends too', async () => {
+    await noteService.createNote('mine');
+    answers(({ path }) => path.startsWith('/api/v2/sync/'), () => new Response('{}', { status: 503, headers: { 'Retry-After': '7' } }));
+    const outcome = await syncSealed(vault.account);
+    expect(outcome).toMatchObject({ stopped: 'busy', retryAfterSeconds: 7 });
+    expect(outcome.hasPulled).toBeUndefined();
+  });
+
+  it.each<[string, () => Response, string]>([
+    ['the account is disabled', () => json({}, 403), 'disabled'],
+    ['sync was switched off there', () => json({ code: 'sealed_sync_off' }, 503), 'switchedOff'],
+    ['this app is too old', () => json({ code: 'update_required' }, 426), 'updateRequired'],
+  ])('as %s ends the sync', async (_what, answer, stopped) => {
+    await noteService.createNote('mine');
+    answers(isPush, answer);
+    expect((await syncSealed(vault.account)).stopped).toBe(stopped);
+    expect(vault.server.requests.some(({ path }) => path === '/api/v2/sync/pull')).toBe(false);
   });
 });
 
@@ -708,14 +777,32 @@ describe('an item that the server calls bad', () => {
     expect(outcome.pushed).toBe(6);
   });
 
-  it('is not to blame if the server calls everything bad', async () => {
+  it('is not to blame if the server calls everything bad, though it answers the pull', async () => {
     for (let n = 0; n < 3; n++) await noteService.createNote(`note ${n}`);
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
     vault.server.isBad = () => true;
-    const outcome = await syncSealed(vault.account);
-    expect(outcome).toMatchObject({ stopped: 'unreadableReply', heldBack: [] });
-    expect(vault.server.requests.some(({ path }) => path === '/api/v2/sync/pull')).toBe(false);
+    for (const changedNoteIds of [[ID(1)], []]) {
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, heldBack: [], changedNoteIds });
+    }
+    expect(await textOf(ID(1))).toBe('theirs');
     vault.server.isBad = () => false;
     expect(await synced(vault)).toMatchObject({ pushed: 3 });
+  });
+
+  it('is not to blame, files that it calls bad as well included', async () => {
+    const attachments = [];
+    for (const text of ['one', 'two']) attachments.push(await attachmentService.addAttachment(new File([text], 'a.txt', { type: 'text/plain' })));
+    await noteService.createNote('with files', [], { attachments });
+    vault.server.isBad = () => true;
+    vault.server.before = async ({ method }) => method === 'PUT' ? json({}, 400) : undefined;
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, heldBack: [] });
+
+    // Nor with nothing but files to send
+    vault.server.isBad = () => false;
+    vault.server.before = async ({ method }) => method === 'PUT' ? json({}, 503) : undefined;
+    await syncSealed(vault.account);
+    vault.server.before = async ({ method }) => method === 'PUT' ? json({}, 400) : undefined;
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, pushed: 0, heldBack: [] });
   });
 
   it('and another are held back once the server has taken anything', async () => {

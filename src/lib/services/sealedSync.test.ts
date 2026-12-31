@@ -256,6 +256,15 @@ describe('syncNow', () => {
     expect((await syncRepository.getMetadata())?.lastSyncAt).toBeUndefined();
   });
 
+  it('shows all that came, and counts as a sync, though the push failed', async () => {
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+    await noteService.createNote('mine');
+    vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? json({}, 500) : undefined;
+    expect(await syncService.syncNow()).toEqual({ success: false, error: undefined });
+    expect(get(notes)).toHaveLength(2);
+    expect((await syncRepository.getMetadata())?.lastSyncAt).toBe(NOW);
+  });
+
   it.each<[number, object, string | undefined]>([
     [401, {}, 'sync.deviceRevoked'], [403, {}, 'sync.accountDisabled'], [507, { code: 'storage_quota_exceeded' }, 'sync.storageQuotaExceeded'],
     [500, {}, undefined],

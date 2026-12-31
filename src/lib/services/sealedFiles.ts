@@ -3,18 +3,15 @@
  * name it. They are read, sealed, sent and stored one at a time, as each can take 100 MB.
  */
 
-import type { Attachment, LostUploads, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import type { Attachment, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { getDB, STORES } from './db';
 import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
 import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
-import { accuse, clearRecordsIn, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
-import { putRecords, storeIn, type RunTransaction, type SealedRun } from './sealedRun';
+import { accuse, clearRecordsIn, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
+import { goOnWithout, isPassing, putRecords, stopFor, storeIn, type RunTransaction, type SealedRun, type SyncStopped } from './sealedRun';
 import { isOnlyHere } from './sealedVersions';
 import { heldKey, isInConflict, isUnsent, lostUploadsKey, sentKey } from './syncRepository';
-
-/** The connection may be lost because the server closed it on a file that is too large, before its answer could be read */
-const MAX_LOST_UPLOADS = 3;
 
 /** Files by id, each with the name that this device keeps it under */
 export type Files = Map<string, string>;
@@ -52,27 +49,38 @@ export async function filesToSend(run: SealedRun): Promise<Files> {
   });
 }
 
-/** Send what the server lacks. A file that it doesn't take is held back, and doesn't stop the others */
+/**
+ * Send what the server lacks. A file that it doesn't take is held back, and one that has no
+ * answer waits for the next sync. Neither stops the others, but two in a row without an answer
+ * end the files of this sync, as do a server that is busy and an account that is full.
+ */
 export async function sendFiles(run: SealedRun, files: Files): Promise<number> {
   let sent = 0;
+  let wasLost = false;
   for (const [id, key] of files) {
+    if (run.hasEnded.sending) break;
     if (run.sentFiles.has(id) || run.givenUp.has(nameOf({ kind: 'file', id }))) continue;
     const held = await getDB().get(STORES.SEALED_SYNC, heldKey('file', id));
     if (isHeldNow(held as Parameters<typeof isHeldNow>[0])) continue;
-    if (await sendFile(run, id, key)) sent++;
+    const end = await sendFile(run, id, key);
+    if (end === 'sent') sent++;
+    if (end === 'lost' && wasLost) run.hasEnded.sending = true;
+    wasLost = end === 'lost';
   }
   return sent;
 }
 
-async function sendFile(run: SealedRun, id: string, key: string): Promise<boolean> {
+type UploadEnd = 'sent' | 'refused' | 'lost';
+
+async function sendFile(run: SealedRun, id: string, key: string): Promise<UploadEnd> {
   const stored = await getDB().get(STORES.ATTACHMENTS, key) ?? await getDB().get(STORES.ATTACHMENTS, id);
-  if (!stored) return false; // Deleted since
+  if (!stored) return 'refused'; // Deleted since
   try {
     await putBlob(run.server, run.vault, id, await sealFile(id, stored, run.keys));
   } catch (error) {
     if (error instanceof UnwritableItem) {
       await holdBack(run, { kind: 'file', id, reason: error.field });
-      return false;
+      return 'refused';
     }
     return handleRefusal(run, id, error);
   }
@@ -81,33 +89,39 @@ async function sendFile(run: SealedRun, id: string, key: string): Promise<boolea
     await clearRecordsIn(tx, 'file', id);
     await putRecords(tx, { [sentKey('file', id)]: { sent: true }, [lostUploadsKey(id)]: undefined });
   });
+  await gotThrough(run);
   await holdAccused(run);
-  return true;
+  return 'sent';
 }
 
-/** @returns False if the sync can go on without the file. Anything else is thrown */
-async function handleRefusal(run: SealedRun, id: string, error: unknown): Promise<false> {
-  const reason = error instanceof SealedSyncError ? error.reason : undefined;
-  const lostBefore = (await getDB().get(STORES.SEALED_SYNC, lostUploadsKey(id)) as LostUploads | undefined)?.lost ?? 0;
-  if (reason === 'offline') {
-    if (lostBefore + 1 >= MAX_LOST_UPLOADS) {
-      await holdBack(run, { kind: 'file', id, reason });
-      return false; // If there is no connection at all, the next request says so
-    }
-    await storeIn(run, tx => putRecords(tx, { [lostUploadsKey(id)]: { lost: lostBefore + 1 } }));
-    throw error;
+/** @throws what is about the account or this device, and so ends the sync */
+async function handleRefusal(run: SealedRun, id: string, error: unknown): Promise<UploadEnd> {
+  const stop = stopFor(error);
+  if (!(error instanceof SealedSyncError) || !stop) throw error;
+  const { reason } = error;
+  const isFull = reason === 'storage_quota_exceeded';
+  if (isFull || reason === 'too_large' || reason === 'bad_request') {
+    await gotThrough(run);
+    if (reason === 'bad_request') await accuse(run, { kind: 'file', id, reason });
+    else await holdBack(run, { kind: 'file', id, reason });
+    if (isFull) endSending(run, stop);
+    return 'refused';
   }
-  // Any other end isn't one in a row
-  if (lostBefore > 0) await storeIn(run, tx => putRecords(tx, { [lostUploadsKey(id)]: undefined }));
-  if (reason === 'too_large') {
-    await holdBack(run, { kind: 'file', id, reason });
-    return false;
+  if (!isPassing(stop)) throw error;
+  if (reason === 'busy') {
+    // That says nothing about the file
+    endSending(run, stop);
+    return 'refused';
   }
-  if (reason === 'bad_request') {
-    await accuse(run, { kind: 'file', id, reason });
-    return false;
-  }
-  throw error;
+  goOnWithout(run, stop);
+  run.givenUp.add(nameOf({ kind: 'file', id }));
+  run.lostUploads.push({ id, reason });
+  return 'lost';
+}
+
+function endSending(run: SealedRun, stop: SyncStopped): void {
+  run.hasEnded.sending = true;
+  goOnWithout(run, stop);
 }
 
 /** The server named files that it lacks, which it may have been known to have */
@@ -134,9 +148,6 @@ let notThere: { joining: string; ids: Set<string> } | undefined;
 /** Files that couldn't be fetched for now. They come last the next time, so that no file waits for ever behind them */
 const failedLast = new Set<string>();
 
-/** The server may fail for one file alone. Twice in a row, it is taken for the server or the connection */
-const canGoOn = (error: unknown) => error instanceof SealedSyncError && (error.reason === 'server_error' || error.reason === 'timed_out');
-
 function absent({ joining }: SealedRun): Set<string> {
   if (notThere?.joining !== joining) notThere = { joining, ids: new Set() };
   return notThere.ids;
@@ -153,8 +164,9 @@ async function namedIn(tx: RunTransaction, noteId: string): Promise<Attachment[]
 }
 
 /**
- * Fetch the files that notes name and this device lacks. What no one has is only told.
- * @throws what kept one from being fetched, after the others if they could be
+ * Fetch the files that notes name and this device lacks. What no one has is only told. One that
+ * can't be fetched for now doesn't keep the others from coming, but two in a row are taken for
+ * the server or the connection. Either is named in the outcome, and the sync goes on.
  */
 export async function fetchFiles(run: SealedRun): Promise<void> {
   const isLocal = new Set((await getDB().getAllKeys(STORES.ATTACHMENTS)).map(String));
@@ -173,26 +185,30 @@ export async function fetchFiles(run: SealedRun): Promise<void> {
   }
 
   const missing = new Map<string, string[]>();
-  let failure: unknown;
   let hasJustFailed = false;
   for (const [id, { key, noteIds }] of [...lacking].sort(([a], [b]) => Number(failedLast.has(a)) - Number(failedLast.has(b)))) {
     if (!absent(run).has(id)) {
+      const name = nameOf({ kind: 'file', id });
+      if (run.hasEnded.fetching || run.givenUp.has(name)) continue;
       try {
         const found = await fetchFile(run, id, key, noteIds);
         hasJustFailed = false;
         failedLast.delete(id);
         if (found === 'stored') continue;
       } catch (error) {
+        const stop = stopFor(error);
+        if (!stop || !isPassing(stop)) throw error;
+        goOnWithout(run, stop);
         failedLast.add(id);
-        if (hasJustFailed || !canGoOn(error)) throw error;
+        run.givenUp.add(name);
+        if (hasJustFailed || stop.reason === 'busy') run.hasEnded.fetching = true;
         hasJustFailed = true;
-        failure ??= error;
+        continue;
       }
     }
     noteIds.forEach(noteId => missing.set(noteId, [...missing.get(noteId) ?? [], id]));
   }
   run.outcome.lackingFiles = [...missing].map(([noteId, attachmentIds]) => ({ noteId, attachmentIds }));
-  if (failure) throw failure;
 }
 
 export async function fetchFile(run: SealedRun, id: string, key: string, noteIds: string[]): Promise<'stored' | 'absent' | 'unverified'> {

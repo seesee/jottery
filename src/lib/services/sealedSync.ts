@@ -3,10 +3,11 @@
  * syncService.ts calls it in place of version 1's, which such a device never runs.
  *
  * A sync is up to three rounds of push, pull and files. It can end anywhere, by an error or by
- * the app being closed, and the next goes on from what is stored.
+ * the app being closed, and the next goes on from what is stored. A push that ends early
+ * doesn't keep the pull from being made, unless the reason is the account or this device.
  */
 
-import { SyncStopped, checkVault, emptyOutcome, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
+import { SyncStopped, checkVault, emptyOutcome, goOnWithout, isPassing, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
 import { SealedSyncError, type SealedServer } from './sealedClient';
 import { fetchFiles } from './sealedFiles';
 import { pull } from './sealedPull';
@@ -73,29 +74,27 @@ async function reasonFor(error: unknown, run: SealedRun | undefined): Promise<Sy
   return stopFor(error);
 }
 
+/** @returns Whether it got to its end. What only it ended for is named in the outcome */
+async function got(run: SealedRun, step: (run: SealedRun) => Promise<void>): Promise<boolean> {
+  try {
+    await step(run);
+    return true;
+  } catch (error) {
+    const stop = stopFor(error);
+    if (!stop || !isPassing(stop)) throw error;
+    goOnWithout(run, stop);
+    return false;
+  }
+}
+
 async function rounds(run: SealedRun, onPage?: OnPage): Promise<void> {
   await checkVault(run);
   for (let round = 1; round <= MAX_ROUNDS; round++) {
     run.hasMoreToPush = false;
-    let isFull = false;
-    /** An account that is full can still be pulled */
-    const unlessFull = async (send: () => Promise<void>) => {
-      try {
-        if (!isFull) await send();
-      } catch (error) {
-        const stop = stopFor(error);
-        if (stop?.reason !== 'overQuota') throw error;
-        isFull = true;
-        run.outcome.retryAfterSeconds = stop.retryAfterSeconds;
-      }
-    };
-
-    await unlessFull(() => push(run));
+    const isPushed = await got(run, push);
     await pull(run, onPage);
+    run.outcome.hasPulled = true;
     await fetchFiles(run);
-    await unlessFull(() => sendMissing(run));
-    if (isFull) run.outcome.stopped = 'overQuota';
-    if (isFull || !run.hasMoreToPush) return;
+    if (!isPushed || !await got(run, sendMissing) || !run.hasMoreToPush) return;
   }
 }
-

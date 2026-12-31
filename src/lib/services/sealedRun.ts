@@ -31,9 +31,8 @@ export type StopReason =
   | 'switchedOff'
   | 'updateRequired'
   | 'moving' // another device has moved the account, or is doing so. Try again
-  // It can't take what is sent. The pull was still made
+  // It can't take or give something just now. The rest of the sync goes on if it can, see `isPassing`
   | 'overQuota'
-  // Try again
   | 'busy'
   | 'offline'
   | 'timedOut'
@@ -95,11 +94,24 @@ export function stopFor(error: unknown): SyncStopped | undefined {
   return keyManager.isLocked() ? new SyncStopped('locked') : undefined;
 }
 
+const PASSING = new Set<StopReason>(['overQuota', 'busy', 'offline', 'timedOut', 'serverError', 'unreadableReply', 'replyTooLarge']);
+
+/** Whether it says nothing about the account or this device, so that only the step that it happened in need end */
+export const isPassing = ({ reason }: SyncStopped): boolean => PASSING.has(reason);
+
+/** Go on without something, and name why in the outcome. Of several, a full account is what the person can do something about */
+export function goOnWithout(run: Pick<SealedRun, 'outcome'>, { reason, retryAfterSeconds }: SyncStopped): void {
+  if (run.outcome.stopped && reason !== 'overQuota') return;
+  Object.assign(run.outcome, { stopped: reason, retryAfterSeconds });
+}
+
 // ---------------------------------------------------------------- What came of it
 
 export interface SealedOutcome {
-  /** Absent if it got to the end */
+  /** Why it wasn't all done. Absent if it was */
   stopped?: StopReason;
+  /** Everything that the server had was pulled, whatever became of the rest */
+  hasPulled?: true;
   /** What the server asked for, if it did */
   retryAfterSeconds?: number;
   /** For `failed` */
@@ -122,8 +134,8 @@ export interface SealedOutcome {
   heldBack: HeldBackItem[];
   /** Entries of a page that were no items, and so have no name to be recorded under */
   nameless: number;
-  /** Notes with files that neither this device nor the server has */
-  lackingFiles: { noteId: string; attachmentIds: string[] }[];
+  /** Notes with files that neither this device nor the server has. Unknown if the sync ended before it looked for them */
+  lackingFiles?: { noteId: string; attachmentIds: string[] }[];
   /** Unknown if no page was pulled */
   inboxCount?: number;
 }
@@ -137,7 +149,7 @@ export interface SealedRun {
   outcome: SealedOutcome;
   /** Live notes deleted so far, and how many that may reach */
   deletions: { used: number; limit: number | null };
-  /** By `kind id`: items not to be pushed again in this sync, as it could only end the same way */
+  /** By `kind id`: items and files not to be tried again in this sync, as it could only end the same way */
   givenUp: Set<string>;
   /** Whether something is to go up in another round */
   hasMoreToPush: boolean;
@@ -145,6 +157,10 @@ export interface SealedRun {
   missing: Set<string>;
   /** Files sent in this sync. A server that lacks one of them all the same gets it from the next */
   sentFiles: Set<string>;
+  /** Files whose upload had no end, or one that says nothing about them. That counts once a later request gets through */
+  lostUploads: { id: string; reason: string }[];
+  /** No more files are sent, or fetched, in this sync */
+  hasEnded: { sending: boolean; fetching: boolean };
   /** What was taken by an answer that had no room for all the files that are missing. Sent again, it says the rest */
   askAgain: Outgoing[];
   /** Items the server called bad, by themselves. They are only to blame if it takes something else */
@@ -169,6 +185,8 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     hasMoreToPush: false,
     missing: new Set(),
     sentFiles: new Set(),
+    lostUploads: [],
+    hasEnded: { sending: false, fetching: false },
     askAgain: [],
     accused: [],
     makesSense: false,
@@ -177,7 +195,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
 
 export const emptyOutcome = (): SealedOutcome => ({
   pushed: 0, pulled: 0, changedNoteIds: [], arrivedFiles: [], conflictNoteIds: [], heldDeletions: 0, lostByServer: [],
-  unverified: [], heldBack: [], nameless: 0, lackingFiles: [],
+  unverified: [], heldBack: [], nameless: 0,
 });
 
 /**

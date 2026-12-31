@@ -1,6 +1,6 @@
 /**
- * What this device has that the server hasn't taken yet goes up: files, then deletions by
- * themselves, then notes with their versions, then searches. An answer is about what was sent,
+ * What this device has that the server hasn't taken yet goes up: deletions by themselves, as
+ * they make room, then files, then notes with their versions, then searches. An answer is about what was sent,
  * and the item here may have changed since, so it is stored for that token and no other.
  *
  * Nothing says that a request was sent. If no answer comes, the next sync sends the same tokens
@@ -15,12 +15,12 @@ import { STORES } from './db';
 import { applyNote, deletionsToHold } from './sealedNotes';
 import { prepareChange } from './recordChange';
 import type { DeletionBody, NoteBody, SearchBody, VersionBody } from './sealedBody';
-import { countedSize, MAX_MISSING_BLOBS, pushItems, SealedSyncError, type PushOutcome, type RejectedItem } from './sealedClient';
+import { countedSize, MAX_MISSING_BLOBS, pushItems, type PushOutcome, type RejectedItem } from './sealedClient';
 import { filesToSend, noteMissing, sendFiles, sendNamed } from './sealedFiles';
 import {
   bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, isKnownKind, openSealed, sealBody, sealDeletion, UnwritableItem,
 } from './sealedItems';
-import { accuse, clearRecordsIn, giveUp, holdAccused, holdBack, isHeldNow, nameOf, requireSense } from './sealedRecords';
+import { accuse, clearRecordsIn, giveUp, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, requireSense } from './sealedRecords';
 import { putRecords, storeIn, type RunTransaction, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { asServers, change, noteAsServers, noteIn, putNote, putSearch, searchIn, SETTLED, tokenOf, type HeldNote, type HeldSearch } from './sealedState';
@@ -52,22 +52,13 @@ interface Work {
   replaced: Map<string, string>;
 }
 
-const isQuota = (error: unknown) => error instanceof SealedSyncError && error.reason === 'storage_quota_exceeded';
-
-/** @throws once the account is full, when even deleting made no room */
 export async function push(run: SealedRun): Promise<void> {
   const work = await readWork(run);
-  let isFull = false;
-  try {
-    await sendFiles(run, await filesToSend(run));
-  } catch (error) {
-    if (!isQuota(error)) throw error;
-    isFull = true;
-  }
   await send(run, sealDeletions(run, work));
-  if (isFull) await sendFiles(run, await filesToSend(run));
+  await sendFiles(run, await filesToSend(run));
   await send(run, sealNotes(run, work));
   await send(run, sealSearches(run, work));
+  requireSense(run);
 }
 
 /** What there is to send, by id only: each item is read again when its turn comes */
@@ -265,6 +256,7 @@ async function readAgain(run: SealedRun, outgoing: Outgoing): Promise<Outgoing |
 /** @returns What was refused without saying for what */
 async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: PushOutcome): Promise<Outgoing[]> {
   const outgoingOf = (item: SealedItem) => sent.get(nameOf(item))!;
+  await gotThrough(run);
   for (const { item, reason } of outcome.refused) {
     const { kind, id } = item as SealedItem & { kind: SealedKind };
     const token = outgoingOf(item).storedToken;

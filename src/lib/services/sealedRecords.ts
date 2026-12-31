@@ -4,7 +4,7 @@
  * stops anything else.
  */
 
-import type { HeldBackItem, SealedKind, UnverifiedItem } from '../types';
+import type { HeldBackItem, LostUploads, SealedKind, UnverifiedItem } from '../types';
 import { STORES } from './db';
 import { putRecords, storeIn, SyncStopped, type RunTransaction, type SealedRun } from './sealedRun';
 import { heldKey, lostUploadsKey, syncRepository, unverifiedKey } from './syncRepository';
@@ -19,11 +19,31 @@ export function isHeldNow(record: HeldBackItem | undefined, token?: string): boo
   return !!record && record.token === token && Math.abs(Date.now() - Date.parse(record.at)) < DAY;
 }
 
-export async function holdBack(run: SealedRun, item: Omit<HeldBackItem, 'at'>): Promise<void> {
-  await storeIn(run, tx => putRecords(tx, {
+/** The connection may be lost because the server closed it on a file that is too large, before its answer could be read */
+const MAX_LOST_UPLOADS = 3;
+
+const holdBackIn = (tx: RunTransaction, item: Omit<HeldBackItem, 'at'>): Promise<void> =>
+  putRecords(tx, {
     [heldKey(item.kind, item.id)]: { ...item, at: new Date().toISOString() },
     ...(item.kind === 'file' && { [lostUploadsKey(item.id)]: undefined }),
-  }));
+  });
+
+export const holdBack = (run: SealedRun, item: Omit<HeldBackItem, 'at'>): Promise<void> => storeIn(run, tx => holdBackIn(tx, item));
+
+/**
+ * A request got through, so the connection is there, and the uploads that were lost before it
+ * were lost for the files themselves. A file for which that happens three times in a row waits.
+ */
+export async function gotThrough(run: SealedRun): Promise<void> {
+  for (let upload = run.lostUploads.shift(); upload; upload = run.lostUploads.shift()) {
+    const { id, reason } = upload;
+    await storeIn(run, async tx => {
+      const before = await tx.objectStore(STORES.SEALED_SYNC).get(lostUploadsKey(id)) as LostUploads | undefined;
+      const lost = (before?.lost ?? 0) + 1;
+      if (lost < MAX_LOST_UPLOADS) await putRecords(tx, { [lostUploadsKey(id)]: { lost } });
+      else await holdBackIn(tx, { kind: 'file', id, reason });
+    });
+  }
 }
 
 /** An item from the server isn't what it says, or the server contradicts itself. Nothing of it is stored */
@@ -63,9 +83,14 @@ export async function holdAccused(run: SealedRun): Promise<void> {
   for (let item = run.accused.shift(); item; item = run.accused.shift()) await holdBack(run, item);
 }
 
-/** @throws SyncStopped if it took nothing of all that it was sent. Nothing is held back then */
+/**
+ * @throws SyncStopped if it took nothing of all that it was sent. Nothing is held back then,
+ * nor by what the pull that follows brings: that isn't taking anything.
+ */
 export function requireSense(run: SealedRun): void {
-  if (run.accused.length > 1) throw new SyncStopped('unreadableReply');
+  if (run.accused.length <= 1) return;
+  run.accused = [];
+  throw new SyncStopped('unreadableReply');
 }
 
 /** What the outcome of every sync lists, whatever it found itself */

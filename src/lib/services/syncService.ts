@@ -511,15 +511,14 @@ class SyncService {
       const outcome = await syncSealed(server, (applied, remaining) => {
         syncProgress.update(({ completed }) => ({ total: completed + applied + remaining, completed: completed + applied }));
       });
-      const { stopped, retryAfterSeconds } = outcome;
-      const hasPulled = !stopped || stopped === 'overQuota';
+      const { stopped, retryAfterSeconds, hasPulled } = outcome;
       if (hasPulled) await syncRepository.updateMetadata({ lastSyncAt: new Date().toISOString() });
       // However it ended, what was stored is there. Once locked, there is no list to show it in
       if (!keyManager.isLocked() && stopped !== 'left') {
         await this.refreshNoteList(outcome.changedNoteIds, outcome.changedNoteIds.length, outcome.pushed);
         if (outcome.arrivedFiles.length > 0) arrivedAttachments.set(new Set(outcome.arrivedFiles));
         // All that there are, so one that is no longer missing goes
-        if (hasPulled) serverMissingAttachments.set(outcome.lackingFiles);
+        if (outcome.lackingFiles) serverMissingAttachments.set(outcome.lackingFiles);
         sealedProblems.set({ unverified: outcome.unverified, heldBack: outcome.heldBack });
         if (outcome.heldDeletions > 0) {
           toast.error(get(_)('sync.massDeletionHeld', { values: { count: String(outcome.heldDeletions) } }));

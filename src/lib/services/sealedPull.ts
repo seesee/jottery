@@ -11,7 +11,7 @@ import { pullItems } from './sealedClient';
 import { mayHaveArrived } from './sealedFiles';
 import { isKnownKind, openSealed } from './sealedItems';
 import { applyNote, deletionsToHold } from './sealedNotes';
-import { holdAccused, nameOf, reportUnverified } from './sealedRecords';
+import { gotThrough, holdAccused, nameOf, reportUnverified } from './sealedRecords';
 import { putRecords, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { applyVersion } from './sealedVersions';
@@ -49,6 +49,7 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
     const page = await pullItems(run.server, run.vault, cursor);
     // Each page may look right by itself while the server goes round in a circle
     if (page.hasMore && followed.has(page.nextCursor)) throw new SyncStopped('unreadableReply');
+    await gotThrough(run);
     await holdAccused(run);
     run.outcome.inboxCount = page.inboxCount;
     await applyPage(run, page.items);
