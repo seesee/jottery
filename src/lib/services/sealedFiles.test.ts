@@ -600,6 +600,19 @@ describe('files that come down', () => {
     expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([own.id]);
   });
 
+  it('that were copied to keep both go again if another of them can\'t be fetched', async () => {
+    const note = await noteService.createNote('base');
+    await synced(vault);
+    const [here, there] = [await file('here'), await file('there')];
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id, attachments: [inBody(here), inBody(there)], hashChain: [token('theirs'), note.contentHash!] })));
+    await noteService.updateNote(note.id, { content: 'mine' });
+    await synced(vault);
+    await getDB().delete(STORES.ATTACHMENTS, there.id);
+    vault.server.before = async () => { throw new TypeError('Failed to fetch'); };
+    await expect(resolveKeepBoth(note.id)).rejects.toThrow('could not be fetched');
+    expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([here.id]);
+  });
+
   it('for the server\'s side of a conflict go with the note when that is deleted for good', async () => {
     const note = await noteService.createNote('base');
     await synced(vault);

@@ -259,20 +259,25 @@ async function copyServerAttachments(
   const attachments: Attachment[] = [];
   const idMap = new Map<string, string>();
 
-  for (const reference of conflict.serverAttachments as Attachment[]) {
-    let blob = await attachmentRepository.getBlob(reference.data);
-    if (!blob && (await repairAttachment(reference.id)) === 'repaired') {
-      blob = await attachmentRepository.getBlob(reference.id);
-    }
-    if (!blob) {
-      throw new Error('An attachment on the server copy could not be fetched');
-    }
+  try {
+    for (const reference of conflict.serverAttachments as Attachment[]) {
+      let blob = await attachmentRepository.getBlob(reference.data);
+      if (!blob && (await repairAttachment(reference.id)) === 'repaired') {
+        blob = await attachmentRepository.getBlob(reference.id);
+      }
+      if (!blob) {
+        throw new Error('An attachment on the server copy could not be fetched');
+      }
 
-    const id = crypto.randomUUID();
-    await attachmentRepository.storeBlob(id, blob);
-    attachments.push({ ...reference, id, data: id });
-    idMap.set(reference.id, id);
-    idMap.set(reference.data, id);
+      const id = crypto.randomUUID();
+      await attachmentRepository.storeBlob(id, blob);
+      attachments.push({ ...reference, id, data: id });
+      idMap.set(reference.id, id);
+      idMap.set(reference.data, id);
+    }
+  } catch (error) {
+    await Promise.all(attachments.map(({ id }) => attachmentRepository.deleteAll(id)));
+    throw error;
   }
 
   return { attachments, idMap };
