@@ -32,12 +32,12 @@ import { savedSearchRepository } from './savedSearchRepository';
 import { acceptedTokenOf, heldKey, isUnsent, lostUploadsKey, sentKey, syncRepository, unverifiedKey } from './syncRepository';
 import { syncService } from './syncService';
 import { versionRepository } from './versionRepository';
-import { closeVaultsV9, openVaultV7, openVaultV9 } from '../../test/vaultV9';
+import { closeVaultsV9, openVaultV10, openVaultV7, openVaultV9 } from '../../test/vaultV9';
 import { createTestNote } from '../../test/db-utils';
 import { getSent, putSealed, saveProgress } from '../../test/sealedRecords';
 import { KEY_ID, OTHER_PASSWORD, OTHER_SERVER, OTHER_SYNC_KEY as OTHER_KEY, PASSWORD, SERVER, SYNC_KEY } from '../../test/secrets';
 import { ApplicationLockedError, CryptoError } from '../errors';
-import type { ConflictData, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
+import type { ConflictData, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedDevice } from '../types';
 
 const NOW = '2026-12-01T10:00:00.000Z';
 const EARLIER = '2026-11-01T10:00:00.000Z';
@@ -90,8 +90,24 @@ describe('opening a vault of version 9', () => {
     [`note:${ID(3)}`]: { noteId: ID(3), syncedAt: NOW, syncHash: '', serverVersion: 1, lastSyncStatus: 'conflict', conflictData },
   };
 
-  async function fill({ synced = true } = {}): Promise<void> {
-    const db = await openVaultV9();
+  /** Of a device that has joined, as version 10 stored it */
+  const sealed: Record<string, unknown> = {
+    device: { wrappedSyncKey: '{"iv":"i","ciphertext":"c"}', generation: 3, keyId: KEY_ID, cursor: 'v2-cursor', lastFullPull: EARLIER, unverifiedMore: 2 },
+    [unverifiedKey('note', ID(1))]: { kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' },
+    [heldKey('file', ID(40))]: { kind: 'file', id: ID(40), reason: 'too_large', at: NOW },
+    [lostUploadsKey(ID(41))]: { lost: 2 },
+    [sentKey('version', `${ID(1)}:1`)]: { sent: true },
+  };
+  const single: Record<'thumbnails' | 'settings' | 'encryption', [key: string, row: unknown]> = {
+    thumbnails: [ID(40), new Uint8Array([4]).buffer],
+    settings: ['user-settings', { language: 'en-GB', autoLockTimeout: 5 }],
+    encryption: ['metadata', { createdAt: EARLIER, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: 'c2FsdA==', localWrappedMaster: '{}' }],
+  };
+
+  async function fill({ synced = true, joined = false } = {}): Promise<void> {
+    const db = await (joined ? openVaultV10() : openVaultV9());
+    if (joined) for (const [key, row] of Object.entries(sealed)) await db.put('sealed_sync', row, key);
+    if (synced) for (const [store, [key, row]] of Object.entries(single)) await db.put(store, row, key);
     for (const note of notes) await db.put('notes', note);
     for (const row of versions) await db.put('note_versions', row);
     for (const row of searches) await db.put('saved_searches', row);
@@ -101,12 +117,20 @@ describe('opening a vault of version 9', () => {
     db.close();
   }
 
-  it('keeps every note, version, search, deletion, file and conflict as it was, while locked', async () => {
-    await fill();
+  it.each([[9, false], [10, true]])('or %i keeps every row of every store as it was, while locked', async (_version, joined) => {
+    await fill({ joined });
 
     const db = await initDB();
 
-    expect(db.version).toBe(10);
+    expect(db.version).toBe(11);
+    for (const [store, [key, row]] of Object.entries(single)) {
+      expect(await db.getAllKeys(store as 'settings')).toEqual([key]);
+      expect(await db.get(store as 'settings', key)).toStrictEqual(row);
+    }
+    expect(await db.getAllKeys(STORES.SEALED_SYNC)).toEqual(joined ? Object.keys(sealed).sort() : []);
+    if (joined) for (const [key, row] of Object.entries(sealed)) expect(await db.get(STORES.SEALED_SYNC, key)).toStrictEqual(row);
+    // What is new has nothing in it
+    expect([await db.count(STORES.SEEN_ACCOUNTS), await db.count(STORES.SEALED_MOVE)]).toEqual([0, 0]);
     expect(await db.getAll(STORES.NOTES)).toStrictEqual(notes);
     expect(await db.getAll(STORES.NOTE_VERSIONS)).toStrictEqual(versions);
     expect(await db.getAll(STORES.SAVED_SEARCHES)).toStrictEqual(searches);
@@ -143,8 +167,19 @@ describe('opening a vault of version 9', () => {
     expect(await noteRepository.getAll()).toStrictEqual(notes);
   });
 
-  it('reads and writes no note, version or search', async () => {
-    await fill();
+  it('has joined still, in version 10, and isn\'t about to', async () => {
+    await fill({ joined: true });
+    await initDB();
+
+    const { wrappedSyncKey: _key, ...device } = sealed.device as SealedDevice;
+    expect(await syncRepository.getSealedDevice()).toStrictEqual(device);
+    expect(device.joinStage).toBeUndefined();
+    expect(await syncRepository.getUnverified()).toEqual([sealed[unverifiedKey('note', ID(1))]]);
+    expect(await getSent('version')).toEqual(new Set([`${ID(1)}:1`]));
+  });
+
+  it.each([[9, false], [10, true]])('or %i reads and writes no note, version or search', async (_version, joined) => {
+    await fill({ joined });
     const touched = [
       ...(['get', 'getAll', 'put', 'add', 'openCursor', 'clear'] as const).map(method => vi.spyOn(IDBObjectStore.prototype, method)),
       vi.spyOn(IDBCursor.prototype, 'update'),
@@ -155,19 +190,26 @@ describe('opening a vault of version 9', () => {
     for (const method of touched) expect(method).not.toHaveBeenCalled();
   });
 
-  it('changes nothing if it is interrupted', async () => {
-    await fill();
-    const create = vi.spyOn(IDBDatabase.prototype, 'createObjectStore').mockImplementation(() => { throw new Error('stopped'); });
+  it.each([[9, 'sealed_sync'], [9, 'seen_accounts'], [9, 'sealed_move'], [10, 'seen_accounts'], [10, 'sealed_move']])(
+    'or %i changes nothing if it is interrupted at %s', async (from, at) => {
+      await fill({ joined: from === 10 });
+      const create = IDBDatabase.prototype.createObjectStore;
+      const failing = vi.spyOn(IDBDatabase.prototype, 'createObjectStore').mockImplementation(function (this: IDBDatabase, name, options) {
+        if (name === at) throw new Error('stopped');
+        return create.call(this, name, options);
+      });
 
-    await expect(initDB()).rejects.toThrow();
-    create.mockRestore();
+      await expect(initDB()).rejects.toThrow();
+      failing.mockRestore();
 
-    const old = await openVaultV9();
-    expect(old.version).toBe(9);
-    expect(old.transaction('note_versions').store.index('noteId-version').unique).toBe(true);
-    expect(await old.getAll('notes')).toStrictEqual(notes);
-    old.close();
-  });
+      const old = await (from === 10 ? openVaultV10() : openVaultV9());
+      expect(old.version).toBe(from);
+      expect([...old.objectStoreNames].filter(name => name.startsWith('se')).sort()).toEqual(from === 10 ? ['sealed_sync', 'settings'] : ['settings']);
+      expect(old.transaction('note_versions').store.index('noteId-version').unique).toBe(from === 9);
+      expect(await old.getAll('notes')).toStrictEqual(notes);
+      old.close();
+      expect((await initDB()).version).toBe(11);
+    });
 
   describe('or of version 7', () => {
     const old = notes.map(({ archived: _archived, ...note }) => note);
@@ -211,7 +253,7 @@ describe('opening a vault of version 9', () => {
       expect(untouched.version).toBe(7);
       expect(await untouched.getAll('notes')).toStrictEqual(old);
       untouched.close();
-      expect((await initDB()).version).toBe(10);
+      expect((await initDB()).version).toBe(11);
       expect(await noteRepository.getAll()).toHaveLength(notes.length);
     });
   });
@@ -261,7 +303,7 @@ describe('opening a vault of version 9', () => {
       const asked = vi.fn();
       await openVaultV9('jottery', db => { asked(); db.close(); });
 
-      expect((await initDB()).version).toBe(10);
+      expect((await initDB()).version).toBe(11);
       expect(asked).toHaveBeenCalledOnce();
     });
 
@@ -278,7 +320,7 @@ describe('opening a vault of version 9', () => {
       expect(await old.getAll('notes')).toStrictEqual(notes);
       old.close();
 
-      expect((await opening).version).toBe(10);
+      expect((await opening).version).toBe(11);
       expect(await noteRepository.getAll()).toStrictEqual(notes);
     });
   });

@@ -82,6 +82,60 @@ export interface SealedDevice {
   isPullingAll?: true;
   /** Items that couldn't be verified since such a pull last began, beyond those that are recorded. One pulled twice counts twice */
   unverifiedMore?: number;
+  /** The step of joining that comes next (sealedJoinRules.ts). Without one, that is done */
+  joinStage?: 'prepare' | 'pull' | 'compare';
+  /** The server's time of the wrapped key when it was last read or written. Opaque: compared, and sent back */
+  keyUpdatedAt?: string;
+  /** What the server is to be sent first of all, once it can be */
+  owedKey?: OwedKey;
+  /** What was owed was dropped, as another device had changed the password meanwhile: the server's key opens with that one */
+  passwordChangedElsewhere?: true;
+}
+
+/**
+ * This very key, wrapped with a password that the server doesn't know of yet. It is stored in
+ * place of the password, which is kept nowhere.
+ */
+export interface OwedKey {
+  wrappedKey: string;
+  /** The server's time of the key that it is to replace, and of no later one. Unknown, it replaces any */
+  keyUpdatedAt?: string;
+  /** What was owed before it, and may have been stored all the same: the server's key is then still this device's */
+  earlier?: string[];
+}
+
+/** What is remembered of an account by its user id, for as long as the vault exists: joining, leaving or changing it takes nothing away */
+export interface SeenAccount {
+  /** The highest that a server has named for a sealed copy */
+  generation: number;
+  /** This device has joined it once */
+  hasJoined?: true;
+}
+
+/**
+ * A key that this device made for the account, from before it is sent until this device has
+ * joined with it: the first one, or that of a copy which a move prepares. If the vault names it,
+ * it was stored, whatever became of the reply.
+ */
+export interface MoveRecord {
+  /** Under this vault's master key, as JSON, like `wrappedSyncKey` */
+  wrappedPendingKey: string;
+  generation: number;
+  keyId: string;
+  purpose: 'firstKey' | 'upgrade' | 'replaceKey';
+  /** The server's name for the move. A first key needs none */
+  moveId?: string;
+  /** Opaque position in the copy that is moved */
+  cursor?: string;
+  /** The time of the wrapped key from before the move, which its commit is to replace */
+  keyUpdatedAt?: string;
+}
+
+/** What became of an item or a file in a move. Its place is `moveItemKey`, and it says nothing of what is in it */
+export interface MoveItem {
+  state: 'taken' | 'absent' | 'cannotConvert';
+  /** For `cannotConvert` */
+  reason?: string;
 }
 
 export type SealedKind = 'note' | 'version' | 'search';
@@ -131,7 +185,8 @@ export interface LostUploads {
   lost: number;
 }
 
-export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | { sent: true };
+/** `brought`: the pull of this joining had something under that name, so it isn't to be sent for being missing there */
+export type SealedSyncRecord = SealedDevice | UnverifiedItem | HeldBackItem | LostUploads | { sent: true } | { brought: true };
 
 // Current sync status for UI display
 export interface SyncStatus {
