@@ -50,6 +50,7 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
   const followed = new Set<string>();
   let seen = 0;
   let limit: number | undefined;
+  run.hasAll = false;
   for (let hasMore = true; hasMore;) {
     followed.add(cursor);
     const page = await pullItems(run.server, run.vault, cursor);
@@ -61,8 +62,8 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
     await pullAnswered(run);
     run.outcome.inboxCount = page.inboxCount;
     await applyPage(run, page.items);
-    for (const { kind, id, rev } of page.unreadable) {
-      if (id && (kind === 'note' || kind === 'version' || kind === 'search')) await reportUnverified(run, { kind, id, rev, reason: 'unreadable' });
+    for (const { kind, id, rev, noteId } of page.unreadable) {
+      if (id && (kind === 'note' || kind === 'version' || kind === 'search')) await reportUnverified(run, { kind, id, rev, ...noteOf(kind, noteId), reason: 'unreadable' });
       else run.outcome.nameless++;
     }
     ({ nextCursor: cursor, hasMore } = page);
@@ -70,7 +71,11 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
     await storeIn(run, tx => saveProgressIn(tx, { cursor, ...(isDone && { lastFullPull: new Date().toISOString(), isPullingAll: undefined }) }));
     onPage?.(page.items.length, page.remaining);
   }
+  run.hasAll = true;
 }
+
+/** The record of a version goes with its note, so it says which that is */
+const noteOf = (kind: SealedKind, noteId: string | null | undefined) => kind === 'version' && noteId ? { noteId } : {};
 
 async function applyPage(run: SealedRun, items: SealedItem[]): Promise<void> {
   const opened: Opened[] = [];
@@ -79,7 +84,7 @@ async function applyPage(run: SealedRun, items: SealedItem[]): Promise<void> {
     if (!isKnownKind(item)) continue;
     const result = await openSealed(item, run.keys);
     if (result.ok) opened.push({ item, body: result.body });
-    else await reportUnverified(run, { kind: item.kind, id: item.id, rev: item.rev, reason: result.refusal.reason });
+    else await reportUnverified(run, { kind: item.kind, id: item.id, rev: item.rev, ...noteOf(item.kind, item.noteId), reason: result.refusal.reason });
   }
   if (opened.length === 0) return;
 
@@ -111,7 +116,7 @@ export async function pullOne(run: SealedRun, kind: SealedKind, id: string): Pro
   if (!isKnownKind(item)) return 'unverified';
   const opened = await openSealed(item, run.keys);
   if (!opened.ok) {
-    await reportUnverified(run, { kind, id, rev: item.rev, reason: opened.refusal.reason });
+    await reportUnverified(run, { kind, id, rev: item.rev, ...noteOf(kind, item.noteId), reason: opened.refusal.reason });
     return 'unverified';
   }
   const { body } = opened;
@@ -139,6 +144,9 @@ export async function noteSkipped(run: SealedRun, noteId: string): Promise<void>
  * Ask for those notes. One that the server doesn't have goes up again as it is. This comes
  * after the pull, as that brings the deletion if there is one: marked as unsent before, a note
  * that was deleted elsewhere would come back.
+ *
+ * One that another device deletes just after the server's 404 does come back, on top of that
+ * deletion. That is accepted: no text is lost by it, and the note can be deleted again.
  */
 export async function askForSkipped(run: SealedRun): Promise<void> {
   const skipped = [...run.skipped];

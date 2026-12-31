@@ -55,6 +55,13 @@ async function keysOf(run: SealedRun, store: 'attachments' | 'note_versions' | '
   return keys;
 }
 
+/** How many notes aren't in the bin. Counted in parts, it is as good as exact: only a guard asks */
+export async function countLive(run: SealedRun): Promise<number> {
+  let count = 0;
+  for await (const part of notesInParts(run)) count += part.filter(({ note }) => !note.deleted).length;
+  return count;
+}
+
 // ---------------------------------------------------------------- What is to go up
 
 /** Files by id, each with the name that this device keeps it under */

@@ -12,14 +12,14 @@ import { MAX_HASH_CHAIN_LENGTH } from './crypto';
 import { requireMasterKey } from './keyManager';
 import { decidePull } from './pullRules';
 import { changeAnyway, revise } from './recordChange';
-import type { DeletionBody, NoteBody, VersionBody } from './sealedBody';
+import { asRead, RefusedBody, type DeletionBody, type NoteBody, type VersionBody } from './sealedBody';
 import { bodyOfNote, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
-import { storeIn, type SealedRun } from './sealedRun';
+import { readIn, type SealedRun } from './sealedRun';
 import {
   asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
 } from './sealedState';
-import { deleteUnreferencedAttachments } from './storageCleanupService';
+import { countLive } from './sealedWork';
 import { acceptedTokenOf, isInConflict, updateNoteStateIn } from './syncRepository';
 import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
@@ -55,12 +55,15 @@ const contentsOf = ({ content, tags, attachments, wordWrap, syntaxLanguage, colo
 
 const flagsOf = ({ pinned, archived, locked, deleted }: NoteBody) => JSON.stringify([pinned, archived, locked, deleted]);
 
-/** Nothing for a note that is stored in a way no body can have, which is then like no other */
+/**
+ * A note as it would come back from a server, without what every client drops in reading.
+ * Nothing for one that is stored in a way no body can have, which is then like no other.
+ */
 async function ownBody(run: SealedRun, note: Note): Promise<NoteBody | undefined> {
   try {
-    return await bodyOfNote(note, run.keys);
+    return asRead(await bodyOfNote(note, run.keys));
   } catch (error) {
-    if (error instanceof UnwritableItem) return undefined;
+    if (error instanceof UnwritableItem || error instanceof RefusedBody) return undefined;
     throw error;
   }
 }
@@ -270,8 +273,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             await removeNote(tx, id);
             await tx.objectStore(STORES.DELETIONS).put(deletionFrom({ kind: 'note', id }, body));
           },
-          // If the app closes before this, they are files that nothing names, as an interrupted save leaves them
-          after: async () => { shown(); run.outcome.pulled++; await deleteUnreferencedAttachments(files); },
+          // If the app closes before they are removed, nothing names them, as after an interrupted save
+          after: () => { shown(); run.outcome.pulled++; files.forEach(file => run.freed.add(file)); },
         };
       }
 
@@ -301,13 +304,12 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
 export async function deletionsToHold(run: SealedRun, deletions: { id: string; body: DeletionBody }[]): Promise<Set<string>> {
   const live: string[] = [];
   for (const { id, body } of deletions) {
-    const held = await storeIn(run, noteIn(id));
+    const held = await readIn(run, noteIn(id));
     if (held.note && !held.note.deleted && decidePull(await noteAsLocal(run.keys, held), asRemote(body)) === 'delete') live.push(id);
   }
   const budget = run.deletions;
   if (budget.limit === null && live.length > 0) {
-    const notes = await storeIn(run, tx => tx.objectStore(STORES.NOTES).getAll());
-    budget.limit = Math.max(MASS_DELETION_MINIMUM, Math.floor(notes.filter(note => !note.deleted).length * MASS_DELETION_SHARE));
+    budget.limit = Math.max(MASS_DELETION_MINIMUM, Math.floor(await countLive(run) * MASS_DELETION_SHARE));
   }
   budget.used += live.length;
   return new Set(budget.limit !== null && budget.used > budget.limit ? live : []);

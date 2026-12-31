@@ -269,6 +269,15 @@ it('another text under the same token takes the place of the one here, which sta
   expect((await versionsOf(note.id)).map(({ contentHash }) => contentHash)).toEqual([note.contentHash]);
 });
 
+it.each([
+  ['colour', { color: 'no colour' }], ['language', { syntaxLanguage: 'x'.repeat(300) }], ['wrap', { wordWrap: null }],
+])('a %s that no client reads back makes no copy of a note that comes back as it went up', async (_what, over) => {
+  const { id } = await noteService.createNote('text');
+  await getDB().put(STORES.NOTES, { ...(await noteOf(id))!, ...over } as Note);
+  for (let n = 0; n < 3; n++) expect(await synced(vault)).toMatchObject({ lostByServer: [], heldBack: [] });
+  expect(await versionsOf(id)).toEqual([]);
+});
+
 describe('a conflict that waits', () => {
   async function inConflict(): Promise<Note> {
     const [note] = await shared('base');

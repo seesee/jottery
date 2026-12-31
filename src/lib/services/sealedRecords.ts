@@ -104,24 +104,32 @@ const WITHOUT_COPY = new Set(['noHead', 'contradiction']);
 /**
  * Drop the records whose reason is gone. What the server refused is over once the item has
  * nothing to send, and a file once it was sent or nothing names it. A copy that doesn't open is
- * still there though, whatever this device has: that is over only when a good one comes.
+ * still there though, whatever this device has: that is over only when a good one comes, or for
+ * a version, when its note is gone.
  */
 async function dropSettled(run: SealedRun): Promise<void> {
   const unverified = await syncRepository.getUnverified();
-  const unsent = [
+  // A note may be still to come, or be there in a copy that doesn't open either
+  const badNotes = new Set(unverified.filter(({ kind }) => kind === 'note').map(({ id }) => id));
+  const badVersions = unverified.filter(({ kind, noteId }) => run.hasAll && kind === 'version' && noteId && !badNotes.has(noteId));
+  const records: { kind: SealedKind | 'file'; id: string; key: string; noteId?: string }[] = [
+    ...badVersions.map(({ kind, id, noteId }) => ({ kind, id, noteId, key: unverifiedKey(kind, id) })),
     ...(await syncRepository.getHeldBack()).map(({ kind, id }) => ({ kind, id, key: heldKey(kind, id) })),
     ...(await syncRepository.getLostUploads()).map(id => ({ kind: 'file' as const, id, key: lostUploadsKey(id) })),
     ...unverified.filter(({ kind, reason, isReplaced }) => kind !== 'file' && (isReplaced || WITHOUT_COPY.has(reason)))
       .map(({ kind, id }) => ({ kind, id, key: unverifiedKey(kind, id) })),
   ];
   const badFiles = unverified.filter(({ kind }) => kind === 'file').map(({ id }) => ({ id, key: unverifiedKey('file', id) }));
-  const named = await namedAmong(run, [...unsent.filter(({ kind }) => kind === 'file'), ...badFiles].map(({ id }) => id));
+  const named = await namedAmong(run, [...records.filter(({ kind }) => kind === 'file'), ...badFiles].map(({ id }) => id));
 
-  const isOver = async (tx: ReadTransaction, { kind, id }: typeof unsent[number]) => (kind === 'file' && !named.has(id)) || hasNothingToSend(tx, kind, id);
+  const isOver = async (tx: ReadTransaction, { kind, id, noteId }: typeof records[number]) => {
+    if (noteId) return await tx.objectStore(STORES.NOTES).getKey(noteId) === undefined;
+    return (kind === 'file' && !named.has(id)) || hasNothingToSend(tx, kind, id);
+  };
   const over = badFiles.filter(({ id }) => !named.has(id)).map(({ key }) => key);
   const settled = await readIn(run, async tx => {
     const all = [];
-    for (const record of unsent) if (await isOver(tx, record)) all.push(record);
+    for (const record of records) if (await isOver(tx, record)) all.push(record);
     return all;
   });
   if (over.length + settled.length === 0) return;

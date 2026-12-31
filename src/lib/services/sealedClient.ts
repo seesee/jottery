@@ -606,7 +606,7 @@ export async function* pushItems(server: SealedServer, vault: VaultRef, items: S
 export interface SealedPage {
   items: SealedItem[];
   /** Entries that are no items, with as much of their names as could be read. They don't cost the rest of the page */
-  unreadable: { kind?: string; id?: string; rev?: string }[];
+  unreadable: { kind?: string; id?: string; rev?: string; noteId?: string }[];
   nextCursor: string;
   hasMore: boolean;
   /** How many items are after this page */
@@ -630,8 +630,8 @@ function readPage(value: unknown, cursor: string, limit: number): SealedPage | u
       page.items.push(item);
       continue;
     }
-    const { kind, id, rev } = asObject(entry) ?? {};
-    page.unreadable.push({ ...(isKind(kind) && { kind }), ...(isId(id) && { id }), ...(isTag(rev) && { rev }) });
+    const { kind, id, rev, noteId } = asObject(entry) ?? {};
+    page.unreadable.push({ ...(isKind(kind) && { kind }), ...(isId(id) && { id }), ...(isTag(rev) && { rev }), ...(isId(noteId) && { noteId }) });
   }
   return page;
 }

@@ -382,6 +382,9 @@ export async function readBody(
 
 // ---------------------------------------------------------------- Writing
 
+/** A body of this device's as every client reads it. Throws as writeBody does */
+export const asRead = (body: NoteBody): NoteBody => decode('note', writeBody(body)) as NoteBody;
+
 /** Fields not known here, written back. They can't stand in for a known one that is absent */
 function writeFields(fields: Fields, { extra, ...values }: Extra): Record<string, unknown> {
   const known = values as Record<string, unknown>;

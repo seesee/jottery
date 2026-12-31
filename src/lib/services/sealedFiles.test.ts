@@ -140,6 +140,21 @@ describe('a file that the server doesn\'t take', () => {
     expect((await synced(vault)).heldBack).toMatchObject([{ kind: 'file', id: files[0].id, reason: 'bad_request' }]);
   });
 
+  it.each([503, 500])('for want of room is still what the outcome says if the pull then ends with a %i, but not if the device is revoked', async status => {
+    await noteWith('one');
+    vault.server.before = async request => isPut(request) ? json({ code: 'storage_quota_exceeded' }, 507)
+      : request.path === '/api/v2/sync/pull' ? json({}, status) : undefined;
+    const outcome = await syncSealed(vault.account);
+    expect(outcome.stopped).toBe('overQuota');
+    expect(outcome.hasPulled).toBeUndefined();
+    await noteWith('two');
+    vault.server.after = async request => {
+      if (isPut(request)) vault.server.revoke(vault.account);
+      return undefined;
+    };
+    expect((await syncSealed(vault.account)).stopped).toBe('revoked');
+  });
+
   it('for want of room is held back for a day, with that as the reason, and the notes go without it', async () => {
     const gone = await noteService.createNote('gone');
     await synced(vault);

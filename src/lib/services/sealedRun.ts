@@ -159,6 +159,10 @@ export interface SealedRun {
   givenUp: Set<string>;
   /** Whether something is to go up in another round */
   hasMoreToPush: boolean;
+  /** Files of notes that were deleted by another device, to be removed at the end if nothing else names them */
+  freed: Set<string>;
+  /** Whether the last pull has got to its end, so that what isn't here isn't still to come */
+  hasAll: boolean;
   /** Files the server says it lacks, though items that it has name them */
   missing: Set<string>;
   /** Files sent in this sync. A server that lacks one of them all the same gets it from the next */
@@ -193,6 +197,8 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     deletions: { used: 0, limit: null },
     givenUp: new Set(),
     hasMoreToPush: false,
+    freed: new Set(),
+    hasAll: false,
     missing: new Set(),
     sentFiles: new Set(),
     lostUploads: [],
@@ -224,7 +230,7 @@ export async function checkVault({ server, vault }: Pick<SealedRun, 'server' | '
 
 // ---------------------------------------------------------------- Storing
 
-type RunStore = 'notes' | 'note_versions' | 'sync_metadata' | 'sealed_sync' | 'deletions' | 'saved_searches' | 'attachments';
+type RunStore = 'notes' | 'note_versions' | 'sync_metadata' | 'sealed_sync' | 'deletions' | 'saved_searches' | 'attachments' | 'thumbnails';
 export type RunTransaction = Pick<IDBPTransaction<JotteryDB, RunStore[], 'readwrite'>, 'objectStore'>;
 
 /** What a transaction for reading has, and one for writing too */
@@ -248,7 +254,7 @@ export function storeIn<Result>(
   write: (tx: RunTransaction) => Promise<Result>,
   { withFiles = false }: { withFiles?: boolean } = {}
 ): Promise<Result> {
-  return writeTogether(withFiles ? [...RUN_STORES, STORES.ATTACHMENTS] : RUN_STORES, async tx => {
+  return writeTogether(withFiles ? [...RUN_STORES, STORES.ATTACHMENTS, STORES.THUMBNAILS] : RUN_STORES, async tx => {
     await requireJoining(run, tx);
     return write(tx);
   });

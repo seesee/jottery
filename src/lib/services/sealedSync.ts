@@ -9,7 +9,7 @@
 
 import { SyncStopped, checkVault, emptyOutcome, goOnWithout, isPassing, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
 import { SealedSyncError, type SealedServer } from './sealedClient';
-import { fetchFiles } from './sealedFiles';
+import { fetchFiles, removeFreed } from './sealedFiles';
 import { askForSkipped, pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
 import { readRecords } from './sealedRecords';
@@ -53,12 +53,18 @@ export async function runToEnd(server: SealedServer, steps: (run: SealedRun) => 
     await steps(run);
   } catch (error) {
     const stop = await reasonFor(error, run);
-    outcome.stopped = stop?.reason ?? 'failed';
-    outcome.retryAfterSeconds = stop?.retryAfterSeconds;
+    // The person can do something about a full account, and that comes before what passes by itself
+    if (!stop || !isPassing(stop) || outcome.stopped !== 'overQuota') {
+      outcome.stopped = stop?.reason ?? 'failed';
+      outcome.retryAfterSeconds = stop?.retryAfterSeconds;
+    }
     if (!stop || stop.reason === 'failed') outcome.error = error;
   }
   // What is known not to be in step is told however the sync ended, but not of another account
-  if (run && outcome.stopped !== 'left') await readRecords(run).catch(() => {});
+  if (run && outcome.stopped !== 'left') {
+    await removeFreed(run).catch(() => {});
+    await readRecords(run).catch(() => {});
+  }
   return outcome;
 }
 

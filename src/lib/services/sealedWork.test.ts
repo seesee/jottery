@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
-import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, sealed, sealedDeletion, serverBody, synced, token, type JoinedVault } from '../../test/sealedVault';
+import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, sealed, sealedDeletion, serverBody, synced, token, versionBody, type JoinedVault } from '../../test/sealedVault';
 import type { Note, NoteVersion } from '../types';
 import { attachmentService } from './attachmentService';
 import { resolveKeepServer } from './conflictService';
@@ -238,6 +238,44 @@ describe('a record of what isn\'t in step', () => {
     vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone'), ...head!.hashChain]));
     expect((await synced(vault)).heldBack).toEqual([]);
     expect(await syncRepository.getHeldBack()).toEqual([]);
+  });
+
+  describe('of a bad copy of a version', () => {
+    async function badVersion(isItem: boolean): Promise<Note> {
+      const { id } = await noteService.createNote('one');
+      await synced(vault);
+      const item = await sealed(vault.keys, versionBody({ noteId: id }));
+      vault.server.plant(vault.account, isItem ? { ...item, data: item.data.replace(/^..../, 'AAAA') } : { ...item, ancestors: 'none' as never });
+      expect((await synced(vault)).unverified).toMatchObject([{ kind: 'version', id: ID(30) }]);
+      expect((await synced(vault)).unverified).toHaveLength(1);
+      return (await noteOf(id))!;
+    }
+
+    it.each([true, false])('is over once another device has deleted the note (an item: %s)', async isItem => {
+      const note = await badVersion(isItem);
+      vault.server.vaultOf(vault.account).items.delete(`version ${ID(30)}`);
+      vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone'), ...note.hashChain!]));
+      expect((await synced(vault)).unverified).toEqual([]);
+      expect(await syncRepository.getUnverified()).toEqual([]);
+    });
+
+    it('is over once the note was deleted for good here', async () => {
+      const note = await badVersion(true);
+      await noteService.permanentlyDeleteNote(note.id);
+      expect((await synced(vault)).unverified).toEqual([]);
+    });
+
+    it('stays while the note may be still to come, or didn\'t open either', async () => {
+      const spoilt = async (item: ReturnType<typeof sealed>) => ({ ...await item, data: (await item).data.replace(/^..../, 'AAAA') });
+      vault.server.plant(vault.account, await spoilt(sealed(vault.keys, versionBody({ noteId: ID(1) }))));
+      for (let n = 0; n < 120; n++) vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: ID(500 + n) })));
+      vault.server.plant(vault.account, await spoilt(sealed(vault.keys, noteBody())));
+      let pulls = 0;
+      vault.server.before = async request => isPull(request) && ++pulls === 2 ? json({}, 500) : undefined;
+      expect((await syncSealed(vault.account)).unverified).toMatchObject([{ kind: 'version' }]);
+      const { unverified } = await synced(vault);
+      expect(unverified.map(({ kind }) => kind).sort()).toEqual(['note', 'version']);
+    });
   });
 
   it('of an answer that was no answer is over once nothing is unsent, but of a copy that doesn\'t open only once a good one comes', async () => {

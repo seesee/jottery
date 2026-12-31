@@ -639,7 +639,7 @@ describe('a page', () => {
     ['a noteId that is no id', { noteId: 5 }, {}],
     ['no noteId', { noteId: undefined }, {}],
     ['no noteId though it is a version', { kind: 'version', noteId: null }, { kind: 'version' }],
-    ['a version that is gone', { kind: 'version', noteId: ID(1), gone: true }, { kind: 'version' }],
+    ['a version that is gone', { kind: 'version', noteId: ID(1), gone: true }, { kind: 'version', noteId: ID(1) }],
   ])('names an item with %s, and has the rest', async (_name, change, known) => {
     script(json(page([{ ...onWire(item(1)), ...change }, onWire(item(2))])));
     const { items, unreadable } = await pullItems(SERVER, VAULT, '');

@@ -104,6 +104,8 @@ export interface UnverifiedItem {
   id: string;
   /** The server's name for the revision, if it gave one. A file has none */
   rev?: string;
+  /** For a version: the note that the server says it is of */
+  noteId?: string;
   reason: string;
   /** The person chose this device's copy, so the next push says that it knows that revision */
   isReplaced?: true;

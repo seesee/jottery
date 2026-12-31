@@ -11,7 +11,7 @@ import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
 import { accuse, clearRecordsIn, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
 import { goOnWithout, isPassing, putRecords, stopFor, storeIn, type SealedRun, type SyncStopped } from './sealedRun';
 import { noteIn } from './sealedState';
-import { filesOf, filesToSend, lackingFiles, type Files } from './sealedWork';
+import { filesOf, filesToSend, lackingFiles, namedAmong, type Files } from './sealedWork';
 import { heldKey, lostUploadsKey, sentKey } from './syncRepository';
 
 /**
@@ -193,4 +193,29 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
     run.outcome.arrivedFiles.push(key);
   }, { withFiles: true });
   return 'stored';
+}
+
+// ---------------------------------------------------------------- Removing
+
+/**
+ * Remove the files of notes that another device deleted, unless something still names them. That
+ * takes a look at the whole vault, so it is done once, and in parts. What the person changes
+ * meanwhile bears a later time, and is looked at again as the files go.
+ */
+export async function removeFreed(run: SealedRun): Promise<void> {
+  const freed = [...run.freed];
+  run.freed.clear();
+  const since = new Date().toISOString();
+  const named = await namedAmong(run, freed);
+  const free = freed.filter(id => !named.has(id));
+  if (free.length === 0) return;
+  await storeIn(run, async tx => {
+    const changed = await tx.objectStore(STORES.NOTES).index('modifiedAt').getAll(IDBKeyRange.lowerBound(since));
+    const inUse = new Set(changed.flatMap(note => filesOf({ note })).map(({ id }) => id));
+    for (const id of free) {
+      if (inUse.has(id)) continue;
+      await tx.objectStore(STORES.ATTACHMENTS).delete(id);
+      await tx.objectStore(STORES.THUMBNAILS).delete(id);
+    }
+  }, { withFiles: true });
 }
