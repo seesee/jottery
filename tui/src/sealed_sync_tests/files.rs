@@ -457,3 +457,48 @@ fn files_go_and_come_one_at_a_time() {
     account.device().sync();
     assert_eq!(running.lock().unwrap().1, 1);
 }
+
+/// Reading every note and version to see what names a file takes long in a large vault, so it is
+/// done once for all files, whatever is wrong with them.
+#[test]
+fn all_notes_are_read_once_for_however_many_files() {
+    use crate::repository::sealed_work::LOOKS;
+    let looks = [1u32, 6].map(|count| {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "One");
+        // Too large, lost on the way, not what they claim to be, and good ones that are lacking
+        account.server.store().upload_limit = 1;
+        for number in 0..count {
+            device.attach(&id(1), &format!("a file that is refused, {number}"));
+            let mut body = note_body(&id(10 + number), "Theirs", &[&token("a")]);
+            let bad = account.put_file(&format!("bad {number}"));
+            account.server.vault(&account.on_server, |vault| vault.blobs.insert(bad.id.clone(), vec![0; 100]));
+            body.attachments = vec![account.put_file(&format!("good {number}")), bad];
+            account.put_note(body);
+        }
+        LOOKS.set(0);
+        let outcome = device.sync();
+        assert_eq!(outcome.held_back.len(), count as usize);
+        assert_eq!(outcome.unverified.len(), count as usize);
+        assert_eq!(device.count("attachments"), 2 * count as i64);
+        LOOKS.get()
+    });
+    assert_eq!(looks[0], looks[1]);
+    assert!(looks[0] <= 1, "{looks:?}");
+}
+
+/// The records go once nothing names the files, all of them in one look.
+#[test]
+fn what_was_wrong_with_files_is_forgotten_once_nothing_names_them() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.write(&id(2), "Two");
+    account.server.store().upload_limit = 1;
+    let files = [device.attach(&id(1), "refused"), device.attach(&id(1), "refused too"), device.attach(&id(2), "and this")];
+    assert_eq!(device.sync().held_back.len(), 3);
+    device.purge(&id(1));
+    let outcome = device.sync();
+    assert_eq!(outcome.held_back.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), [files[2].clone()]);
+}

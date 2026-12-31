@@ -5,6 +5,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 
+use super::files::Unnamed;
 use super::run::{Accused, Run, StopReason, SyncStopped};
 use crate::repository::sealed::{HeldBackItem, ItemKind, UnverifiedItem, CONTRADICTION, NO_HEAD};
 use crate::sealed_items::SealedItem;
@@ -117,26 +118,23 @@ impl Run<'_> {
     /// whatever this device has: that is over only when a good one comes.
     pub fn read_records(&mut self) -> Result<()> {
         let is_refusal = |item: &UnverifiedItem| {
-            item.kind != ItemKind::File && (item.is_replaced || item.reason == NO_HEAD || item.reason == CONTRADICTION)
+            item.is_replaced || item.reason == NO_HEAD || item.reason == CONTRADICTION
         };
         let sealed = self.sealed();
         let (held_back, unverified, lost) = self.read(|| Ok((sealed.held_back()?, sealed.unverified()?, sealed.lost_uploads()?)))?;
 
-        // Each by itself, as looking for a file's name goes through every note
-        for item in &held_back {
+        let kept: Vec<&str> = held_back.iter().filter(|item| item.kind == ItemKind::File).map(|item| item.id.as_str())
+            .chain(lost.iter().map(String::as_str)).collect();
+        let bad: Vec<&str> = unverified.iter().filter(|item| item.kind == ItemKind::File).map(|item| item.id.as_str()).collect();
+        self.forget_files_that_are_over(&kept, &bad)?;
+        for item in held_back.iter().filter(|item| item.kind != ItemKind::File) {
             if self.read(|| self.has_nothing_to_send(item.kind, &item.id))? {
                 // It may have been changed since
                 self.store(|run| if run.has_nothing_to_send(item.kind, &item.id)? { run.sealed().release(item.kind, &item.id) } else { Ok(()) })?;
             }
         }
-        for id in &lost {
-            if self.read(|| self.has_nothing_to_send(ItemKind::File, id))? {
-                self.store(|run| run.sealed().forget_lost_uploads(id))?;
-            }
-        }
-        for item in &unverified {
+        for item in unverified.iter().filter(|item| item.kind != ItemKind::File) {
             let is_over = |run: &Self| match item.kind {
-                ItemKind::File => Ok(!run.sealed().is_file_named(&item.id)?),
                 ItemKind::Version if run.is_note_gone(item)? => Ok(true),
                 _ => Ok(is_refusal(item) && run.has_nothing_to_send(item.kind, &item.id)?),
             };
@@ -147,6 +145,38 @@ impl Run<'_> {
 
         (self.outcome.held_back, self.outcome.unverified) = self.read(|| Ok((sealed.held_back()?, sealed.unverified()?)))?;
         Ok(())
+    }
+
+    /// Forget what was wrong with files that were sent since, are no longer here, or that nothing
+    /// names. `kept` are those that didn't go up, and `bad` those that came as something else.
+    fn forget_files_that_are_over(&mut self, kept: &[&str], bad: &[&str]) -> Result<()> {
+        if kept.is_empty() && bad.is_empty() {
+            return Ok(());
+        }
+        let unnamed = Unnamed::of(self, || Ok(kept.iter().chain(bad).map(|id| id.to_string()).collect()))?;
+        let over = |run: &Self| -> Result<(Vec<String>, Vec<String>)> {
+            let unnamed = unnamed.still(run)?;
+            let is_unnamed = |id: &str| unnamed.is_some_and(|unnamed| unnamed.contains(id));
+            let mut unkept = Vec::new();
+            for id in kept {
+                if is_unnamed(id) || run.files().is_pushed(id)? || !run.files().is_held(id)? {
+                    unkept.push(id.to_string());
+                }
+            }
+            Ok((unkept, bad.iter().filter(|id| is_unnamed(id)).map(|id| id.to_string()).collect()))
+        };
+        // Most syncs have nothing to forget, and needn't write
+        if self.read(|| over(self))? == Default::default() {
+            return Ok(());
+        }
+        self.store(|run| {
+            let (kept, bad) = over(run)?;
+            for id in kept {
+                run.sealed().release(ItemKind::File, &id)?;
+                run.sealed().forget_lost_uploads(&id)?;
+            }
+            bad.iter().try_for_each(|id| run.sealed().forget_unverified(ItemKind::File, id))
+        })
     }
 
     /// Whether the note of a version is gone from the server, by all that this sync has heard, and
@@ -161,7 +191,8 @@ impl Run<'_> {
 
     fn has_nothing_to_send(&self, kind: ItemKind, id: &str) -> Result<bool> {
         Ok(match kind {
-            ItemKind::File => self.files().is_pushed(id)? || !self.files().is_held(id)? || !self.sealed().is_file_named(id)?,
+            // Those have their own rule
+            ItemKind::File => false,
             ItemKind::Version => self.versions().held(id, self.key)?.is_none_or(|version| version.is_sent),
             ItemKind::Note => {
                 let note = self.notes().held(id, self.key)?;

@@ -58,6 +58,12 @@ fn attachments_in(json: &str) -> Vec<Attachment> {
     serde_json::from_str(json).unwrap_or_default()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How often all notes and versions were read to see what names a file
+    pub static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl SealedSyncRepository<'_> {
     /// One part of what a query gives, with the id that each row starts with. `query` has a
     /// condition on that id last, as `after`, and is in its order. None once there is no more.
@@ -196,6 +202,10 @@ impl SealedSyncRepository<'_> {
             }
             NamedBy::Versions => "SELECT version_key, attachments FROM note_versions WHERE version_key > ?1 ORDER BY version_key",
         };
+        #[cfg(test)]
+        if place.as_ref().is_some_and(|place| place.0.is_empty()) && of == NamedBy::Notes {
+            LOOKS.set(LOOKS.get() + 1);
+        }
         let part = self.part(place, query, |row| row.get::<_, String>(1))?;
         for text in part.iter().flatten().filter(|text| *text != "[]") {
             files.retain(|id| !text.contains(id.as_str()));
@@ -218,16 +228,21 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
-    /// Whether anything here still names a file: a note, a version, or the other side of a
-    /// conflict
-    pub fn is_file_named(&self, id: &str) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM notes WHERE instr(attachments, ?1) > 0)
-                 OR EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?1) > 0)
-                 OR EXISTS (SELECT 1 FROM note_sync_metadata WHERE last_sync_status = 'conflict' AND instr(conflict_data, ?1) > 0)",
-            params![id],
-            |row| row.get(0),
-        )?)
+    /// Whether one of these notes, or the other side of a conflict of theirs, names a file
+    pub fn do_name_file(&self, note_ids: &[String], id: &str) -> Result<bool> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND instr(attachments, ?2) > 0)
+                 OR EXISTS (
+                    SELECT 1 FROM note_sync_metadata
+                    WHERE note_id = ?1 AND last_sync_status = 'conflict' AND instr(conflict_data, ?2) > 0
+                 )",
+        )?;
+        for note_id in note_ids {
+            if stmt.query_row(params![note_id, id], |row| row.get(0))? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

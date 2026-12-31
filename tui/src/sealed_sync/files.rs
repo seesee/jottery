@@ -259,7 +259,7 @@ pub fn fetch_files(run: &mut Run<'_>) -> Result<()> {
             if run.has_ended_fetching || run.given_up.contains(&name) {
                 continue;
             }
-            match fetch_file(run, &file) {
+            match fetch_file(run, &file, &note_ids) {
                 Ok(is_there) => {
                     has_just_failed = false;
                     run.link.refused_uploads().sealed_files.of(&run.joining).failed_last.remove(&file.id);
@@ -290,7 +290,7 @@ pub fn fetch_files(run: &mut Run<'_>) -> Result<()> {
 }
 
 /// Whether the file is here now, or nobody wants it any more.
-fn fetch_file(run: &mut Run<'_>, file: &Attachment) -> Result<bool> {
+fn fetch_file(run: &mut Run<'_>, file: &Attachment, note_ids: &[String]) -> Result<bool> {
     let not_there = |run: &Run<'_>| {
         run.link.refused_uploads().sealed_files.of(&run.joining).absent.insert(file.id.clone());
     };
@@ -320,8 +320,8 @@ fn fetch_file(run: &mut Run<'_>, file: &Attachment) -> Result<bool> {
     let encrypted = run.files().encrypted(&file.id, &file.filename, &file.mime_type, size, &data, run.key)?;
     drop(data);
     run.store(|run| {
-        // The user may have removed it meanwhile
-        if !run.sealed().is_file_named(&file.id)? {
+        // The user may have removed it meanwhile. If another note has it now, the next sync sees that
+        if !run.sealed().do_name_file(note_ids, &file.id)? {
             return Ok(());
         }
         if !run.files().is_held(&file.id)? {
@@ -336,23 +336,43 @@ fn fetch_file(run: &mut Run<'_>, file: &Attachment) -> Result<bool> {
 
 // ---------------------------------------------------------------- Files of notes that are gone
 
-/// Remove the files that only removed notes had. Whether nothing else names one takes reading
-/// every note and version, so that is done once, for all of them, and holds nobody up. If the
-/// vault has changed by the end of it, they wait for the next sync, as the change may name one.
+/// Files that nothing names, as long as the vault doesn't change
+pub struct Unnamed {
+    files: HashSet<String>,
+    vault: (i64, u64),
+}
+
+impl Unnamed {
+    /// Those of `files` that nothing names. That takes reading every note and version, so it's
+    /// done once for all of them, outside of any transaction that writes, and holds nobody up.
+    pub fn of(run: &Run<'_>, files: impl FnOnce() -> Result<HashSet<String>>) -> Result<Self> {
+        let sealed = run.sealed();
+        let (mut files, vault) = run.read(|| Ok((files()?, sealed.state_of_vault()?)))?;
+        if !files.is_empty() {
+            for of in [NamedBy::Notes, NamedBy::Versions] {
+                let mut place = Place::start();
+                while run.read(|| sealed.drop_named(&mut files, of, &mut place))? {}
+            }
+        }
+        Ok(Self { files, vault })
+    }
+
+    /// The same in the transaction that goes by it. None if the vault has changed since, as the
+    /// change may name one: they wait for the next sync.
+    pub fn still(&self, run: &Run<'_>) -> Result<Option<&HashSet<String>>> {
+        Ok((run.sealed().state_of_vault()? == self.vault).then_some(&self.files))
+    }
+}
+
+/// Remove the files that only removed notes had.
 pub fn remove_freed(run: &mut Run<'_>) -> Result<()> {
     let sealed = run.sealed();
-    let (mut unnamed, before) = run.read(|| Ok((sealed.freed_files()?, sealed.state_of_vault()?)))?;
-    if unnamed.is_empty() {
+    if run.read(|| sealed.freed_files())?.is_empty() {
         return Ok(());
     }
-    for of in [NamedBy::Notes, NamedBy::Versions] {
-        let mut place = Place::start();
-        while run.read(|| sealed.drop_named(&mut unnamed, of, &mut place))? {}
-    }
-    run.store(|run| {
-        if run.sealed().state_of_vault()? != before {
-            return Ok(());
-        }
-        run.sealed().remove_freed_files(&unnamed)
+    let unnamed = Unnamed::of(run, || sealed.freed_files())?;
+    run.store(|run| match unnamed.still(run)? {
+        Some(unnamed) => run.sealed().remove_freed_files(unnamed),
+        None => Ok(()),
     })
 }
