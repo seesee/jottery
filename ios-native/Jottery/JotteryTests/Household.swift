@@ -16,53 +16,10 @@ final class Household: @unchecked Sendable {
         init(_ description: String) { self.description = description }
     }
 
-    /// Whoever typed over it had it in front of them, on the device that it had never left, and no
-    /// version of it was made: there's one of a state that is sent, but none as an editor closes.
-    enum Unkept: String {
-        case anImport = "typed over before it was sent: an import"
-        case closed = "typed over before it was sent: a sitting that ended with the app"
-        case earlier = "typed over before it was sent: an earlier sitting"
-    }
-
-    /// A text that somebody typed, which has to be somewhere for ever, unless one of these says why not.
-    /// Each is noted as it happens, and only of a text that was seen to be there right before.
-    struct Typed {
-        let mark: String
-        let by: String
-        var isImported = false
-        /// The server took a state of a note with it, so there has to be a version.
-        var isSent = false
-        /// Somebody chose another device's deletion over it, in a conflict.
-        var isGivenUp = false
-        /// Its save got to the end.
-        var isSaved = false
-        /// By the same person, on the same device, in the same sitting: never saved, or until a save of
-        /// what is there instead had got to the end.
-        var isTypedOver = false
-        /// The app was closed, or the device lost, with it on the screen and not saved.
-        var isUnsaved = false
-        /// An import that was skipped, so it was never here.
-        var isSkipped = false
-        var unkept: Unkept?
-        /// Notes that had it in their history. Only their deletion may take it out again.
-        var inHistoryOf: Set<String> = []
-        /// Somebody who had it on their device deleted its note for good.
-        var isDeleted = false
-        /// Its note was deleted for good by somebody who hadn't got this version, which was elsewhere then.
-        var wentUnseen = false
-        /// It was only on a device that was lost.
-        var isLeft = false
-        /// The app was closed in the middle of the sitting.
-        var isCutOff = false
-    }
-
     struct Editor {
         var loaded: NoteEditorFields
         var fields: NoteEditorFields
-        /// Typed in this sitting, and not typed over.
-        var fresh: [Int] = []
-        /// Typed over on the screen, and still in the stored note until this is saved.
-        var typedOver: [(text: Int, isFresh: Bool)] = []
+        var sitting = HouseholdTexts.Sitting()
         var id: String { loaded.noteId }
     }
 
@@ -85,7 +42,7 @@ final class Household: @unchecked Sendable {
 
     private(set) var members: [Member] = []
     private(set) var log: [String] = []
-    private(set) var typed: [Typed] = []
+    private var texts = HouseholdTexts()
     /// Notes that somebody deleted for good. One that others had changed meanwhile can be back.
     private(set) var deleted: Set<String> = []
     /// Files that were only on a device that was lost: a note can go up before its file has.
@@ -142,11 +99,8 @@ final class Household: @unchecked Sendable {
     private func say(_ what: String, _ member: Member? = nil) { log.append("\(member?.name ?? "-") \(what)") }
     private func short(_ id: String) -> String { String(id.prefix(4)) }
 
-    /// Text that is like no other, by its place in `typed`.
-    private func text(_ member: Member, isImported: Bool = false) -> Int {
-        typed.append(Typed(mark: "<\(typed.count)>", by: member.name, isImported: isImported))
-        return typed.count - 1
-    }
+    private func mark(_ text: Int) -> String { HouseholdTexts.mark(text) }
+    private func marks(_ text: String) -> [Int] { HouseholdTexts.marks(text) }
 
     private func file(_ member: Member, _ ending: String = "txt") throws -> AttachmentRef {
         number += 1
@@ -208,16 +162,16 @@ final class Household: @unchecked Sendable {
 
         switch act {
         case .write:
-            let text = text(member)
+            let text = texts.new(by: member.name)
             let files = chance(0.3) ? [try file(member)] : []
-            let note = try repo.create(content: typed[text].mark, tags: chance(0.5) ? [tag()] : [], attachments: files, key: key)
-            say("writes \(short(note.id)) \(typed[text].mark)", member)
+            let note = try repo.create(content: mark(text), tags: chance(0.5) ? [tag()] : [], attachments: files, key: key)
+            say("writes \(short(note.id)) \(mark(text))", member)
         case .draw:
-            let text = text(member)
+            let text = texts.new(by: member.name)
             let pages = [try file(member, "ink.png"), try file(member, "ink.png")]
-            let content = pages.reduce(typed[text].mark) { DrawingNoteText.appending($0, label: "Page", attachmentId: $1.id) }
+            let content = pages.reduce(mark(text)) { DrawingNoteText.appending($0, label: "Page", attachmentId: $1.id) }
             let note = try repo.create(content: content, attachments: pages, syntaxLanguage: NoteType.drawing, key: key)
-            say("draws \(short(note.id)) \(typed[text].mark)", member)
+            say("draws \(short(note.id)) \(mark(text))", member)
         case .type:
             if member.editor == nil { try openEditor(member) }
             try type(member, saves: chance(0.12) ? 20 + below(45) : 1 + below(3))
@@ -399,23 +353,23 @@ final class Household: @unchecked Sendable {
         // Best over what nobody else has
         let unsent = chance(0.6) ? try one(member) { !$0.locked && $0.needsSync } : nil
         let over = try unsent ?? (chance(0.7) ? one(member) { !$0.locked } : nil)
-        let text = text(member, isImported: true)
+        let text = texts.new(by: member.name, isImported: true)
         number += 1
         let file = ExportService.ExportAttachment(filename: "\(number).txt", mimeType: "text/plain", data: Data("file \(number)".utf8).base64EncodedString())
         // Before and after everything else
         let at = pick(["2026-01-05T10:00:00.000Z", "2099-01-05T10:00:00.000Z"])
         let note = ExportService.ExportNote(
-            id: over ?? UUID().uuidString.lowercased(), createdAt: at, modifiedAt: at, content: typed[text].mark, tags: [tag()],
+            id: over ?? UUID().uuidString.lowercased(), createdAt: at, modifiedAt: at, content: mark(text), tags: [tag()],
             attachments: chance(0.5) ? [file] : [], pinned: false, archived: false, locked: false, wordWrap: nil, syntaxLanguage: nil,
             showPreview: nil, color: nil
         )
-        say("imports \(typed[text].mark) over \(over.map(short) ?? "nothing"), \(strategy)", member)
+        say("imports \(mark(text)) over \(over.map(short) ?? "nothing"), \(strategy)", member)
         let result = try ImportService.importNotes(
             ExportService.ExportData(version: "1.0", exportDate: at, notes: [note]), strategy: strategy,
             noteRepo: member.device.notes, attachmentRepo: member.device.files, key: key
         )
         guard result.errors.isEmpty else { throw Trouble("the import failed: \(result.errors)") }
-        typed[text].isSkipped = result.imported == 0
+        if result.imported == 0 { texts.skips(text) }
     }
 
     private func search(_ member: Member) throws {
@@ -440,9 +394,9 @@ final class Household: @unchecked Sendable {
         try change()
         deletedFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(server.vault(of: member.device.account).blobs.keys))
         let left = Set(try notes(member).map(\.id))
-        for (id, _, texts) in seen where !left.contains(id) { for text in texts { typed[text].isDeleted = true } }
+        for (id, _, texts) in seen where !left.contains(id) { self.texts.deletes(texts) }
         let gone = Set(ids).subtracting(left)
-        for (id, texts) in elsewhere where gone.contains(id) { for text in texts { typed[text].wentUnseen = true } }
+        for (id, texts) in elsewhere where gone.contains(id) { self.texts.deletesUnseen(texts) }
         deleted.formUnion(gone)
     }
 
@@ -486,14 +440,11 @@ final class Household: @unchecked Sendable {
         try restore(backup, to: member.device)
         if !isJoinedFirst { try member.device.join() }
         lostFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(server.vault(of: old.account).blobs.keys))
-        let elsewhere = try everyText()
-        for text in here.flatMap(\.texts) where !elsewhere.contains(text) { typed[text].isLeft = true }
-        // The history may have been nowhere else, and the backup have the text all the same
         var inHistory = Set(try members.flatMap(textsHere).filter(\.isVersion).flatMap(\.texts))
         for case .version(let version) in try onServer().values { inHistory.formUnion(marks(version.content)) }
-        for text in here.filter(\.isVersion).flatMap(\.texts) where !inHistory.contains(text) {
-            (typed[text].inHistoryOf, typed[text].isSent) = ([], false)
-        }
+        texts.loses(
+            here.flatMap(\.texts), inHistory: here.filter(\.isVersion).flatMap(\.texts), elsewhere: try everyText(), inHistory: inHistory
+        )
     }
 
     // MARK: - The editor
@@ -509,12 +460,7 @@ final class Household: @unchecked Sendable {
     /// The app goes with an editor open, and with what wasn't saved.
     private func cutOff(_ member: Member) {
         guard let editor = member.editor else { return }
-        let shown = marks(editor.fields.content)
-        for (text, isFresh) in editor.typedOver where isFresh { typed[text].isCutOff = true }
-        for text in editor.fresh {
-            typed[text].isCutOff = true
-            if !typed[text].isSaved, shown.contains(text) { typed[text].isUnsaved = true }
-        }
+        texts.cutOff(editor.sitting, shown: marks(editor.fields.content))
         member.editor = nil
     }
 
@@ -524,34 +470,14 @@ final class Household: @unchecked Sendable {
         for save in 1...saves {
             try look(member)
             guard var editor = member.editor else { return }
-            let (text, isKeeping, before) = (text(member), chance(0.3), marks(editor.fields.content))
-            let mark = typed[text].mark
+            let (text, isKeeping, before) = (texts.new(by: member.name), chance(0.3), marks(editor.fields.content))
+            let mark = mark(text)
             editor.fields.content = isKeeping ? "\(editor.fields.content)\n\(mark)" : mark
             if save == 1 { say("types \(mark)\(saves > 1 ? " and \(saves - 1) more" : "") in \(short(editor.id))", member) }
-            if !isKeeping {
-                for old in before {
-                    let isFresh = editor.fresh.contains(old)
-                    if isFresh, !typed[old].isSaved { typed[old].isTypedOver = true } else { editor.typedOver.append((old, isFresh)) }
-                }
-                editor.fresh = []
-            }
-            editor.fresh.append(text)
+            texts.types(text, over: isKeeping ? nil : before, in: &editor.sitting)
             member.editor = editor
             // The last may still be unsaved when something else happens
             if save < saves || chance(savesLast) { guard try self.save(member) else { return } }
-        }
-    }
-
-    /// The save got to the end, so what was typed over is gone from the note, which had `before` until then.
-    private func excuse(_ typedOver: [(text: Int, isFresh: Bool)], in before: [Int], _ member: Member) {
-        for (old, isFresh) in typedOver where before.contains(old) {
-            // What was sent has a version, and so has another device's
-            guard typed[old].inHistoryOf.isEmpty, typed[old].by == member.name, !typed[old].isSent else { continue }
-            if isFresh {
-                typed[old].isTypedOver = true
-            } else if typed[old].unkept == nil {
-                typed[old].unkept = typed[old].isImported ? .anImport : typed[old].isCutOff ? .closed : .earlier
-            }
         }
     }
 
@@ -560,7 +486,7 @@ final class Household: @unchecked Sendable {
     private func save(_ member: Member) throws -> Bool {
         guard var editor = member.editor, editor.fields != editor.loaded else { return true }
         let (repo, stored) = (member.device.notes, try member.device.notes.get(id: editor.id, key: key))
-        if !editor.typedOver.isEmpty { try look(member) }
+        if !editor.sitting.typedOver.isEmpty { try look(member) }
         do {
             guard let latest = stored else { return false }
             let base = NoteEditorFields(note: editor.loaded.applied(to: latest))
@@ -568,9 +494,9 @@ final class Household: @unchecked Sendable {
         } catch let error as AppStateError where error.meansNewNote {
             return false
         }
-        excuse(editor.typedOver, in: stored.map { marks($0.content) } ?? [], member)
-        editor.typedOver = []
-        for text in marks(editor.fields.content) { typed[text].isSaved = true }
+        texts.saves(
+            marks(editor.fields.content), over: stored.map { marks($0.content) } ?? [], by: member.name, in: &editor.sitting
+        )
         guard let stored = try repo.get(id: editor.id, key: key) else { return true }
         editor.loaded = NoteEditorFields(note: stored)
         editor.fields = editor.loaded
@@ -596,7 +522,7 @@ final class Household: @unchecked Sendable {
         member.editor = nil
         guard let made, let note = try member.device.notes.get(id: made, key: key) else { return }
         let fields = NoteEditorFields(note: note)
-        member.editor = Editor(loaded: fields, fields: fields, fresh: editor.fresh)
+        member.editor = Editor(loaded: fields, fields: fields, sitting: .init(fresh: editor.sitting.fresh))
     }
 
     @MainActor private static func newNote(for editor: Editor, on device: SealedDevice) async throws -> String? {
@@ -619,7 +545,7 @@ final class Household: @unchecked Sendable {
         }
         let incoming = NoteEditorFields(note: note)
         if !isChanged {
-            if incoming != editor.loaded { editor.fresh = [] }
+            if incoming != editor.loaded { editor.sitting.fresh = [] }
             (editor.loaded, editor.fields) = (incoming, incoming)
         } else if incoming != editor.loaded {
             if incoming != editor.fields { try device.versions.createVersion(from: raw, reason: "pre-overwrite", key: key) }
@@ -647,7 +573,7 @@ final class Household: @unchecked Sendable {
             throw Trouble("the service doesn't know the conflict over \(short(id))")
         }
         if strategy == .keepServer, conflict.serverDeletedForGoodAt != nil, let note = try member.device.stored(id) {
-            for text in try marks(sealed: note.content) { typed[text].isGivenUp = true }
+            texts.givesUp(try marks(sealed: note.content))
         }
     }
 
@@ -891,11 +817,6 @@ final class Household: @unchecked Sendable {
 
     // MARK: - What is where
 
-    /// The texts that are in this one.
-    private func marks(_ text: String) -> [Int] {
-        text.split(separator: "<").compactMap { part in part.firstIndex(of: ">").flatMap { Int(part[..<$0]) } }
-    }
-
     private func marks(sealed text: String) throws -> [Int] {
         if let known = opened[text] { return known }
         let found = marks(try ChangeVault.opened(text))
@@ -920,14 +841,14 @@ final class Household: @unchecked Sendable {
     /// What has got into a history has to stay in one, and what was sent has to be in one.
     private func look(_ member: Member) throws {
         for note in try notes(member, { (!$0.needsSync || $0.onlyBinned) && !$0.deletedElsewhere }) where try member.device.sync.isJoined() {
-            for text in try marks(sealed: note.content) { typed[text].isSent = true }
+            texts.isSent(try marks(sealed: note.content))
         }
         // An edit that no server has had outlives a deletion
         for note in try notes(member, { !$0.needsSync && $0.deletedElsewhere }) {
-            let unsent = try marks(sealed: note.content).filter { !typed[$0].isSent && !typed[$0].isGivenUp }
-            guard unsent.isEmpty else { throw Trouble("an unsent edit went into the bin for a deletion: \(unsent.map { typed[$0].mark })") }
+            let unsent = texts.unsent(of: try marks(sealed: note.content))
+            guard unsent.isEmpty else { throw Trouble("an unsent edit went into the bin for a deletion: \(unsent)") }
         }
-        for (id, isVersion, texts) in try textsHere(member) where isVersion { for text in texts { typed[text].inHistoryOf.insert(id) } }
+        for (id, isVersion, texts) in try textsHere(member) where isVersion { self.texts.isInHistory(texts, of: id) }
     }
 
     private func everyText() throws -> Set<Int> {
@@ -944,26 +865,9 @@ final class Household: @unchecked Sendable {
 
     /// Those that are nowhere, and should be somewhere.
     func lostTexts() throws -> [String] {
-        let (there, server) = (try everyText(), try onServer())
-        return typed.enumerated().compactMap { index, text in
-            if text.isDeleted || text.isLeft || text.isSkipped || there.contains(index) { return nil }
-            if !text.inHistoryOf.isEmpty {
-                // A note's history goes with it, whether or not all of it had come to the device that deleted it
-                let isGone = text.wentUnseen && text.inHistoryOf.allSatisfy { id in
-                    if deleted.contains(id), case .deletion? = server["note \(id)"] { true } else { false }
-                }
-                guard isGone else { return "\(text.mark), which was in a history" }
-                Self.count("allowed: an old version that went with a note, unseen by who deleted it")
-                return nil
-            }
-            if text.isTypedOver { return nil }
-            if text.isUnsaved {
-                Self.count("allowed: on the screen and not saved as the app was closed")
-                return nil
-            }
-            guard let unkept = text.unkept else { return text.mark }
-            Self.count("allowed: \(unkept.rawValue)")
-            return nil
+        let server = try onServer()
+        return texts.lost(there: try everyText()) { id in
+            if deleted.contains(id), case .deletion? = server["note \(id)"] { true } else { false }
         }
     }
 
