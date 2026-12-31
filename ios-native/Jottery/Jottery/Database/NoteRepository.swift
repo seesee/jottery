@@ -826,6 +826,7 @@ struct NoteRepository: Sendable {
     /// Write a batch of restored notes in one transaction. A note here that's
     /// at least as new as the backup's copy stays as it is: it holds edits the
     /// backup doesn't, and they'd otherwise be overwritten and synced everywhere.
+    /// An older one is replaced, and goes into its history.
     ///
     /// On a device that has never synced they aren't queued: the first sync sends
     /// every note anyway, and a restored note isn't an edit, which would outlast a
@@ -850,10 +851,11 @@ struct NoteRepository: Sendable {
                 let wasUnsent = unsent.contains(record.id) && record.syncedAt != nil
                 record.needsSync = hasSynced || wasUnsent
                 record.onlyBinned = record.onlyBinned && wasUnsent
-                if let existing = try NoteRecord.fetchOne(db, key: record.id),
-                   !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
+                let existing = try NoteRecord.fetchOne(db, key: record.id)
+                if let existing, !Date.isLater(record.modifiedAt, than: existing.modifiedAt) {
                     keptNewer += 1
                 } else {
+                    if let existing { try VersionRepository.keepReplaced(existing, key: key, in: db) }
                     try record.save(db)
                     restored += 1
                 }

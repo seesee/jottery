@@ -207,7 +207,8 @@
     "saveFailed": "Ihre Änderungen an dieser Notiz konnten nicht gespeichert werden.",
     "otherVersionKept": "Diese Notiz wurde auch anderswo geändert. Ihr Text wurde gespeichert, und die andere Version steht im Versionsverlauf.",
     "deletedSavedAsNew": "Diese Notiz wurde auf einem anderen Gerät gelöscht. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert.",
-    "readOnlySavedAsNew": "Diese Notiz wurde anderswo gesperrt oder archiviert. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+    "readOnlySavedAsNew": "Diese Notiz wurde anderswo gesperrt oder archiviert. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert.",
+    "unreadableSavedAsNew": "Die gespeicherte Kopie dieser Notiz kann nicht gelesen werden. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
   },
   "noteList": {
     "deleteNote": "Notiz löschen",

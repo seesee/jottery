@@ -4978,6 +4978,77 @@ struct SyncProtocolTests {
         #expect(try fixture.repo.get(id: edited.id, key: key)?.content == "edited on both, as edited here")
     }
 
+    private func historyTexts(_ id: String, in fixture: Fixture) throws -> [String] {
+        try fixture.versionRepo.getVersions(noteId: id).map {
+            try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0.content), key: key)
+        }
+    }
+
+    /// The same note on two devices: its state here, which the server has, and in the backup of another
+    /// device, which has edited it since. `known` puts a version into that one's history.
+    private func restoreOver(
+        _ text: String, knowing known: (NoteRecord, Fixture) throws -> Void
+    ) throws -> (fixture: Fixture, id: String) {
+        let source = try makeFixture()
+        let here = try synced(source.repo, content: text)
+        var later = here
+        later.content = try serverCopy("later")
+        (later.contentHash, later.version, later.modifiedAt) = ("later", 9, "2030-01-01T00:00:00.000Z")
+        try source.repo.insertOrReplace(later)
+        try known(here, source)
+        let url = try backup(source)
+
+        let fixture = try makeFixture()
+        try fixture.repo.insertOrReplace(here)
+        try restore(url, into: fixture)
+        #expect(try fixture.repo.get(id: here.id, key: key)?.content == "later")
+        return (fixture, here.id)
+    }
+
+    @Test func whatARestoreReplacedIsKeptOnceIfTheBackupHasItToo() throws {
+        let (fixture, id) = try restoreOver("here") { here, source in
+            try source.versionRepo.createVersion(from: here, reason: "sync")
+        }
+        #expect(try historyTexts(id, in: fixture) == ["here"])
+        #expect(try fixture.versionRepo.getVersions(noteId: id).map(\.isDeviceLocal) == [false])
+    }
+
+    /// Another device's version can have the number that the note has here.
+    @Test func whatARestoreReplacedTakesNoVersionsNumber() throws {
+        let (fixture, id) = try restoreOver("here") { here, source in
+            var other = here
+            (other.content, other.contentHash) = (try serverCopy("in the backup's history"), "other")
+            try source.versionRepo.createVersion(from: other, reason: "sync")
+        }
+        #expect(try historyTexts(id, in: fixture).sorted() == ["here", "in the backup's history"])
+    }
+
+    /// The question stays, about what is in the note now, and with it the server's text.
+    @Test func aRestoreOverAConflictLosesNeitherSide() async throws {
+        let fixture = try makeFixture()
+        let record = try synced(fixture.repo, content: "before")
+        try fixture.syncRepo.updateLastSync(at: hasSyncedBefore)
+        var note = try #require(try fixture.repo.get(id: record.id, key: key))
+        note.content = "mine"
+        try fixture.repo.update(note, key: key)
+        var waiting = try conflict(on: #require(try fixture.repo.getRaw(id: record.id)), archived: nil, locked: nil, color: nil)
+        waiting.serverEncryptedContent = try serverCopy("theirs")
+        await fixture.service.addPendingConflictForTesting(waiting)
+
+        var backedUp = record
+        backedUp.content = try serverCopy("from the backup")
+        (backedUp.contentHash, backedUp.modifiedAt) = ("backup", "2030-01-01T00:00:00.000Z")
+        #expect(try fixture.repo.restore([backedUp], key: key).restored == 1)
+
+        #expect(try historyTexts(record.id, in: fixture) == ["before", "mine"])
+        let relaunched = relaunch(fixture)
+        let conflict = try #require(await relaunched.pendingConflicts.first)
+        #expect(conflict.localContent == "from the backup" && conflict.serverContent == "theirs")
+        try await relaunched.resolveConflict(noteId: record.id, strategy: .keepLocal)
+        #expect(try fixture.repo.get(id: record.id, key: key)?.content == "from the backup")
+        #expect(Set(try historyTexts(record.id, in: fixture)) == ["before", "mine", "theirs"])
+    }
+
     private func backup(_ fixture: Fixture) throws -> URL {
         try EncryptionRepository(db: fixture.db).store(EncryptionMetadata(
             salt: "", iterations: 1_000, createdAt: "2026-01-01T00:00:00Z", algorithm: "AES-256-GCM"

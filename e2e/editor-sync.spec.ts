@@ -244,6 +244,91 @@ test.describe('The open editor and a pull', () => {
     });
   });
 
+  test.describe('of a copy that this vault can\'t read', () => {
+    const whole = `Original text of the note${TYPED}`;
+    const savedAsNew = (page: Page) => expect(page.getByText('saved as a new note')).toBeVisible({ timeout: 5000 });
+
+    async function unreadableVersion(page: Page) {
+      const version = await remoteVersion(page, local, PULLED);
+      const content = await page.evaluate(async () => {
+        const { cryptoService } = await import('/src/lib/services/crypto.ts' as string);
+        const otherKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+        return JSON.stringify(await cryptoService.encryptText('by another key', otherKey));
+      });
+      return { ...version, content };
+    }
+
+    async function type(page: Page) {
+      await app.editorContent.click();
+      await page.keyboard.press('ControlOrMeta+End');
+      await page.keyboard.type(TYPED);
+    }
+
+    /** Put the copy in place of the note, which the open editor doesn't hear of, and type */
+    async function typeOverIt(page: Page): Promise<string> {
+      const { content, contentHash } = await unreadableVersion(page);
+      await page.evaluate(async ({ id, change }) => {
+        const { getDB } = await import('/src/lib/services/db.ts' as string);
+        await getDB().put('notes', { ...await getDB().get('notes', id), ...change });
+      }, { id: local.noteId, change: { content, contentHash } });
+      await type(page);
+      return content;
+    }
+
+    /** What was typed is in one new note, and the copy is as it came */
+    async function expectBoth(page: Page, unreadable: string) {
+      const rows = () => page.evaluate(async () => {
+        const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+        return (await noteRepository.getAll()).map((note: { id: string; content: string }) => ({ id: note.id, content: note.content }));
+      });
+      await expect.poll(async () => (await rows()).length, { timeout: 5000 }).toBe(2);
+      const stored = await rows();
+      expect(stored.find(({ id }) => id === local.noteId)?.content).toBe(unreadable);
+      const made = stored.find(({ id }) => id !== local.noteId)!;
+      expect((await storedNote(page, made.id)).text).toBe(whole);
+    }
+
+    test('what was typed while it came goes into a new note', async ({ page }) => {
+      const version = await unreadableVersion(page);
+      pull.notes = [version];
+      pull.meanwhile = async () => {
+        pull.meanwhile = undefined;
+        await type(page);
+      };
+      await syncNow(page);
+
+      await savedAsNew(page);
+      await expectBoth(page, version.content);
+      await expect(app.noteListItem(/typed here/)).toHaveCount(1);
+    });
+
+    test('typing goes on in the new note after an autosave', async ({ page }) => {
+      const unreadable = await typeOverIt(page);
+      await savedAsNew(page);
+      await expectBoth(page, unreadable);
+      await page.keyboard.type(' and more');
+      await expect(app.editorContent).toContainText(`${whole} and more`);
+    });
+
+    test('closing the note keeps what was typed', async ({ page }) => {
+      const unreadable = await typeOverIt(page);
+      await page.keyboard.press('Escape');
+      await savedAsNew(page);
+      await expectBoth(page, unreadable);
+    });
+
+    test('locking keeps what was typed, and it is told after unlocking', async ({ page }) => {
+      const unreadable = await typeOverIt(page);
+      await page.keyboard.press('Alt+l');
+      const password = page.locator('#password');
+      await expect(password).toBeVisible({ timeout: 10000 });
+      await password.fill('test-password-123');
+      await password.press('Enter');
+      await savedAsNew(page);
+      await expectBoth(page, unreadable);
+    });
+  });
+
   test.describe('with unsaved text', () => {
     async function pullWhileTyping(page: Page) {
       pull.notes = [await remoteVersion(page, local, PULLED)];

@@ -207,7 +207,8 @@
     "saveFailed": "Impossibile salvare le modifiche a questa nota.",
     "otherVersionKept": "Questa nota è stata modificata anche altrove. Il tuo testo è stato salvato e l'altra versione è stata conservata nella cronologia versioni.",
     "deletedSavedAsNew": "Questa nota è stata eliminata su un altro dispositivo, quindi ciò che stavi scrivendo è stato salvato come nuova nota.",
-    "readOnlySavedAsNew": "Questa nota è stata bloccata o archiviata altrove, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
+    "readOnlySavedAsNew": "Questa nota è stata bloccata o archiviata altrove, quindi ciò che stavi scrivendo è stato salvato come nuova nota.",
+    "unreadableSavedAsNew": "La copia salvata di questa nota non può essere letta, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
   },
   "noteList": {
     "deleteNote": "Elimina nota",

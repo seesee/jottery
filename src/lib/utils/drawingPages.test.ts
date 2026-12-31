@@ -10,8 +10,11 @@ import { drawingOf, stroke, uuid } from '../../../ink/src/testSession';
 import { cleanupTestDB, initTestDB } from '../../test/db-utils';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { attachmentService } from '../services/attachmentService';
+import { cryptoService } from '../services/crypto';
+import { getDB, STORES } from '../services/db';
 import * as inkService from '../services/inkService';
 import { keyManager } from '../services/keyManager';
+import { noteRepository } from '../services/noteRepository';
 import { noteService } from '../services/noteService';
 import { versionRepository } from '../services/versionRepository';
 import { NoteChangedError } from '../errors';
@@ -441,6 +444,25 @@ describe('the pages of a Drawing note', () => {
       const [made] = (await noteService.getAllNotes()).filter(({ id }) => id !== noteId);
       expect(made).toMatchObject({ syntaxLanguage: 'drawing', tags: ['garden'], content: pageLine('Two', made.attachments[0].id) });
       expect(await strokesOf(made.attachments[0])).toEqual([uuid(9)]);
+      expect(toast.items.map(({ message }) => message)).toEqual([expect.stringContaining('saved in a new note')]);
+    });
+
+    it('what was drawn goes into a drawing of its own if the stored copy of the note can\'t be read any more', async () => {
+      await withThree();
+      const pages = await load();
+      await pages.open(1);
+      const otherKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      const spoilt = { ...(await noteRepository.getById(noteId))!, content: JSON.stringify(await cryptoService.encryptText('theirs', otherKey)) };
+      await getDB().put(STORES.NOTES, spoilt);
+
+      await pages.saveCurrent(drawn(9));
+      await pages.saveCurrent(drawn(8));
+
+      expect(await noteRepository.getById(noteId)).toEqual(spoilt);
+      const [made, ...more] = await noteService.getNotesForList();
+      expect(more).toEqual([]);
+      expect(made).toMatchObject({ syntaxLanguage: 'drawing', content: pageLine('Two', made.attachments[0].id) });
+      expect(await strokesOf(made.attachments[0])).toEqual([uuid(8)]);
       expect(toast.items.map(({ message }) => message)).toEqual([expect.stringContaining('saved in a new note')]);
     });
 

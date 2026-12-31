@@ -76,6 +76,44 @@ struct VersionRepository: Sendable {
         try version.insert(db)
     }
 
+    private static let replacedReason = "pre-overwrite"
+
+    /// Put a note that a backup's copy replaces into its history, unless a version there shows
+    /// the same. For a device that hasn't joined: `JoinedRestore` does it for one that has.
+    ///
+    /// The version is this device's alone, whatever the server has: under a number, it could
+    /// keep out one that the backup has. No part of it is one that can't be read, which would
+    /// only stop `VaultReKeyService`: a note whose text can't be has nothing to keep.
+    static func keepReplaced(_ record: NoteRecord, key: SymmetricKey?, in db: Database) throws {
+        if let key, SyncService.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) == nil { return }
+        var version = NoteVersionRecord.from(record, reason: replacedReason)
+        version.versionKey = NoteVersionRecord.deviceLocalKey(noteId: record.id)
+        version.extra = record.extra
+        if let key { try leaveOutUnreadable(of: &version, key: key) }
+        let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
+        guard !history.contains(where: { BodyComparison(key: key).isSame($0, as: version) }) else { return }
+        try version.insert(db)
+    }
+
+    /// Leaves out the files whose name doesn't open, and unknown fields that don't.
+    private static func leaveOutUnreadable(of version: inout NoteVersionRecord, key: SymmetricKey) throws {
+        func opens(_ stored: String) -> Bool {
+            (try? CryptoService.decrypt(CryptoService.parseEncryptedJSON(stored), key: key)) != nil
+        }
+        version.extra = version.extra.flatMap { opens($0) ? $0 : nil }
+
+        let files = SyncService.decodeAttachments(version.attachments)
+        let readable = files
+            .filter { !AttachmentFilename.isEncrypted($0.filename) || opens($0.filename) }
+            .map { file in
+                var file = file
+                file.extra = file.extra.flatMap { opens($0) ? $0 : nil }
+                return file
+            }
+        guard readable != files || files.isEmpty else { return }
+        version.attachments = String(decoding: try JSONEncoder().encode(readable), as: UTF8.self)
+    }
+
     // MARK: - Read
 
     /// Every version of a note, oldest state first. Numbers can't give the order,
@@ -110,12 +148,31 @@ struct VersionRepository: Sendable {
 
     // MARK: - Insert
 
-    /// Insert a version, pulled or from a backup, unless one with this key is
+    /// Insert a pulled version, unless one with this key is
     /// already here. Joined, one of another state gets another key.
     func insertIfAbsent(_ record: NoteVersionRecord) throws {
         try db.dbPool.write { db in
             if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
             try record.insert(db, onConflict: .ignore)
+        }
+    }
+
+    /// The same for one from a backup. It takes the place of what `keepReplaced` stored of
+    /// the same state, or history would have that twice, unless it says less. Not that of
+    /// other device-local ones, which can come from the same backup.
+    func restore(_ record: NoteVersionRecord, key: SymmetricKey) throws {
+        try db.dbPool.write { db in
+            if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
+            guard try !NoteVersionRecord.exists(db, key: record.versionKey) else { return }
+            if let hash = record.contentHash?.nonEmpty {
+                let kept = try NoteVersionRecord
+                    .filter(Column("note_id") == record.noteId && Column("content_hash") == hash)
+                    .filter(Column("reason") == Self.replacedReason)
+                    .filter(sql: NoteVersionRecord.isDeviceLocalSQL)
+                    .fetchAll(db)
+                for version in kept where BodyComparison(key: key).isSame(record, as: version) { try version.delete(db) }
+            }
+            try record.insert(db)
         }
     }
 }
