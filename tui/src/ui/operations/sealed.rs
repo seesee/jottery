@@ -139,6 +139,12 @@ fn error_for(stop: SyncStopped, error: Option<Error>) -> Error {
     }
 }
 
+/// For a sync of version 1 while this device joins, or another copy of the program syncs a sealed
+/// account.
+pub(super) fn another_is_syncing() -> Error {
+    error_for(StopReason::AlreadySyncing.into(), None)
+}
+
 /// Whether a sync ended because another one has the vault, which may not send what was changed
 /// last.
 pub(super) fn is_another_syncing(error: &Error) -> bool {

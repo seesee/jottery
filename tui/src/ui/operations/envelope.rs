@@ -21,12 +21,16 @@ use crate::{
     crypto::{CryptoService, WRAPPING_ITERATIONS, WRAPPING_KDF_VERSION},
     db::Database,
     models::{encryption::EncryptedData, sync::SyncMetadata},
-    repository::{rekey::rekey_vault, sealed::SealedSyncRepository, sync::SyncRepository},
+    repository::{
+        rekey::rekey_vault, sealed::SealedSyncRepository,
+        sync::{AccountConnection, SyncRepository},
+    },
     vault,
 };
 
 use super::super::app::App;
-use super::sync::SyncLink;
+use super::sync::{write_for, SyncCancelled, SyncLink};
+use crate::sealed_sync::lock::beside_others;
 
 /// How many times to read the key again after losing a race for it. Each loss means
 /// another device has just written, so a few rounds is plenty.
@@ -279,11 +283,17 @@ pub(crate) fn check_server_key(
     link: &SyncLink,
     log: &dyn Fn(&str),
 ) -> Result<Option<String>> {
-    // A sealed account's key isn't the vault's, and has a route of its own
+    // A sealed account's key isn't the vault's, and has a route of its own. Nor does the device join
+    // one until this is over
+    let Some(_lock) = beside_others(conn) else {
+        return Ok(None);
+    };
     if SealedSyncRepository::new(conn).is_joined()? {
         return Ok(None);
     }
 
+    let account = SyncRepository::new(conn).connection()?;
+    let remember = |seen, stale| write_for(conn, link, &account, || remember_server_key(conn, seen, stale));
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     if metadata.last_sync_at.is_none() {
         return Ok(None);
@@ -306,11 +316,11 @@ pub(crate) fn check_server_key(
 
         let purpose = match found.state {
             ServerKey::Matches => {
-                link.write(|| remember_server_key(conn, found.fingerprint, false))?;
+                remember(found.fingerprint, false)?;
                 return Ok(None);
             }
             ServerKey::Differs => {
-                link.write(|| remember_server_key(conn, found.fingerprint, false))?;
+                remember(found.fingerprint, false)?;
                 return Ok(Some(t!("envelope.diverged").to_string()));
             }
             ServerKey::Unknown => return Ok(None),
@@ -320,14 +330,14 @@ pub(crate) fn check_server_key(
             }
             ServerKey::Unreadable => {
                 let seen = if lost_a_race { found.fingerprint } else { metadata.server_key_seen };
-                link.write(|| remember_server_key(conn, seen, false))?;
+                remember(seen, false)?;
                 return Ok(Some(t!("envelope.password_changed_elsewhere").to_string()));
             }
         };
 
         match upload_wrapped_key(crypto, &server, notes_password, master_key, purpose)? {
             Upload::Stored(fingerprint) => {
-                link.write(|| remember_server_key(conn, Some(fingerprint), false))?;
+                remember(Some(fingerprint), false)?;
                 log("[Envelope] Gave the server a wrapped key the notes password can open");
                 return Ok(None);
             }
@@ -355,12 +365,17 @@ fn rewrap_on_server(
     master_key: &[u8; 32],
 ) -> Result<Rewrap> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+    let _lock = beside_others(db.connection()).context("This device is joining an account")?;
     // The old password still opens the sealed account's key there, so that is to be said
     anyhow::ensure!(!SealedSyncRepository::new(db.connection()).is_joined()?, "A sealed account's key isn't wrapped here");
     let Some((endpoint, api_key, user_id)) = connection_details(db.connection(), &app.crypto, master_key)? else {
         return Ok(Rewrap::Done);
     };
     let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
+    let account = AccountConnection::of(&metadata);
+    let remember = |seen| {
+        write_for(db.connection(), &SyncLink::default(), &account, || remember_server_key(db.connection(), seen, false))
+    };
 
     let client = AuthClient::new(endpoint);
     let server = ServerLink { client: &client, api_key: &api_key, user_id: &user_id };
@@ -380,7 +395,7 @@ fn rewrap_on_server(
                 // Another device may already have set this very password
                 let with_new = inspect_server_key(&app.crypto, &server, new_password, master_key)?;
                 if with_new.state == ServerKey::Matches {
-                    remember_server_key(db.connection(), with_new.fingerprint, false)?;
+                    remember(with_new.fingerprint)?;
                     return Ok(Rewrap::Done);
                 }
                 if lost_a_race || !may_replace_unreadable(&metadata, found.fingerprint.as_deref()) {
@@ -392,7 +407,7 @@ fn rewrap_on_server(
 
         match upload_wrapped_key(&app.crypto, &server, new_password, master_key, purpose)? {
             Upload::Stored(fingerprint) => {
-                remember_server_key(db.connection(), Some(fingerprint), false)?;
+                remember(Some(fingerprint))?;
                 return Ok(Rewrap::Done);
             }
             Upload::Lost => lost_a_race = true,
@@ -426,6 +441,8 @@ pub fn change_password(
     match rewrap_on_server(app, current_password, new_password, master_key) {
         Ok(Rewrap::Done) => {}
         Ok(Rewrap::Refused(reason)) => app.error = Some(reason),
+        // The account that it was for isn't this device's any more
+        Err(e) if e.is::<SyncCancelled>() => {}
         Err(e) => {
             app.debug_log(&format!("[ChangePassword] Server wrapped key not updated: {}", e));
             let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;

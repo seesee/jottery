@@ -31,12 +31,13 @@ use crate::{
     },
     repository::{
         atomically, attachment::AttachmentRepository, note::date_to_outlast, sealed::SealedSyncRepository,
-        sync::SyncRepository, NoteRepository,
+        sync::{AccountConnection, SyncRepository}, NoteRepository,
         NoteVersionRepository, SavedSearchRepository, ServersSide, Settled, VersionReason,
     },
 };
 
 use super::super::app::App;
+use crate::sealed_sync::lock::beside_others;
 
 /// Changes to ask for per pull request.
 const PULL_PAGE_SIZE: i64 = 100;
@@ -382,6 +383,25 @@ pub(crate) fn encrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[Strin
         .collect()
 }
 
+/// Store what a server answered, if this device still has the account that was asked. It may have
+/// left it meanwhile, or joined another, also in another copy of the program: then what was
+/// answered is about notes that the account of now hasn't got.
+pub(super) fn write_for<T>(
+    conn: &Connection,
+    link: &SyncLink,
+    account: &AccountConnection,
+    change: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    link.write(|| {
+        atomically(conn, || {
+            if SyncRepository::new(conn).connection()? != *account {
+                return Err(SyncCancelled.into());
+            }
+            change()
+        })
+    })
+}
+
 /// What a sync run works with. Nothing here belongs to the terminal.
 struct Run<'a> {
     conn: &'a Connection,
@@ -390,6 +410,8 @@ struct Run<'a> {
     client: Client,
     endpoint: String,
     api_key: String,
+    /// What this sync's answers are about
+    account: AccountConnection,
     log: &'a dyn Fn(&str),
     link: &'a SyncLink,
     /// When this sync began, for what was refused before it
@@ -397,6 +419,11 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Store something, all of it or nothing, unless this sync was cancelled or its account left.
+    fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
+        write_for(self.conn, self.link, &self.account, change)
+    }
+
     fn note_repo(&self) -> NoteRepository<'_> {
         NoteRepository::new(self.conn)
     }
@@ -487,8 +514,9 @@ fn open_run<'a>(
 ) -> Result<Run<'a>> {
     let api_key = read_api_key(crypto, key, metadata)?;
     let client = crate::http::client(&metadata.sync_endpoint, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
+    let account = AccountConnection::of(metadata);
 
-    Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, log, link, now })
+    Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, account, log, link, now })
 }
 
 /// A blob as it goes to the server: encrypted, wrapped in JSON, in base64.
@@ -559,7 +587,7 @@ fn with_hash(run: &Run<'_>, mut note: Note) -> Result<Note> {
     if note.content_hash.is_none() {
         let hash = run.crypto.compute_content_hash(&note, run.key);
         let chain = update_hash_chain(&hash, note.hash_chain.as_deref());
-        run.link.write(|| run.note_repo().set_first_hash(&note.id, &hash, &chain))?;
+        run.write(|| run.note_repo().set_first_hash(&note.id, &hash, &chain))?;
         note.hash_chain = Some(chain);
         note.content_hash = Some(hash);
     }
@@ -723,7 +751,7 @@ fn push_batch(run: &Run<'_>, batch: &mut PushBatch, deletions: Vec<SyncDeletion>
     let mut response = SyncPushResponse::parse(&body).context("Failed to parse push response")?;
 
     let attachment_warnings = std::mem::take(&mut response.attachment_warnings);
-    run.link.write(|| record_push(run, batch, response, outcome))?;
+    run.write(|| record_push(run, batch, response, outcome))?;
     repair_missing_blobs(run, batch, &attachment_warnings)
 }
 
@@ -740,8 +768,6 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
 
     let accepted_ids: Vec<String> = response.accepted.iter().map(|note| note.id.clone()).collect();
     let rejected_ids: Vec<String> = response.rejected.iter().map(|note| note.id.clone()).collect();
-
-    let transaction = run.conn.unchecked_transaction()?;
 
     for accepted in &response.accepted {
         let Some(note) = pushed.get(accepted.id.as_str()) else {
@@ -807,8 +833,6 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
         .partition(|id| refused.contains(id));
     note_repo.forget_deletions(&forgotten)?;
     note_repo.mark_deletions_synced(&delivered)?;
-
-    transaction.commit()?;
     Ok(())
 }
 
@@ -848,7 +872,7 @@ fn repair_missing_blobs(run: &Run<'_>, batch: &PushBatch, warnings: &[Attachment
     if held.is_empty() {
         return Ok(());
     }
-    run.link.write(|| held.into_iter().try_for_each(|id| attachment_repo.mark_owed(id)))
+    run.write(|| held.into_iter().try_for_each(|id| attachment_repo.mark_owed(id)))
 }
 
 /// An owed blob, ready to go, and its filename.
@@ -914,7 +938,7 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
         match run.post("/api/v1/sync/push", &request) {
             Ok(_) => {
                 (run.log)(&format!("[Sync] Sent {} attachments by themselves", request.attachments.len()));
-                run.link.write(|| {
+                run.write(|| {
                     request.attachments.iter().try_for_each(|blob| run.attachment_repo().mark_pushed(&blob.id))
                 })?;
             }
@@ -958,7 +982,7 @@ fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOu
     // there's a change that outlasts a deletion made elsewhere. A new note has one already.
     let first_sync = metadata.last_sync_at.is_none();
     if first_sync {
-        run.link.write(|| run.saved_search_repo().mark_all_pending())?;
+        run.write(|| run.saved_search_repo().mark_all_pending())?;
     }
 
     let mut notes = note_repo.get_pending(run.key)?.notes;
@@ -1493,11 +1517,9 @@ fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>, server_now
 /// gets is bounded: notes only ever go to the bin, and a pull that would take away a lot
 /// waits for the user to say whether that's expected.
 fn settle_remote_deletions(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
-    let transaction = run.conn.unchecked_transaction()?;
     let settled = settle_held_deletions(&run.note_repo(), Utc::now(), run.key)?;
     outcome.synced += settled.applied;
     outcome.deletions_held = settled.waiting;
-    transaction.commit()?;
     Ok(())
 }
 
@@ -1580,7 +1602,7 @@ fn push_saved_searches(run: &Run<'_>, server_now: Option<DateTime<Utc>>, outcome
     }
 
     let now = Utc::now();
-    run.link.write(|| {
+    run.write(|| {
         let repo = run.saved_search_repo();
         request.saved_searches.iter().try_for_each(|search| repo.mark_pushed(search, now))
     })
@@ -1621,13 +1643,15 @@ fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
 
         match fetch_blob(run, &attachment.id) {
             Ok(Some(data)) => {
-                let stored = run.link.write(|| {
+                let stored = run.write(|| {
                     let attachment_repo = run.attachment_repo();
                     attachment_repo.store(&attachment.id, &attachment.filename, &attachment.mime_type, attachment.size, &data, run.key)?;
                     attachment_repo.mark_pushed(&attachment.id)
                 });
-                if let Err(e) = stored {
-                    tracing::warn!("Could not store attachment {}: {e}", attachment.id);
+                match stored {
+                    Err(e) if e.is::<SyncCancelled>() => return,
+                    Err(e) => tracing::warn!("Could not store attachment {}: {e}", attachment.id),
+                    Ok(()) => {}
                 }
             }
             Ok(None) => tracing::warn!("The server has no usable file for attachment {}", attachment.id),
@@ -1708,10 +1732,8 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
         let attachment_data = read_blobs(run, &response.attachments);
         let page = PullPage { run, attachment_data: &attachment_data, synced_at: response.synced_at, force };
 
-        let restarting = run.link.write(|| {
-            // A page applies whole or not at all, along with the position it moves to
-            let transaction = run.conn.unchecked_transaction()?;
-
+        let restarting = run.write(|| {
+            // A page applies whole or not at all, along with the position it moves to.
             // A note that can't be read costs that note, not the sync. Stopping here
             // would hold the cursor back and block every later change for good.
             for remote_note in response.notes {
@@ -1747,7 +1769,6 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
             let restarting = cursor_mode && std::mem::take(&mut full_pull_owed);
 
             if restarting {
-                transaction.commit()?;
                 return Ok(true);
             }
 
@@ -1764,7 +1785,6 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
                 request.offset = Some(request.offset.unwrap_or(0) + page_note_count);
             }
 
-            transaction.commit()?;
             Ok(false)
         })?;
 
@@ -1811,9 +1831,15 @@ fn sync_vault(
     link: &SyncLink,
     now: Instant,
 ) -> Result<SyncReport> {
+    // Held until this ends, so that the device can't join meanwhile. A sealed sync has its own.
+    let lock = beside_others(conn);
     if SealedSyncRepository::new(conn).is_joined()? {
+        drop(lock);
         return super::sealed::sync_sealed_vault(conn, crypto, key, force, log, link, now);
     }
+    let Some(_lock) = lock else {
+        return Err(super::sealed::another_is_syncing());
+    };
 
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     let run = open_run(conn, crypto, key, &metadata, log, link, now)?;
@@ -1855,7 +1881,7 @@ fn push_and_pull(
 ) -> Result<(Vec<InboxItem>, bool)> {
     push_changes(run, &mut metadata, outcome)?;
     let pulled = pull_changes(run, &mut metadata, force, outcome)?;
-    run.link.write(|| settle_remote_deletions(run, outcome))?;
+    run.write(|| settle_remote_deletions(run, outcome))?;
 
     // The server's time at the start of the pull
     let server_now = metadata.last_pull_at;
@@ -1868,7 +1894,7 @@ fn push_and_pull(
     // last_sync_at stays on this device's clock. The pull position in last_pull_at
     // is the server's.
     metadata.last_sync_at = Some(Utc::now());
-    run.link.write(|| {
+    run.write(|| {
         // The next sync isn't a first one, and only sends what's marked
         run.note_repo().mark_undelivered_pending(&outcome.undelivered)?;
         run.sync_repo().record_finished_sync(&metadata)
@@ -2284,9 +2310,12 @@ pub fn fetch_all_missing_blobs(app: &App) -> Result<usize> {
     let link = SyncLink::default();
     let files = AttachmentRepository::new(db.connection());
     let before = files.list_missing_blobs()?.len();
+    let lock = beside_others(db.connection());
     if SealedSyncRepository::new(db.connection()).is_joined()? {
+        drop(lock);
         super::sealed::fetch_files(db.connection(), &app.crypto, key, &link)?;
     } else {
+        let _lock = lock.ok_or_else(super::sealed::another_is_syncing)?;
         let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
         let log = |_: &str| {};
         let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
@@ -2678,6 +2707,9 @@ mod tests {
     use crate::models::sync::SyncMetadata;
     use chrono::{DateTime, TimeZone, Utc};
     use crate::test_support::{read_request, Request};
+
+    /// Joining a sealed account, or leaving this one, while one of these syncs runs
+    mod another_account;
     use serde_json::{json, Value};
     use std::io::Write;
     use std::net::TcpListener;

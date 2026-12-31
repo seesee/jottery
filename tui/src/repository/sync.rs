@@ -13,6 +13,22 @@ fn stored_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTi
     })
 }
 
+/// What tells one connection to an account from another, also from a later one to the same
+/// account: a key is stored as ciphertext, which is never the same twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountConnection {
+    endpoint: String,
+    api_key: Option<String>,
+    joining: Option<String>,
+}
+
+impl AccountConnection {
+    /// The one of a device that hasn't joined a sealed account, as `metadata` has it.
+    pub fn of(metadata: &SyncMetadata) -> Self {
+        Self { endpoint: metadata.sync_endpoint.clone(), api_key: metadata.api_key.clone(), joining: None }
+    }
+}
+
 /// Repository for sync metadata operations
 pub struct SyncRepository<'a> {
     conn: &'a Connection,
@@ -103,6 +119,17 @@ impl<'a> SyncRepository<'a> {
         )?;
 
         Ok(())
+    }
+
+    /// The account that this device is connected to now.
+    pub fn connection(&self) -> Result<AccountConnection> {
+        let (endpoint, api_key) = self.conn
+            .query_row("SELECT sync_endpoint, api_key FROM sync_metadata WHERE id = 1", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?
+            .unwrap_or_default();
+        Ok(AccountConnection { endpoint, api_key, joining: SealedSyncRepository::new(self.conn).joining()? })
     }
 
     /// Connect to another server or account. What belonged to the last one goes with it, a

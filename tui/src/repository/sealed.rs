@@ -208,7 +208,8 @@ impl<'a> SealedSyncRepository<'a> {
     /// Hold an account's sync key, encrypted under the vault's own. Whatever was known about
     /// another key or generation goes, the cursor included, so the next pull is a full one.
     /// No version or file counts as sent any more, as none has been sent under this key.
-    #[allow(dead_code)] // Only tests join until the user can
+    ///
+    /// Only for `sealed_sync::join_account`, which makes sure that no sync runs.
     pub fn join(&self, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
         if SyncKeys::derive(sync_key).key_id() != key_id {
             bail!("The key id isn't that of the sync key");

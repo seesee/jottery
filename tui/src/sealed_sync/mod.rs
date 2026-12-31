@@ -6,7 +6,7 @@
 //! doesn't keep the pull from being made, unless the reason is the account or this device.
 
 pub mod files;
-mod lock;
+pub mod lock;
 mod notes;
 mod pull;
 mod push;
@@ -20,13 +20,22 @@ use rusqlite::Connection;
 
 pub use files::STORAGE_QUOTA;
 pub use lock::LOCK_SUFFIX;
-use run::{stop_for, Run, SealedOutcome, Start, StopReason};
+use run::{stop_for, Run, SealedOutcome, Start, StopReason, SyncStopped};
 
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::{atomically, NoteRepository, SavedSearchRepository};
 use crate::sealed_client::SealedSyncError;
 
 const MAX_ROUNDS: usize = 3;
+
+/// Hold an account's sync key from now on. Not while a sync runs, also one of version 1: what the
+/// server answers it is about another account. Nothing waits for that sync. It ends with
+/// `AlreadySyncing`, and is to be asked for again.
+#[allow(dead_code)] // Only tests join until the user can
+pub fn join_account(conn: &Connection, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
+    let _alone = lock::alone(conn).ok_or_else(|| SyncStopped::from(StopReason::AlreadySyncing))?;
+    SealedSyncRepository::new(conn).join(sync_key, generation, key_id, local_key)
+}
 
 /// Sync, and say what came of it. `on_page` hears of each page that is stored, with how many
 /// items it had and how many are left.
