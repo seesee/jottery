@@ -167,6 +167,11 @@ struct ChangeVault: Sendable {
         }
     }
 
+    /// Every version with every column.
+    func storedVersionRows() throws -> [[String: String]] {
+        try db.dbPool.read { try Row.fetchAll($0, sql: "SELECT * FROM note_versions ORDER BY rowid") }.map(describe)
+    }
+
     func storedSearch(_ id: String = searchId) throws -> [String: String]? {
         try db.dbPool.read {
             try Row.fetchOne($0, sql: "SELECT * FROM saved_searches WHERE id = ?", arguments: [id])

@@ -166,6 +166,26 @@ struct JoinedChangeTests {
         #expect(try Set(vault.storedVersions().map { $0.components(separatedBy: ": ")[1] }) == ["before", "one"])
     }
 
+    /// The other tests look at the text, the hashes and the date.
+    @Test(arguments: [true, false]) func aVersionHasAllThatTheNoteHad(joined: Bool) throws {
+        let vault = try ChangeVault(.clean, joined: joined)
+        try vault.addFile()
+        try vault.set("tags = ?, syntax_language = 'swift', word_wrap = 0, show_preview = 1, color = 'red'", [
+            CryptoService.serializeEncryptedJSON(CryptoService.encryptStringArray(["one", "Two"], key: ChangeVault.key)),
+        ])
+        let record = try #require(try vault.notes.getRaw(id: noteId))
+        try vault.versions.createVersion(from: record, reason: "pre-overwrite", key: ChangeVault.key)
+        var row = try #require(try vault.storedVersionRows().first)
+        let key = row.removeValue(forKey: "version_key") ?? ""
+        #expect(joined ? SyncValidation.isId(key) : key == "\(noteId):3")
+        #expect(row == [
+            "note_id": noteId, "version": "3", "content": "before", "tags": "one,Two", "attachments": "file:plan.txt",
+            "syntax_language": "swift", "word_wrap": "0", "show_preview": "1", "color": "red",
+            "content_hash": "own", "parent_hash": "parent", "created_at": ChangeVault.modifiedAt, "synced_at": "new",
+            "reason": "pre-overwrite", "sent": "0", "extra": joined ? ChangeVault.extra : "-",
+        ])
+    }
+
     @Test func aNoteWithoutAHashIsKeptOnceTooUnderItsToken() throws {
         let vault = try ChangeVault(.unhashed, joined: true)
         let record = try #require(try vault.notes.getRaw(id: noteId))
