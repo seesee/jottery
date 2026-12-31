@@ -148,7 +148,7 @@ class NoteService {
   /**
    * Put new contents in place of a note's, as an import does: all of what the note held
    * goes into its history, unless that has it, and the note comes out of the bin. Not a
-   * locked one.
+   * locked one, nor one whose text can't be read, which stay as they are.
    *
    * The result is a new note under the old id, which knows no sync of the old one. Once this
    * device has joined a sealed account it is a change to the note instead, which other

@@ -93,6 +93,60 @@ describe('importing notes', () => {
       expect(await noteRepository.getAll()).toHaveLength(1);
     });
 
+    describe.each([
+      ['not joined', false],
+      ['joined', true],
+    ])('whose text can\'t be read, %s', (_name, isJoined) => {
+      const OTHER_ID = 'a0000000-0000-4000-8000-000000000031';
+      const FILE = { filename: 'a.txt', mimeType: 'text/plain', data: btoa('a') };
+
+      async function damage(changes: Partial<Note> = {}) {
+        await importNotes(file([exported({ content: 'the original' }), exported({ id: OTHER_ID, content: 'another' })]), 'skip');
+        if (isJoined) await syncRepository.join(new Uint8Array(32).fill(3), 1, 'key-id');
+        const other = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+        const content = JSON.stringify(await cryptoService.encryptText('lost?', other));
+        await getDB().put(STORES.NOTES, { ...(await noteRepository.getById(GOOD_ID))!, content, ...changes });
+        return noteRepository.getById(GOOD_ID);
+      }
+      const importBoth = () => importNotes(file([
+        exported({ content: 'the replacement', attachments: [FILE] }), exported({ id: OTHER_ID, content: 'its replacement' }),
+      ]), 'replace');
+
+      it.each([
+        ['under another key', {}],
+        ['damaged', { content: 'damaged' }],
+        ['in the bin', { deleted: true, deletedAt: DATE }],
+      ])('leaves it as it is and says so, and replaces the others: %s', async (_what, changes) => {
+        const damaged = await damage(changes);
+
+        const result = await importBoth();
+
+        expect(result).toMatchObject({ imported: 1, skipped: 0, attachments: 0 });
+        expect(result.errors).toEqual([expect.stringMatching(/^Note 1 was not replaced.*can't be read/)]);
+        expect(await noteRepository.getById(GOOD_ID)).toEqual(damaged);
+        expect(await versionRepository.getVersionsForNote(GOOD_ID)).toEqual([]);
+        expect((await noteService.getNote(OTHER_ID))?.content).toBe('its replacement');
+        // Nor does the file that was for it stay behind
+        expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([]);
+      });
+
+      it('doesn\'t take a locked vault for that', async () => {
+        const damaged = await damage();
+        const getVersions = versionRepository.getVersionsForNote.bind(versionRepository);
+        const getById = noteRepository.getById.bind(noteRepository);
+        let reads = 0;
+        vi.spyOn(noteRepository, 'getById').mockImplementation(async id => {
+          // The import has looked at it, and the replacement is about to
+          if (id === GOOD_ID && ++reads === 2) keyManager.clearMasterKey();
+          return getById(id);
+        });
+        const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
+        expect(result.errors).toEqual([expect.stringMatching(/^Failed to import note 1: .*locked/i)]);
+        expect(await getById(GOOD_ID)).toEqual(damaged);
+        expect(await getVersions(GOOD_ID)).toEqual([]);
+      });
+    });
+
     describe('and its history', () => {
       const replaceWith = (overrides: Record<string, unknown> = {}) =>
         importNotes(file([exported({ content: 'the replacement', ...overrides })]), 'replace');
@@ -329,15 +383,6 @@ describe('importing notes', () => {
         });
         expect((await replaceWith()).errors).toHaveLength(1);
         expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
-      });
-
-      it('has nothing of a text that nobody could read there either', async () => {
-        const other = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
-        const damaged: Note = { ...(await noteRepository.getById(GOOD_ID))!, content: JSON.stringify(await cryptoService.encryptText('lost', other)) };
-        await getDB().put(STORES.NOTES, damaged);
-        await replaceWith();
-        expect(await versions()).toEqual([]);
-        expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
       });
 
       it('gets the other side of a waiting conflict once that is settled', async () => {

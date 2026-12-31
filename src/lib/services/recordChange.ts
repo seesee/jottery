@@ -14,7 +14,7 @@
 
 import type { IDBPTransaction } from 'idb';
 import type { Attachment, ConflictData, DeletionRecord, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
-import { ApplicationLockedError } from '../errors';
+import { ApplicationLockedError, NoteUnreadableError } from '../errors';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { asTimestampString } from '../utils/timestamps';
 import { attachmentRepository } from './attachmentRepository';
@@ -187,23 +187,34 @@ interface Replacing {
   versionKeys: string[];
   /** Whether anything that history keeps is to be another */
   isReplaced: boolean;
-  /** Whether history has what is replaced already, or nobody could read it there either */
+  /** Whether history has what is replaced already */
   isHeld: boolean;
   /** Whether history has what takes its place */
   isUpdatedHeld: boolean;
 }
 
-/** @param updated - What takes the note's place */
+/**
+ * @param updated - What takes the note's place
+ * @throws NoteUnreadableError if the note's text can't be read, as nothing would be left of it
+ */
 export async function prepareReplacing(read: Note, updated: Note): Promise<Replacing> {
+  try {
+    await decrypted(read.content);
+  } catch (error) {
+    // Locked, nothing can be read, which says nothing about the note
+    if (!keyManager.getMasterKey()) throw new ApplicationLockedError();
+    throw new NoteUnreadableError(read.id, error instanceof Error ? error : undefined);
+  }
+
   const versions = await versionRepository.getVersionsForNote(read.id);
   const isReplaced = !(await holdsSame(read, updated));
-  let isHeld = isReplaced && !(await decrypted(read.content).then(() => true, () => false));
+  let isHeld = false;
   let isUpdatedHeld = false;
   for (const version of isReplaced ? versions : []) {
     isHeld ||= await holdsSame(read, version);
     isUpdatedHeld ||= await holdsSame(updated, version);
   }
-  // Locked meanwhile, nothing could be read, which says nothing about the note
+  // Locked meanwhile, some of it may have been taken for different
   if (!keyManager.getMasterKey()) throw new ApplicationLockedError();
   return { versionKeys: versions.map(({ versionKey }) => versionKey), isReplaced, isHeld, isUpdatedHeld };
 }
