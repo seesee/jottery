@@ -949,6 +949,25 @@ fn the_copy_of_the_servers_side_has_its_unknown_fields() {
     assert_eq!(vault.note(&made).extra.fields, unknown().fields);
 }
 
+/// Only a sealed sync removes the files that nothing names, after a look at the whole vault.
+#[test]
+fn settling_a_conflict_before_joining_notes_no_file_to_be_removed() {
+    for (choice, resolve) in CHOICES {
+        for is_joined in [false, true] {
+            let mut vault = Vault::new();
+            if is_joined {
+                let keys = vault.join(GENERATION);
+                set_conflict(&vault, &sealed_conflict(&vault, CONFLICT, &keys));
+            }
+            vault.conn().execute("UPDATE attachments SET pushed = 1", []).unwrap();
+            sync::open_conflict_resolution(&mut vault.app, CONFLICT).unwrap();
+            resolve(&mut vault.app).unwrap();
+            let freed: i64 = vault.conn().query_row("SELECT COUNT(*) FROM freed_files", [], |row| row.get(0)).unwrap();
+            assert_eq!(freed > 0, is_joined, "{choice}");
+        }
+    }
+}
+
 type Resolve = fn(&mut App) -> anyhow::Result<()>;
 
 const CHOICES: [(&str, Resolve); 3] = [

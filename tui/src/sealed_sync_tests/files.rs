@@ -8,7 +8,9 @@ use serde_json::json;
 use super::device::{file_body, id, note_body, version_body, Account, Device};
 use super::server::{Answer, Seen};
 use crate::change_tests::vault::{token, Choice};
+use crate::models::sync::ConflictData;
 use crate::repository::sealed::ItemKind;
+use crate::repository::sync::SyncRepository;
 use crate::repository::{History, VersionReason};
 use crate::sealed_body::NoteBody;
 use crate::sealed_sync::run::StopReason;
@@ -127,11 +129,16 @@ fn a_file_of_a_note_in_a_conflict_waits_with_it() {
 /// deleted for good, nobody would have the file that they name.
 #[test]
 fn the_files_of_a_version_go_up_with_it_while_its_note_waits_in_a_conflict() {
-    for is_deleted_there in [false, true] {
+    // The server takes the versions of a note that it has, as this account's conflict says
+    for the_server in ["has the note", "has its deletion", "isn't the one that the conflict is with"] {
+        let is_taken = the_server == "has the note";
         let (account, device) = in_conflict(|_| {});
-        if is_deleted_there {
+        if the_server == "has its deletion" {
             account.delete_there(&id(1));
             device.sync();
+        } else if !is_taken {
+            let left = ConflictData { server_key_id: Some("of another account".to_string()), ..device.conflict(&id(1)).unwrap() };
+            SyncRepository::new(device.conn()).set_conflict(&id(1), &left).unwrap();
         }
         let kept = device.attach(&id(1), "in the version");
         device.edit(&id(1), "Mine still");
@@ -145,8 +152,8 @@ fn the_files_of_a_version_go_up_with_it_while_its_note_waits_in_a_conflict() {
         device.sync();
         assert!(device.conflict(&id(1)).is_some());
         let there = |file: &String| account.server.vault(&account.on_server, |vault| vault.blobs.contains_key(file));
-        assert_eq!((there(&kept), there(&waits)), (!is_deleted_there, false), "deleted there: {is_deleted_there}");
-        assert_eq!(account.version_texts().contains("Mine"), !is_deleted_there);
+        assert_eq!((there(&kept), there(&waits)), (is_taken, false), "the server {the_server}");
+        assert_eq!(account.version_texts().contains("Mine"), is_taken, "the server {the_server}");
     }
 }
 
