@@ -92,7 +92,8 @@ async function applyPage(run: SealedRun, items: SealedItem[]): Promise<void> {
   await flushBeforeSync();
   const deletions = opened.flatMap(({ item, body }) => item.kind === 'note' && body.type === 'deletion' ? [{ id: item.id, body }] : []);
   const toHold = await deletionsToHold(run, deletions);
-  const reported = new Set((await syncRepository.getUnverified()).map(nameOf));
+  // What the server said of a push is over only once nothing is unsent
+  const reported = new Set((await syncRepository.getUnverified()).filter(item => !isAboutPush(item)).map(nameOf));
   for (const { item, body } of opened) {
     await applyOpened(run, item, body, toHold.has(item.id));
     const name = nameOf(item);
@@ -162,9 +163,8 @@ export async function askForSkipped(run: SealedRun): Promise<void> {
     if (await cleanToken(run, await readIn(run, noteIn(id))) !== token) continue;
     run.askedFor.add(id);
     if (await pullOne(run, 'note', id) !== 'absent') {
-      // If that was a deletion, the versions are gone too, or wait with the note
-      const { note } = await readIn(run, noteIn(id));
-      if (note && !note.deletionHeld) await tellSkipped(run, versions);
+      // Of a note that was changed meanwhile, here or by that, the next push says more. A deletion took the versions, or they wait with the note
+      if (await cleanToken(run, await readIn(run, noteIn(id))) === token) await tellSkipped(run, versions);
       continue;
     }
     await change(run, noteIn(id), async held => {

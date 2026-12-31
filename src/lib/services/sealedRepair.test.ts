@@ -154,6 +154,16 @@ describe('fetching one again', () => {
     expect(await noteOf(note.id)).toEqual(note);
   });
 
+  it('says nothing about a push that was refused', async () => {
+    const note = await noteService.createNote('mine');
+    await synced(vault);
+    await noteService.updateNote(note.id, { content: 'changed here' });
+    const told = { kind: 'note' as const, id: note.id, reason: 'noHead' };
+    await getDB().put(STORES.SEALED_SYNC, told, `unverified:note:${note.id}`);
+    expect((await fetchAgain('note', note.id)).outcome?.unverified).toEqual([told]);
+    expect((await synced(vault)).unverified).toEqual([]);
+  });
+
   it('counts what is being typed', async () => {
     const note = await spoiled();
     vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id })));

@@ -463,6 +463,43 @@ describe('a version that the server skips though its note is in step', () => {
     expect(outcome.unverified).toEqual([]);
   });
 
+  it('isn\'t named if the note is changed while the server is asked, as its next push says more', async () => {
+    const note = await skipped();
+    let isSkipped = false;
+    vault.server.before = async request => {
+      if (!isPush(request) || isSkipped) return undefined;
+      isSkipped = true;
+      return json({ accepted: [], rejected: [], skipped: [{ kind: 'version', id: ID(30) }], missingBlobs: [] });
+    };
+    vault.server.after = async request => {
+      if (isItem(request)) await noteService.updateNote(note.id, { content: 'typed since' });
+      return undefined;
+    };
+    expect((await synced(vault)).unverified).toEqual([]);
+    expect(vault.server.requests.filter(isItem)).toHaveLength(1);
+    await synced(vault);
+    expect(vault.server.held(vault.account, 'version', ID(30))).toBeDefined();
+  });
+
+  it('is named no more once its note is held in the bin, as it isn\'t sent then, and goes up if that is restored', async () => {
+    const note = await skipped();
+    vault.server.before = async request => isPush(request)
+      ? json({ accepted: [], rejected: [], skipped: [{ kind: 'version', id: ID(30) }], missingBlobs: [] }) : undefined;
+    expect((await synced(vault)).unverified).toHaveLength(1);
+    vault.server.before = undefined;
+    // Of a chain without the state that the server had taken, so it is held
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone')]));
+    // The version is tried before the pull brings that
+    vault.server.isBad = ({ kind }) => kind === 'version';
+    await synced(vault);
+    expect(await noteOf(note.id)).toMatchObject({ deletionHeld: true });
+    vault.server.isBad = () => false;
+    for (let n = 0; n < 2; n++) expect(await synced(vault)).toMatchObject({ unverified: [], heldBack: [] });
+    await noteService.restoreNote(note.id);
+    await synced(vault);
+    expect(vault.server.held(vault.account, 'version', ID(30))).toBeDefined();
+  });
+
   it('of a server that takes the note and still says that it lacks it is asked about once too', async () => {
     await skipped();
     vault.server.after = async (request, response) => {

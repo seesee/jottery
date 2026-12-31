@@ -11,6 +11,7 @@ import { changeAnyway, ownTokenOf, revise } from './recordChange';
 import type { SealedServer } from './sealedClient';
 import { fetchFile } from './sealedFiles';
 import { pullOne } from './sealedPull';
+import { isAboutPush } from './sealedRecords';
 import { checkVault, putRecords, startRun, storeIn, type RunTransaction, type SealedOutcome, type SealedRun } from './sealedRun';
 import { change, noteIn, putNote, putSearch, searchIn, type Change } from './sealedState';
 import { alone, runToEnd } from './sealedSync';
@@ -66,7 +67,11 @@ export async function fetchAgain(kind: SealedKind, id: string): Promise<{ result
   return step(async run => {
     const found = await pullOne(run, kind, id);
     if (found === 'unverified') return 'failed';
-    await storeIn(run, tx => putRecords(tx, { [unverifiedKey(kind, id)]: undefined }));
+    await storeIn(run, async tx => {
+      const key = unverifiedKey(kind, id);
+      const record = await tx.objectStore(STORES.SEALED_SYNC).get(key) as UnverifiedItem | undefined;
+      if (record && !isAboutPush(record)) await putRecords(tx, { [key]: undefined });
+    });
     return found === 'absent' ? 'not-on-server' : 'repaired';
   });
 }

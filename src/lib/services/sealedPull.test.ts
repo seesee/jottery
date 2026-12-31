@@ -841,6 +841,27 @@ describe('the cursor', () => {
     vault.server.before = undefined;
     expect((await synced(vault)).unverified).toEqual([]);
   });
+
+  it.each(['the note comes again', 'everything comes again'])('changes nothing about what the server said of a push that it refused, though %s before the next one gets through', async what => {
+    const [{ id }] = await shared('shared');
+    await noteService.updateNote(id, { content: 'mine' });
+    const refusing = (answer: () => Response) => { vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? answer() : undefined; };
+    refusing(() => json({ accepted: [], rejected: [{ kind: 'note', id }], skipped: [], missingBlobs: [] }));
+    const versions = await versionsOf(id);
+    for (const { versionKey } of versions) await getDB().delete(STORES.NOTE_VERSIONS, versionKey);
+    const told = [{ kind: 'note', id, reason: 'noHead' }];
+    expect((await synced(vault)).unverified).toEqual(told);
+
+    refusing(() => json({}, 500));
+    if (what === 'the note comes again') vault.server.plant(vault.account, vault.server.held(vault.account, 'note', id)!);
+    else vi.setSystemTime(new Date(Date.parse(NOW) + 31 * DAY));
+    vault.server.requests = [];
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true, unverified: told });
+
+    vault.server.before = undefined;
+    expect((await synced(vault)).unverified).toEqual([]);
+    expect(await noteOf(id)).toMatchObject({ needsSync: false });
+  });
 });
 
 it('a note purged from the bin is a deletion for every device', async () => {

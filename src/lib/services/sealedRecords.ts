@@ -144,7 +144,12 @@ async function dropSettled(run: SealedRun): Promise<void> {
 async function hasNothingToSend(tx: ReadTransaction, kind: SealedKind | 'file', id: string): Promise<boolean> {
   if (kind === 'file' || kind === 'version') {
     if (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey(kind, id)) !== undefined) return true;
-    return kind === 'version' && await tx.objectStore(STORES.NOTE_VERSIONS).getKey(id) === undefined;
+    if (kind === 'file') return false;
+    const version = await tx.objectStore(STORES.NOTE_VERSIONS).get(id);
+    if (!version) return true;
+    // Those of a note that is held in the bin wait with it
+    const { note, state } = await noteIn(version.noteId)(tx);
+    return !!note?.deletionHeld && !isUnsent(note, state);
   }
   const { note, state, search, deletion }: HeldNote & HeldSearch = await (kind === 'note' ? noteIn(id)(tx) : searchIn(id)(tx));
   if (note || search) return !(note ? isUnsent(note, state) : needsPush(search!));
