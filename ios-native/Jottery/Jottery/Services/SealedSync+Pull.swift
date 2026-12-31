@@ -82,7 +82,8 @@ extension SealedSync {
                 try arrivals.apply(kind: key.kind, id: key.id, body)
                 if !givenUp.contains(key) { try SyncRepository.clearUnopened(kind: key.kind, id: key.id, in: db) }
             }
-            for (key, noteId, rev, reason) in refused { try record(key, of: noteId, rev: rev, reason, in: db) }
+            let unrecorded = try refused.count { try !record($0.key, of: $0.noteId, rev: $0.rev, $0.reason, in: db) }
+            if unrecorded > 0 { try SyncRepository.countUnrecorded(unrecorded, in: db) }
             try SyncRepository.setSealedCursor(page.nextCursor, in: db)
             if isLastOfAll { try SyncRepository.setLastFullPull(store.now, in: db) }
             effects = arrivals.effects
@@ -129,9 +130,12 @@ extension SealedSync {
         }
     }
 
+    /// Returns false if there are too many already. Then a pull counts it for good, and a push, which the
+    /// next one does again, for this sync. What a push finds that a pull does too, only that counts.
+    @discardableResult
     nonisolated func record(
         _ key: ItemKey, of noteId: String? = nil, rev: String, _ reason: UnverifiedItem.Reason, in db: Database
-    ) throws {
+    ) throws -> Bool {
         try SyncRepository.recordUnverified(
             kind: key.kind, id: key.id, noteId: noteId, rev: rev, reason: reason.rawValue, in: db
         )
@@ -146,5 +150,6 @@ extension SealedSync {
         outcome.lostByServer.formUnion(effects.lostByServer)
         outcome.pushed += effects.pushed
         outcome.pulled += effects.pulled
+        outcome.unrecorded += effects.unrecorded
     }
 }

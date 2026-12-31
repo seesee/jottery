@@ -133,7 +133,7 @@ extension SealedSync {
                 case .rejected(nil):
                     if isAgain {
                         lost.append(result.key)
-                        try record(result.key, rev: "", .noHead, in: db)
+                        if try !record(result.key, rev: "", .noHead, in: db) { arrivals.effects.unrecorded += 1 }
                     } else {
                         headless.append(sent.step)
                     }
@@ -159,7 +159,9 @@ extension SealedSync {
                 guard asked == token else { continue }
                 // It has the note, by its own word, and passes over its versions all the same
                 lost += versions
-                for version in versions { try record(version, of: id, rev: "", .noHead, in: db) }
+                for version in versions where try !record(version, of: id, rev: "", .noHead, in: db) {
+                    arrivals.effects.unrecorded += 1
+                }
             }
             effects = arrivals.effects
         }
@@ -257,7 +259,7 @@ extension SealedSync {
         default: false
         }
         if isContradiction {
-            try record(sent.key, rev: item.rev, .contradiction, in: arrivals.db)
+            if try !record(sent.key, rev: item.rev, .contradiction, in: arrivals.db) { arrivals.effects.unrecorded += 1 }
             return false
         }
         var version: VersionBody?

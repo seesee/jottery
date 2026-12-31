@@ -15,6 +15,8 @@ struct SealedEffects: Sendable {
     var hasMoreToPush = false
     var pushed = 0
     var pulled = 0
+    /// Refusals of a push that there was no room to record.
+    var unrecorded = 0
 
     mutating func merge(_ other: SealedEffects) {
         changes.merge(other.changes)
@@ -24,6 +26,7 @@ struct SealedEffects: Sendable {
         hasMoreToPush = hasMoreToPush || other.hasMoreToPush
         pushed += other.pushed
         pulled += other.pulled
+        unrecorded += other.unrecorded
     }
 }
 

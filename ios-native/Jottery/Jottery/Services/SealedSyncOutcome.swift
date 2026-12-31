@@ -139,6 +139,8 @@ struct SealedSyncOutcome: Sendable {
     /// Everything that is known not to be in step, from earlier syncs too.
     var unverified: [UnverifiedItem] = []
     var heldBack: [HeldBackItem] = []
+    /// How many more there are than `unverified` has: only so many are kept.
+    var unrecorded = 0
     /// Entries of a page that were no items, and had no name to be recorded under.
     var nameless = 0
     /// By note: the files that neither this device nor the server has.

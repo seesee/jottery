@@ -141,6 +141,7 @@ actor SealedSync {
         if outcome.stop != .left {
             let records = SyncRepository(db: store.db)
             outcome.unverified = (try? records.unverifiedItems()) ?? []
+            outcome.unrecorded += (try? records.sealedState())??.unrecorded ?? 0
             outcome.heldBack = (try? records.heldBackItems()) ?? []
             // It may be to blame or not, so it isn't stored, but the user is to know
             if accused.count == 1, !hasServerTakenAny { outcome.heldBack += accused }

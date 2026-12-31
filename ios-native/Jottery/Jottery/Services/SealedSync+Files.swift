@@ -266,7 +266,8 @@ extension SealedSync {
         } catch SealedSyncError.unverifiedFile {
             // Or it would be fetched again and again
             absentFiles.insert(ref.id, in: store.joining)
-            try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
+            let isKept = try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
+            if !isKept { outcome.unrecorded += 1 }
             return false
         }
         try requestGotThrough()

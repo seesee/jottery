@@ -15,6 +15,9 @@ struct SealedSyncState: Codable, FetchableRecord, Equatable, Sendable {
     let lastFullPull: String?
     /// A pull from the beginning is under way, and goes on from `cursor`.
     var isPullingAll = false
+    /// How many items pulls have found since the last one from the beginning that can't be verified and
+    /// weren't recorded, as there were too many.
+    var unrecorded = 0
 
     enum CodingKeys: String, CodingKey {
         case generation
@@ -22,6 +25,7 @@ struct SealedSyncState: Codable, FetchableRecord, Equatable, Sendable {
         case cursor
         case lastFullPull = "last_full_pull"
         case isPullingAll = "is_pulling_all"
+        case unrecorded
     }
 }
 
@@ -121,7 +125,7 @@ extension SyncRepository {
 
     static func sealedState(in db: Database) throws -> SealedSyncState? {
         try SealedSyncState.fetchOne(
-            db, sql: "SELECT generation, key_id, cursor, last_full_pull, is_pulling_all FROM sealed_sync"
+            db, sql: "SELECT generation, key_id, cursor, last_full_pull, is_pulling_all, unrecorded FROM sealed_sync"
         )
     }
 
@@ -227,7 +231,7 @@ extension SyncRepository {
     /// Everything comes again, so what still doesn't open is found again.
     static func beginFullPull(in db: Database) throws {
         try db.execute(sql: """
-            UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1;
+            UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1, unrecorded = 0;
             DELETE FROM sealed_unverified WHERE is_replaced = 0 AND NOT \(isAboutPush);
             """)
     }
@@ -257,12 +261,28 @@ extension SyncRepository {
         try db.dbPool.read { try UnverifiedItem.order(Column.rowID).fetchAll($0) }
     }
 
+    /// The server chooses how many there are, so there's an end to it.
+    static let maxUnverified = 1_000
+
+    /// Returns false if there are too many to keep another.
+    @discardableResult
     static func recordUnverified(
         kind: String, id: String, noteId: String? = nil, rev: String, reason: String, in db: Database
-    ) throws {
+    ) throws -> Bool {
+        let hasRoom = try Bool.fetchOne(db, sql: """
+            SELECT (SELECT COUNT(*) FROM sealed_unverified) < ?
+                OR EXISTS (SELECT 1 FROM sealed_unverified WHERE kind = ? AND id = ?)
+            """, arguments: [maxUnverified, kind, id]) == true
+        guard hasRoom else { return false }
         // The user's choice was about that very copy
         let isReplaced = try replacedRev(kind: kind, id: id, in: db) == rev
         try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason, isReplaced: isReplaced, noteId: noteId).save(db)
+        return true
+    }
+
+    /// A pull has found that many for which there was no room.
+    static func countUnrecorded(_ count: Int, in db: Database) throws {
+        try db.execute(sql: "UPDATE sealed_sync SET unrecorded = unrecorded + ?", arguments: [count])
     }
 
     /// What went wrong with a push. It stays until nothing of that is unsent, or the server gives an

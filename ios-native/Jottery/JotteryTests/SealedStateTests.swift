@@ -48,6 +48,35 @@ struct SealedStateTests {
         }
     }
 
+    // MARK: - What can't be verified
+
+    /// A server can make up as much of it as it likes.
+    @Test func onlySoManyRecordsAreKeptAndTheRestIsCounted() async throws {
+        let state = try await makeVault()
+        let repo = try #require(state.syncRepo)
+        try join(state)
+        func record(_ id: Int, rev: String = "rev") throws -> Bool {
+            var isKept = false
+            try write(state) {
+                isKept = try SyncRepository.recordUnverified(kind: "note", id: "\(id)", rev: rev, reason: "sealed", in: $0)
+            }
+            return isKept
+        }
+        for id in 1...1_000 { #expect(try record(id)) }
+        for id in 1_001...1_005 { #expect(try !record(id)) }
+        // One that is there already is brought up to date
+        #expect(try record(7, rev: "later"))
+        #expect(try repo.unverifiedItems().count == 1_000)
+        #expect(try repo.unverifiedItems().first { $0.id == "7" }?.rev == "later")
+        try write(state) { try SyncRepository.countUnrecorded(5, in: $0) }
+        #expect(try repo.sealedState()?.unrecorded == 5)
+
+        // Everything comes again
+        try write(state) { try SyncRepository.beginFullPull(in: $0) }
+        #expect(try repo.unverifiedItems().isEmpty && repo.sealedState()?.unrecorded == 0)
+        #expect(try record(1_001))
+    }
+
     // MARK: - Joining and leaving
 
     @Test func joiningStoresTheKeyAndLeavingRemovesIt() async throws {
