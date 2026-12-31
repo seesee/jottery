@@ -1487,3 +1487,18 @@ fn after_leaving_a_change_makes_todays_hash() {
     let history = vault.versions().get_versions_for_note(PLAIN, &vault.key).unwrap();
     assert!(history.iter().any(|version| version.is_named_by_number() && version.content == "Typed"));
 }
+
+/// Without its date, a note that the server has counts as one that no server has had: once it's
+/// deleted, or comes back from a backup.
+#[test]
+fn an_import_over_a_note_leaves_when_it_was_synced() {
+    for strategy in [ImportStrategy::Replace, ImportStrategy::Newer] {
+        let (mut vault, _) = Vault::joined();
+        let before = vault.note(PLAIN).synced_at;
+        assert!(before.is_some());
+        vault.import(Vault::in_file(PLAIN, serde_json::json!({ "content": "From a file" })), strategy);
+        let after = vault.note(PLAIN);
+        assert_eq!((after.content.as_str(), after.synced_at), ("From a file", before));
+        assert!(after.needs_sync && after.accepted_token.is_some());
+    }
+}

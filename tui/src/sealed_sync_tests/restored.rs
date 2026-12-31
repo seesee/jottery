@@ -330,3 +330,31 @@ fn a_restored_version_whose_id_was_taken_reaches_the_other_devices() {
     third.sync();
     assert_eq!(third.history(&id(1)).len(), 2);
 }
+
+/// Notes stay as they are here for several reasons, and their file came with the backup.
+#[test]
+fn a_restore_leaves_no_file_that_nothing_names() {
+    // Deleted elsewhere: the backup only has it in the bin
+    let account = Account::new();
+    let device = account.device();
+    for number in 1..=2 {
+        device.write(&id(number), "With a file");
+    }
+    let (gone, kept) = (device.attach(&id(1), "a file"), device.attach(&id(2), "another"));
+    device.sync();
+    account.delete_there(&id(1));
+    device.sync();
+    device.conn().execute("DELETE FROM note_versions", []).unwrap();
+    assert!(device.note(&id(1)).deleted_elsewhere);
+    let saved = back_up(&device);
+
+    let other = account.device();
+    other.sync();
+    assert!(other.find(&id(1)).is_none());
+    other.write(&id(1), "Another note under that id");
+    other.conn().execute("DELETE FROM attachments", []).unwrap();
+    restore(&other, &saved);
+    assert_eq!(other.text(&id(1)), "Another note under that id");
+    assert!(!other.files().is_held(&gone).unwrap());
+    assert!(other.files().is_held(&kept).unwrap());
+}

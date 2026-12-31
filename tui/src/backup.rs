@@ -1378,6 +1378,11 @@ pub fn restore_backup(
             let Some(reference) = references.get(&attachment.id) else {
                 return Ok(false);
             };
+            // Of a note or version that stayed as it is here. An account's other devices don't keep
+            // such a file either
+            if is_joined && !note_repo.attachment_in_use(&attachment.id)? {
+                return Ok(false);
+            }
 
             let encrypted: EncryptedData = serde_json::from_slice(&STANDARD.decode(&attachment.blob)?)?;
             let data = crypto.decrypt_binary(&encrypted, &keys.backup_key)?;
