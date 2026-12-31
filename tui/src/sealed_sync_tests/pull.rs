@@ -774,6 +774,8 @@ fn a_note_in_a_conflict_waits_though_the_server_was_put_back() {
     device.write(&id(1), "First");
     device.sync();
     let before = account.head("note", &id(1)).unwrap();
+    device.edit(&id(1), "Second");
+    device.sync();
     account.change_there(&id(1), |note| note.content = "Theirs".to_string());
     device.retype(&id(1), "Mine");
     device.sync();
@@ -890,4 +892,23 @@ fn a_good_copy_settles_no_push_that_went_wrong() {
     }
     device.sealed().report_unverified(ItemKind::Note, &note, None, "noHead").unwrap();
     assert!(device.sync().unverified.is_empty(), "it went up");
+}
+
+#[test]
+fn the_server_s_side_is_kept_with_the_parent_that_it_names() {
+    let (account, device, note) = shared("One");
+    let mut theirs = account.note(&note).unwrap();
+    // After many saves while it went up, that isn't the next one in its chain
+    theirs.hash_chain = vec![token("theirs"), token("accepted")];
+    theirs.hash_chain.push(theirs.content_hash.clone());
+    theirs.content_hash = token("theirs");
+    theirs.parent_hash = Some(token("parent"));
+    theirs.content = "Theirs".to_string();
+    account.put_note(theirs);
+    device.edit(&note, "Mine");
+    device.sync();
+    device.settle(&note, Choice::Servers);
+    let kept = device.note(&note);
+    assert_eq!((kept.content.as_str(), kept.content_hash, kept.parent_hash), ("Theirs", Some(token("theirs")), Some(token("parent"))));
+    assert!(!device.is_unsent(&note));
 }

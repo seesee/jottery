@@ -271,6 +271,19 @@ fn a_file_that_the_server_lost_goes_up_in_the_same_sync_but_only_once() {
     device.edit(&id(1), "Again");
     device.sync();
     assert_eq!(uploads(&account), 1);
+
+    // Nor in another round of the same sync
+    device.write(&id(9), "Two");
+    device.sync();
+    account.delete_there(&id(9));
+    device.edit(&id(1), "And again");
+    device.edit(&id(9), "Kept");
+    account.server.seen();
+    device.sync();
+    let seen = account.server.seen();
+    let count = |line: &str| seen.iter().filter(|seen| seen.is(line)).count();
+    assert_eq!(count("POST sync/pull"), 2);
+    assert_eq!(seen.iter().filter(|seen| is_upload(seen)).count(), 1);
 }
 
 #[test]
@@ -359,6 +372,9 @@ fn a_file_that_doesn_t_open_is_told_of_and_not_stored() {
     let outcome = device.sync();
     assert_eq!(outcome.unverified.iter().map(|item| (item.kind, item.id.clone())).collect::<Vec<_>>(), [(ItemKind::File, file.id.clone())]);
     assert_eq!(device.file_text(&file.id), None);
+    assert_eq!(fetches(&account), 1);
+    device.sync();
+    assert_eq!(fetches(&account), 0, "it would be the same again");
     // Over once nothing names it
     account.change_there(&id(1), |note| note.attachments.clear());
     device.conn().execute("DELETE FROM note_versions", []).unwrap();
