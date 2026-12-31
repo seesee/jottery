@@ -71,10 +71,15 @@ struct SealedSyncGoesOnTests {
 
     /// Then it isn't one file, and no other is tried. If the line is gone, the next request says so.
     @Test func afterTwoFilesInARowTheRestWait() async throws {
-        let (device, files, notes, theirs) = try await device(files: 4)
+        let (device, files, notes, theirs) = try await device(files: 6)
         device.server.change { $0.before = { $0.method == "PUT" ? .status(500) : nil } }
+        let before = device.server.requests.count
         #expect(try await device.syncing().stop == .serverFault)
-        #expect(Set(puts(device).prefix(2)) == Set(files.prefix(2).map(\.id)) && Set(puts(device)).count == puts(device).count)
+        let requests = device.server.requests.dropFirst(before)
+        // Two before the notes, and two of those that the server then names as missing
+        #expect(requests.prefix { $0.name != "v2/sync/push" }.count { $0.method == "PUT" } == 2)
+        #expect(Set(puts(device).prefix(2)) == Set(files.prefix(2).map(\.id)))
+        #expect(puts(device).count == 4 && Set(puts(device)).count == 4)
         #expect(try device.textOnServer(notes[0]) == "one" && device.text(theirs) == "theirs")
     }
 
@@ -165,6 +170,17 @@ struct SealedSyncGoesOnTests {
     }
 
     /// That a pull is answered doesn't say whose fault it was. The user still hears of the item.
+    @Test func aServerThatRefusesEveryFileIsNotUnderstoodEither() async throws {
+        let (device, _, _, theirs) = try await device(files: 2)
+        try await device.synced()
+        // The notes are there, so there's nothing else to go up
+        try device.write { try $0.execute(sql: "UPDATE attachments SET uploaded = 0") }
+        device.server.change { $0.before = { $0.method == "PUT" ? FakeSealedServer.refuse(400) : nil } }
+        let outcome = try await device.syncing()
+        #expect(outcome.stop == .unreadableReply && outcome.heldBack.isEmpty)
+        #expect(try device.sync.heldBackItems().isEmpty && device.text(theirs) == "theirs")
+    }
+
     @Test func aBadItemIsHeldBackOnlyOnceTheServerTakesSomething() async throws {
         let device = try SealedDevice()
         let id = try device.search("bad")

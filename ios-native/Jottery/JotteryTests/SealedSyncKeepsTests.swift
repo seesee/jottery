@@ -238,6 +238,19 @@ struct SealedSyncKeepsTests {
         #expect(try await device.synced().heldBack.isEmpty)
     }
 
+    /// The outcome of the very sync that settles it says nothing of it.
+    @Test func whatThePullSettlesIsNoLongerHeldBack() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("refused")
+        try device.search("taken")
+        device.server.change { $0.isBad = { $0.id == id } }
+        #expect(try await device.synced().heldBack.map(\.id) == [id])
+        let token = try #require(try device.stored(id)?.contentHash)
+        try device.plant(id, "built on it", chain: [SyncKeys.newToken(), token])
+        let outcome = try await device.synced()
+        #expect(try device.text(id) == "built on it" && outcome.heldBack.isEmpty)
+    }
+
     @Test func aNoteThatTakesTheServersSideIsNoLongerHeldBack() async throws {
         let device = try SealedDevice()
         let id = try device.note("first")

@@ -485,6 +485,11 @@ struct SealedSyncPushTests {
             try each.write { [version] in try version.insert($0) }
         }
         try await other.synced()
+        // By the answer alone, before the other one is pulled
+        device.server.change { $0.before = { $0.name == "v2/sync/pull" ? .status(500) : nil } }
+        try await device.syncing()
+        #expect(try device.history(id).contains { !$0.sent && $0.versionKey != "\(id):9" })
+        device.server.change { $0.before = { _ in nil } }
         try await device.synced()
         #expect(try Set(device.historyTexts(id)) == ["first", "mine", "theirs"])
         #expect(try device.history(id).first { $0.versionKey == "\(id):9" }.map { try ChangeVault.opened($0.content) } == "theirs")

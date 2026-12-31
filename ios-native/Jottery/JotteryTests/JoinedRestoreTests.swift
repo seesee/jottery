@@ -130,6 +130,8 @@ struct JoinedRestoreTests {
 
         let fresh = try device.another()
         #expect(try fresh.notes.restore(backups, key: key).restored == 4)
+        // Which server had them, the backup can't say
+        #expect(try ids.allSatisfy { try fresh.stored($0).map { $0.syncHash == nil && $0.needsSync } == true })
         let outcome = try await fresh.synced()
         #expect(outcome.conflictNoteIds.isEmpty)
         #expect(try ids.map { try fresh.text($0) } == ["lacking", "newer", "bin: deleted", "same"])
@@ -173,20 +175,28 @@ struct JoinedRestoreTests {
 
     @Test func searchesFollowTheSameRules() async throws {
         let device = try SealedDevice()
-        let (gone, older, newer) = (try device.search("gone"), try device.search("older"), try device.search("newer"))
+        let (binned, gone) = (try device.search("binned"), try device.search("gone"))
+        let (older, newer) = (try device.search("older"), try device.search("newer"))
         try await device.synced()
-        var backups = try [gone, older, newer].map { try #require(try device.storedSearch($0)) }
-        for (index, name) in ["gone", "restored", "stale"].enumerated() { backups[index].name = try ChangeVault.sealed(name) }
-        (backups[1].modifiedAt, backups[2].modifiedAt) = ("2030-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z")
-        (backups[1].contentHash, backups[1].hashChain) = (SyncKeys.newToken(), nil)
-        _ = try device.searches.delete(id: gone, key: key)
+        var backups = try [binned, gone, older, newer].map { try #require(try device.storedSearch($0)) }
+        for (index, name) in ["binned", "gone", "restored", "stale"].enumerated() {
+            backups[index].name = try ChangeVault.sealed(name)
+        }
+        (backups[2].modifiedAt, backups[3].modifiedAt) = ("2030-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z")
+        (backups[2].contentHash, backups[2].hashChain) = (SyncKeys.newToken(), nil)
+        // Here a search is deleted by a change like any other. Another client can delete one for good
+        _ = try device.searches.delete(id: binned, key: key)
+        try device.plantDeletion(gone, kind: "search", chain: [SyncKeys.newToken(), try #require(backups[1].contentHash)])
         try await device.synced()
+        #expect(try device.storedSearch(gone) == nil && device.deletion(gone, kind: "search") != nil)
 
         for backup in backups { try device.searches.restore(backup, key: key) }
         try await device.synced()
         let other = try device.another()
         try await other.synced()
         #expect(try [gone, older, newer].map { try other.searchName($0) } == ["gone", "restored", "newer"])
+        // The deletion is the later change
+        #expect(try other.storedSearch(binned)?.deleted == true)
         #expect(try device.deletion(gone, kind: "search") == nil)
     }
 

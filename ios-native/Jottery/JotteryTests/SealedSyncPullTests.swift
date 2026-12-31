@@ -371,6 +371,20 @@ struct SealedSyncPullTests {
         #expect(await device.service.pendingConflicts.isEmpty)
     }
 
+    /// The server has gone on from this device's side, and nobody there knew the other.
+    @Test func aConflictEndsOnceTheServerHasBuiltOnThisSide() async throws {
+        let (device, _, id) = try await pair()
+        try device.edit(id, "mine")
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken()])
+        try await device.synced()
+        let mine = try #require(try device.stored(id)?.contentHash)
+        try device.plant(id, "built on mine", chain: [SyncKeys.newToken(), mine])
+        try await device.synced()
+        #expect(try device.conflict(id) == nil && device.text(id) == "built on mine")
+        #expect(try device.historyTexts(id).contains("theirs"))
+        #expect(await device.service.pendingConflicts.isEmpty)
+    }
+
     @Test func aConflictFromBeforeJoiningIsReplaced() async throws {
         let (device, other, id) = try await pair()
         let old = try ChangeVault.conflict(id: id, content: "from version 1")

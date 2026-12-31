@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 
 @testable import Jottery
@@ -165,6 +166,26 @@ struct SealedSyncEntryTests {
     // MARK: - Locking and leaving
 
     /// A request under way ends at once, and nothing is stored after it.
+    /// The answer has come, but the app locks before it's stored.
+    @Test func nothingIsStoredAfterALock() async throws {
+        let other = try SealedDevice()
+        let theirs = try other.note("theirs")
+        try await other.synced()
+        let device = try other.another()
+        let running = OSAllocatedUnfairLock<SealedSync?>(initialState: nil)
+        let sync = try SealedSync(
+            db: device.db, key: SealedDevice.key, endpoint: device.account.endpoint, apiKey: device.account.apiKey,
+            surroundings: SealedSurroundings(configuration: device.server.configuration, passes: { moment in
+                if case .beforeStoring = moment { running.withLock { $0 }?.stop() }
+            }),
+            absentFiles: AbsentFiles()
+        )
+        running.withLock { $0 = sync }
+        #expect(await sync.run().stop == .locked)
+        #expect(try device.stored(theirs) == nil && device.sync.sealedState()?.cursor == nil)
+        running.withLock { $0 = nil }
+    }
+
     @Test func lockingEndsIt() async throws {
         let device = try SealedDevice()
         let id = try device.note("mine")
