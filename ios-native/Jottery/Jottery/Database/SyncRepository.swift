@@ -90,6 +90,9 @@ struct SyncRepository: Sendable {
         }
     }
 
+    /// Whether this is still that connection to the account: see `SyncTurns.connection`.
+    func isStill(_ connection: Int) -> Bool { db.syncTurns.connection == connection }
+
     func getMetadata() throws -> SyncMetadataRecord? {
         try db.dbPool.read { db in
             try SyncMetadataRecord.fetchOne(db, key: 1)

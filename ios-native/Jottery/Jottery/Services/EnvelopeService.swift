@@ -189,7 +189,8 @@ enum EnvelopeService {
             }
 
             // Check if already migrated
-            if let metadata = try encryptionRepo.get(), metadata.envelopeVersion != nil {
+            let metadata = try encryptionRepo.get()
+            if metadata?.envelopeVersion != nil {
                 Log.debug("[Envelope] Already migrated — skipping")
                 return true
             }
@@ -204,6 +205,7 @@ enum EnvelopeService {
                 masterKeyData: masterKeyData,
                 as: write
             )
+            guard syncRepo.isStill(connection) else { return false }
             try syncRepo.markServerKeyOpened(ifStill: connection)
 
             // Generate device salt and derive device key for local wrapping
@@ -230,7 +232,8 @@ enum EnvelopeService {
                 deviceSalt: deviceSalt.base64EncodedString(),
                 localWrappedMaster: localBlob,
                 wrappingKdfVersion: CryptoService.wrappingKdfVersion,
-                verification: verificationJSON
+                verification: verificationJSON,
+                replacing: metadata?.salt
             )
 
             Log.debug("[Envelope] Migration complete")
@@ -239,7 +242,7 @@ enum EnvelopeService {
             // Nothing has changed here, so the next unlock reads the key again.
             // A repair that lost means another device just wrote it, and this
             // device must never try to repair it again.
-            if case .repair = write {
+            if case .repair = write, syncRepo.isStill(connection) {
                 try? syncRepo.markServerKeyOpened(ifStill: connection)
                 appState.accountKeyNotice = .passwordChangedElsewhere
             }
@@ -415,7 +418,8 @@ enum EnvelopeService {
     static func adoptServerKey(
         _ masterKeyData: Data,
         encryptionRepo: EncryptionRepository,
-        localPassword: String
+        localPassword: String,
+        replacing replacedSalt: String? = nil
     ) throws -> SymmetricKey {
         let local = try localEnvelope(for: masterKeyData, localPassword: localPassword)
 
@@ -425,7 +429,8 @@ enum EnvelopeService {
             deviceSalt: local.deviceSalt,
             localWrappedMaster: local.localWrappedMaster,
             wrappingKdfVersion: CryptoService.wrappingKdfVersion,
-            verification: local.verification
+            verification: local.verification,
+            replacing: replacedSalt
         )
 
         return SymmetricKey(data: masterKeyData)
@@ -577,6 +582,9 @@ enum EnvelopeService {
         // A password change that hasn't reached the server yet comes first,
         // or this device would take its own old blob for someone else's.
         try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo)
+        // After every answer: the account can have been left meanwhile, and what its server says is
+        // nothing to the next one.
+        guard syncRepo.isStill(connection) else { return false }
 
         let hasSyncedWithAccount = syncMeta.lastSyncAt != nil
 
@@ -584,7 +592,8 @@ enum EnvelopeService {
         // nothing to migrate locally, but the server may hold no key, which
         // leaves every other device unable to connect, or one that older
         // builds wrapped with the account password.
-        if let metadata = try encryptionRepo.get(), metadata.envelopeVersion != nil {
+        let metadata = try encryptionRepo.get()
+        if metadata?.envelopeVersion != nil {
             let outcome = try await reconcileWrappedKey(
                 syncClient: syncClient,
                 userId: userId,
@@ -594,6 +603,7 @@ enum EnvelopeService {
                 hasOpenedServerKey: syncMeta.serverKeyOpened
             )
             Log.debug("[Envelope] Server key check: \(outcome)")
+            guard syncRepo.isStill(connection) else { return false }
             switch outcome {
             case .published, .leftAlone, .repaired, .changedUnderThisDevice:
                 try syncRepo.markServerKeyOpened(ifStill: connection)
@@ -614,7 +624,9 @@ enum EnvelopeService {
         // its own key and leave it diverged from the account's.
         let serverKeyData: Data?
         var upload = WrappedKeyWrite.firstUpload
-        switch try await readServerKey(syncClient: syncClient, userId: userId, password: password) {
+        let found = try await readServerKey(syncClient: syncClient, userId: userId, password: password)
+        guard syncRepo.isStill(connection) else { return false }
+        switch found {
         case .opened(let key):
             serverKeyData = key
         case .absent:
@@ -640,7 +652,7 @@ enum EnvelopeService {
             let localKeyData = masterKey.withUnsafeBytes { Data($0) }
             if serverKeyData == localKeyData {
                 _ = try adoptServerKey(
-                    serverKeyData, encryptionRepo: encryptionRepo, localPassword: password
+                    serverKeyData, encryptionRepo: encryptionRepo, localPassword: password, replacing: metadata?.salt
                 )
             } else {
                 // Moving the vault uploads everything under the account's

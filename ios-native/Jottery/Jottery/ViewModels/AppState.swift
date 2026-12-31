@@ -1045,9 +1045,7 @@ final class AppState {
         editInNewNote = nil
         pendingEditorBase = nil
         presentedSheet = nil
-        needsNotesPasswordForAccountKey = false
-        pendingAccountKeyMerge = nil
-        accountKeyNotice = nil
+        forgetAccountKeyQuestions()
         offersFaceID = false
     }
 
@@ -1072,6 +1070,7 @@ final class AppState {
     /// Start afresh with an account this device has just been registered with.
     func beginSyncAccount(userId: String) throws {
         try syncRepo?.beginAccount(userId: userId)
+        forgetAccountKeyQuestions()
         defaults.removeObject(forKey: Self.disconnectUnfinishedKey)
     }
 
@@ -1087,7 +1086,15 @@ final class AppState {
         KeychainService.deleteClientId()
         defaults.set(true, forKey: Self.disconnectUnfinishedKey)
         finishDisconnecting()
+        forgetAccountKeyQuestions()
         teardownSync()
+    }
+
+    /// What there was to ask or tell about the key of an account that has been left.
+    private func forgetAccountKeyQuestions() {
+        needsNotesPasswordForAccountKey = false
+        pendingAccountKeyMerge = nil
+        accountKeyNotice = nil
     }
 
     /// Clear the account a device has left from the database, the key of a sealed
@@ -1128,15 +1135,16 @@ final class AppState {
     /// or network errors are ignored: the check runs again on the next unlock.
     func checkAccountKeyAfterBiometricUnlock() async {
         guard settings.syncEnabled,
-              let syncClient,
-              let userId = (try? syncRepo?.getMetadata())?.userId,
-              !userId.isEmpty, (try? syncRepo?.isJoined()) == false else {
+              let syncClient, let syncRepo,
+              let userId = (try? syncRepo.getMetadata())?.userId,
+              !userId.isEmpty, (try? syncRepo.isJoined()) == false else {
             return
         }
+        let connection = syncRepo.db.syncTurns.connection
         do {
             let serverKey = try await syncClient.getWrappedKey()
-            // The user may have locked again while the request was in flight.
-            if serverKey == nil && !isLocked {
+            // The user may have locked again while the request was in flight, or left the account.
+            if serverKey == nil && !isLocked && syncRepo.isStill(connection) {
                 Log.debug("[Envelope] Face ID unlock: server has no wrapped key — asking for the notes password")
                 needsNotesPasswordForAccountKey = true
             }
