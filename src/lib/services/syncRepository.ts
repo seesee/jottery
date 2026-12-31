@@ -6,7 +6,7 @@ import type { IDBPObjectStore, IDBPTransaction, StoreNames } from 'idb';
 import type {
   Note, SyncMetadata, NoteSyncMetadata, SealedDevice, SentKind, UnverifiedItem, HeldBackItem,
 } from '../types';
-import { getDB, STORES, writeTogether, type JotteryDB } from './db';
+import { getDB, readTogether, STORES, writeTogether, type JotteryDB } from './db';
 import { cryptoService } from './crypto';
 import { requireMasterKey } from './keyManager';
 import { CryptoError } from '../errors';
@@ -237,6 +237,14 @@ class IndexedDBSyncRepository {
       console.error('[SyncRepo] Error getting metadata:', error);
       throw error;
     }
+  }
+
+  /** Whether this is still the connection that a sync was started with */
+  async isStill({ apiKey, joining }: Connection): Promise<boolean> {
+    return readTogether([STORES.SYNC_METADATA, STORES.SEALED_SYNC], async tx => {
+      const current = await tx.objectStore(STORES.SYNC_METADATA).get(METADATA_KEY) as SyncMetadata | undefined;
+      return current?.apiKey === apiKey && await joiningIn(tx) === joining;
+    });
   }
 
   /**

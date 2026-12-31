@@ -560,7 +560,7 @@ async function uploadWrappedKey(password: string, masterKeyBytes: Uint8Array, wr
     kdfIterations: CRYPTO_WRAPPING_ITERATIONS,
   }, write);
 
-  await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false });
+  await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false }, { apiKey: syncMetadata.apiKey });
 }
 
 /** The key changed between reading it and writing, so the write was refused. */
@@ -730,7 +730,7 @@ export async function ensureServerWrappedKey(notesPassword: string): Promise<voi
 
     if (await unwrapServerBlob(existing, notesPassword, syncMetadata.userId)) {
       if (!syncMetadata.serverKeyVerified || syncMetadata.serverKeyStale) {
-        await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false });
+        await syncRepository.updateMetadata({ serverKeyVerified: true, serverKeyStale: false }, { apiKey: syncMetadata.apiKey });
       }
       return;
     }
@@ -759,8 +759,8 @@ export async function ensureServerWrappedKey(notesPassword: string): Promise<voi
       // isn't old-format, and this device mustn't repair it at a later unlock either.
       // Its own password change stays marked instead, and is retried.
       if (!finishingPasswordChange) {
-        await syncRepository.updateMetadata({ serverKeyVerified: true });
-        toast.info(get(_)('unlock.passwordChangedElsewhere'));
+        const isMarked = await syncRepository.updateMetadata({ serverKeyVerified: true }, { apiKey: syncMetadata.apiKey });
+        if (isMarked) toast.info(get(_)('unlock.passwordChangedElsewhere'));
       }
     }
   } catch (error) {
