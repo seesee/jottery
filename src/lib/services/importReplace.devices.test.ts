@@ -291,6 +291,26 @@ describe.each([
     expect(await history('there')).toEqual(expect.arrayContaining(['made', 'edited', 'theirs', 'typed']));
   });
 
+  it('takes no version\'s place either when a second file comes over a note that was never edited', async () => {
+    await made(false);
+    await bring('first');
+    await bring('second');
+    await use('there');
+    await type('theirs');
+    await sync('here', 'there');
+    expect(await getConflicts()).toHaveLength(1);
+    later();
+    await resolveKeepMine(NOTE);
+    await sync('there', 'here');
+    expect(await text()).toBe('theirs');
+    await type('typed');
+    await sync('here', 'there', 'here');
+
+    expect(today.leftOut).toEqual([]);
+    expect(await history('here')).toEqual(expect.arrayContaining(['made', 'first', 'second', 'theirs', 'typed']));
+    expect(await history('there')).toEqual(expect.arrayContaining(['made', 'first', 'theirs', 'typed']));
+  });
+
   it('never makes a version another, whatever is imported in turn', async () => {
     await made(false);
     const seen = new Map<string, string>();

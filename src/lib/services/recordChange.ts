@@ -252,7 +252,7 @@ export async function keepReplaced(
  *
  * Not joined, a version goes to the other devices if its key is made from its number, but that can
  * be the number of another device's, and then only one of them gets there. So it gets one only
- * where the first edit would have kept the text under the number 0, and an id otherwise.
+ * if the note's history has no version with a number for its key, and an id otherwise.
  * @param note - As it is stored now, with its hash or token
  * @returns The note with the version's number
  */
@@ -261,7 +261,7 @@ export async function keepImported(tx: ChangeTransaction, note: Note, { isReplac
 
   const versions = tx.objectStore(STORES.NOTE_VERSIONS);
   const existing = await versions.index('noteId').getAll(note.id);
-  const hasOwnId = existing.some(version => isKeyedByNumber(version) && version.version === 0);
+  const hasOwnId = existing.some(isKeyedByNumber);
   const { version } = versionRepository.buildSnapshot(
     note, { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined, hasOwnId }, existing, false
   );
