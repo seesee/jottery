@@ -146,7 +146,9 @@ fn assert_sent_was_written(about: &str, hostile: &Hostile, seen: &[Seen]) {
 fn assert_says_no_secret(about: &str, hostile: &Hostile, told: &Told) {
     let mut secrets = hostile.written();
     secrets.insert(hostile.device.account.api_key.clone());
-    secrets.insert(base64::engine::general_purpose::STANDARD.encode(hostile.account.sync_key()));
+    for key in [hostile.account.sync_key(), hostile.device.key] {
+        secrets.extend([base64::engine::general_purpose::STANDARD.encode(key), hex::encode(key), format!("{key:?}")]);
+    }
     for secret in secrets {
         assert!(!told.said.contains(&secret), "{about}: {secret:?} is in what was said: {}", told.said);
     }
