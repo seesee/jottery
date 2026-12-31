@@ -163,8 +163,9 @@ struct NoteRepository: Sendable {
     /// writes only what was changed, by `merge`.
     ///
     /// Throws `noteNotFound` if the note has gone since it was read, or into the bin: a sync does
-    /// that before any list has heard of it.
-    func update(_ note: DecryptedNote, over seen: Seen? = nil, key: SymmetricKey) throws {
+    /// that before any list has heard of it. `isTyped`: it comes from the editor, which takes nothing
+    /// for a note that is locked or archived. If it is by now, this throws `noteReadOnly`.
+    func update(_ note: DecryptedNote, over seen: Seen? = nil, isTyped: Bool = false, key: SymmetricKey) throws {
         let encContent = try CryptoService.encryptText(note.content, key: key)
         let encTags = try CryptoService.encryptStringArray(note.tags, key: key)
 
@@ -172,8 +173,10 @@ struct NoteRepository: Sendable {
         let tagsJSON = try CryptoService.serializeEncryptedJSON(encTags)
 
         try db.dbPool.write { db in
-            let isDeleted = try Bool.fetchOne(db, sql: "SELECT deleted FROM notes WHERE id = ?", arguments: [note.id])
-            guard let isDeleted, note.deleted || !isDeleted else { throw AppStateError.noteNotFound }
+            guard let current = try Row.fetchOne(
+                db, sql: "SELECT deleted, locked OR archived AS is_read_only FROM notes WHERE id = ?", arguments: [note.id]
+            ), note.deleted || !(current["deleted"] as Bool) else { throw AppStateError.noteNotFound }
+            if isTyped, current["is_read_only"] { throw AppStateError.noteReadOnly }
             if let seen, try SyncRepository.isJoined(in: db) {
                 return try merge(NoteEditorFields(note: note), over: seen, key: key, in: db)
             }
@@ -336,14 +339,15 @@ struct NoteRepository: Sendable {
     /// into history. The edit itself goes there instead, dated `heldAt`, if the note has
     /// changed since or could have (there's nothing to tell by), if it can't be read,
     /// which is for Keep Server to repair, or if the caller knows of something newer
-    /// (`historyOnly`). Returns false if the note isn't here, or is in the bin, which has it
-    /// without this edit.
+    /// (`historyOnly`). Returns false if the note isn't here, or is in the bin, locked or archived,
+    /// and stays without this edit.
     func saveWaitingEdit(
         _ edit: NoteEditorFields, baseHash: String?, base: NoteRecord? = nil, heldAt: String, historyOnly: Bool,
         key: SymmetricKey
     ) throws -> Bool {
         try db.dbPool.write { db in
-            guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId), historyOnly || !stored.deleted else { return false }
+            guard let stored = try NoteRecord.fetchOne(db, key: edit.noteId),
+                  historyOnly || !(stored.deleted || stored.locked || stored.archived) else { return false }
             let isUnchanged = if let baseHash = baseHash?.nonEmpty {
                 stored.contentHash == baseHash
             } else {

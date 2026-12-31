@@ -486,10 +486,9 @@ struct NoteEditorView: View {
 
     /// Debounced save — waits 1 second of inactivity before saving.
     private func scheduleSave() {
-        // Defence in depth: toolbar controls that mutate note state are
-        // disabled while read-only, but nothing should ever schedule (or
-        // stage a pending) save for a locked/archived note.
-        guard !isReadOnly else { return }
+        // Toolbar controls that change the note are disabled while it's read-only, so this was
+        // typed just before the editor could show that it is. It goes into a new note, now.
+        guard !isReadOnly else { return saveImmediately() }
         // Loading a note from outside lands here too, but that isn't an edit.
         guard hasChanges else {
             saveTask?.cancel()
@@ -597,24 +596,17 @@ struct NoteEditorView: View {
     /// still refers to the outgoing note (matched by id). That pending
     /// snapshot was staged by an earlier `scheduleSave()` while the note was
     /// still editable; if left behind it would be replayed verbatim by
-    /// `AppState.flushPendingEditorNote()` on the next `lock()` —
-    /// `noteRepo.update` there doesn't check `locked`/`archived`, so a stale
-    /// pending note would silently overwrite a note that has since become
-    /// read-only (or is gone, or was already unchanged). The save path at the
+    /// `AppState.flushPendingEditorNote()` on the next `lock()`. The save path at the
     /// bottom needs no extra clearing: `saveEditorEdit` keeps the pending note
-    /// exactly when the save failed.
+    /// exactly when the save failed. If the note has gone, or was locked or archived
+    /// elsewhere, it saves in a new one.
     private func flushOutgoingNote(id: String) {
         saveTask?.cancel()
         saveTask = nil
-        guard let outgoing = appState.displayedNote(id: id) else {
+        guard appState.displayedNote(id: id) != nil else {
             saveEditToGoneNote()
             return
         }
-        guard !outgoing.locked && !outgoing.archived else {
-            clearStalePendingNote(id: id)
-            return
-        }
-
         guard hasChanges else {
             clearStalePendingNote(id: id)
             return
@@ -650,18 +642,16 @@ struct NoteEditorView: View {
 
     private func saveImmediately() {
         saveTask?.cancel()
-        // Defence in depth: never persist edits to a note that is currently
-        // locked/archived, and drop any stale pending snapshot for it so a
-        // later lock() can't replay it either. This looks the note up afresh:
-        // a debounced save holds a copy of this view from when it was scheduled.
+        // This looks the note up afresh: a debounced save holds a copy of this view from
+        // when it was scheduled.
         guard let latest = appState.displayedNote(id: baseline.noteId) else { return saveEditToGoneNote() }
-        guard !latest.locked, !latest.archived else {
-            clearStalePendingNote(id: baseline.noteId)
-            return
-        }
         guard hasChanges else { return }
-        let saving = fields
+        let (saving, selected) = (fields, appState.selectedNoteId)
         guard appState.saveEditorEdit(saving, loaded: followedBaseline) else { return }
+        // Locked or archived, the note was left as it is, and what was typed is in a new one
+        if latest.locked || latest.archived, appState.selectedNoteId == selected {
+            return load(NoteEditorFields(note: latest))
+        }
         baseline = saving
         didSaveDuringSession = true
     }

@@ -20,9 +20,11 @@ struct AttachmentBatchResult {
 
 extension AppState {
 
-    /// Another device deleted the note that is typed in. The bin has it as it was, and what was
-    /// typed since goes into a new note, with its tags and files. The user is told, and goes on there.
-    func saveEditToGoneNote(_ edit: NoteEditorFields) throws {
+    /// Another device deleted the note that is typed in, or locked or archived it. The bin has it as it
+    /// was, or it stays as it arrived. What was typed before anybody could see that goes into a new
+    /// note, with its tags and files. The user is told, and goes on there. `base` is what the edit was
+    /// made to, if that's known: one that only changes a setting has no text to lose.
+    func saveEditInNewNote(_ edit: NoteEditorFields, over base: NoteEditorFields? = nil) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
         if let made = editInNewNote, made.edit.noteId == edit.noteId, let note = displayedNote(id: made.id) {
@@ -32,7 +34,8 @@ extension AppState {
             return try saveNote(more.applied(to: note))
         }
         let stored = try? noteRepo.get(id: edit.noteId, key: key)
-        if let stored, !stored.deleted {
+        let isReadOnly = stored.map { !$0.deleted && ($0.locked || $0.archived) } ?? false
+        if let stored, !stored.deleted, !isReadOnly {
             // It's only the list that lacks it
             try noteRepo.update(edit.applied(to: stored), over: .another, key: key)
             return refreshNoteFromStore(id: edit.noteId)
@@ -40,8 +43,15 @@ extension AppState {
 
         let edited = stored.map(edit.applied)
         let content = edited?.content ?? edit.content
-        guard !content.allSatisfy(\.isWhitespace) else { return }
-        if let stored, stored.content.hasSameBytes(as: content), stored.tags == edit.tags { return }
+        func hasNothing(over other: NoteEditorFields) -> Bool {
+            // The pages of a drawing are saved by themselves
+            let isDrawing = edit.syntaxLanguage == NoteType.drawing && other.syntaxLanguage == NoteType.drawing
+            return (isDrawing || other.content.hasSameBytes(as: edit.content)) && other.tags == edit.tags
+        }
+        if let base, hasNothing(over: base) { return }
+        if let stored, hasNothing(over: NoteEditorFields(note: stored)) { return }
+        let before = base ?? stored.map { NoteEditorFields(note: $0) }
+        guard !content.allSatisfy(\.isWhitespace) || !edit.tags.isEmpty && edit.tags != before?.tags else { return }
 
         let files = try stored.map { try Self.copyFiles(of: $0, in: attachmentRepo, key: key) }
         let note = try noteRepo.create(
@@ -51,7 +61,7 @@ extension AppState {
         editInNewNote = (edit, note.id, files?.newIds ?? [:])
         changeLists { notes.insert(note, at: 0) }
         if selectedNoteId == edit.noteId { selectedNoteId = note.id }
-        reportWhenSeen(L.editorDeletedSavedAsNew)
+        reportWhenSeen(isReadOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)
         scheduleAutoSync()
     }
 

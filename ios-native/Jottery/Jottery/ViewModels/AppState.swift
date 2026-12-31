@@ -918,10 +918,10 @@ final class AppState {
             do {
                 try noteRepo.update(
                     latest.map(NoteEditorFields(note: pending).applied) ?? pending, over: base.map { .fields($0) } ?? .another,
-                    key: key
+                    isTyped: true, key: key
                 )
-            } catch AppStateError.noteNotFound {
-                try saveEditToGoneNote(NoteEditorFields(note: pending))
+            } catch let error as AppStateError where error.meansNewNote {
+                try saveEditInNewNote(NoteEditorFields(note: pending), over: base)
             }
             pendingEditorNote = nil
             return true
@@ -1241,8 +1241,9 @@ final class AppState {
         guard ticket > lastPublishedTicket else { return false }
         publish()
         lastPublishedTicket = ticket
-        // A sync can have deleted the note that is typed in. In the same turn, as the editor goes next
-        if let staged = pendingEditorNote, displayedNote(id: staged.id) == nil {
+        // A sync can have deleted the note that is typed in, or locked or archived it. In the same turn,
+        // as the editor goes next, or takes no more
+        if let staged = pendingEditorNote, displayedNote(id: staged.id).map({ $0.locked || $0.archived }) ?? true {
             saveEditorEdit(NoteEditorFields(note: staged))
         }
         return true
@@ -1419,12 +1420,13 @@ final class AppState {
         return note
     }
 
-    /// `base` is what it was changed from, if that isn't what the list shows.
-    func saveNote(_ note: DecryptedNote, over base: NoteEditorFields? = nil) throws {
+    /// `base` is what it was changed from, if that isn't what the list shows. `isTyped` as for
+    /// `NoteRepository.update`.
+    func saveNote(_ note: DecryptedNote, over base: NoteEditorFields? = nil, isTyped: Bool = false) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
         let seen = base ?? displayedNote(id: note.id).map { NoteEditorFields(note: $0) }
-        try noteRepo.update(note, over: seen.map { .fields($0) }, key: key)
+        try noteRepo.update(note, over: seen.map { .fields($0) }, isTyped: isTyped, key: key)
 
         // Update in-memory
         var updated = note
@@ -1445,8 +1447,10 @@ final class AppState {
         guard let latest = displayedNote(id: fields.noteId) else { throw AppStateError.noteNotFound }
         // A drawing's pages aren't the editor's: see `applied`
         let base = loaded.map { NoteEditorFields(note: $0.applied(to: latest)) }
-        guard let base, base != NoteEditorFields(note: latest) else { return try saveNote(fields.applied(to: latest)) }
-        try saveNote(fields.applied(to: latest), over: base)
+        guard let base, base != NoteEditorFields(note: latest) else {
+            return try saveNote(fields.applied(to: latest), isTyped: true)
+        }
+        try saveNote(fields.applied(to: latest), over: base, isTyped: true)
         // It can have more than was saved to it now
         refreshNoteFromStore(id: fields.noteId)
     }
@@ -1456,7 +1460,7 @@ final class AppState {
     }
 
     /// Save what the editor holds, for the editor's own saves, which have no
-    /// one to throw to. If the note has gone, it goes into a new one. If it can't
+    /// one to throw to. If the note has gone, or can't be edited any more, it goes into a new one. If it can't
     /// be saved, the edit stays staged and is retried at the next lock or unlock,
     /// and the user is told. Returns whether it was saved.
     @discardableResult
@@ -1465,8 +1469,8 @@ final class AppState {
         do {
             do {
                 try saveEditorFields(fields, loaded: base)
-            } catch AppStateError.noteNotFound {
-                try saveEditToGoneNote(fields)
+            } catch let error as AppStateError where error.meansNewNote {
+                try saveEditInNewNote(fields, over: base)
             }
             if pendingEditorNote?.id == fields.noteId { pendingEditorNote = nil }
             return true
@@ -1555,7 +1559,7 @@ final class AppState {
         if let failure { throw failure }
     }
 
-    /// If the note has been deleted since it was typed in, the text becomes a new one.
+    /// If the note has been deleted, locked or archived since it was typed in, the text becomes a new one.
     private func save(_ waiting: WaitingEdit) throws {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
@@ -1568,7 +1572,7 @@ final class AppState {
             refreshNoteFromStore(id: edit.id)
             return
         }
-        guard waiting.historyOnly else { return try saveEditToGoneNote(NoteEditorFields(note: edit)) }
+        guard waiting.historyOnly else { return try saveEditInNewNote(NoteEditorFields(note: edit)) }
         // There's no history to go into any more, and the newer edit has a new note already
         let note = try noteRepo.create(
             content: edit.content, tags: edit.tags, syntaxLanguage: edit.syntaxLanguage, key: key
@@ -1756,7 +1760,8 @@ final class AppState {
     }
 
     func toggleLock(id: String) throws {
-        guard let noteRepo else { return }
+        // First, or it would seem to have been typed into a note that was locked elsewhere
+        guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
         try noteRepo.toggleLock(id: id, key: keyManager.masterKey)
         changeNoteInLists(id: id) {
             $0.locked.toggle()
@@ -2944,6 +2949,11 @@ enum AppStateError: LocalizedError, Equatable {
     case versionAttachmentUnavailable(filename: String)
     /// The note was deleted before the change could be made.
     case noteNotFound
+    /// It was locked or archived before that.
+    case noteReadOnly
+
+    /// Whether what was typed in the note can only go into a new one.
+    var meansNewNote: Bool { self == .noteNotFound || self == .noteReadOnly }
 
     var errorDescription: String? {
         switch self {
@@ -2956,6 +2966,7 @@ enum AppStateError: LocalizedError, Equatable {
         case .passwordTooShort: return L.notesPasswordTooShort(PasswordPolicy.minimumNotesPasswordLength)
         case .versionAttachmentUnavailable(let filename): return L.errorVersionAttachmentUnavailable(filename)
         case .noteNotFound: return L.previewNoteNotFound
+        case .noteReadOnly: return L.errorCouldntSaveNote
         }
     }
 }

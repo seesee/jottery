@@ -146,7 +146,9 @@ struct WebEditorView: UIViewRepresentable {
                 }
 
             case "contentChanged":
-                guard let content = body["content"] as? String, !parent.isReadOnly else { return }
+                // A read-only page sends none. One that is still on its way as the note is locked
+                // elsewhere has what was typed, which goes into a new note
+                guard let content = body["content"] as? String else { return }
                 isUpdatingFromJS = true
                 lastSentContent = content
                 parent.content = content
