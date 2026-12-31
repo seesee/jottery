@@ -164,6 +164,7 @@ can ignore:
 | `onlyBinned` | Putting the note in the bin is its only unsent change |
 | `deletionHeld` | The note is in the bin only because another device deleted it. The sync design calls this `deletedElsewhere` |
 | `binnedAt` | When this device found the note in the bin |
+| `importedAs` | The note's `version` when a JSON import replaced what it held. While it still has that, its history lacks what was imported, and its first edit keeps it |
 
 A backup doesn't hold conflicts that wait for a choice. A note in one is written with
 `needsSync: true`, so that a sync after a restore can't replace its text.
@@ -208,8 +209,9 @@ Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `
 `extra`.
 
 **`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
-the same `version`.** In a vault made for sealed sync neither need be so: a version can have
-a UUID for its key, and two devices can give one number. But released clients up to 1.6.2
+the same `version`.** In a vault neither need be so: a version can have a UUID for its key,
+if it was made for sealed sync or, on web, before a JSON import replaced the note, and two
+versions can then have one number. But released clients up to 1.6.2
 look a version up by that key when it is to be restored, and can't hold two with one number:
 web gives up the whole restore, and the TUI leaves one out. So a writer changes them in the
 backup, and leaves the vault as it is:

@@ -228,7 +228,7 @@ export interface DecryptedNote extends Omit<Note, 'content' | 'tags'> {
  * Stores encrypted content at a specific point in time
  */
 export interface NoteVersion {
-  versionKey: string; // `${noteId}:${version}`, or a UUID if it was made for sealed sync
+  versionKey: string; // `${noteId}:${version}`, or a UUID if it was made for sealed sync, or before an import replaced the note
   noteId: string;
   version: number; // Not always its own: two devices can give the same one
   createdAt: string; // When version captured
