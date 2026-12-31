@@ -60,12 +60,16 @@ extension AppState {
         let before = base ?? stored.map { NoteEditorFields(note: $0) }
         guard !content.allSatisfy(\.isWhitespace) || !edit.tags.isEmpty && edit.tags != before?.tags else { return }
 
-        let files = try stored.map { try Self.copyFiles(of: $0, in: attachmentRepo, key: key) }
-        let note = try noteRepo.create(
-            content: NoteCombining.content(content, followingCopies: files?.newIds ?? [:]), tags: edit.tags, copying: edited,
-            attachments: files?.attachments ?? [], syntaxLanguage: edit.syntaxLanguage, key: key
-        )
-        editInNewNote = (edit, note.id, files?.newIds ?? [:])
+        var newFileIds: [String: String] = [:]
+        func make(_ attachments: [AttachmentRef], _ newIds: [String: String]) throws -> DecryptedNote {
+            newFileIds = newIds
+            return try noteRepo.create(
+                content: NoteCombining.content(content, followingCopies: newIds), tags: edit.tags, copying: edited,
+                attachments: attachments, syntaxLanguage: edit.syntaxLanguage, key: key
+            )
+        }
+        let note = try stored.map { try Self.withCopiedFiles(of: $0, in: attachmentRepo, key: key, make: make) } ?? make([], [:])
+        editInNewNote = (edit, note.id, newFileIds)
         changeLists { notes.insert(note, at: 0) }
         if selectedNoteId == edit.noteId { selectedNoteId = note.id }
         reportWhenSeen(isReadOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)

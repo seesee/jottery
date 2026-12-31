@@ -216,6 +216,34 @@ struct NoteLockedWhileTypingTests {
         #expect(try state.attachmentRepo?.hasBlob(id: copy.data) == true && stored(id, state).attachments.map(\.id) == [old.id])
     }
 
+    /// Every attempt copies the note's files again.
+    @Test func aNewNoteThatCannotBeMadeLeavesNoFiles() async throws {
+        let (state, id) = try await TypingApp.app(joined: true)
+        for name in ["a.txt", "b.txt"] {
+            _ = await state.addAttachments([IncomingAttachment(filename: name, mimeType: "text/plain", contents: .data(Data(name.utf8)))], to: id)
+        }
+        func blobs() throws -> [String] { try #require(state.attachmentRepo).listBlobIds().sorted() }
+        let before = try blobs()
+        let typed = try edit(id, "typed", state)
+        try TestVaults.execute(state, "CREATE TRIGGER no_notes BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+        #expect(throws: (any Error).self) { try state.duplicateNote(id: id) }
+        #expect(try blobs() == before)
+        try arrives(.locked, id, state)
+        #expect(!state.saveEditorEdit(typed) && !state.saveEditorEdit(typed))
+        #expect(try blobs() == before)
+        // Nor if one of them can't be copied
+        try TestVaults.execute(state, "DROP TRIGGER no_notes", [])
+        try TestVaults.execute(state, """
+            CREATE TRIGGER one_file BEFORE INSERT ON attachments WHEN (SELECT count(*) FROM attachments) > 2
+            BEGIN SELECT RAISE(ABORT, 'disk full'); END
+            """, [])
+        #expect(!state.saveEditorEdit(typed))
+        #expect(try blobs() == before)
+        try TestVaults.execute(state, "DROP TRIGGER one_file", [])
+        #expect(state.saveEditorEdit(typed))
+        #expect(try blobs().count == 4 && state.notes.first { $0.id != id }?.attachments.map(\.filename) == ["a.txt", "b.txt"])
+    }
+
     // MARK: - This device's own lock
 
     /// Someone who locks the note that they type in has locked what they typed.

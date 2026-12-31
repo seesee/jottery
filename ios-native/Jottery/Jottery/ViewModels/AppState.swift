@@ -1600,19 +1600,35 @@ final class AppState {
         flushPendingEditorNote()
         guard let original = try noteRepo.get(id: id, key: key) else { return }
 
-        let (attachments, newIds) = try Self.copyFiles(of: original, in: attachmentRepo, key: key)
-        let duplicate = try noteRepo.create(
-            content: NoteCombining.content(original.content, followingCopies: newIds),
-            tags: original.tags, copying: original, attachments: attachments, key: key
-        )
+        let duplicate = try Self.withCopiedFiles(of: original, in: attachmentRepo, key: key) { attachments, newIds in
+            try noteRepo.create(
+                content: NoteCombining.content(original.content, followingCopies: newIds),
+                tags: original.tags, copying: original, attachments: attachments, key: key
+            )
+        }
         changeLists { notes.insert(duplicate, at: 0) }
         selectedNoteId = duplicate.id
         scheduleAutoSync()
     }
 
-    /// The note's files, for a copy of it, and the new id of each. One that isn't here is shared.
-    static func copyFiles(
-        of note: DecryptedNote, in repo: AttachmentRepository, key: SymmetricKey
+    /// Have a copy of the note made with its files, which go by a new id each. One that isn't here is
+    /// shared. If the copy can't be made, nothing is left of the files.
+    static func withCopiedFiles(
+        of note: DecryptedNote, in repo: AttachmentRepository, key: SymmetricKey,
+        make: (_ attachments: [AttachmentRef], _ newIds: [String: String]) throws -> DecryptedNote
+    ) throws -> DecryptedNote {
+        var copied: [String] = []
+        do {
+            let (attachments, newIds) = try copyFiles(of: note, in: repo, key: key) { copied.append($0) }
+            return try make(attachments, newIds)
+        } catch {
+            for id in copied { try? repo.deleteBlob(id: id) }
+            throw error
+        }
+    }
+
+    private static func copyFiles(
+        of note: DecryptedNote, in repo: AttachmentRepository, key: SymmetricKey, stored: (_ id: String) -> Void
     ) throws -> (attachments: [AttachmentRef], newIds: [String: String]) {
         var attachments: [AttachmentRef] = []
         var newIds: [String: String] = [:]
@@ -1626,6 +1642,7 @@ final class AppState {
             let newId = CryptoService.generateUUID()
             newIds[ref.id] = newId
             try repo.storeBlob(id: newId, mimeType: ref.mimeType, size: ref.size, data: blob)
+            stored(newId)
             var copy = ref.copied(to: newId)
             copy.filename = try AttachmentFilename.encrypted(ref.filename, key: key)
             attachments.append(copy)
