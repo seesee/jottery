@@ -6,12 +6,10 @@ import type { NoteRepository } from '../types';
 import type { DeletionRecord, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import type { IDBPTransaction } from 'idb';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
-import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
+import { isInConflict, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
 import { NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNoteDeletion } from './recordChange';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
-
-export { acceptedTokenOf, isUnsent };
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

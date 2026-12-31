@@ -13,7 +13,6 @@ import { asTimestampString, toIsoTimestamp } from '../utils/timestamps';
 import { repairChain } from './chain';
 import { cryptoService, decryptExtra, decryptJSON, encryptExtra, encryptStringArray } from './crypto';
 import { requireMasterKey } from './keyManager';
-import { acceptedTokenOf } from './noteRepository';
 import {
   dayExists, isBodyDate, isToken, isUuid, legacyDate, MAX_VERSION, readBody, RefusedBody, writeBody,
   type AttachmentBody, type Body, type BodyRefusal, type DeletionBody, type NoteBody, type SearchBody, type VersionBody,
@@ -21,6 +20,7 @@ import {
 import {
   legacyToken, openBlob, openItem, revisionId, SealedDataError, sealBlob, sealItem, type RevisionKind, type SyncKeys,
 } from './sealedFormat';
+import { acceptedTokenOf } from './syncRepository';
 
 interface Named {
   kind: SealedKind | 'file';

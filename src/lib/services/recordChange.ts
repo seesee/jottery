@@ -19,10 +19,10 @@ import { extendChain, placeOn, repairChain, type Revision } from './chain';
 import { applyContentHash, cryptoService, decryptJSON, updateHashChain } from './crypto';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
-import { acceptedTokenOf, isSameSave, isSameValue, isUnsent, stampChange } from './noteRepository';
+import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
-import { isJoinedIn, syncRepository } from './syncRepository';
+import { acceptedTokenOf, isJoinedIn, isUnsent, syncRepository } from './syncRepository';
 import { deleteVersionsIn } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';

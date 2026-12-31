@@ -4,6 +4,7 @@
  * stops anything else.
  */
 
+import { MS_PER_DAY } from '../constants';
 import type { HeldBackItem, LostUploads, SealedKind, UnverifiedItem } from '../types';
 import { STORES } from './db';
 import { putRecords, readIn, storeIn, SyncStopped, type ReadTransaction, type RunTransaction, type SealedRun } from './sealedRun';
@@ -11,14 +12,12 @@ import { noteIn, searchIn, type HeldNote, type HeldSearch } from './sealedState'
 import { namedAmong } from './sealedWork';
 import { heldKey, isUnsent, lostUploadsKey, needsPush, sentKey, syncRepository, unverifiedKey } from './syncRepository';
 
-const DAY = 24 * 60 * 60 * 1000;
-
 export const nameOf = ({ kind, id }: { kind: string; id: string }): string => `${kind} ${id}`;
 
 /** Whether an item that was refused is still to wait: it is as it was, and it isn't a day later yet */
 export function isHeldNow(record: HeldBackItem | undefined, token?: string): boolean {
   // The clock may have been put back since
-  return !!record && record.token === token && Math.abs(Date.now() - Date.parse(record.at)) < DAY;
+  return !!record && record.token === token && Math.abs(Date.now() - Date.parse(record.at)) < MS_PER_DAY;
 }
 
 /** The connection may be lost because the server closed it on a file that is too large, before its answer could be read */

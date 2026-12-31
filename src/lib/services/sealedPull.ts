@@ -4,6 +4,7 @@
  * that ends in between gets that page again, which changes nothing.
  */
 
+import { MS_PER_MONTH } from '../constants';
 import { flushBeforeSync } from '../utils/pendingSave';
 import type { NoteVersion, SealedItem, SealedKind } from '../types';
 import type { Body, DeletionBody, NoteBody, SearchBody } from './sealedBody';
@@ -22,7 +23,7 @@ import { saveProgressIn, syncRepository, unverifiedKey } from './syncRepository'
 const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
 
 /** How long a device goes by its cursor alone. What it has missed, for whatever reason, it then finds */
-const FULL_PULL_EVERY_MS = 30 * 24 * 60 * 60 * 1000;
+const FULL_PULL_EVERY_MS = MS_PER_MONTH;
 
 type Opened = { item: SealedItem & { kind: SealedKind }; body: Body };
 

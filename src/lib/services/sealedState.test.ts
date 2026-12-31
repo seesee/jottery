@@ -26,10 +26,10 @@ import {
 } from './initService';
 import { authService } from './authService';
 import { keyManager } from './keyManager';
-import { acceptedTokenOf, isUnsent, noteRepository } from './noteRepository';
+import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { savedSearchRepository } from './savedSearchRepository';
-import { heldKey, lostUploadsKey, sentKey, syncRepository, unverifiedKey } from './syncRepository';
+import { acceptedTokenOf, heldKey, isUnsent, lostUploadsKey, sentKey, syncRepository, unverifiedKey } from './syncRepository';
 import { syncService } from './syncService';
 import { versionRepository } from './versionRepository';
 import { closeVaultsV9, openVaultV7, openVaultV9 } from '../../test/vaultV9';

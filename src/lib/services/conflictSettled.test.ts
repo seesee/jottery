@@ -17,9 +17,9 @@ import {
 import { cryptoService } from './crypto';
 import { closeDB, getDB, STORES } from './db';
 import { keyManager } from './keyManager';
-import { isUnsent, noteRepository } from './noteRepository';
+import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
-import { syncRepository } from './syncRepository';
+import { isUnsent, syncRepository } from './syncRepository';
 import { versionRepository } from './versionRepository';
 
 const CHOICES: [string, (id: string, side?: string) => Promise<unknown>][] = [

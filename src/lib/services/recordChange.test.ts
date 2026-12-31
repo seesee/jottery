@@ -35,12 +35,12 @@ import { backupSchedulerService } from './backupSchedulerService';
 import { closeDB, getDB, STORES } from './db';
 import { importNotes } from './exportService';
 import { keyManager } from './keyManager';
-import { acceptedTokenOf, isUnsent, noteRepository } from './noteRepository';
+import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { ownTokenOf } from './recordChange';
 import { savedSearchRepository } from './savedSearchRepository';
 import { deriveSyncKeys, legacyToken } from './sealedFormat';
-import { syncRepository } from './syncRepository';
+import { acceptedTokenOf, isUnsent, syncRepository } from './syncRepository';
 import { versionRepository } from './versionRepository';
 
 const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);

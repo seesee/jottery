@@ -11,9 +11,9 @@
 import type { Note, ConflictData, Attachment, NoteSyncMetadata } from '../types';
 import { repairChain } from './chain';
 import { STORES, writeTogether } from './db';
-import { acceptedTokenOf, dateToOutlast, isSameValue, isUnsent, noteRepository } from './noteRepository';
+import { dateToOutlast, isSameValue, noteRepository } from './noteRepository';
 import { addNew, forHistory, NOTE_CHANGE_STORES, ownTokenOf, prepareChange, prepareNew, readAgain, recordSettled } from './recordChange';
-import { hasPulledAllIn, isInConflict, joiningIn, syncRepository, updateNoteStateIn } from './syncRepository';
+import { acceptedTokenOf, hasPulledAllIn, isInConflict, isUnsent, joiningIn, syncRepository, updateNoteStateIn } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { noteService } from './noteService';
