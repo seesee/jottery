@@ -7,15 +7,19 @@
 import { flushBeforeSync } from '../utils/pendingSave';
 import type { SealedItem, SealedKind } from '../types';
 import type { Body, DeletionBody, NoteBody, SearchBody } from './sealedBody';
-import { pullItems } from './sealedClient';
+import { getItem, pullItems } from './sealedClient';
 import { mayHaveArrived } from './sealedFiles';
 import { isKnownKind, openSealed } from './sealedItems';
 import { applyNote, deletionsToHold } from './sealedNotes';
 import { gotThrough, holdAccused, nameOf, reportUnverified } from './sealedRecords';
-import { putRecords, storeIn, SyncStopped, type SealedRun } from './sealedRun';
+import { putRecords, readIn, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
+import { change, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
 import { applyVersion } from './sealedVersions';
 import { saveProgressIn, syncRepository, unverifiedKey } from './syncRepository';
+
+/** A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever it says later */
+const itemsAtMost = (remaining: number) => 2 * remaining + 10_000;
 
 /** How long a device goes by its cursor alone. What it has missed, for whatever reason, it then finds */
 const FULL_PULL_EVERY_MS = 30 * 24 * 60 * 60 * 1000;
@@ -44,11 +48,16 @@ export async function pull(run: SealedRun, onPage?: (applied: number, remaining:
   const { cursor: start, isWhole } = await begin(run);
   let cursor = start;
   const followed = new Set<string>();
+  let seen = 0;
+  let limit: number | undefined;
   for (let hasMore = true; hasMore;) {
     followed.add(cursor);
     const page = await pullItems(run.server, run.vault, cursor);
     // Each page may look right by itself while the server goes round in a circle
     if (page.hasMore && followed.has(page.nextCursor)) throw new SyncStopped('unreadableReply');
+    limit ??= itemsAtMost(page.remaining);
+    seen += page.items.length + page.unreadable.length;
+    if (seen > limit) throw new SyncStopped('unreadableReply');
     await gotThrough(run);
     await holdAccused(run);
     run.outcome.inboxCount = page.inboxCount;
@@ -88,10 +97,67 @@ async function applyPage(run: SealedRun, items: SealedItem[]): Promise<void> {
 }
 
 /** Store an item that a server has, by the rules for its kind */
-export async function applyOpened(run: SealedRun, { id, kind }: Opened['item'], body: Body, isHeld: boolean): Promise<void> {
+async function applyOpened(run: SealedRun, { id, kind }: Opened['item'], body: Body, isHeld: boolean): Promise<void> {
   if (body.type === 'version') return applyVersion(run, body);
   if (kind === 'search') return applySearch(run, id, body as SearchBody | DeletionBody);
   if (body.type === 'note') mayHaveArrived(run, body.attachments.map(attachment => attachment.id));
   await applyNote(run, id, body as NoteBody | DeletionBody, { isHeld });
 }
 
+
+/** Ask for one item, which is then stored by the same rules as if it had come in a pull */
+export async function pullOne(run: SealedRun, kind: SealedKind, id: string): Promise<'stored' | 'absent' | 'unverified'> {
+  const item = await getItem(run.server, run.vault, kind, id);
+  if (!item) return 'absent';
+  if (!isKnownKind(item)) return 'unverified';
+  const opened = await openSealed(item, run.keys);
+  if (!opened.ok) {
+    await reportUnverified(run, { kind, id, rev: item.rev, reason: opened.refusal.reason });
+    return 'unverified';
+  }
+  const { body } = opened;
+  await flushBeforeSync();
+  const isHeld = kind === 'note' && body.type === 'deletion' && (await deletionsToHold(run, [{ id, body }])).has(id);
+  await applyOpened(run, item, body, isHeld);
+  return 'stored';
+}
+
+// ---------------------------------------------------------------- Notes that a server lost
+
+/** The token of a note that is as the server took it, by what is stored here */
+async function cleanToken(run: SealedRun, held: HeldNote): Promise<string | undefined> {
+  const local = await noteAsLocal(run.keys, held);
+  return local.state === 'live' && !local.unsent && !local.deletedElsewhere ? local.token ?? undefined : undefined;
+}
+
+/** The server skipped a version, which it does if it lacks the note or holds its deletion */
+export async function noteSkipped(run: SealedRun, noteId: string): Promise<void> {
+  const token = await cleanToken(run, await readIn(run, noteIn(noteId)));
+  if (token && !run.askedFor.has(noteId)) run.skipped.set(noteId, token);
+}
+
+/**
+ * Ask for those notes. One that the server doesn't have goes up again as it is. This comes
+ * after the pull, as that brings the deletion if there is one: marked as unsent before, a note
+ * that was deleted elsewhere would come back.
+ */
+export async function askForSkipped(run: SealedRun): Promise<void> {
+  const skipped = [...run.skipped];
+  run.skipped.clear();
+  for (const [id, token] of skipped) {
+    if (await cleanToken(run, await readIn(run, noteIn(id))) !== token) continue;
+    run.askedFor.add(id);
+    if (await pullOne(run, 'note', id) !== 'absent') continue;
+    await change(run, noteIn(id), async held => {
+      if (!held.note || await cleanToken(run, held) !== token) return undefined;
+      const unsent = { ...held.note, contentHash: token, needsSync: true, serverHash: undefined, onlyBinned: false };
+      return {
+        write: async tx => {
+          await putNote(tx, unsent);
+          await markVersionsUnsent(tx, id);
+        },
+        after: () => { run.hasMoreToPush = true; },
+      };
+    });
+  }
+}

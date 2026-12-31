@@ -632,6 +632,18 @@ describe('the cursor', () => {
     expect(cursors()).toHaveLength(1);
   });
 
+  it('that never comes to an end is a reply that makes no sense, once far more came than there was said to be', async () => {
+    let page = 0;
+    const items = Array.from({ length: 100 }, () => ({}));
+    vault.server.before = async request => isPull(request)
+      ? json({ items, nextCursor: `page-${++page}`, hasMore: true, remaining: page === 1 ? 60 : 9_000_000, inboxCount: 0 })
+      : undefined;
+    expect((await syncSealed(vault.account)).stopped).toBe('unreadableReply');
+    // Twice what was said at first and 10,000 more
+    expect(cursors()).toHaveLength(102);
+    expect(await syncRepository.getSealedDevice()).toMatchObject({ cursor: 'page-101' });
+  });
+
   it('that comes back in the same pull is a reply that makes no sense, and nothing of its page is stored', async () => {
     await many(1);
     const item = vault.server.held(vault.account, 'note', ID(100))!;

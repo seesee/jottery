@@ -6,14 +6,13 @@
  * account. So a sync keeps nothing for true: each transaction reads again what it goes by.
  */
 
-import type { IDBPTransaction } from 'idb';
+import type { IDBPIndex, IDBPObjectStore, IDBPTransaction, IndexNames } from 'idb';
 import { AppError, ApplicationLockedError } from '../errors';
-import type { HeldBackItem, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
-import { STORES, writeTogether, type JotteryDB } from './db';
+import type { HeldBackItem, SealedKind, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
+import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
 import { getVault, SealedSyncError, type SealedServer, type SealedSyncReason, type VaultRef } from './sealedClient';
 import { deriveSyncKeys, type SyncKeys } from './sealedFormat';
-import type { Outgoing } from './sealedPush';
 import { joiningIn, syncRepository } from './syncRepository';
 
 // ---------------------------------------------------------------- Why a sync stops
@@ -140,6 +139,13 @@ export interface SealedOutcome {
   inboxCount?: number;
 }
 
+/** An item by the token that it had. What it holds is read again when it is needed, as it can be large and change */
+export interface ItemName {
+  kind: SealedKind;
+  id: string;
+  token: string;
+}
+
 export interface SealedRun {
   server: SealedServer;
   vault: VaultRef;
@@ -162,7 +168,11 @@ export interface SealedRun {
   /** No more files are sent, or fetched, in this sync */
   hasEnded: { sending: boolean; fetching: boolean };
   /** What was taken by an answer that had no room for all the files that are missing. Sent again, it says the rest */
-  askAgain: Outgoing[];
+  askAgain: ItemName[];
+  /** Clean notes, each with its token, of which the server skipped a version: it may not have the note */
+  skipped: Map<string, string>;
+  /** Those that it was asked for */
+  askedFor: Set<string>;
   /** Items the server called bad, by themselves. They are only to blame if it takes something else */
   accused: HeldBackItem[];
   /** Whether it has taken anything in this sync */
@@ -188,6 +198,8 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     lostUploads: [],
     hasEnded: { sending: false, fetching: false },
     askAgain: [],
+    skipped: new Map(),
+    askedFor: new Set(),
     accused: [],
     makesSense: false,
   };
@@ -215,6 +227,13 @@ export async function checkVault({ server, vault }: Pick<SealedRun, 'server' | '
 type RunStore = 'notes' | 'note_versions' | 'sync_metadata' | 'sealed_sync' | 'deletions' | 'saved_searches' | 'attachments';
 export type RunTransaction = Pick<IDBPTransaction<JotteryDB, RunStore[], 'readwrite'>, 'objectStore'>;
 
+/** What a transaction for reading has, and one for writing too */
+export interface ReadTransaction {
+  objectStore<Name extends RunStore>(name: Name): Pick<IDBPObjectStore<JotteryDB, RunStore[], Name, 'readonly'>, 'get' | 'getKey' | 'getAll' | 'getAllKeys'> & {
+    index<Index extends IndexNames<JotteryDB, Name>>(index: Index): Pick<IDBPIndex<JotteryDB, RunStore[], Name, Index, 'readonly'>, 'getAll' | 'getAllKeys'>;
+  };
+}
+
 /** Always in this order and all of them, but for the files, so that no write can forget one */
 const RUN_STORES: RunStore[] = [
   STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SYNC_METADATA, STORES.SEALED_SYNC, STORES.DELETIONS, STORES.SAVED_SEARCHES,
@@ -230,10 +249,21 @@ export function storeIn<Result>(
   { withFiles = false }: { withFiles?: boolean } = {}
 ): Promise<Result> {
   return writeTogether(withFiles ? [...RUN_STORES, STORES.ATTACHMENTS] : RUN_STORES, async tx => {
-    const metadata = await tx.objectStore(STORES.SYNC_METADATA).get('metadata') as SyncMetadata | undefined;
-    if (await joiningIn(tx) !== run.joining || !metadata?.syncEnabled) throw new SyncStopped('left');
+    await requireJoining(run, tx);
     return write(tx);
   });
+}
+
+async function requireJoining({ joining }: Pick<SealedRun, 'joining'>, tx: ReadTransaction): Promise<void> {
+  const metadata = await tx.objectStore(STORES.SYNC_METADATA).get('metadata') as SyncMetadata | undefined;
+  if (await joiningIn(tx) !== joining || !metadata?.syncEnabled) throw new SyncStopped('left');
+}
+
+/** Read the same way. The person's own saves wait only for what is being written, so nothing else may be done in `storeIn` */
+export async function readIn<Result>(run: Pick<SealedRun, 'joining'>, read: (tx: ReadTransaction) => Promise<Result>): Promise<Result> {
+  const tx: ReadTransaction = getDB().transaction([...RUN_STORES, STORES.ATTACHMENTS], 'readonly');
+  await requireJoining(run, tx);
+  return read(tx);
 }
 
 /** Store or remove records of the sync itself */

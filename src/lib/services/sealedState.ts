@@ -10,7 +10,7 @@ import { STORES } from './db';
 import type { LocalItem, RemoteItem } from './pullRules';
 import { legacyDate, type DeletionBody, type NoteBody, type SearchBody } from './sealedBody';
 import { legacyToken, type SyncKeys } from './sealedFormat';
-import { storeIn, type RunTransaction, type SealedRun } from './sealedRun';
+import { readIn, storeIn, type ReadTransaction, type RunTransaction, type SealedRun } from './sealedRun';
 import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey } from './syncRepository';
 
 /** What is known here under a note's id */
@@ -26,18 +26,18 @@ export interface HeldSearch {
 }
 
 /** Ids can be anything that a server or an old vault has, so the kind counts too */
-async function deletionIn(tx: RunTransaction, kind: 'note' | 'search', id: string): Promise<DeletionRecord | undefined> {
+async function deletionIn(tx: ReadTransaction, kind: 'note' | 'search', id: string): Promise<DeletionRecord | undefined> {
   const deletion = await tx.objectStore(STORES.DELETIONS).get(id);
   return deletion && (deletion.kind ?? 'note') === kind ? deletion : undefined;
 }
 
-export const noteIn = (id: string) => async (tx: RunTransaction): Promise<HeldNote> => ({
+export const noteIn = (id: string) => async (tx: ReadTransaction): Promise<HeldNote> => ({
   note: await tx.objectStore(STORES.NOTES).get(id),
   state: await tx.objectStore(STORES.SYNC_METADATA).get(`note:${id}`) as NoteSyncMetadata | undefined,
   deletion: await deletionIn(tx, 'note', id),
 });
 
-export const searchIn = (id: string) => async (tx: RunTransaction): Promise<HeldSearch> => ({
+export const searchIn = (id: string) => async (tx: ReadTransaction): Promise<HeldSearch> => ({
   search: await tx.objectStore(STORES.SAVED_SEARCHES).get(id),
   deletion: await deletionIn(tx, 'search', id),
 });
@@ -54,11 +54,11 @@ export interface Change {
  */
 export async function change<Held>(
   run: SealedRun,
-  read: (tx: RunTransaction) => Promise<Held>,
+  read: (tx: ReadTransaction) => Promise<Held>,
   decide: (held: Held) => Promise<Change | undefined>
 ): Promise<void> {
   for (;;) {
-    const held = await storeIn(run, read);
+    const held = await readIn(run, read);
     const before = JSON.stringify(held);
     const decided = await decide(held);
     if (!decided) return;

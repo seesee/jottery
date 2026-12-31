@@ -663,6 +663,7 @@ describe('a page', () => {
     ['has a cursor of 20 MB', page([], { nextCursor: 'x'.repeat(20 * MB) })],
     ['doesn\'t say whether there is more', page([], { hasMore: 'no' })],
     ['doesn\'t say how much is left', page([], { remaining: null })],
+    ['has more left than there can be', page([], { remaining: 10_000_001 })],
     ['has less than none left', page([], { remaining: -1 })],
     ['doesn\'t say what is in the inbox', page([], { inboxCount: '1' })],
     // It would be asked for without end

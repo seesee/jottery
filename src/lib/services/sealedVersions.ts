@@ -7,7 +7,7 @@ import { STORES } from './db';
 import { legacyDate, type VersionBody } from './sealedBody';
 import { legacyToken, type SyncKeys } from './sealedFormat';
 import { versionFrom } from './sealedItems';
-import type { RunTransaction, SealedRun } from './sealedRun';
+import type { ReadTransaction, RunTransaction, SealedRun } from './sealedRun';
 import { change } from './sealedState';
 import { sentKey } from './syncRepository';
 
@@ -16,7 +16,7 @@ interface HeldVersion {
   isSent: boolean;
 }
 
-const versionIn = (key: string) => async (tx: RunTransaction): Promise<HeldVersion> => ({
+export const versionIn = (key: string) => async (tx: ReadTransaction): Promise<HeldVersion> => ({
   version: await tx.objectStore(STORES.NOTE_VERSIONS).get(key),
   isSent: (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey('version', key))) !== undefined,
 });

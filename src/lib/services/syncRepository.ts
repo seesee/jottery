@@ -88,7 +88,7 @@ export function sentKey(kind: SentKind, id: string): string {
 }
 
 /** Every key that starts with a prefix ending in a colon */
-function keysUnder(prefix: string): IDBKeyRange {
+export function keysUnder(prefix: string): IDBKeyRange {
   return IDBKeyRange.bound(prefix, `${prefix}\uffff`);
 }
 
@@ -114,7 +114,7 @@ export async function hasPulledAllIn(tx: SealedTransaction): Promise<boolean> {
  * What tells one joining from another, or undefined while this device hasn't joined. Every
  * joining encrypts the key afresh, so it differs even for the same account and generation.
  */
-export async function joiningIn(tx: SealedTransaction): Promise<string | undefined> {
+export async function joiningIn(tx: { objectStore(name: 'sealed_sync'): Pick<IDBPObjectStore<JotteryDB, ArrayLike<StoreNames<JotteryDB>>, 'sealed_sync', 'readonly'>, 'get'> }): Promise<string | undefined> {
   const device = await tx.objectStore(STORES.SEALED_SYNC).get(DEVICE_KEY) as SealedDevice | undefined;
   return device?.wrappedSyncKey;
 }
@@ -478,6 +478,12 @@ class IndexedDBSyncRepository {
 
   async getHeldBack(): Promise<HeldBackItem[]> {
     return await getDB().getAll(STORES.SEALED_SYNC, keysUnder('held:')) as HeldBackItem[];
+  }
+
+  /** The files whose upload was lost and that aren't held back for it yet */
+  async getLostUploads(): Promise<string[]> {
+    const prefix = lostUploadsKey('');
+    return (await getDB().getAllKeys(STORES.SEALED_SYNC, keysUnder(prefix))).map(key => String(key).slice(prefix.length));
   }
 
   async holdBack(item: HeldBackItem): Promise<void> {

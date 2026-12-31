@@ -3,51 +3,16 @@
  * name it. They are read, sealed, sent and stored one at a time, as each can take 100 MB.
  */
 
-import type { Attachment, Note, NoteSyncMetadata, NoteVersion } from '../types';
+import type { NoteVersion } from '../types';
 import { getDB, STORES } from './db';
 import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
 import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
 import { accuse, clearRecordsIn, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
-import { goOnWithout, isPassing, putRecords, stopFor, storeIn, type RunTransaction, type SealedRun, type SyncStopped } from './sealedRun';
-import { isOnlyHere } from './sealedVersions';
-import { heldKey, isInConflict, isUnsent, lostUploadsKey, sentKey } from './syncRepository';
-
-/** Files by id, each with the name that this device keeps it under */
-export type Files = Map<string, string>;
-
-const addTo = (files: Files, attachments: Attachment[] | undefined) => {
-  for (const { id, data } of attachments ?? []) files.set(id, data ?? id);
-};
-
-/** Whether the server has a note, or is to have it, so that its files belong there */
-const belongsThere = (note: Note, state: NoteSyncMetadata | undefined) =>
-  !isInConflict(state) && !(note.deletionHeld && !isUnsent(note, state));
-
-/** The files that notes and their versions name, that this device has, and that the server isn't known to have */
-export async function filesToSend(run: SealedRun): Promise<Files> {
-  const isLocal = new Set((await getDB().getAllKeys(STORES.ATTACHMENTS)).map(String));
-  return storeIn(run, async tx => {
-    const sent = new Set((await tx.objectStore(STORES.SEALED_SYNC).getAllKeys()).map(String));
-    const states = new Map((await tx.objectStore(STORES.SYNC_METADATA).getAll() as NoteSyncMetadata[]).map(state => [state.noteId, state]));
-    const notes = (await tx.objectStore(STORES.NOTES).getAll()).filter(note => belongsThere(note, states.get(note.id)));
-    const lacking = (files: Files) =>
-      new Map([...files].filter(([id, key]) => !sent.has(sentKey('file', id)) && (isLocal.has(key) || isLocal.has(id))));
-
-    const named: Files = new Map();
-    notes.forEach(note => addTo(named, note.attachments));
-    // Only old versions may name the others. Reading them all is worth it only if there are some
-    const keys = new Set([...named].flat());
-    const isOther = [...isLocal].some(id => !keys.has(id) && !sent.has(sentKey('file', id)));
-    if (isOther) {
-      const ids = new Set(notes.map(note => note.id));
-      for (const version of await tx.objectStore(STORES.NOTE_VERSIONS).getAll() as NoteVersion[]) {
-        if (ids.has(version.noteId) && !isOnlyHere(version)) addTo(named, version.attachments);
-      }
-    }
-    return lacking(named);
-  });
-}
+import { goOnWithout, isPassing, putRecords, stopFor, storeIn, type SealedRun, type SyncStopped } from './sealedRun';
+import { noteIn } from './sealedState';
+import { filesOf, filesToSend, lackingFiles, type Files } from './sealedWork';
+import { heldKey, lostUploadsKey, sentKey } from './syncRepository';
 
 /**
  * Send what the server lacks. A file that it doesn't take is held back, and one that has no
@@ -156,37 +121,16 @@ function absent({ joining }: SealedRun): Set<string> {
 /** An item that names files came again, which is how the server says that one has arrived */
 export const mayHaveArrived = (run: SealedRun, ids: string[]): void => ids.forEach(id => absent(run).delete(id));
 
-/** The files that a note names, or the other side of the conflict that it waits in, which the person may keep */
-async function namedIn(tx: RunTransaction, noteId: string): Promise<Attachment[]> {
-  const note: Note | undefined = await tx.objectStore(STORES.NOTES).get(noteId);
-  const state = await tx.objectStore(STORES.SYNC_METADATA).get(`note:${noteId}`) as NoteSyncMetadata | undefined;
-  return note ? [...note.attachments ?? [], ...(isInConflict(state) && state?.conflictData?.serverAttachments as Attachment[] | undefined) || []] : [];
-}
-
 /**
  * Fetch the files that notes name and this device lacks. What no one has is only told. One that
  * can't be fetched for now doesn't keep the others from coming, but two in a row are taken for
  * the server or the connection. Either is named in the outcome, and the sync goes on.
  */
 export async function fetchFiles(run: SealedRun): Promise<void> {
-  const isLocal = new Set((await getDB().getAllKeys(STORES.ATTACHMENTS)).map(String));
-  const named = await storeIn(run, async tx => {
-    const ids = (await tx.objectStore(STORES.NOTES).getAllKeys()).map(String);
-    return Promise.all(ids.map(async noteId => ({ noteId, attachments: await namedIn(tx, noteId) })));
-  });
-  const lacking = new Map<string, { key: string; noteIds: string[] }>();
-  for (const { noteId, attachments } of named) {
-    for (const { id, data } of attachments) {
-      if (isLocal.has(data) || isLocal.has(id)) continue;
-      const file = lacking.get(id) ?? { key: data ?? id, noteIds: [] };
-      file.noteIds.push(noteId);
-      lacking.set(id, file);
-    }
-  }
-
+  const lacking = await lackingFiles(run);
   const missing = new Map<string, string[]>();
   let hasJustFailed = false;
-  for (const [id, { key, noteIds }] of [...lacking].sort(([a], [b]) => Number(failedLast.has(a)) - Number(failedLast.has(b)))) {
+  for (const { id, key, noteIds } of lacking.sort((a, b) => Number(failedLast.has(a.id)) - Number(failedLast.has(b.id)))) {
     if (!absent(run).has(id)) {
       const name = nameOf({ kind: 'file', id });
       if (run.hasEnded.fetching || run.givenUp.has(name)) continue;
@@ -240,7 +184,7 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
     // The person may have removed it meanwhile
     const attachments = await Promise.all(noteIds.map(async noteId => {
       const versions: NoteVersion[] = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(noteId);
-      return [...await namedIn(tx, noteId), ...versions.flatMap(version => version.attachments ?? [])];
+      return [...filesOf(await noteIn(noteId)(tx)), ...versions.flatMap(version => version.attachments ?? [])];
     }));
     if (!attachments.flat().some(attachment => attachment.id === id)) return;
     await tx.objectStore(STORES.ATTACHMENTS).put(file, key);

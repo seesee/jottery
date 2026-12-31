@@ -513,6 +513,15 @@ describe('a push that is refused for what the server has', () => {
     expect(pushes(vault).filter(names => names.includes(`note ${note.id}`))).toHaveLength(1);
   });
 
+  it('by a copy that doesn\'t open goes over that only if the person chose so', async () => {
+    const note = await sharedNote();
+    const bad = { ...await sealed(vault.keys, noteBody({ id: note.id, hashChain: [token('bad'), note.contentHash!] })), data: vault.server.held(vault.account, 'note', note.id)!.data };
+    vault.server.plant(vault.account, bad);
+    await noteService.updateNote(note.id, { content: 'mine' });
+    for (let n = 0; n < 2; n++) expect((await synced(vault)).unverified).toMatchObject([{ id: note.id, rev: bad.rev }]);
+    expect(vault.server.held(vault.account, 'note', note.id)).toMatchObject({ rev: bad.rev });
+  });
+
   it('for no reason that holds is still told of if the pull finds nothing wrong', async () => {
     const note = await sharedNote();
     await noteService.updateNote(note.id, { content: 'mine' });
@@ -780,13 +789,15 @@ describe('an item that the server calls bad', () => {
   it('is not to blame if the server calls everything bad, though it answers the pull', async () => {
     for (let n = 0; n < 3; n++) await noteService.createNote(`note ${n}`);
     vault.server.plant(vault.account, await sealed(vault.keys, noteBody()));
+    await savedSearches.create('Work', '#work');
     vault.server.isBad = () => true;
     for (const changedNoteIds of [[ID(1)], []]) {
       expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'unreadableReply', hasPulled: true, heldBack: [], changedNoteIds });
     }
     expect(await textOf(ID(1))).toBe('theirs');
+    expect(pushes(vault).flat().filter(name => name.startsWith('search'))).toEqual([]); // It ended before those
     vault.server.isBad = () => false;
-    expect(await synced(vault)).toMatchObject({ pushed: 3 });
+    expect(await synced(vault)).toMatchObject({ pushed: 4 });
   });
 
   it('is not to blame, files that it calls bad as well included', async () => {

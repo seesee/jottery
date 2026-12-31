@@ -10,7 +10,7 @@
 import { SyncStopped, checkVault, emptyOutcome, goOnWithout, isPassing, startRun, stopFor, type SealedOutcome, type SealedRun } from './sealedRun';
 import { SealedSyncError, type SealedServer } from './sealedClient';
 import { fetchFiles } from './sealedFiles';
-import { pull } from './sealedPull';
+import { askForSkipped, pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
 import { readRecords } from './sealedRecords';
 
@@ -94,6 +94,7 @@ async function rounds(run: SealedRun, onPage?: OnPage): Promise<void> {
     const isPushed = await got(run, push);
     await pull(run, onPage);
     run.outcome.hasPulled = true;
+    await got(run, askForSkipped);
     await fetchFiles(run);
     if (!isPushed || !await got(run, sendMissing) || !run.hasMoreToPush) return;
   }

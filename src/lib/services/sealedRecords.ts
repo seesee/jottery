@@ -6,8 +6,10 @@
 
 import type { HeldBackItem, LostUploads, SealedKind, UnverifiedItem } from '../types';
 import { STORES } from './db';
-import { putRecords, storeIn, SyncStopped, type RunTransaction, type SealedRun } from './sealedRun';
-import { heldKey, lostUploadsKey, syncRepository, unverifiedKey } from './syncRepository';
+import { putRecords, readIn, storeIn, SyncStopped, type ReadTransaction, type RunTransaction, type SealedRun } from './sealedRun';
+import { noteIn, searchIn, type HeldNote, type HeldSearch } from './sealedState';
+import { namedAmong } from './sealedWork';
+import { heldKey, isUnsent, lostUploadsKey, needsPush, sentKey, syncRepository, unverifiedKey } from './syncRepository';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -93,8 +95,45 @@ export function requireSense(run: SealedRun): void {
   throw new SyncStopped('unreadableReply');
 }
 
+/** Answers that say nothing about a copy of the server's, but only that this device's wasn't taken */
+const WITHOUT_COPY = new Set(['noHead', 'contradiction']);
+
+/**
+ * Drop the records whose reason is gone. What the server refused is over once the item has
+ * nothing to send, and a file once it was sent or nothing names it. A copy that doesn't open is
+ * still there though, whatever this device has: that is over only when a good one comes.
+ */
+async function dropSettled(run: SealedRun): Promise<void> {
+  const unverified = await syncRepository.getUnverified();
+  const unsent = [
+    ...(await syncRepository.getHeldBack()).map(({ kind, id }) => ({ kind, id, key: heldKey(kind, id) })),
+    ...(await syncRepository.getLostUploads()).map(id => ({ kind: 'file' as const, id, key: lostUploadsKey(id) })),
+    ...unverified.filter(({ kind, reason, isReplaced }) => kind !== 'file' && (isReplaced || WITHOUT_COPY.has(reason)))
+      .map(({ kind, id }) => ({ kind, id, key: unverifiedKey(kind, id) })),
+  ];
+  const badFiles = unverified.filter(({ kind }) => kind === 'file').map(({ id }) => ({ id, key: unverifiedKey('file', id) }));
+  const named = await namedAmong(run, [...unsent.filter(({ kind }) => kind === 'file'), ...badFiles].map(({ id }) => id));
+
+  const over = badFiles.filter(({ id }) => !named.has(id)).map(({ key }) => key);
+  for (const { kind, id, key } of unsent) {
+    if (kind === 'file' && !named.has(id) || await readIn(run, tx => hasNothingToSend(tx, kind, id))) over.push(key);
+  }
+  if (over.length > 0) await storeIn(run, tx => putRecords(tx, Object.fromEntries(over.map(key => [key, undefined]))));
+}
+
+async function hasNothingToSend(tx: ReadTransaction, kind: SealedKind | 'file', id: string): Promise<boolean> {
+  if (kind === 'file' || kind === 'version') {
+    if (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey(kind, id)) !== undefined) return true;
+    return kind === 'version' && await tx.objectStore(STORES.NOTE_VERSIONS).getKey(id) === undefined;
+  }
+  const { note, state, search, deletion }: HeldNote & HeldSearch = await (kind === 'note' ? noteIn(id)(tx) : searchIn(id)(tx));
+  if (note || search) return !(note ? isUnsent(note, state) : needsPush(search!));
+  return !deletion || deletion.synced;
+}
+
 /** What the outcome of every sync lists, whatever it found itself */
 export async function readRecords(run: SealedRun): Promise<void> {
+  await dropSettled(run);
   run.outcome.unverified = await syncRepository.getUnverified();
   run.outcome.heldBack = await syncRepository.getHeldBack();
 }

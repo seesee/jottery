@@ -8,93 +8,53 @@
  */
 
 import { SYNC_PUSH_MAX_BYTES } from '../constants';
-import type { DeletionRecord, HeldBackItem, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedItem, SealedKind } from '../types';
+import type { DeletionRecord, HeldBackItem, Note, NoteVersion, SavedSearch, SealedItem, SealedKind, UnverifiedItem } from '../types';
 import { flushBeforeSync } from '../utils/pendingSave';
 import { repairChain } from './chain';
 import { STORES } from './db';
 import { applyNote, deletionsToHold } from './sealedNotes';
 import { prepareChange } from './recordChange';
+import { noteSkipped } from './sealedPull';
 import type { DeletionBody, NoteBody, SearchBody, VersionBody } from './sealedBody';
 import { countedSize, MAX_MISSING_BLOBS, pushItems, type PushOutcome, type RejectedItem } from './sealedClient';
-import { filesToSend, noteMissing, sendFiles, sendNamed } from './sealedFiles';
+import { noteMissing, sendFiles, sendNamed } from './sealedFiles';
 import {
   bodyOfDeletion, bodyOfNote, bodyOfSearch, bodyOfVersion, isKnownKind, openSealed, sealBody, sealDeletion, UnwritableItem,
 } from './sealedItems';
 import { accuse, clearRecordsIn, giveUp, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, requireSense } from './sealedRecords';
-import { putRecords, storeIn, type RunTransaction, type SealedRun } from './sealedRun';
+import { readIn, storeIn, type ItemName, type ReadTransaction, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { asServers, change, noteAsServers, noteIn, putNote, putSearch, searchIn, SETTLED, tokenOf, type HeldNote, type HeldSearch } from './sealedState';
 import { isUuid } from './syncValidation';
-import { isOnlyHere, versionAccepted, withToken } from './sealedVersions';
-import { acceptedTokenOf, heldKey, isInConflict, isUnsent, needsPush, sentKey, syncRepository, updateNoteStateIn } from './syncRepository';
+import { isOnlyHere, versionAccepted, versionIn, withToken } from './sealedVersions';
+import { filesToSend, readWork } from './sealedWork';
+import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey, syncRepository, unverifiedKey, updateNoteStateIn } from './syncRepository';
 import { deleteVersionsIn } from './versionRepository';
 
 /** So that a crowd of small items isn't sealed all at once */
 const MAX_ITEMS_AT_ONCE = 200;
 
-/**
- * Something on its way, with what it was made from. The stored token is none for an item from
- * before there were any, and what it replaces is a bad copy that the person put this one over.
- */
-export type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?: string; replaces?: string } & (
+/** Something on its way, with what it was made from. The stored token is none for an item from before there were any */
+type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?: string } & (
   | { type: 'note'; note: Note }
   | { type: 'version'; version: NoteVersion }
   | { type: 'search' }
   | { type: 'deletion'; kind: 'note' | 'search' }
 );
 
-interface Work {
-  deletions: DeletionRecord[];
-  noteIds: string[];
-  searchIds: string[];
-  held: Map<string, HeldBackItem>;
-  /** Heads that didn't open, and that the person chose to put this device's copy over */
-  replaced: Map<string, string>;
-}
+/** What the server refused before, by `kind id` */
+type Held = Map<string, HeldBackItem>;
+
+const itemOf = ({ item, token }: Outgoing): ItemName => ({ kind: item.kind as SealedKind, id: item.id, token });
 
 export async function push(run: SealedRun): Promise<void> {
-  const work = await readWork(run);
-  await send(run, sealDeletions(run, work));
-  await sendFiles(run, await filesToSend(run));
-  await send(run, sealNotes(run, work));
-  await send(run, sealSearches(run, work));
+  const { deletions, noteIds, searchIds, named } = await readWork(run);
+  const held: Held = new Map((await syncRepository.getHeldBack()).map(record => [nameOf(record), record]));
+  await send(run, sealDeletions(run, held, deletions));
+  await sendFiles(run, await filesToSend(run, named));
+  await send(run, sealNotes(run, held, noteIds));
+  await send(run, sealSearches(run, held, searchIds));
   requireSense(run);
-}
-
-/** What there is to send, by id only: each item is read again when its turn comes */
-async function readWork(run: SealedRun): Promise<Work> {
-  const { held, ...work } = await storeIn(run, async tx => {
-    const notes = await tx.objectStore(STORES.NOTES).getAll();
-    const searches = await tx.objectStore(STORES.SAVED_SEARCHES).getAll();
-    const deletions: DeletionRecord[] = await tx.objectStore(STORES.DELETIONS).getAll();
-    const states = new Map((await tx.objectStore(STORES.SYNC_METADATA).getAll() as NoteSyncMetadata[]).map(state => [state.noteId, state]));
-    const sent = new Set((await tx.objectStore(STORES.SEALED_SYNC).getAllKeys()).map(String));
-    const versions = new Set((await tx.objectStore(STORES.NOTE_VERSIONS).getAllKeys()).map(String));
-    const withUnsentVersions = new Set<string>();
-    for (const key of versions) {
-      if (sent.has(sentKey('version', key))) continue;
-      const version = await tx.objectStore(STORES.NOTE_VERSIONS).get(key);
-      if (version && !isOnlyHere(version)) withUnsentVersions.add(version.noteId);
-    }
-
-    // What was held back and is gone has nothing left to say
-    const isHere = { note: new Set(notes.map(({ id }) => id)), search: new Set(searches.map(({ id }) => id)), version: versions };
-    const waiting = deletions.filter(({ id, synced, kind = 'note' }) => !synced && !isHere[kind].has(id));
-    waiting.forEach(({ id, kind = 'note' }) => isHere[kind].add(id));
-    const records = (await tx.objectStore(STORES.SEALED_SYNC).getAll(IDBKeyRange.bound('held:', 'held:\uffff'))) as HeldBackItem[];
-    const kept = records.filter(({ kind, id }) => kind === 'file' || isHere[kind].has(id));
-    await putRecords(tx, Object.fromEntries(records.filter(record => !kept.includes(record)).map(({ kind, id }) => [heldKey(kind, id), undefined])));
-
-    return {
-      deletions: waiting,
-      noteIds: notes.filter(note => withUnsentVersions.has(note.id) || isUnsent(note, states.get(note.id))).map(({ id }) => id),
-      searchIds: searches.filter(needsPush).map(({ id }) => id),
-      held: kept,
-    };
-  });
-  const replaced = (await syncRepository.getUnverified()).flatMap(({ kind, id, rev, isReplaced }): [string, string][] =>
-    isReplaced && rev ? [[nameOf({ kind, id }), rev]] : []);
-  return { ...work, held: new Map(held.map(record => [nameOf(record), record])), replaced: new Map(replaced) };
 }
 
 // ---------------------------------------------------------------- Sealing
@@ -105,12 +65,12 @@ async function readWork(run: SealedRun): Promise<Work> {
  */
 async function* sealed(
   run: SealedRun,
-  work: Work,
+  held: Held,
   name: { kind: SealedKind; id: string },
   token: string | undefined,
   seal: () => Promise<Outgoing>
 ): AsyncGenerator<Outgoing, void, undefined> {
-  if (run.givenUp.has(nameOf(name)) || isHeldNow(work.held.get(nameOf(name)), token)) return;
+  if (run.givenUp.has(nameOf(name)) || isHeldNow(held.get(nameOf(name)), token)) return;
   let outgoing: Outgoing;
   try {
     outgoing = await seal();
@@ -119,36 +79,29 @@ async function* sealed(
     await holdBack(run, { ...name, token, reason: error.field });
     return;
   }
-  yield replacing({ ...outgoing, storedToken: token }, work.replaced.get(nameOf(name)));
+  // The person chose to put this device's copy over one that didn't open. The server takes an item only over what it says that it follows
+  const bad = await readIn(run, tx => tx.objectStore(STORES.SEALED_SYNC).get(unverifiedKey(name.kind, name.id))) as UnverifiedItem | undefined;
+  if (bad?.isReplaced && bad.rev) outgoing.item.ancestors.push(bad.rev);
+  yield { ...outgoing, storedToken: token };
 }
 
-/** The server takes an item only over what it says that it follows */
-function replacing(outgoing: Outgoing, bad: string | undefined): Outgoing {
-  return bad ? { ...outgoing, replaces: bad, item: { ...outgoing.item, ancestors: [...outgoing.item.ancestors, bad] } } : outgoing;
-}
-
-async function* sealDeletions(run: SealedRun, work: Work): AsyncGenerator<Outgoing> {
-  for (const deletion of work.deletions) {
-    const { id, kind = 'note' } = deletion;
-    if (!isUuid(id)) {
-      // No other device can have an item with such an id, so there is nobody to tell
-      await storeIn(run, async tx => {
-        // An import may have brought it back meanwhile
-        const current: DeletionRecord | undefined = await tx.objectStore(STORES.DELETIONS).get(id);
-        if (current) await tx.objectStore(STORES.DELETIONS).put({ ...current, synced: true });
-      });
+async function* sealDeletions(run: SealedRun, held: Held, deletions: DeletionRecord[]): AsyncGenerator<Outgoing> {
+  for (const { id, kind = 'note' } of deletions) {
+    if (isUuid(id)) {
+      yield* sealNow(run, held, { kind, id });
       continue;
     }
-    yield* sealed(run, work, { kind, id }, deletion.token, async () => {
-      const { contentHash: token, hashChain: chain } = await bodyOfDeletion(deletion, run.keys);
-      return { type: 'deletion', kind, token, chain, item: await sealDeletion(deletion, run.keys) };
+    // No other device can have an item with such an id, so there is nobody to tell
+    await storeIn(run, async tx => {
+      const current: DeletionRecord | undefined = await tx.objectStore(STORES.DELETIONS).get(id);
+      if (current) await tx.objectStore(STORES.DELETIONS).put({ ...current, synced: true });
     });
   }
 }
 
-async function* sealNotes(run: SealedRun, work: Work): AsyncGenerator<Outgoing> {
-  for (const id of work.noteIds) {
-    const { note, state, versions } = await storeIn(run, async tx => {
+async function* sealNotes(run: SealedRun, held: Held, ids: string[]): AsyncGenerator<Outgoing> {
+  for (const id of ids) {
+    const { note, state, versions } = await readIn(run, async tx => {
       const all = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
       const unsent: NoteVersion[] = [];
       for (const version of all) {
@@ -163,7 +116,7 @@ async function* sealNotes(run: SealedRun, work: Work): AsyncGenerator<Outgoing> 
     const isWaiting = isInConflict(state);
     let goes = false;
     if (isUnsent(note, state) && !isWaiting) {
-      for await (const outgoing of sealed(run, work, { kind: 'note', id }, note.contentHash, () => outgoingNote(run, note))) {
+      for await (const outgoing of sealNote(run, held, note)) {
         goes = true;
         yield outgoing;
       }
@@ -174,30 +127,57 @@ async function* sealNotes(run: SealedRun, work: Work): AsyncGenerator<Outgoing> 
     const isGone = !!note.deletionHeld || theirs?.serverDeletedAt !== undefined;
     const isThere = !isGone && (isServers || acceptedTokenOf(note, state) !== null);
     if (!goes && !isThere) continue;
-    for (const stored of versions) {
-      yield* sealed(run, work, { kind: 'version', id: stored.versionKey }, stored.contentHash, async () => {
-        const version = await withToken(run.keys, stored);
-        return { type: 'version', version, token: version.contentHash!, chain: [], item: await sealBody(await bodyOfVersion(version, run.keys), run.keys) };
-      });
-    }
+    for (const version of versions) yield* sealVersion(run, held, version);
   }
 }
 
-async function outgoingNote(run: SealedRun, note: Note): Promise<Outgoing> {
+async function* sealSearches(run: SealedRun, held: Held, ids: string[]): AsyncGenerator<Outgoing> {
+  for (const id of ids) yield* sealNow(run, held, { kind: 'search', id });
+}
+
+const sealNote = (run: SealedRun, held: Held, note: Note) => sealed(run, held, { kind: 'note', id: note.id }, note.contentHash, async () => {
   const body = await bodyOfNote(note, run.keys);
   return { type: 'note', note, token: body.contentHash, chain: body.hashChain, item: await sealBody(body, run.keys) };
-}
+});
 
-async function* sealSearches(run: SealedRun, work: Work): AsyncGenerator<Outgoing> {
-  for (const id of work.searchIds) {
-    const { search } = await storeIn(run, searchIn(id));
-    if (search && needsPush(search)) yield* sealed(run, work, { kind: 'search', id }, search.contentHash, () => outgoingSearch(run, search));
+const sealVersion = (run: SealedRun, held: Held, stored: NoteVersion) =>
+  sealed(run, held, { kind: 'version', id: stored.versionKey }, stored.contentHash, async () => {
+    const version = await withToken(run.keys, stored);
+    return { type: 'version', version, token: version.contentHash!, chain: [], item: await sealBody(await bodyOfVersion(version, run.keys), run.keys) };
+  });
+
+const sealSearch = (run: SealedRun, held: Held, search: SavedSearch) =>
+  sealed(run, held, { kind: 'search', id: search.id }, search.contentHash, async () => {
+    const body = await bodyOfSearch(search, run.keys);
+    return { type: 'search', token: body.contentHash, chain: body.hashChain, item: await sealBody(body, run.keys) };
+  });
+
+const sealGone = (run: SealedRun, held: Held, kind: 'note' | 'search', deletion: DeletionRecord) =>
+  sealed(run, held, { kind, id: deletion.id }, deletion.token, async () => {
+    const { contentHash: token, hashChain: chain } = await bodyOfDeletion(deletion, run.keys);
+    return { type: 'deletion', kind, token, chain, item: await sealDeletion(deletion, run.keys) };
+  });
+
+/** An item or its deletion as it is now, if it is still to be sent */
+async function* sealNow(run: SealedRun, held: Held, { kind, id }: Omit<ItemName, 'token'>): AsyncGenerator<Outgoing> {
+  if (kind === 'version') {
+    const { version, isSent } = await readIn(run, versionIn(id));
+    if (version && !isSent) yield* sealVersion(run, held, version);
+    return;
+  }
+  const { note, state, search, deletion }: HeldNote & HeldSearch = await readIn<HeldNote & HeldSearch>(run, kind === 'note' ? noteIn(id) : searchIn(id));
+  if (note) {
+    if (isUnsent(note, state) && !isInConflict(state)) yield* sealNote(run, held, note);
+  } else if (search) {
+    if (needsPush(search)) yield* sealSearch(run, held, search);
+  } else if (deletion && !deletion.synced) {
+    yield* sealGone(run, held, kind, deletion);
   }
 }
 
-async function outgoingSearch(run: SealedRun, search: SavedSearch): Promise<Outgoing> {
-  const body = await bodyOfSearch(search, run.keys);
-  return { type: 'search', token: body.contentHash, chain: body.hashChain, item: await sealBody(body, run.keys) };
+/** The same of several that went up before in this sync, and so aren't held back */
+async function* sealAgain(run: SealedRun, names: ItemName[]): AsyncGenerator<Outgoing> {
+  for (const name of names) yield* sealNow(run, new Map(), name);
 }
 
 // ---------------------------------------------------------------- Sending
@@ -219,42 +199,28 @@ async function send(run: SealedRun, all: AsyncGenerator<Outgoing>): Promise<void
 }
 
 async function sendBatch(run: SealedRun, batch: Outgoing[]): Promise<void> {
-  const sent = new Map(batch.map(outgoing => [nameOf(outgoing.item), outgoing]));
-  const headless: Outgoing[] = [];
-  for await (const outcome of pushItems(run.server, run.vault, batch.map(({ item }) => item))) {
-    headless.push(...await settle(run, sent, outcome));
-  }
+  const headless = await sendOnce(run, batch);
   requireSense(run);
 
   // Their answer had no room for the server's copy. By itself each has
-  for (const outgoing of headless) {
-    const again = await readAgain(run, outgoing);
-    if (!again) continue;
-    for await (const outcome of pushItems(run.server, run.vault, [again.item])) {
-      const [still] = await settle(run, new Map([[nameOf(again.item), again]]), outcome);
-      if (still) await giveUp(run, { kind: still.item.kind as SealedKind, id: still.item.id, reason: 'noHead' });
-    }
+  for await (const again of sealAgain(run, headless)) {
+    const [still] = await sendOnce(run, [again]);
+    if (still) await giveUp(run, { kind: still.kind, id: still.id, reason: 'noHead' });
   }
-}
-
-/** An item as it is now, if it is still to be sent */
-async function readAgain(run: SealedRun, outgoing: Outgoing): Promise<Outgoing | undefined> {
-  const { type, item: { id } } = outgoing;
-  if (type === 'note') {
-    const { note, state } = await storeIn(run, noteIn(id));
-    if (!note || !isUnsent(note, state) || isInConflict(state)) return undefined;
-    return { ...replacing(await outgoingNote(run, note), outgoing.replaces), storedToken: note.contentHash };
-  }
-  if (type === 'search') {
-    const { search } = await storeIn(run, searchIn(id));
-    if (!search || !needsPush(search)) return undefined;
-    return { ...replacing(await outgoingSearch(run, search), outgoing.replaces), storedToken: search.contentHash };
-  }
-  return outgoing;
 }
 
 /** @returns What was refused without saying for what */
-async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: PushOutcome): Promise<Outgoing[]> {
+async function sendOnce(run: SealedRun, batch: Outgoing[]): Promise<ItemName[]> {
+  const sent = new Map(batch.map(outgoing => [nameOf(outgoing.item), outgoing]));
+  const headless: ItemName[] = [];
+  for await (const outcome of pushItems(run.server, run.vault, batch.map(({ item }) => item))) {
+    headless.push(...await settle(run, sent, outcome));
+  }
+  return headless;
+}
+
+/** @returns What was refused without saying for what */
+async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: PushOutcome): Promise<ItemName[]> {
   const outgoingOf = (item: SealedItem) => sent.get(nameOf(item))!;
   await gotThrough(run);
   for (const { item, reason } of outcome.refused) {
@@ -270,17 +236,22 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
   for (const { item, rev } of outcome.accepted) {
     // A version that lost its id to another says nothing about its own files
     if (outcome.missingBlobs.length >= MAX_MISSING_BLOBS && item.blobs.length > 0 && rev === item.rev) {
-      run.askAgain.push(outgoingOf(item));
+      run.askAgain.push(itemOf(outgoingOf(item)));
     } else {
       await accepted(run, outgoingOf(item), rev !== item.rev);
     }
   }
 
-  const headless: Outgoing[] = [];
+  for (const item of outcome.skipped) {
+    const outgoing = outgoingOf(item);
+    if (outgoing.type === 'version') await noteSkipped(run, outgoing.version.noteId);
+  }
+
+  const headless: ItemName[] = [];
   // What was typed since the push has to count before the server's side is stored
   if (outcome.rejected.some(({ head }) => head)) await flushBeforeSync();
   for (const rejected of outcome.rejected) {
-    if (!rejected.head && !rejected.isUnreadable) headless.push(outgoingOf(rejected.item));
+    if (!rejected.head && !rejected.isUnreadable) headless.push(itemOf(outgoingOf(rejected.item)));
     else await applyHead(run, outgoingOf(rejected.item), rejected);
   }
   return headless;
@@ -294,14 +265,18 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
 export async function sendMissing(run: SealedRun): Promise<void> {
   for (let isFirst = true; ; isFirst = false) {
     const sent = await sendNamed(run);
-    const batch = run.askAgain;
+    const names = run.askAgain;
     run.askAgain = [];
-    if (batch.length === 0) return;
+    if (names.length === 0) return;
     // At first in any case, as files that went up before the push may have been among them
     if (sent > 0 || isFirst) {
-      await sendBatch(run, batch);
-    } else {
-      for (const outgoing of batch) await accepted(run, outgoing);
+      await send(run, sealAgain(run, names));
+      continue;
+    }
+    const tokens = new Map(names.map(name => [nameOf(name), name.token]));
+    for await (const outgoing of sealAgain(run, names)) {
+      // One that was changed since goes up as such
+      if (tokens.get(nameOf(outgoing.item)) === outgoing.token) await accepted(run, outgoing);
     }
   }
 }
@@ -371,7 +346,7 @@ function noteAccepted(run: SealedRun, id: string, pushed: Note, token: string): 
 }
 
 async function deletionAccepted(run: SealedRun, kind: 'note' | 'search', id: string, token: string, chain: string[]): Promise<void> {
-  const read = async (tx: RunTransaction): Promise<{ item?: Note | SavedSearch; deletion?: DeletionRecord }> => {
+  const read = async (tx: ReadTransaction): Promise<{ item?: Note | SavedSearch; deletion?: DeletionRecord }> => {
     const held: HeldNote & HeldSearch = await (kind === 'note' ? noteIn(id)(tx) : searchIn(id)(tx));
     return { item: held.note ?? held.search, deletion: held.deletion };
   };

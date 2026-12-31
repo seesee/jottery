@@ -70,6 +70,7 @@ describe('files that go up', () => {
   it('are not sent for a note that waits in a conflict, nor for versions that stay here', async () => {
     const { note } = await noteWith('one');
     const old = await file('two');
+    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [await file('three')], reason: 'sync' } as NoteVersion);
     await getDB().put(STORES.SYNC_METADATA, { noteId: note.id, lastSyncStatus: 'conflict', conflictData: { noteId: note.id, serverContentHash: token('x'), serverCreatedAt: EARLIER, detectedAt: NOW } } as never, `note:${note.id}`);
     const other = await noteService.createNote('other');
     await getDB().put(STORES.NOTE_VERSIONS, { versionKey: `${other.id}:local:${ID(3)}`, noteId: other.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync' } as NoteVersion);
@@ -373,6 +374,16 @@ describe('files that come down', () => {
     const copy = (await noteService.getNote(await resolveKeepBoth(note.id)))!;
     expect(copy.content).toBe('theirs');
     expect(await contents(copy.attachments[0])).toBe('hello');
+  });
+
+  it('are not asked for where a conflict is over and only its data was left behind', async () => {
+    const note = await noteService.createNote('mine');
+    await synced(vault);
+    await getDB().put(STORES.SYNC_METADATA, {
+      noteId: note.id, lastSyncStatus: 'synced', conflictData: { noteId: note.id, serverContentHash: token('x'), detectedAt: NOW, serverAttachments: [inBody({ id: ID(60) })] },
+    } as never, `note:${note.id}`);
+    expect((await synced(vault)).lackingFiles).toEqual([]);
+    expect(paths(isBlobGet)).toEqual([]);
   });
 
   it('that aren\'t there are asked for once, told of, and asked for again when the note comes again', async () => {

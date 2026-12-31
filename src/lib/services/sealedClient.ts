@@ -32,6 +32,8 @@ export const MAX_MISSING_BLOBS = 1000;
 const MAX_ID_BYTES = 200;
 const MAX_WRAPPED_KEY_BYTES = 8 * KB;
 const MAX_CURSOR_LENGTH = 1024;
+/** More items than any account has. How long a pull may go on is reckoned from it */
+const MAX_REMAINING = 10_000_000;
 /** A version byte, a nonce and a tag, around nothing */
 const MIN_SEALED_BYTES = 29;
 
@@ -620,7 +622,7 @@ function readPage(value: unknown, cursor: string, limit: number): SealedPage | u
   const { items: entries, nextCursor, hasMore, remaining, inboxCount } = asObject(value) ?? {};
   if (!Array.isArray(entries) || entries.length > limit) return undefined;
   if (!isPlainText(nextCursor, MAX_CURSOR_LENGTH)) return undefined;
-  if (typeof hasMore !== 'boolean' || !isCount(remaining) || !isCount(inboxCount)) return undefined;
+  if (typeof hasMore !== 'boolean' || !isCount(remaining) || remaining > MAX_REMAINING || !isCount(inboxCount)) return undefined;
   // It would be pulled for ever
   if (hasMore && (entries.length === 0 || nextCursor === cursor)) return undefined;
 

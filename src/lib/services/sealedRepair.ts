@@ -4,18 +4,14 @@
  */
 
 import type { Attachment, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedKind, UnverifiedItem } from '../types';
-import { flushBeforeSync } from '../utils/pendingSave';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
 import { ownTokenOf, revise } from './recordChange';
-import { getItem, type SealedServer } from './sealedClient';
+import type { SealedServer } from './sealedClient';
 import { newToken } from './sealedFormat';
 import { fetchFile } from './sealedFiles';
-import { isKnownKind, openSealed } from './sealedItems';
-import { deletionsToHold } from './sealedNotes';
-import { applyOpened } from './sealedPull';
-import { reportUnverified } from './sealedRecords';
+import { pullOne } from './sealedPull';
 import { checkVault, putRecords, startRun, storeIn, type RunTransaction, type SealedOutcome, type SealedRun } from './sealedRun';
 import { change, noteIn, putNote, putSearch, searchIn, type Change } from './sealedState';
 import { alone, runToEnd } from './sealedSync';
@@ -69,23 +65,10 @@ export async function fetchFileAgain(id: string): Promise<RepairResult> {
 /** Ask for an item once more. If it is what it says now, it is stored by the same rules as in a pull */
 export async function fetchAgain(kind: SealedKind, id: string): Promise<{ result: RepairResult; outcome?: SealedOutcome }> {
   return step(async run => {
-    const item = await getItem(run.server, run.vault, kind, id);
-    if (!item) {
-      await storeIn(run, tx => putRecords(tx, { [unverifiedKey(kind, id)]: undefined }));
-      return 'not-on-server';
-    }
-    if (!isKnownKind(item)) return 'failed';
-    const opened = await openSealed(item, run.keys);
-    if (!opened.ok) {
-      await reportUnverified(run, { kind, id, rev: item.rev, reason: opened.refusal.reason });
-      return 'failed';
-    }
-    const { body } = opened;
-    await flushBeforeSync();
-    const isHeld = kind === 'note' && body.type === 'deletion' && (await deletionsToHold(run, [{ id, body }])).has(id);
-    await applyOpened(run, item, body, isHeld);
+    const found = await pullOne(run, kind, id);
+    if (found === 'unverified') return 'failed';
     await storeIn(run, tx => putRecords(tx, { [unverifiedKey(kind, id)]: undefined }));
-    return 'repaired';
+    return found === 'absent' ? 'not-on-server' : 'repaired';
   });
 }
 
