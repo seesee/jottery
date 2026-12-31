@@ -5,9 +5,6 @@
 //! docs/sync-protocol.md describes the account. The state is only stored here: nothing
 //! joins, so nothing in this file changes what an account of today does.
 
-// Nothing calls most of this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
@@ -41,12 +38,16 @@ impl ItemKind {
             Self::File => "file",
         }
     }
+
+    /// None if it's a kind that a later version has added
+    pub fn of(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
 }
 
 impl FromSql for ItemKind {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
-        let name = value.as_str()?;
-        Self::ALL.into_iter().find(|kind| kind.as_str() == name).ok_or(FromSqlError::InvalidType)
+        Self::of(value.as_str()?).ok_or(FromSqlError::InvalidType)
     }
 }
 
@@ -58,6 +59,8 @@ pub struct SealedDevice {
     /// Where the next pull starts, as the server gave it. Today's sync has its own.
     pub cursor: Option<String>,
     pub last_full_pull: Option<DateTime<Utc>>,
+    /// Whether a pull from the beginning was begun, which goes on from the cursor
+    pub is_pulling_all: bool,
 }
 
 /// A note or a search deleted for good on this device. Its row stays, sent or not, until
@@ -83,7 +86,9 @@ impl StoredDeletion {
         Ok(Self {
             kind: row.get(0)?,
             id: row.get(1)?,
-            deleted_at: stored_time(row, 2)?,
+            // One that is damaged is no reason for the deletion not to go. It has to be the same
+            // each time, as a deletion without a token gets one from it
+            deleted_at: stored_time(row, 2).unwrap_or(DateTime::UNIX_EPOCH),
             token: row.get(3)?,
             hash_chain: row.get::<_, Option<String>>(4)?.and_then(|json| serde_json::from_str(&json).ok()),
             sent: row.get::<_, i32>(5)? != 0,
@@ -97,9 +102,13 @@ impl StoredDeletion {
 pub struct UnverifiedItem {
     pub kind: ItemKind,
     pub id: String,
-    /// The server's name for the revision
-    pub rev: String,
+    /// The server's name for the revision. None if that couldn't be read, or for a file
+    pub rev: Option<String>,
     pub reason: String,
+    /// The user chose to put this device's copy over it, which is still to go up
+    pub is_replaced: bool,
+    /// Of a version, if it's known
+    pub note_id: Option<String>,
 }
 
 /// Something the server refused by itself, which isn't sent again until it changes or
@@ -112,6 +121,21 @@ pub struct HeldBackItem {
     pub token: Option<String>,
     pub reason: String,
     pub refused_at: DateTime<Utc>,
+}
+
+const HELD_BACK_COLUMNS: &str = "kind, id, token, reason, refused_at";
+
+impl HeldBackItem {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            kind: row.get(0)?,
+            id: row.get(1)?,
+            token: row.get(2)?,
+            reason: row.get(3)?,
+            // A damaged date is long ago, so that the item is tried again
+            refused_at: stored_time(row, 4).unwrap_or(DateTime::UNIX_EPOCH),
+        })
+    }
 }
 
 fn stored_time(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<DateTime<Utc>> {
@@ -159,7 +183,7 @@ pub fn read_extra(crypto: &CryptoService, stored: Option<&str>, key: &[u8; 32]) 
 }
 
 pub struct SealedSyncRepository<'a> {
-    conn: &'a Connection,
+    pub(super) conn: &'a Connection,
     crypto: CryptoService,
 }
 
@@ -176,6 +200,7 @@ impl<'a> SealedSyncRepository<'a> {
     /// Hold an account's sync key, encrypted under the vault's own. Whatever was known about
     /// another key or generation goes, the cursor included, so the next pull is a full one.
     /// No version or file counts as sent any more, as none has been sent under this key.
+    #[allow(dead_code)] // Only tests join until the user can
     pub fn join(&self, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
         if SyncKeys::derive(sync_key).key_id() != key_id {
             bail!("The key id isn't that of the sync key");
@@ -216,33 +241,40 @@ impl<'a> SealedSyncRepository<'a> {
         Ok(())
     }
 
+    /// What only this account's server had to do with
     fn forget_problems(&self) -> Result<()> {
-        self.conn.execute("DELETE FROM unverified_items", [])?;
-        self.conn.execute("DELETE FROM held_back_items", [])?;
+        for table in ["unverified_items", "held_back_items", "lost_uploads", "waiting_versions"] {
+            self.conn.execute(&format!("DELETE FROM {table}"), [])?;
+        }
+        self.conn.execute("UPDATE held_deletions SET token = NULL, hash_chain = NULL", [])?;
         Ok(())
     }
 
     /// What this device knows about its account, or None if it hasn't joined.
     pub fn device(&self) -> Result<Option<SealedDevice>> {
         Ok(self.conn
-            .query_row("SELECT generation, key_id, cursor, last_full_pull FROM sealed_sync", [], |row| {
+            .query_row("SELECT generation, key_id, cursor, last_full_pull, pulling_all FROM sealed_sync", [], |row| {
                 Ok(SealedDevice {
                     generation: row.get::<_, i64>(0)?.try_into()
                         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, 0))?,
                     key_id: row.get(1)?,
                     cursor: row.get(2)?,
                     last_full_pull: row.get::<_, Option<String>>(3)?.and_then(|text| text.parse().ok()),
+                    is_pulling_all: row.get::<_, i32>(4)? != 0,
                 })
             })
             .optional()?)
     }
 
+    /// What tells this joining from another, also of the same account: the sync key as it's
+    /// stored, which is ciphertext and never the same twice. None if this device hasn't joined.
+    pub fn joining(&self) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT sync_key FROM sealed_sync", [], |row| row.get(0)).optional()?)
+    }
+
     /// The sync key, or None if this device hasn't joined.
     pub fn sync_key(&self, local_key: &[u8; 32]) -> Result<Option<Zeroizing<[u8; 32]>>> {
-        let stored: Option<String> = self.conn
-            .query_row("SELECT sync_key FROM sealed_sync", [], |row| row.get(0))
-            .optional()?;
-        stored
+        self.joining()?
             .map(|stored| {
                 serde_json::from_str::<EncryptedData>(&stored)
                     .map_err(anyhow::Error::from)
@@ -267,7 +299,15 @@ impl<'a> SealedSyncRepository<'a> {
     }
 
     pub fn set_last_full_pull(&self, at: DateTime<Utc>) -> Result<()> {
-        self.conn.execute("UPDATE sealed_sync SET last_full_pull = ?1", params![at.to_rfc3339()])?;
+        self.conn.execute("UPDATE sealed_sync SET last_full_pull = ?1, pulling_all = 0", params![at.to_rfc3339()])?;
+        Ok(())
+    }
+
+    /// Pull everything again from the beginning. What can't be verified is found again on the
+    /// way, but for what the user chose to put this device's copy over.
+    pub fn begin_full_pull(&self) -> Result<()> {
+        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1", [])?;
+        self.conn.execute("DELETE FROM unverified_items WHERE replaced = 0", [])?;
         Ok(())
     }
 
@@ -291,32 +331,59 @@ impl<'a> SealedSyncRepository<'a> {
     }
 
     /// Every deletion this device made, sent or not.
+    #[cfg(test)]
     pub fn deletions(&self) -> Result<Vec<StoredDeletion>> {
         let mut stmt = self.conn.prepare(&format!("SELECT {DELETION_COLUMNS} FROM note_deletions ORDER BY id"))?;
         let rows = stmt.query_map([], StoredDeletion::read)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// The deletion of an item that is to exist again, which is then no longer recorded.
-    pub fn take_deletion(&self, kind: ItemKind, id: &str) -> Result<Option<StoredDeletion>> {
-        let deletion = self.conn
+    pub fn deletion(&self, kind: ItemKind, id: &str) -> Result<Option<StoredDeletion>> {
+        Ok(self.conn
             .query_row(
                 &format!("SELECT {DELETION_COLUMNS} FROM note_deletions WHERE kind = ?1 AND id = ?2"),
                 params![kind.as_str(), id],
                 StoredDeletion::read,
             )
-            .optional()?;
+            .optional()?)
+    }
+
+    /// The deletion of an item that is to exist again, which is then no longer recorded.
+    pub fn take_deletion(&self, kind: ItemKind, id: &str) -> Result<Option<StoredDeletion>> {
+        let deletion = self.deletion(kind, id)?;
         self.conn.execute("DELETE FROM note_deletions WHERE kind = ?1 AND id = ?2", params![kind.as_str(), id])?;
         Ok(deletion)
     }
 
     /// Record an item that couldn't be verified. A sync can still be running when the user
-    /// disconnects, so nothing is recorded once this device has left.
-    pub fn report_unverified(&self, kind: ItemKind, id: &str, rev: &str, reason: &str) -> Result<()> {
+    /// disconnects, so nothing is recorded once this device has left. What the user chose to do
+    /// about this very revision stays chosen.
+    pub fn report_unverified(&self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO unverified_items (kind, id, rev, reason)
-             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sealed_sync)",
+            "INSERT INTO unverified_items (kind, id, rev, reason)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sealed_sync)
+             ON CONFLICT (kind, id) DO UPDATE SET
+                replaced = CASE WHEN rev IS excluded.rev THEN replaced ELSE 0 END, rev = excluded.rev, reason = excluded.reason",
             params![kind.as_str(), id, rev, reason],
+        )?;
+        Ok(())
+    }
+
+    /// Which note a version that couldn't be verified is of, as the server says
+    pub fn name_note_of_unverified(&self, version_key: &str, note_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE unverified_items SET note_id = ?1 WHERE kind = 'version' AND id = ?2",
+            params![note_id, version_key],
+        )?;
+        Ok(())
+    }
+
+    /// The user has this device's copy put over one that couldn't be verified. Until it has
+    /// gone up, the push has to name the bad one, or the server would refuse it.
+    pub fn mark_replaced(&self, kind: ItemKind, id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE unverified_items SET replaced = 1 WHERE kind = ?1 AND id = ?2",
+            params![kind.as_str(), id],
         )?;
         Ok(())
     }
@@ -328,9 +395,16 @@ impl<'a> SealedSyncRepository<'a> {
     }
 
     pub fn unverified(&self) -> Result<Vec<UnverifiedItem>> {
-        let mut stmt = self.conn.prepare("SELECT kind, id, rev, reason FROM unverified_items ORDER BY kind, id")?;
+        let mut stmt = self.conn.prepare("SELECT kind, id, rev, reason, replaced, note_id FROM unverified_items ORDER BY kind, id")?;
         let rows = stmt.query_map([], |row| {
-            Ok(UnverifiedItem { kind: row.get(0)?, id: row.get(1)?, rev: row.get(2)?, reason: row.get(3)? })
+            Ok(UnverifiedItem {
+                kind: row.get(0)?,
+                id: row.get(1)?,
+                rev: row.get(2)?,
+                reason: row.get(3)?,
+                is_replaced: row.get::<_, i32>(4)? != 0,
+                note_id: row.get(5)?,
+            })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -358,19 +432,76 @@ impl<'a> SealedSyncRepository<'a> {
         Ok(())
     }
 
-    pub fn held_back(&self) -> Result<Vec<HeldBackItem>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT kind, id, token, reason, refused_at FROM held_back_items ORDER BY kind, id",
+    pub fn held_back_item(&self, kind: ItemKind, id: &str) -> Result<Option<HeldBackItem>> {
+        Ok(self.conn
+            .query_row(
+                &format!("SELECT {HELD_BACK_COLUMNS} FROM held_back_items WHERE kind = ?1 AND id = ?2"),
+                params![kind.as_str(), id],
+                HeldBackItem::read,
+            )
+            .optional()?)
+    }
+
+    /// The bad revision that the user has this device's copy put over, if it's about this item
+    pub fn replaced_rev(&self, kind: ItemKind, id: &str) -> Result<Option<String>> {
+        let rev: Option<Option<String>> = self.conn
+            .query_row(
+                "SELECT rev FROM unverified_items WHERE kind = ?1 AND id = ?2 AND replaced = 1",
+                params![kind.as_str(), id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(rev.flatten())
+    }
+
+    /// The upload of a file was lost, though the connection was there. Says how often in a row.
+    pub fn count_lost_upload(&self, id: &str) -> Result<u32> {
+        self.conn.execute(
+            "INSERT INTO lost_uploads (id, lost) SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM sealed_sync)
+             ON CONFLICT (id) DO UPDATE SET lost = lost + 1",
+            params![id],
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok(HeldBackItem {
-                kind: row.get(0)?,
-                id: row.get(1)?,
-                token: row.get(2)?,
-                reason: row.get(3)?,
-                refused_at: stored_time(row, 4)?,
-            })
-        })?;
+        let lost = self.conn.query_row("SELECT lost FROM lost_uploads WHERE id = ?1", params![id], |row| row.get(0));
+        Ok(lost.optional()?.unwrap_or(0))
+    }
+
+    pub fn forget_lost_uploads(&self, id: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM lost_uploads WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The files whose last upload was lost
+    pub fn lost_uploads(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM lost_uploads")?;
+        let ids = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Keep a version, sealed as it came, until its note comes: a version's row needs its note's.
+    pub fn let_version_wait(&self, id: &str, note_id: &str, rev: &str, data: &[u8]) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO waiting_versions (id, note_id, rev, data)
+             SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sealed_sync)",
+            params![id, note_id, rev, data],
+        )?;
+        Ok(())
+    }
+
+    /// The versions that waited for a note, which are then no longer kept here. Each is its id,
+    /// its rev and the sealed data.
+    pub fn take_waiting_versions(&self, note_id: &str) -> Result<Vec<(String, String, Vec<u8>)>> {
+        let mut stmt = self.conn.prepare("SELECT id, rev, data FROM waiting_versions WHERE note_id = ?1 ORDER BY rowid")?;
+        let waiting = stmt.query_map(params![note_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if !waiting.is_empty() {
+            self.conn.execute("DELETE FROM waiting_versions WHERE note_id = ?1", params![note_id])?;
+        }
+        Ok(waiting)
+    }
+
+    pub fn held_back(&self) -> Result<Vec<HeldBackItem>> {
+        let mut stmt = self.conn.prepare(&format!("SELECT {HELD_BACK_COLUMNS} FROM held_back_items ORDER BY kind, id"))?;
+        let rows = stmt.query_map([], HeldBackItem::read)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 }
@@ -444,6 +575,7 @@ mod tests {
             key_id: SyncKeys::derive(&sync_key).key_id().to_string(),
             cursor: None,
             last_full_pull: None,
+            is_pulling_all: false,
         });
     }
 
@@ -517,7 +649,7 @@ mod tests {
         let repo = SealedSyncRepository::new(db.connection());
         join(&repo, &key);
         repo.set_cursor(Some("v2.3.40")).unwrap();
-        repo.report_unverified(ItemKind::Note, "n", "rev", "it didn't open").unwrap();
+        repo.report_unverified(ItemKind::Note, "n", Some("rev"), "it didn't open").unwrap();
         repo.hold_back(ItemKind::File, "f", None, "too large", date("2026-12-30T10:00:00Z")).unwrap();
 
         let second = join(&repo, &key);
@@ -540,7 +672,7 @@ mod tests {
         let notes = NoteRepository::new(db.connection());
         notes.create_as_given(&note, &key).unwrap();
         repo.set_cursor(Some("v2.3.40")).unwrap();
-        repo.report_unverified(ItemKind::Note, "n", "rev", "it didn't open").unwrap();
+        repo.report_unverified(ItemKind::Note, "n", Some("rev"), "it didn't open").unwrap();
         repo.hold_back(ItemKind::File, "f", None, "too large", date("2026-12-30T10:00:00Z")).unwrap();
         repo.record_deletion(&deletion(ItemKind::Note, "sent", true)).unwrap();
         repo.record_deletion(&deletion(ItemKind::Note, "unsent", false)).unwrap();
@@ -636,7 +768,7 @@ mod tests {
         let repo = SealedSyncRepository::new(db.connection());
 
         repo.set_cursor(Some("v2.3.40")).unwrap();
-        repo.report_unverified(ItemKind::Note, "n", "rev", "it didn't open").unwrap();
+        repo.report_unverified(ItemKind::Note, "n", Some("rev"), "it didn't open").unwrap();
         repo.hold_back(ItemKind::File, "f", None, "too large", date("2026-12-30T10:00:00Z")).unwrap();
 
         assert!(!repo.is_joined().unwrap());
@@ -705,12 +837,20 @@ mod tests {
         let repo = SealedSyncRepository::new(db.connection());
         join(&repo, &key);
 
-        repo.report_unverified(ItemKind::Note, "n", "rev-1", "it didn't open").unwrap();
-        repo.report_unverified(ItemKind::Note, "n", "rev-2", "another item's body").unwrap();
-        repo.report_unverified(ItemKind::Version, "n", "rev-3", "it didn't open").unwrap();
+        repo.report_unverified(ItemKind::Note, "n", Some("rev-1"), "it didn't open").unwrap();
+        repo.report_unverified(ItemKind::Note, "n", Some("rev-2"), "another item's body").unwrap();
+        repo.report_unverified(ItemKind::Version, "n", Some("rev-3"), "it didn't open").unwrap();
         assert_eq!(repo.unverified().unwrap(), [
-            UnverifiedItem { kind: ItemKind::Note, id: "n".to_string(), rev: "rev-2".to_string(), reason: "another item's body".to_string() },
-            UnverifiedItem { kind: ItemKind::Version, id: "n".to_string(), rev: "rev-3".to_string(), reason: "it didn't open".to_string() },
+            UnverifiedItem {
+                kind: ItemKind::Note, id: "n".to_string(), rev: Some("rev-2".to_string()), reason: "another item's body".to_string(),
+                is_replaced: false,
+                note_id: None,
+            },
+            UnverifiedItem {
+                kind: ItemKind::Version, id: "n".to_string(), rev: Some("rev-3".to_string()), reason: "it didn't open".to_string(),
+                is_replaced: false,
+                note_id: None,
+            },
         ]);
 
         repo.forget_unverified(ItemKind::Note, "n").unwrap();

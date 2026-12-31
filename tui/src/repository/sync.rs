@@ -140,6 +140,13 @@ impl<'a> SyncRepository<'a> {
         Ok(())
     }
 
+    /// Record that a sealed account was pulled to its end. Its place is with the account, and
+    /// version 1's stays what it is.
+    pub fn record_sealed_pull(&self, now: DateTime<Utc>) -> Result<()> {
+        self.conn.execute("UPDATE sync_metadata SET last_sync_at = ?1 WHERE id = 1", params![now.to_rfc3339()])?;
+        Ok(())
+    }
+
     /// Save how far the pull has got. A page and this go in one transaction, so a crash
     /// can only repeat a page, never lose one.
     pub fn set_pull_cursor(&self, cursor: Option<&str>) -> Result<()> {

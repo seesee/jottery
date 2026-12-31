@@ -151,7 +151,7 @@ pub fn date_to_outlast(deleted_at: Option<DateTime<Utc>>) -> DateTime<Utc> {
 }
 
 /// A note waiting for its conflict to be resolved. Its local side is only here.
-const IN_CONFLICT: &str =
+pub(super) const IN_CONFLICT: &str =
     "notes.id IN (SELECT note_id FROM note_sync_metadata WHERE last_sync_status = 'conflict')";
 
 /// A note with something the server hasn't got, which a deletion made on another device
@@ -289,7 +289,6 @@ impl<'a> NoteRepository<'a> {
 
     /// A note's row as it is, for sealing: what `get` leaves out because it can't be read has
     /// to be known there.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn stored(&self, id: &str) -> Result<Option<StoredNote>> {
         let sql = format!("SELECT {NOTE_COLUMNS} FROM notes WHERE id = ?1");
         Ok(self.conn.query_row(&sql, params![id], StoredNote::read).optional()?)
@@ -642,7 +641,7 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// The last revision a server accepted, or that was taken from one, if that is known.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    #[cfg(test)]
     pub fn accepted_token(&self, id: &str) -> Result<Option<String>> {
         Ok(self.conn
             .query_row("SELECT accepted_token FROM notes WHERE id = ?1", params![id], |row| row.get(0))
@@ -820,8 +819,15 @@ impl<'a> NoteRepository<'a> {
     /// The server's word isn't proof that one of this user's devices asked for this, so
     /// these stay restorable. The time is this device's, so the server can't say the
     /// note has been there for months. No deletion is recorded: it came from the server.
-    pub fn apply_held_deletions(&self) -> Result<usize> {
-        let now = Utc::now().to_rfc3339();
+    pub fn apply_held_deletions(&self, now: DateTime<Utc>) -> Result<usize> {
+        let mut of_sealed = 0;
+        for (id, chain) in self.held_sealed_deletions()? {
+            if !self.has_unsent_change(&id)? {
+                of_sealed += self.exists(&id)? as usize;
+                self.bin_as_deleted(&id, &chain, now)?;
+            }
+        }
+        let now = now.to_rfc3339();
 
         let moved = self.conn.execute(
             &format!(
@@ -842,7 +848,7 @@ impl<'a> NoteRepository<'a> {
         )?;
         self.conn.execute("DELETE FROM held_deletions", [])?;
 
-        Ok(moved)
+        Ok(moved + of_sealed)
     }
 
     /// Note that a note arrived in the bin from elsewhere, which starts its 30 days now.
@@ -1586,7 +1592,7 @@ mod tests {
 
         repo.hold_deletion(&note.id).unwrap();
         assert_eq!(repo.count_held_deletions().unwrap(), 1);
-        assert_eq!(repo.apply_held_deletions().unwrap(), 1);
+        assert_eq!(repo.apply_held_deletions(Utc::now()).unwrap(), 1);
 
         let binned = repo.get(&note.id, &key).unwrap().unwrap();
         assert!(binned.deleted);
@@ -1607,7 +1613,7 @@ mod tests {
         repo.hold_deletion(&note.id).unwrap();
 
         assert_eq!(repo.count_held_deletions().unwrap(), 0);
-        assert_eq!(repo.apply_held_deletions().unwrap(), 0);
+        assert_eq!(repo.apply_held_deletions(Utc::now()).unwrap(), 0);
 
         // It still leaves in time, because the server says it's gone
         assert_eq!(repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1), &key).unwrap(), 1);
@@ -1628,7 +1634,7 @@ mod tests {
         assert_eq!(versions.count_versions_for_note(&note.id).unwrap(), 2);
 
         repo.hold_deletion(&note.id).unwrap();
-        repo.apply_held_deletions().unwrap();
+        repo.apply_held_deletions(Utc::now()).unwrap();
         repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1), &key).unwrap();
 
         assert_eq!(versions.count_versions_for_note(&note.id).unwrap(), 0);
@@ -1874,7 +1880,7 @@ mod tests {
             let note = accepted_note(&repo, &key);
             repo.hold_deletion(&note.id).unwrap();
             assert!(!repo.get(&note.id, &key).unwrap().unwrap().deleted_elsewhere);
-            repo.apply_held_deletions().unwrap();
+            repo.apply_held_deletions(Utc::now()).unwrap();
             repo.get(&note.id, &key).unwrap().unwrap()
         };
 
@@ -1916,7 +1922,7 @@ mod tests {
         repo.hold_deletion(&note.id).unwrap();
         repo.mark_pushed(&repo.get(&note.id, &key).unwrap().unwrap(), Utc::now()).unwrap();
         repo.hold_deletion(&note.id).unwrap();
-        repo.apply_held_deletions().unwrap();
+        repo.apply_held_deletions(Utc::now()).unwrap();
         assert!(repo.is_deleted_elsewhere(&note.id).unwrap());
     }
 }

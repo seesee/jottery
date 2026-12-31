@@ -1,0 +1,183 @@
+//! What a sealed sync has to do: which items and files are still to go up, and which files are
+//! still to come. A vault can hold tens of thousands of notes, so whatever takes reading them
+//! all is read a part at a time, and the user's own saves go in between two parts.
+//!
+//! Only names are given. An item is read when its turn comes, as it can change until then.
+
+use anyhow::Result;
+use rusqlite::params;
+
+use super::note::IN_CONFLICT;
+use super::sealed::{ItemKind, SealedSyncRepository};
+use crate::models::sync::ConflictData;
+use crate::models::Attachment;
+
+/// Rows at a time
+const PART: usize = 300;
+
+/// Where the last part ended. The next one begins after that
+#[derive(Default)]
+pub struct Place(String);
+
+/// A note that has something to go up
+pub struct UnsentNote {
+    pub id: String,
+    /// Whether its list of files is known to be all of them
+    pub has_whole_list: bool,
+}
+
+/// The files that a note, or a conflict's other side, names
+pub struct NamedFiles {
+    pub note_id: String,
+    pub attachments: Vec<Attachment>,
+    /// The other side's, whose names are encrypted
+    pub theirs: Vec<Attachment>,
+}
+
+/// Whether the server has a note or is to have it, so that its files belong there. One that
+/// waits for the user doesn't go, and one that another device deleted only stays here.
+fn belongs_there() -> String {
+    format!(
+        "NOT {IN_CONFLICT} AND NOT (
+            (notes.deleted_elsewhere = 1 OR notes.id IN (SELECT id FROM held_deletions))
+            AND notes.needs_sync = 0 AND notes.synced_at IS NOT NULL
+        )"
+    )
+}
+
+fn attachments_in(json: &str) -> Vec<Attachment> {
+    serde_json::from_str(json).unwrap_or_default()
+}
+
+impl SealedSyncRepository<'_> {
+    /// One part of what a query gives, with the id that each row starts with. `query` has a
+    /// condition on that id last, as `after`, and is in its order. None once there is no more.
+    fn part<T>(
+        &self,
+        place: &mut Option<Place>,
+        query: &str,
+        read: impl Fn(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Option<Vec<T>>> {
+        let Some(after) = place else {
+            return Ok(None);
+        };
+        let mut stmt = self.conn.prepare_cached(&format!("{query} LIMIT {PART}"))?;
+        let rows = stmt.query_map(params![after.0], |row| Ok((row.get::<_, String>(0)?, read(row)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        *place = rows.last().filter(|_| rows.len() == PART).map(|(id, _)| Place(id.clone()));
+        Ok(Some(rows.into_iter().map(|(_, row)| row).collect()))
+    }
+
+    /// Notes that are to go up. One that waits for the user to settle a conflict isn't.
+    pub fn unsent_notes(&self, place: &mut Option<Place>) -> Result<Option<Vec<UnsentNote>>> {
+        let query = format!(
+            "SELECT id, (needs_sync = 1 OR synced_at IS NULL) AND NOT {IN_CONFLICT}, attachments_complete
+             FROM notes WHERE id > ?1 ORDER BY id"
+        );
+        let part = self.part(place, &query, |row| {
+            let note = UnsentNote { id: row.get(0)?, has_whole_list: row.get::<_, i32>(2)? != 0 };
+            Ok(row.get::<_, bool>(1)?.then_some(note))
+        })?;
+        Ok(part.map(|notes| notes.into_iter().flatten().collect()))
+    }
+
+    /// Notes with a version that the server hasn't got. A version that only this device may have
+    /// never goes.
+    pub fn notes_with_unsent_versions(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT note_id FROM note_versions
+             WHERE pushed = 0 AND version_key NOT LIKE note_id || ':local:%' ORDER BY note_id",
+        )?;
+        let ids = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Deletions the server hasn't got. One whose item is here again is over.
+    pub fn unsent_deletions(&self) -> Result<Vec<(ItemKind, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, id FROM note_deletions WHERE synced = 0
+                AND NOT (kind = 'note' AND id IN (SELECT id FROM notes))
+                AND NOT (kind = 'search' AND id IN (SELECT id FROM saved_searches))
+             ORDER BY id",
+        )?;
+        let ids = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    pub fn unsent_searches(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM saved_searches WHERE needs_sync = 1 OR synced_at IS NULL ORDER BY id")?;
+        let ids = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Files here that the server isn't known to have, whether or not anything names them
+    pub fn unsent_files(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM attachments WHERE pushed IN (0, 2)")?;
+        let ids = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// The files of notes that belong on the server
+    pub fn files_of_sent_notes(&self, place: &mut Option<Place>) -> Result<Option<Vec<Attachment>>> {
+        let query = format!(
+            "SELECT id, CASE WHEN {} THEN attachments ELSE '[]' END FROM notes WHERE id > ?1 ORDER BY id",
+            belongs_there()
+        );
+        let part = self.part(place, &query, |row| Ok(attachments_in(&row.get::<_, String>(1)?)))?;
+        Ok(part.map(|lists| lists.into_iter().flatten().collect()))
+    }
+
+    /// The same of the versions of those notes
+    pub fn files_of_sent_versions(&self, place: &mut Option<Place>) -> Result<Option<Vec<Attachment>>> {
+        let query = format!(
+            "SELECT version_key,
+                CASE WHEN version_key NOT LIKE note_id || ':local:%' AND {} THEN note_versions.attachments ELSE '[]' END
+             FROM note_versions JOIN notes ON notes.id = note_id WHERE version_key > ?1 ORDER BY version_key",
+            belongs_there()
+        );
+        let part = self.part(place, &query, |row| Ok(attachments_in(&row.get::<_, String>(1)?)))?;
+        Ok(part.map(|lists| lists.into_iter().flatten().collect()))
+    }
+
+    /// The files that each note names, and the other side of the conflict it waits in, which the
+    /// user may keep
+    pub fn files_of_notes(&self, place: &mut Option<Place>) -> Result<Option<Vec<NamedFiles>>> {
+        let part = self.part(
+            place,
+            "SELECT id, attachments, (
+                SELECT conflict_data FROM note_sync_metadata WHERE note_id = notes.id AND last_sync_status = 'conflict'
+             ) FROM notes WHERE id > ?1 ORDER BY id",
+            |row| {
+                let theirs: Option<ConflictData> = row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok());
+                let theirs = theirs.map(|conflict| conflict.server_attachments).unwrap_or_default();
+                Ok(NamedFiles {
+                    note_id: row.get(0)?,
+                    attachments: attachments_in(&row.get::<_, String>(1)?),
+                    theirs: theirs.into_iter().map(|file| Attachment {
+                        id: file.id, filename: file.filename, mime_type: file.mime_type, size: file.size, data: file.data,
+                        thumbnail_data: None,
+                    }).collect(),
+                })
+            },
+        )?;
+        Ok(part)
+    }
+
+    /// Whether anything here still names a file: a note, a version, or the other side of a
+    /// conflict
+    pub fn is_file_named(&self, id: &str) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM notes WHERE instr(attachments, ?1) > 0)
+                 OR EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?1) > 0)
+                 OR EXISTS (SELECT 1 FROM note_sync_metadata WHERE last_sync_status = 'conflict' AND instr(conflict_data, ?1) > 0)",
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+}
+
+impl Place {
+    pub fn start() -> Option<Self> {
+        Some(Self::default())
+    }
+}

@@ -67,6 +67,18 @@ pub fn repair_chain(item: &ChainItem<'_>) -> Vec<String> {
     cut(chain, accepted)
 }
 
+/// Whether a server's chain has lost its older entries, and so doesn't say whether it was built on
+/// what this device has. A device that was away for a day meets such a chain, as every save makes
+/// a token.
+///
+/// The last entry of a full chain says nothing: `cut` keeps the accepted token of the device that
+/// wrote it there, however old that is, and this device may know it while what it has itself was
+/// cut away between the two.
+pub fn is_cut_before(remote_chain: &[String], own_chain: &[String]) -> bool {
+    remote_chain.len() >= MAX_HASH_CHAIN_LENGTH
+        && !remote_chain[..remote_chain.len() - 1].iter().any(|token| holds(own_chain, token))
+}
+
 /// The item after a change, or as its deletion.
 pub fn extend_chain(item: &ChainItem<'_>, new_token: &str) -> Revision {
     let mut chain = vec![new_token.to_string()];
@@ -96,21 +108,18 @@ pub fn place_on(item: &ChainItem<'_>, remote_chain: &[String], new_token: &str) 
 }
 
 /// A version this device holds. One made before tokens may have no hash.
-#[allow(dead_code)] // Nothing calls this until sealed sync is switched on
 #[derive(Debug, Clone, Copy)]
 pub struct HeldVersion<'a> {
     pub id: &'a str,
     pub content_hash: Option<&'a str>,
 }
 
-#[allow(dead_code)] // Nothing calls this until sealed sync is switched on
 #[derive(Debug, Clone, Copy)]
 pub struct PulledVersion<'a> {
     pub id: &'a str,
     pub content_hash: &'a str,
 }
 
-#[allow(dead_code)] // Nothing calls this until sealed sync is switched on
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VersionAction {
     Store,
@@ -123,7 +132,6 @@ pub enum VersionAction {
 /// What to do with a pulled version, given the one held under its id. One held without a
 /// hash is renamed: give it its legacy token first, or the history may show the same
 /// state twice.
-#[allow(dead_code)] // Nothing calls this until sealed sync is switched on
 pub fn resolve_version(held: Option<HeldVersion<'_>>, pulled: PulledVersion<'_>) -> VersionAction {
     match held {
         Some(held) if held.id == pulled.id => {

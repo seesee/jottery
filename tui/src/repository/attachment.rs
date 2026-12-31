@@ -15,6 +15,15 @@ const PUSHED: i32 = 1;
 /// The server has the note but not the file, which goes in a push of its own.
 const OWED: i32 = 2;
 
+/// A file that is ready to be stored
+pub struct EncryptedFile {
+    id: String,
+    filename: String,
+    mime_type: String,
+    size: i64,
+    data: String,
+}
+
 /// Repository for attachment operations
 pub struct AttachmentRepository<'a> {
     conn: &'a Connection,
@@ -40,23 +49,45 @@ impl<'a> AttachmentRepository<'a> {
         data: &[u8],
         key: &[u8; 32],
     ) -> Result<()> {
-        // Encrypt filename and data
-        let encrypted_filename = self.crypto.encrypt_text(filename, key)?;
-        let encrypted_data = self.crypto.encrypt_binary(data, key)?;
+        self.insert(&self.encrypted(id, filename, mime_type, size, data, key)?)
+    }
 
+    /// A file as its row will have it. This can take a while, so that a sync does it before it
+    /// takes the database for writing.
+    pub fn encrypted(
+        &self,
+        id: &str,
+        filename: &str,
+        mime_type: &str,
+        size: i64,
+        data: &[u8],
+        key: &[u8; 32],
+    ) -> Result<EncryptedFile> {
+        Ok(EncryptedFile {
+            id: id.to_string(),
+            filename: serde_json::to_string(&self.crypto.encrypt_text(filename, key)?)?,
+            mime_type: mime_type.to_string(),
+            size,
+            data: serde_json::to_string(&self.crypto.encrypt_binary(data, key)?)?,
+        })
+    }
+
+    pub fn insert(&self, file: &EncryptedFile) -> Result<()> {
         self.conn.execute(
             "INSERT OR REPLACE INTO attachments (id, filename, mime_type, size, data)
              VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                id,
-                serde_json::to_string(&encrypted_filename)?,
-                mime_type,
-                size,
-                serde_json::to_string(&encrypted_data)?,
-            ],
+            params![&file.id, &file.filename, &file.mime_type, file.size, &file.data],
         )?;
 
         Ok(())
+    }
+
+    /// The name alone, as a file can be large
+    pub fn filename(&self, id: &str, key: &[u8; 32]) -> Result<Option<String>> {
+        let stored: Option<String> = self.conn
+            .query_row("SELECT filename FROM attachments WHERE id = ?1", params![id], |row| row.get(0))
+            .optional()?;
+        stored.map(|name| self.crypto.decrypt_text(&serde_json::from_str(&name)?, key)).transpose()
     }
 
     /// Get an attachment (decrypted)
@@ -99,6 +130,11 @@ impl<'a> AttachmentRepository<'a> {
     /// Does nothing if this device doesn't hold it either.
     pub fn mark_owed(&self, id: &str) -> Result<()> {
         self.set_push_state(id, OWED)
+    }
+
+    /// Whether this device has the file, readable or not
+    pub fn is_held(&self, id: &str) -> Result<bool> {
+        Ok(self.push_state(id)?.is_some())
     }
 
     /// Whether the server is known to have this attachment's file

@@ -52,24 +52,42 @@ ALTER TABLE note_deletions ADD COLUMN token TEXT;
 ALTER TABLE note_deletions ADD COLUMN hash_chain TEXT;
 ALTER TABLE note_deletions ADD COLUMN accepted_token TEXT;
 
+-- To find what is still to be sent without reading every version and every file for it
+CREATE INDEX idx_note_versions_unsent ON note_versions(pushed, note_id, version_key);
+CREATE INDEX idx_attachments_unsent ON attachments(pushed, id);
+CREATE INDEX idx_notes_never_accepted ON notes(id) WHERE needs_sync = 0 AND accepted_token IS NULL;
+-- The guard against mass deletions counts by it while the user's saves wait
+CREATE INDEX idx_notes_remote_deleted ON notes(remote_deleted_at, deleted) WHERE remote_deleted_at IS NOT NULL;
+
+-- The deletion that a held note was deleted by, so that what the user decides builds on it.
+-- Today's sync has none of this.
+ALTER TABLE held_deletions ADD COLUMN token TEXT;
+ALTER TABLE held_deletions ADD COLUMN hash_chain TEXT;
+
 -- There is a row while this device has joined a sealed account. sync_key is ciphertext
 -- under the vault's master key. A table of its own, because sync_metadata is rewritten
--- whole, and so that nothing copies the key along with it.
+-- whole, and so that nothing copies the key along with it. pulling_all: a pull from the
+-- beginning is under way, and goes on from the cursor.
 CREATE TABLE sealed_sync (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     sync_key TEXT NOT NULL,
     generation INTEGER NOT NULL,
     key_id TEXT NOT NULL,
     cursor TEXT,
-    last_full_pull TEXT
+    last_full_pull TEXT,
+    pulling_all INTEGER NOT NULL DEFAULT 0
 );
 
--- What the server sent that didn't open, or wasn't what it claimed to be
+-- What the server sent that didn't open, or wasn't what it claimed to be. rev is its name for
+-- the revision, if that could be read. replaced: the user has this device's copy put over it.
+-- note_id: which note a version is of, if that is known.
 CREATE TABLE unverified_items (
     kind TEXT NOT NULL,
     id TEXT NOT NULL,
-    rev TEXT NOT NULL,
+    rev TEXT,
     reason TEXT NOT NULL,
+    replaced INTEGER NOT NULL DEFAULT 0,
+    note_id TEXT,
     PRIMARY KEY (kind, id)
 );
 
@@ -83,5 +101,20 @@ CREATE TABLE held_back_items (
     refused_at TEXT NOT NULL,
     PRIMARY KEY (kind, id)
 );
+
+-- How often in a row the upload of a file was lost, though the connection was there
+CREATE TABLE lost_uploads (
+    id TEXT PRIMARY KEY NOT NULL,
+    lost INTEGER NOT NULL
+);
+
+-- Versions that came before their note, as they came: sealed
+CREATE TABLE waiting_versions (
+    id TEXT PRIMARY KEY NOT NULL,
+    note_id TEXT NOT NULL,
+    rev TEXT NOT NULL,
+    data BLOB NOT NULL
+);
+CREATE INDEX idx_waiting_versions_note ON waiting_versions(note_id);
 
 INSERT INTO schema_version (version, applied_at) VALUES (27, datetime('now'));

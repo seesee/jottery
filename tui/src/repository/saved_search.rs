@@ -59,7 +59,6 @@ fn stored_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SyncSavedSearch> {
 }
 
 /// A saved_searches row as it is, for sealing, where a date that can't be read has to be known.
-#[allow(dead_code)] // Nothing reads all of this until sealed sync is switched on
 #[derive(Clone)]
 pub struct StoredSearch {
     pub id: String,
@@ -84,7 +83,7 @@ pub struct StoredSearch {
 const COLUMNS: &str = "id, name, query, sort_order, created_at, modified_at, deleted, deleted_at, version";
 
 pub struct SavedSearchRepository<'a> {
-    conn: &'a Connection,
+    pub(super) conn: &'a Connection,
     crypto: CryptoService,
 }
 
@@ -142,7 +141,7 @@ impl<'a> SavedSearchRepository<'a> {
     }
 
     /// Give a search its next token on top of where it stands.
-    fn revise(&self, id: &str, standing: &Standing) -> Result<()> {
+    pub(super) fn revise(&self, id: &str, standing: &Standing) -> Result<()> {
         let revision = standing.next();
         self.conn.execute(
             "UPDATE saved_searches SET content_hash = ?1, parent_hash = ?2, hash_chain = ?3, sync_hash = ?4, needs_sync = 1
@@ -278,7 +277,6 @@ impl<'a> SavedSearchRepository<'a> {
         Ok(true)
     }
 
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn stored(&self, id: &str) -> Result<Option<StoredSearch>> {
         Ok(self.conn
             .query_row(

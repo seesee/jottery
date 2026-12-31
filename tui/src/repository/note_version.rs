@@ -70,7 +70,7 @@ impl NoteVersion {
     }
 
     /// As iOS makes them
-    fn device_only_key(note_id: &str) -> String {
+    pub(super) fn device_only_key(note_id: &str) -> String {
         format!("{note_id}:local:{}", uuid::Uuid::new_v4())
     }
 }
@@ -176,7 +176,7 @@ impl StoredVersion {
 
 /// Repository for note version operations
 pub struct NoteVersionRepository<'a> {
-    conn: &'a Connection,
+    pub(super) conn: &'a Connection,
     crypto: CryptoService,
 }
 
@@ -210,12 +210,7 @@ impl<'a> NoteVersionRepository<'a> {
         let note_repo = NoteRepository::new(self.conn);
         if note_repo.is_joined()? {
             let standing = note_repo.standing(&note.id, key)?;
-            let type_names = self.type_names(&note.id)?;
-            let is_held = versions.iter().filter(|version| !version.is_device_only()).any(|version| {
-                let type_name = type_names.get(&version.version_key).and_then(|name| name.as_deref());
-                version.holds(type_name, note, standing.content_hash.as_deref())
-            });
-            if is_held {
+            if self.is_among(&versions, note, standing.content_hash.as_deref())? {
                 debug!("Skipping duplicate version for note {}", note.id);
                 return Ok(None);
             }
@@ -251,7 +246,21 @@ impl<'a> NoteVersionRepository<'a> {
         Ok(Some(version_key))
     }
 
-    fn insert_snapshot(
+    /// Whether one of a note's versions holds this state of it, whose token is given. One that
+    /// stays on this device doesn't count.
+    fn is_among(&self, versions: &[NoteVersion], note: &Note, token: Option<&str>) -> Result<bool> {
+        let type_names = self.type_names(&note.id)?;
+        Ok(versions.iter().filter(|version| !version.is_device_only()).any(|version| {
+            let type_name = type_names.get(&version.version_key).and_then(|name| name.as_deref());
+            version.holds(type_name, note, token)
+        }))
+    }
+
+    pub(super) fn has_state(&self, note: &Note, token: Option<&str>, key: &[u8; 32]) -> Result<bool> {
+        self.is_among(&self.get_versions_for_note(&note.id, key)?, note, token)
+    }
+
+    pub(super) fn insert_snapshot(
         &self,
         version_key: &str,
         note: &Note,
@@ -403,7 +412,6 @@ impl<'a> NoteVersionRepository<'a> {
 
     /// A version's row as it is, for sealing: `NoteVersion` has no place for a language or a
     /// reason that this client doesn't know.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn stored(&self, version_key: &str) -> Result<Option<StoredVersion>> {
         let sql = format!("SELECT {VERSION_COLUMNS} FROM note_versions WHERE version_key = ?1");
         Ok(self.conn.query_row(&sql, params![version_key], StoredVersion::read).optional()?)

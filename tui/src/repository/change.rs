@@ -10,6 +10,8 @@
 //!
 //! Whether it has joined is read in the transaction that stores the change.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension, ToSql};
@@ -205,7 +207,6 @@ impl NoteRepository<'_> {
     ///
     /// `read` is the note as it was before the server was asked. None if the stored one is
     /// another by now, or gone: nothing is stored then, and the server has to be asked again.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn complete_files(&self, read: &Note, servers: &[AttachmentBody], key: &[u8; 32]) -> Result<Option<Note>> {
         atomically(self.conn, || {
             anyhow::ensure!(self.is_joined()?, "Only a sealed account needs a complete list");
@@ -233,7 +234,6 @@ impl NoteRepository<'_> {
 
     /// Vouch for a note's list of files as it is, as the server has no such note, or only its
     /// deletion.
-    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
     pub fn vouch_for_files(&self, read: &Note, key: &[u8; 32]) -> Result<Option<Note>> {
         self.complete_files(read, &[], key)
     }
@@ -320,7 +320,7 @@ impl NoteRepository<'_> {
     }
 
     /// Joined: give a note a new token as it stands in its row.
-    fn revise(&self, id: &str, key: &[u8; 32]) -> Result<()> {
+    pub(super) fn revise(&self, id: &str, key: &[u8; 32]) -> Result<()> {
         let standing = self.standing(id, key)?;
         let revision = standing.next();
         self.conn.execute(
@@ -406,9 +406,20 @@ impl NoteRepository<'_> {
     pub fn refuse_held_deletions(&self, key: &[u8; 32]) -> Result<usize> {
         const HELD: &str = "id IN (SELECT id FROM held_deletions)";
         atomically(self.conn, || {
+            let mut rebased = 0;
             if self.is_joined()? {
+                let deletions: HashMap<_, _> = self.held_sealed_deletions()?.into_iter().collect();
                 for id in self.matching(HELD, &[])? {
-                    self.revise(&id, key)?;
+                    match deletions.get(&id) {
+                        // The server takes it only on top of the deletion
+                        Some(chain) => {
+                            let accepted = self.standing(&id, key)?.accepted_token;
+                            let item = ChainItem { accepted_token: accepted.as_deref(), ..Default::default() };
+                            self.rebase_on_deletion(&id, &place_on(&item, chain, &new_token()))?;
+                            rebased += 1;
+                        }
+                        None => self.revise(&id, key)?,
+                    }
                 }
             }
             self.conn.execute(
@@ -423,7 +434,7 @@ impl NoteRepository<'_> {
                 params![Utc::now().to_rfc3339()],
             )?;
             self.conn.execute("DELETE FROM held_deletions", [])?;
-            Ok(kept)
+            Ok(kept + rebased)
         })
     }
 
@@ -569,7 +580,7 @@ impl NoteRepository<'_> {
     }
 
     /// `store_as_given` leaves this out, because nothing else changes it.
-    fn set_created_at(&self, note: &Note) -> Result<()> {
+    pub(super) fn set_created_at(&self, note: &Note) -> Result<()> {
         self.conn.execute(
             "UPDATE notes SET created_at = ?1 WHERE id = ?2",
             params![note.created_at.to_rfc3339(), &note.id],

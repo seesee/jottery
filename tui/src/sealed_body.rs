@@ -9,9 +9,6 @@
 //! Fields this client doesn't know are kept in `extra` and written back, so that a later
 //! version can add one without losing it here.
 
-// Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
@@ -556,6 +553,18 @@ fn write_attachments(attachments: &[AttachmentBody]) -> Value {
             ]))
         })
         .collect()
+}
+
+/// A body as another device reads it, which can be less than what is written: a value that no
+/// client takes is dropped. None if none would read it at all.
+pub fn as_read_back(body: &Body) -> Option<Body> {
+    let kind = match body {
+        Body::Note(_) => BodyKind::Note,
+        Body::Version(_) => BodyKind::Version,
+        Body::Search(_) => BodyKind::Search,
+        Body::Deletion(_) => return None, // It doesn't say of what
+    };
+    decode(kind, &write_body(body).ok()?).ok()
 }
 
 /// Write a body for sealing. Dates are written in UTC.

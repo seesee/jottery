@@ -11,6 +11,8 @@ pub mod encryption;
 pub mod rekey;
 pub mod saved_search;
 pub mod sealed;
+pub mod sealed_state;
+pub mod sealed_work;
 
 pub use change::{History, ServersSide, Settled};
 pub use note::{NoteRepository, StoredNote};
