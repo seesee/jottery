@@ -74,6 +74,8 @@ note:
   colour_none: "Couleur retirée"
   view_hint: "Enter/e : modifier avec $EDITOR | t : étiquettes | q/Esc : enregistrer et quitter"
   deleted_saved_as_new: "Cette note a été supprimée sur un autre appareil. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+  locked_saved_as_new: "Cette note a été verrouillée entre-temps. Ce que vous étiez en train d'écrire a donc été enregistré dans une nouvelle note."
+  kept_until_unlock: "Ce que vous étiez en train d'écrire n'a pas pu être enregistré. Le texte est conservé, chiffré, jusqu'au déverrouillage. Si vous quittez maintenant, il sera perdu."
 archive:
   archived: "Archivée"
   unarchived: "Désarchivée"

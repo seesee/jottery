@@ -136,6 +136,8 @@ pub struct App {
     pub(crate) editing_note_id: Option<String>,
     /// That note as it was when it was opened, for when it goes from the list meanwhile
     pub(crate) opened_note: Option<Note>,
+    /// What was typed in it, if a lock couldn't save it. The next unlock does.
+    pub(crate) kept_text: Option<crate::ui::operations::notes::KeptText>,
     /// Settings
     pub settings: UserSettings,
     /// Sync credentials input buffer (for manual paste)
@@ -389,6 +391,7 @@ impl App {
             preview_scroll_offset: 0,
             editing_note_id: None,
             opened_note: None,
+            kept_text: None,
             settings: UserSettings::default(),
             credential_input: String::new(),
             debug_log,
@@ -527,20 +530,15 @@ impl App {
 
     /// Save what was typed in a note that is open, whatever covers it, as the user isn't there
     /// to do it. Returns what they are to know of it.
-    fn save_open_note(&mut self) -> Option<String> {
+    fn save_open_note(&mut self) -> Result<Option<String>> {
         if !self.state.is_note_open() {
-            return None;
+            return Ok(None);
         }
         let open = self.editing_note_id.clone();
-        match crate::ui::operations::notes::save_note(self) {
-            // It went into a new note
-            Ok(()) if open.is_some() && self.editing_note_id != open => self.error.take(),
-            Ok(()) => None,
-            Err(e) => {
-                self.debug_log(&format!("Could not save the open note: {}", e));
-                Some(t!("note.save_failed", error = e.to_string()).to_string())
-            }
-        }
+        crate::ui::operations::notes::save_for_absent_user(self)?;
+        // It went into a new note
+        let is_elsewhere = open.is_some() && self.editing_note_id != open;
+        Ok(if is_elsewhere { self.error.take() } else { None })
     }
 
     /// Save what was typed as the program ends for another reason than a key: a signal, or a
@@ -551,15 +549,35 @@ impl App {
         crate::ui::operations::sync::absorb_sync_changes(self);
 
         self.save_open_note()
+            .unwrap_or_else(|e| Some(t!("note.save_failed", error = e.to_string()).to_string()))
+    }
+
+    /// Quit from the lock screen. A text that only an unlock can save would be lost, so that is
+    /// said first.
+    pub(crate) fn quit_locked(&mut self) {
+        match &mut self.kept_text {
+            Some(kept) if !kept.is_quitting_told => {
+                kept.is_quitting_told = true;
+                self.error = Some(t!("note.kept_until_unlock").to_string());
+            }
+            _ => self.state = AppState::Quit,
+        }
     }
 
     /// Lock the vault, keeping nothing of it in memory.
     ///
-    /// Text that hasn't been saved yet is saved first, or the lock would lose it.
+    /// Text that hasn't been saved yet is saved first, or the lock would lose it. If that
+    /// can't be done, it's kept encrypted until the next unlock.
     /// Anything held as a plain String is wiped, since dropping it would leave the
     /// bytes behind. Unlocking starts over from the database.
     pub fn lock(&mut self) {
-        let told = self.save_open_note();
+        let told = self.save_open_note().unwrap_or_else(|e| {
+            self.debug_log(&format!("Lock - Could not save the open note: {e}"));
+            Some(match crate::ui::operations::notes::keep_text(self) {
+                Ok(()) => t!("note.kept_until_unlock").to_string(),
+                Err(e) => t!("note.save_failed", error = e.to_string()).to_string(),
+            })
+        });
         self.wipe_opened_note();
 
         crate::ui::operations::sync::cancel_background_sync(self);
@@ -737,7 +755,11 @@ impl App {
                     return Ok(());
                 }
             }
-            self.state = AppState::Quit;
+            if matches!(self.state, AppState::Locked) {
+                self.quit_locked();
+            } else {
+                self.state = AppState::Quit;
+            }
             return Ok(());
         }
 

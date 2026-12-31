@@ -7,16 +7,15 @@ use zeroize::Zeroize;
 
 use crate::ui::app::App;
 use crate::ui::operations;
-use crate::ui::state::AppState;
 
 /// Handle key events in locked screen
 pub fn handle_locked_key(app: &mut App, key: KeyEvent) -> Result<()> {
     match key.code {
         KeyCode::Esc => {
-            app.state = AppState::Quit;
+            app.quit_locked();
         }
         KeyCode::Char('q') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.state = AppState::Quit;
+            app.quit_locked();
         }
         KeyCode::Char('r') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             // Toggle remember password checkbox
@@ -75,6 +74,7 @@ pub fn handle_locked_key(app: &mut App, key: KeyEvent) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::state::AppState;
 
     fn app_creating_a_vault(password: &str) -> App {
         let dir = tempfile::tempdir().unwrap();

@@ -74,6 +74,8 @@ note:
   colour_none: "Farbe entfernt"
   view_hint: "Enter/e: mit $EDITOR bearbeiten | t: Tags | q/Esc: speichern und schließen"
   deleted_saved_as_new: "Diese Notiz wurde auf einem anderen Gerät gelöscht. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+  locked_saved_as_new: "Diese Notiz wurde inzwischen gesperrt. Was Sie gerade geschrieben haben, wurde deshalb als neue Notiz gespeichert."
+  kept_until_unlock: "Was Sie gerade geschrieben haben, konnte nicht gespeichert werden. Es bleibt verschlüsselt erhalten, bis Sie entsperren. Wenn Sie jetzt beenden, geht es verloren."
 archive:
   archived: "Archiviert"
   unarchived: "Aus Archiv geholt"

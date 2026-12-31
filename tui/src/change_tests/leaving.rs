@@ -4,9 +4,11 @@
 use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use rust_i18n::t;
 use zeroize::Zeroizing;
 
 use super::vault::{Vault, PASSWORD};
+use crate::crypto::CryptoService;
 use crate::db::Database;
 use crate::models::Note;
 use crate::repository::NoteRepository;
@@ -62,8 +64,8 @@ fn assert_stored(vault: &Vault, how: &str) {
 
 #[test]
 fn a_lock_behind_the_help_saves_what_was_typed() {
-    let locks: [(&str, fn(&mut App)); 2] = [("the timer", stay_away), ("Ctrl+L", |app| press_ctrl(app, 'l'))];
-    for (how, lock) in locks {
+    let locks: [fn(&mut App); 2] = [stay_away, |app| press_ctrl(app, 'l')];
+    for (lock, how) in locks.into_iter().zip(["the timer", "Ctrl+L"]) {
         for covered in [false, true] {
             let mut vault = with_a_note_open();
             if covered {
@@ -157,4 +159,159 @@ fn the_end_of_the_program_saves_what_was_typed() {
     vault.app.note_input = "Left over".to_string();
     assert_eq!(vault.app.save_before_ending(), None);
     assert_stored(&vault, "closed");
+}
+
+fn new_note_has_it(vault: &Vault, id: &str) {
+    let mut notes = stored(vault);
+    notes.sort_by_key(|note| note.id != id);
+    let states: Vec<_> = notes.iter().map(|note| (note.content.as_str(), note.tags.len(), note.locked)).collect();
+    assert_eq!(states, [("As stored", 0, true), ("Typed for an hour", 1, false)]);
+}
+
+/// Another device has locked the note since it was opened. The list can know it already.
+#[test]
+fn a_text_for_a_note_that_was_locked_meanwhile_goes_into_a_new_one() {
+    type End = fn(&mut App) -> Option<String>;
+    let ends: [End; 2] = [|app| { stay_away(app); app.error.clone() }, App::save_before_ending];
+    for end in ends {
+        for is_listed in [false, true] {
+            let mut vault = with_a_note_open();
+            let mut note = vault.app.notes[0].clone();
+            note.locked = true;
+            vault.notes().update(&note, &vault.key).unwrap();
+            if is_listed {
+                crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+            }
+            assert_eq!(end(&mut vault.app), Some(t!("note.locked_saved_as_new").to_string()));
+            new_note_has_it(&vault, &note.id);
+        }
+    }
+}
+
+/// With the user there, the text stays where it is, for them to say what becomes of it.
+#[test]
+fn a_locked_note_is_only_told_of_while_the_user_is_there() {
+    let mut vault = with_a_note_open();
+    let mut note = vault.app.notes[0].clone();
+    note.locked = true;
+    vault.notes().update(&note, &vault.key).unwrap();
+    crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+    press(&mut vault.app, KeyCode::Char('q'));
+    assert!(matches!(vault.app.state, AppState::NoteView) && vault.app.save_failed);
+    assert_eq!(vault.app.note_input, "Typed for an hour");
+    assert_eq!(stored(&vault).len(), 1);
+}
+
+const DISK_FULL: &str = "CREATE TRIGGER full BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END;
+    CREATE TRIGGER full_too BEFORE INSERT ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+const DISK_FREED: &str = "DROP TRIGGER full; DROP TRIGGER full_too;";
+
+/// Locked by the timer, with a text that nothing could be done with
+fn with_a_kept_text() -> Vault {
+    let mut vault = with_a_note_open();
+    crate::vault::store_local_envelope(vault.conn(), &CryptoService::new(), PASSWORD, &vault.key).unwrap();
+    vault.app.is_new_database = false;
+    vault.conn().execute_batch(DISK_FULL).unwrap();
+    stay_away(&mut vault.app);
+    assert!(matches!(vault.app.state, AppState::Locked) && vault.app.key.is_none());
+    assert_eq!(vault.app.error, Some(t!("note.kept_until_unlock").to_string()));
+    vault
+}
+
+fn another(vault: &Vault) -> Database {
+    Database::open_another(&vault.path(), PASSWORD).unwrap()
+}
+
+fn unlock(app: &mut App, password: &str) {
+    for key in password.chars() {
+        press(app, KeyCode::Char(key));
+    }
+    press(app, KeyCode::Enter);
+}
+
+#[test]
+fn a_text_that_a_lock_can_t_save_is_saved_by_the_next_unlock() {
+    let mut vault = with_a_kept_text();
+    let app = &vault.app;
+    assert!(app.note_input.is_empty() && app.current_tags.is_empty() && app.editing_note_id.is_none());
+    let kept = serde_json::to_string(&app.kept_text.as_ref().unwrap().sealed).unwrap();
+    assert!(!kept.contains("Typed") && !kept.contains("new"), "it's encrypted");
+    another(&vault).connection().execute_batch(DISK_FREED).unwrap();
+
+    unlock(&mut vault.app, "not the password");
+    assert!(matches!(vault.app.state, AppState::Locked) && vault.app.kept_text.is_some());
+
+    unlock(&mut vault.app, PASSWORD);
+    let app = &vault.app;
+    assert!(matches!(app.state, AppState::NoteList) && app.kept_text.is_none());
+    assert_eq!(app.error, None);
+    assert!(app.note_input.is_empty() && app.editing_note_id.is_none());
+    assert_eq!(app.notes.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed for an hour"]);
+    assert_stored(&vault, "after the unlock");
+}
+
+#[test]
+fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() {
+    for told in ["note.locked_saved_as_new", "note.deleted_saved_as_new"] {
+        let mut vault = with_a_kept_text();
+        let id = stored(&vault).remove(0).id;
+        {
+            let db = another(&vault);
+            let notes = NoteRepository::new(db.connection());
+            db.connection().execute_batch(DISK_FREED).unwrap();
+            if told.contains("locked") {
+                let note = notes.get(&id, &vault.key).unwrap().unwrap();
+                notes.update(&Note { locked: true, ..note }, &vault.key).unwrap();
+            } else {
+                notes.delete(&id, &vault.key).unwrap();
+                notes.empty_trash(&vault.key).unwrap();
+            }
+        }
+        unlock(&mut vault.app, PASSWORD);
+        assert_eq!(vault.app.error, Some(t!(told).to_string()));
+        if told.contains("locked") {
+            new_note_has_it(&vault, &id);
+        } else {
+            assert_stored(&vault, told);
+        }
+    }
+}
+
+/// The user is there now, and can try again.
+#[test]
+fn a_kept_text_that_still_can_t_be_saved_is_open_after_the_unlock() {
+    let mut vault = with_a_kept_text();
+    unlock(&mut vault.app, PASSWORD);
+    assert!(matches!(vault.app.state, AppState::NoteView) && vault.app.save_failed && vault.app.error.is_some());
+    assert_eq!(vault.app.note_input, "Typed for an hour");
+
+    // Nor is it lost if they go away again
+    vault.app.settings.auto_lock_timeout = 5;
+    vault.app.apply_auto_lock_setting();
+    stay_away(&mut vault.app);
+    unlock(&mut vault.app, PASSWORD);
+
+    vault.conn().execute_batch(DISK_FREED).unwrap();
+    press(&mut vault.app, KeyCode::Char('q'));
+    assert!(matches!(vault.app.state, AppState::NoteList));
+    assert_stored(&vault, "by closing the note");
+}
+
+#[test]
+fn quitting_with_a_kept_text_takes_a_second_key() {
+    let quits: [fn(&mut App); 3] = [|app| press(app, KeyCode::Esc), |app| press_ctrl(app, 'q'), |app| press_ctrl(app, 'c')];
+    for quit in quits {
+        let mut vault = with_a_kept_text();
+        vault.app.error = None;
+        quit(&mut vault.app);
+        assert!(!vault.app.should_quit());
+        assert_eq!(vault.app.error, Some(t!("note.kept_until_unlock").to_string()));
+        quit(&mut vault.app);
+        assert!(vault.app.should_quit());
+
+        let mut vault = with_a_note_open();
+        press_ctrl(&mut vault.app, 'l');
+        quit(&mut vault.app);
+        assert!(vault.app.should_quit(), "with none it takes one");
+    }
 }

@@ -242,6 +242,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
     app.password_confirm_focused = false;  // Reset focus
     app.remember_password_checkbox = false;  // Reset checkbox
     app.state = AppState::NoteList;
+    super::notes::save_kept_text(app);
 
     // Start SSE connection for real-time sync notifications
     app.start_sse_if_enabled();

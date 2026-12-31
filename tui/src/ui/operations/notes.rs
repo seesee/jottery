@@ -2,9 +2,12 @@
 
 use anyhow::{Context, Result};
 use rust_i18n::t;
+use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::{
-    models::Note,
+    crypto::EncryptedData,
+    models::{Note, SyntaxLanguage},
     repository::{atomically, attachment::AttachmentRepository, History, NoteRepository, NoteVersionRepository},
 };
 
@@ -72,21 +75,109 @@ pub fn change_listed(
 /// an edit like any other, and leaves a version behind. A new note with nothing in it
 /// isn't a note.
 pub fn save_note(app: &mut App) -> Result<()> {
-    let result = write_open_note(app);
+    let result = write_open_note(app, false);
     app.save_failed = result.is_err();
     result
+}
+
+/// The same with nobody there to say what becomes of a text that its note can't take, as that
+/// was locked meanwhile. It goes into a new one then.
+pub fn save_for_absent_user(app: &mut App) -> Result<()> {
+    let result = write_open_note(app, true);
+    app.save_failed = result.is_err();
+    result
+}
+
+/// What was typed in an open note, encrypted with the vault's key, as a lock couldn't save it
+pub struct KeptText {
+    pub sealed: EncryptedData,
+    /// Whether the user has tried to quit, and was told that it would be lost
+    pub is_quitting_told: bool,
+}
+
+/// What is in there
+#[derive(Serialize, Deserialize)]
+struct OpenNote {
+    id: Option<String>,
+    text: String,
+    tags: Vec<String>,
+    syntax: SyntaxLanguage,
+    opened: Option<Note>,
+}
+
+impl Drop for OpenNote {
+    fn drop(&mut self) {
+        self.text.zeroize();
+        self.tags.zeroize();
+        if let Some(note) = &mut self.opened {
+            note.content.zeroize();
+            note.tags.zeroize();
+        }
+    }
+}
+
+/// Keep what was typed over a lock, for `save_kept_text`. The buffers are the lock's to wipe.
+pub fn keep_text(app: &mut App) -> Result<()> {
+    let key = app.key.as_ref().context("Key not available")?;
+    let open = OpenNote {
+        id: app.editing_note_id.clone(),
+        text: app.note_input.clone(),
+        tags: app.current_tags.clone(),
+        syntax: app.note_syntax,
+        opened: app.opened_note.clone(),
+    };
+    let json = Zeroizing::new(serde_json::to_string(&open)?);
+    app.kept_text = Some(KeptText { sealed: app.crypto.encrypt_text(&json, key)?, is_quitting_told: false });
+    Ok(())
+}
+
+/// Save what a lock kept, now that the vault is open again. If it still can't be, the note is
+/// open with it.
+pub fn save_kept_text(app: &mut App) {
+    let (Some(kept), Some(key)) = (&app.kept_text, &app.key) else {
+        return;
+    };
+    let opened = app.crypto.decrypt_text(&kept.sealed, key).map(Zeroizing::new)
+        .and_then(|json| Ok(serde_json::from_str::<OpenNote>(&json)?));
+    let mut open = match opened {
+        Ok(open) => open,
+        Err(e) => {
+            app.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
+            return;
+        }
+    };
+    app.kept_text = None;
+    app.editing_note_id = open.id.take();
+    app.note_input = std::mem::take(&mut open.text);
+    app.current_tags = std::mem::take(&mut open.tags);
+    app.note_syntax = open.syntax;
+    app.opened_note = open.opened.take();
+
+    match save_for_absent_user(app) {
+        Ok(()) => {
+            app.editing_note_id = None;
+            app.note_input.zeroize();
+            app.current_tags.zeroize();
+        }
+        Err(e) => {
+            app.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
+            app.state = AppState::NoteView;
+            app.input_mode = InputMode::Normal;
+        }
+    }
 }
 
 /// Where the text of an open note went
 enum Written {
     There(Box<Note>),
-    /// Another device, or another copy of the program, has deleted the note meanwhile
-    InNewNote(String),
+    /// Another device, or another copy of the program, has deleted or locked the note meanwhile.
+    /// With what the user is told of it
+    InNewNote(String, &'static str),
     /// The same, and nothing was left of it here as well
     Nowhere,
 }
 
-fn write_open_note(app: &mut App) -> Result<()> {
+fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
     if let (Some(db), Some(key)) = (&app.db, &app.key) {
         let repo = NoteRepository::new(db.connection());
 
@@ -110,7 +201,9 @@ fn write_open_note(app: &mut App) -> Result<()> {
             let (note, typed) = (note.clone(), app.note_input.clone());
             let files = AttachmentRepository::new(db.connection());
             let written = atomically(db.connection(), || {
-                if is_listed && !repo.has_gone_since(&note)? {
+                let has_gone = !is_listed || repo.has_gone_since(&note)?;
+                let is_locked = || Ok::<_, anyhow::Error>(repo.get(&note.id, key)?.is_some_and(|note| note.locked));
+                if !has_gone && !(is_user_absent && is_locked()?) {
                     // The state before it goes into the history, so that it can be got back
                     return repo.change(&note, key, History::KeepAsSynced, |note| {
                         if note.locked {
@@ -139,7 +232,8 @@ fn write_open_note(app: &mut App) -> Result<()> {
                     }
                 }
                 repo.create(&new, key)?;
-                Ok(Written::InNewNote(new.id))
+                let told = if has_gone { "note.deleted_saved_as_new" } else { "note.locked_saved_as_new" };
+                Ok(Written::InNewNote(new.id, told))
             })?;
             match written {
                 Written::There(stored) => {
@@ -147,13 +241,13 @@ fn write_open_note(app: &mut App) -> Result<()> {
                         *listed = *stored;
                     }
                 }
-                Written::InNewNote(id) => {
+                Written::InNewNote(id, told) => {
                     let new = repo.get(&id, key)?.context("Note not found")?;
                     app.notes.insert(0, new);
                     app.editing_note_id = Some(id);
                     note_saved(app);
                     // Where a failure is told, as that stays: the sync that starts now has the other line
-                    app.error = Some(t!("note.deleted_saved_as_new").to_string());
+                    app.error = Some(t!(told).to_string());
                     return Ok(());
                 }
                 Written::Nowhere => return Ok(()),
