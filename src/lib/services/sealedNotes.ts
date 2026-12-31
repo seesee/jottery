@@ -26,7 +26,7 @@ import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
 
 export interface NoteArrival {
-  /** A deletion puts the note in the bin instead: too many go at once */
+  /** A deletion puts the note in the bin instead, as too many go at once */
   isHeld?: boolean;
   /** The version that both sides were built on, as the server has it */
   ancestor?: VersionBody;
@@ -266,7 +266,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       case 'delete': {
         if (!note || body.type !== 'deletion') return undefined;
         const wasHeld = !!note.deletionHeld && note.deleted;
-        if (arrival.isHeld || wasHeld || isLost) {
+        // One that knows no state of the note's is from before 50 changes, or an old one that is sent again
+        if (arrival.isHeld || wasHeld || isUnknown) {
           // The person decides, for 30 days from when it came into the bin
           const now = new Date().toISOString();
           const since = wasHeld ? { deletedAt: note.deletedAt } : { deletedAt: now, binnedAt: undefined };
@@ -283,7 +284,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
               shown();
               if (wasHeld) return;
               if (isLost) lostByServer.push(id);
-              else run.outcome.heldDeletions++;
+              else if (arrival.isHeld) run.outcome.heldDeletions++;
             },
           };
         }

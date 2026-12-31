@@ -130,22 +130,40 @@ describe('three sittings of 20 saves elsewhere, with a sync after each,', () => 
     expect(await versionsOf(note.id)).toHaveLength(versions.length);
   });
 
-  it('and then a deletion take the note away as always', async () => {
-    const { note, other } = await sittings();
+  it.each([false, true])('and then a deletion put the note in the bin, with its history (already binned here: %s)', async isBinned => {
+    const { note, other, versions } = await sittings();
+    if (isBinned) await noteService.deleteNote(note.id);
     await other.deleteForGood();
-    expect(await synced(vault)).toMatchObject({ lostByServer: [], heldDeletions: 0 });
-    expect(await noteOf(note.id)).toBeUndefined();
-    expect(await versionsOf(note.id)).toEqual([]);
+    expect(await synced(vault)).toMatchObject({ lostByServer: [], heldDeletions: 0, changedNoteIds: [note.id] });
+    expect(await noteOf(note.id)).toMatchObject({ deleted: true, deletionHeld: true, needsSync: false });
+    expect(await textOf(note.id)).toBe('as it was here');
+    expect(await versionsOf(note.id)).toHaveLength(versions.length);
+    // The deletion stands: nothing is sent against it
+    vault.server.requests = [];
+    await synced(vault);
     expect(pushes(vault)).toEqual([]);
   });
+});
 
-  it('and then a deletion take the note away if it was put in the bin here', async () => {
-    const { note, other } = await sittings();
-    await noteService.deleteNote(note.id);
-    await other.deleteForGood();
-    expect(await synced(vault)).toMatchObject({ lostByServer: [], heldDeletions: 0 });
-    expect(await noteOf(note.id)).toBeUndefined();
-  });
+it('a deletion that is sent again, after the note came back and was changed more often than a chain holds, takes nothing', async () => {
+  const { note, other } = await away();
+  other.save(60);
+  await other.sync();
+  await synced(vault);
+  await other.deleteForGood();
+  const deletion = vault.server.held(vault.account, 'note', note.id)!;
+  await noteService.updateNote(note.id, { content: 'still needed' });
+  await synced(vault);
+  for (let sitting = 0; sitting < 3; sitting++) {
+    for (let save = 0; save < 20; save++) await noteService.updateNote(note.id, { content: `save ${sitting} ${save}` });
+    await synced(vault);
+  }
+  const versions = await versionsOf(note.id);
+  vault.server.plant(vault.account, deletion);
+  await synced(vault);
+  expect(await noteOf(note.id)).toMatchObject({ deleted: true, deletionHeld: true });
+  expect(await textOf(note.id)).toBe('save 2 19');
+  expect(await versionsOf(note.id)).toHaveLength(versions.length);
 });
 
 it.each([[3, 'its chain is short'], [48, 'it knows older states of this device\'s, though its chain is full']])('a server that was put back is found out (%i newer states, so %s)', async later => {
