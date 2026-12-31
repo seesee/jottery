@@ -52,10 +52,10 @@ final class VaultHealthModel {
 
     /// Fetch every missing blob the server can supply.
     func repairMissing(appState: AppState) async {
-        guard !isBusy, let client = appState.syncClient, let attachmentRepo = appState.attachmentRepo,
-              let missing = report?.missingAttachments else { return }
+        guard !isBusy, let attachmentRepo = appState.attachmentRepo, let missing = report?.missingAttachments else { return }
         isRepairing = true
         defer { isRepairing = false }
+        guard let client = await appState.fileServer() else { return }
 
         for attachment in missing {
             // Checked each time: the app can lock, and blobs must never be
@@ -73,12 +73,16 @@ final class VaultHealthModel {
 
     /// Ask the server about every blob it ought to have.
     func checkServer(appState: AppState) async {
-        guard !isBusy, let client = appState.syncClient, let held = report?.heldAttachments else { return }
+        guard !isBusy, let held = report?.heldAttachments else { return }
         isCheckingServer = true
         errorMessage = nil
         defer {
             isCheckingServer = false
             progress = nil
+        }
+        guard let client = await appState.fileServer() else {
+            if appState.syncClient != nil { errorMessage = L.healthServerCheckFailed }
+            return
         }
         do {
             missingFromServer = try await VaultHealthService.missingFromServer(
@@ -99,10 +103,10 @@ final class VaultHealthModel {
 
     /// Send the server what it has lost.
     func reuploadMissing(appState: AppState) async {
-        guard !isBusy, let client = appState.syncClient, let attachmentRepo = appState.attachmentRepo,
-              let lost = missingFromServer else { return }
+        guard !isBusy, let attachmentRepo = appState.attachmentRepo, let lost = missingFromServer else { return }
         isUploading = true
         defer { isUploading = false }
+        guard let client = await appState.fileServer() else { return }
 
         for attachment in lost {
             guard !Task.isCancelled, !appState.isReKeying, let key = appState.keyManager.masterKey else { return }

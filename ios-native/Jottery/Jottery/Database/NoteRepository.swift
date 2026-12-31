@@ -260,7 +260,7 @@ struct NoteRepository: Sendable {
     /// `unavailableBlobs` holds those that couldn't be had. Throws if the note as
     /// it is now doesn't list one of them.
     func restoreVersion(
-        _ version: NoteVersionRecord, noteId: String, fetchedBlobs: [String: Data],
+        _ version: NoteVersionRecord, noteId: String, fetchedBlobs: [String: Data], from joining: SealedJoining? = nil,
         unavailableBlobs: Set<String> = [], key: SymmetricKey
     ) throws {
         // Encrypted afresh, so the hash is a new one. The old one is in the
@@ -283,8 +283,8 @@ struct NoteRepository: Sendable {
                 }
                 for ref in refs {
                     guard let blob = fetchedBlobs[ref.data] else { continue }
-                    try AttachmentRepository.storeBlob(
-                        id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob, uploaded: true, in: db
+                    try AttachmentRepository.storeFetchedBlob(
+                        id: ref.data, mimeType: ref.mimeType, size: ref.size, data: blob, from: joining, in: db
                     )
                 }
 

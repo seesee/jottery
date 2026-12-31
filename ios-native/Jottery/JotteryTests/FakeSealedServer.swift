@@ -216,6 +216,7 @@ private extension FakeSealedServer.State {
         switch (request.method, route.dropFirst().first, route.count) {
         case ("PUT", "blobs", 3): return put(request.body, as: route[2], in: &vault)
         case ("GET", "blobs", 3): return vault.blobs[route[2]].map { .parts(200, [$0]) } ?? Fake.refuse(404)
+        case ("HEAD", "blobs", 3): return .status(vault.blobs[route[2]] == nil ? 404 : 200)
         case ("GET", "items", 4): return vault.items["\(route[2]) \(route[3])"].map { Fake.json($0.item) } ?? Fake.refuse(404)
         case ("POST", "sync", 3) where route[2] == "push":
             return (try? JSONDecoder().decode(Fake.PushBody.self, from: request.body)).map { push($0.items, to: &vault) }

@@ -45,6 +45,22 @@ struct AttachmentRepository: Sendable {
         }
     }
 
+    /// Store a blob that a server sent. It counts as uploaded only while this device is still in
+    /// the account that it came from.
+    func storeFetchedBlob(id: String, mimeType: String, size: Int, data: Data, from joining: SealedJoining?) throws {
+        try db.dbPool.write { db in
+            try Self.storeFetchedBlob(id: id, mimeType: mimeType, size: size, data: data, from: joining, in: db)
+        }
+    }
+
+    static func storeFetchedBlob(
+        id: String, mimeType: String, size: Int, data: Data, from joining: SealedJoining?, in db: Database
+    ) throws {
+        try storeBlob(
+            id: id, mimeType: mimeType, size: size, data: data, uploaded: SyncRepository.joining(in: db) == joining, in: db
+        )
+    }
+
     /// Copy a blob under a new id, as one the server hasn't got. Copied inside the
     /// database, so a large file never passes through memory. Returns false, having
     /// done nothing, if this device doesn't hold it.
@@ -103,15 +119,21 @@ struct AttachmentRepository: Sendable {
         try setUploaded(1, ids: ids)
     }
 
+    /// As `markUploaded(ids:)`, unless this device has left that account by now.
+    func markUploaded(ids: [String], in joining: SealedJoining?) throws {
+        try setUploaded(1, ids: ids, onlyIn: .some(joining))
+    }
+
     /// Note that the server has a note referring to these blobs, but not the
     /// blobs. Ids this device holds no blob for are ignored.
     func markOwed(ids: [String]) throws {
         try setUploaded(2, ids: ids)
     }
 
-    private func setUploaded(_ state: Int, ids: [String]) throws {
+    private func setUploaded(_ state: Int, ids: [String], onlyIn joining: SealedJoining?? = nil) throws {
         guard !ids.isEmpty else { return }
         try db.dbPool.write { db in
+            if let joining, try SyncRepository.joining(in: db) != joining { return }
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             try db.execute(
                 sql: "UPDATE attachments SET uploaded = ? WHERE id IN (\(placeholders))",

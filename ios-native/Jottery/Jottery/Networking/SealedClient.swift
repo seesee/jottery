@@ -264,6 +264,21 @@ actor SealedClient {
         do { return try keys.openBlob(id: id, reply.body) } catch { throw SealedSyncError.unverifiedFile }
     }
 
+    /// Whether the server has a file, without fetching it. A proxy that won't pass a HEAD gets the
+    /// full request instead.
+    func hasFile(id: String) async throws -> Bool {
+        do {
+            // A HEAD's answer tells the length of the file, but has none of it
+            _ = try await send("HEAD", path("blobs", id), findsOne: true, maxBytes: ReplyLimit.file)
+            return true
+        } catch SealedSyncError.notFound {
+            return false
+        } catch SealedSyncError.unexpected(status: 405) {
+            do { _ = try await file(id: id) } catch SealedSyncError.notFound { return false }
+            return true
+        }
+    }
+
     /// An address drops `.` and `..` even when they're escaped, so those can't be asked for.
     private func path(_ route: String, _ id: String) throws -> String {
         guard SealedRules.isId(id), id != ".", id != ".." else { throw SealedSyncError.notSendable }

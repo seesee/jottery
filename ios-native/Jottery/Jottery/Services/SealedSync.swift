@@ -95,15 +95,11 @@ actor SealedSync {
         db: DatabaseManager, key: SymmetricKey, endpoint: String, apiKey: String,
         surroundings: SealedSurroundings, absentFiles: AbsentFiles
     ) throws {
-        guard let (joining, syncKey) = try db.dbPool.read({ db in
-            try SyncRepository.joining(in: db).flatMap { joining in
-                try SyncRepository.syncKey(key: key, in: db).map { (joining, $0) }
-            }
-        }) else { throw SealedSyncStop.left }
+        let (joining, keys) = try SyncRepository(db: db).joinedAccount(key: key)
         store = SealedStore(
             db: db, joining: joining, surroundings: surroundings, isStopped: OSAllocatedUnfairLock(initialState: false)
         )
-        items = SealedItems(key: key, keys: try SyncKeys(syncKey: syncKey))
+        items = SealedItems(key: key, keys: keys)
         client = SealedClient(
             endpoint: endpoint, apiKey: apiKey, generation: joining.generation, keys: items.keys,
             configuration: surroundings.configuration

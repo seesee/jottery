@@ -169,6 +169,21 @@ actor SyncService {
         return outcome.changes
     }
 
+    /// The account's files, for what asks for one outside a sync.
+    func sealedFiles() async throws -> SealedFiles {
+        guard let apiKey = await syncClient.apiKey else { throw SealedSyncStop.revoked }
+        let endpoint = await syncClient.endpoint
+        guard !isShutDown else { throw SealedSyncStop.locked }
+        let (joining, keys) = try syncRepo.joinedAccount(key: key)
+        return SealedFiles(
+            client: SealedClient(
+                endpoint: endpoint, apiKey: apiKey, generation: joining.generation, keys: keys,
+                configuration: surroundings.configuration
+            ),
+            joining: joining
+        )
+    }
+
     /// As `findTooLarge(notes:)`, going by what is held back.
     private func findTooLarge(heldBack: [HeldBackItem]) -> TooLargeToSync? {
         let items = heldBack.filter { $0.reason == HeldBackItem.tooLarge }

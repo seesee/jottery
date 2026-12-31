@@ -2080,9 +2080,10 @@ final class AppState {
         let refs = try JSONDecoder().decode([AttachmentRef].self, from: Data(version.attachments.utf8))
         var fetched: [String: Data] = [:]
         var unavailable = Set<String>()
+        let server = await fileServer()
         for ref in refs where try fetched[ref.data] == nil && !attachmentRepo.hasBlob(id: ref.data) {
-            guard let syncClient, case .fetched(let blob) = await VaultHealthService.fetchBlob(
-                attachmentId: ref.id, blobId: ref.data, client: syncClient, key: key
+            guard let server, case .fetched(let blob) = await VaultHealthService.fetchBlob(
+                attachmentId: ref.id, blobId: ref.data, client: server, key: key
             ) else {
                 // Under a changed key, nothing the server sent would open.
                 try requireUnchangedKey(key)
@@ -2094,7 +2095,8 @@ final class AppState {
         try requireUnchangedKey(key)
 
         try noteRepo.restoreVersion(
-            version, noteId: noteId, fetchedBlobs: fetched, unavailableBlobs: unavailable, key: key
+            version, noteId: noteId, fetchedBlobs: fetched, from: server?.joining, unavailableBlobs: unavailable,
+            key: key
         )
         refreshNoteFromStore(id: noteId)
     }

@@ -107,9 +107,7 @@ extension SealedSync {
                     try Data.fetchOne(db, sql: "SELECT data FROM attachments WHERE id = ?", arguments: [data])
                 }) else { throw FileProblem.gone }
                 do {
-                    return try CryptoService.decrypt(
-                        CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self)), key: items.key
-                    )
+                    return try SealedFiles.contents(of: blob, key: items.key)
                 } catch {
                     throw FileProblem.unreadable
                 }
@@ -241,7 +239,7 @@ extension SealedSync {
             try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
             return false
         }
-        let blob = Data(try CryptoService.serializeEncryptedJSON(CryptoService.encrypt(file, key: key)).utf8)
+        let blob = try SealedFiles.blob(of: file, key: key)
         try store.write { db in
             // The user may have removed it meanwhile
             let isNamed = try lackingFiles(db).contains { $0.ref.id == ref.id }

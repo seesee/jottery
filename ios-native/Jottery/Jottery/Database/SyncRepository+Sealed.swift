@@ -128,6 +128,15 @@ extension SyncRepository {
         }
     }
 
+    /// The account that this device is in, with its keys. Throws `SealedSyncStop.left` if it's in none.
+    func joinedAccount(key: SymmetricKey) throws -> (joining: SealedJoining, keys: SyncKeys) {
+        let found = try db.dbPool.read { db in
+            try Self.joining(in: db).flatMap { joining in try Self.syncKey(key: key, in: db).map { (joining, $0) } }
+        }
+        guard let (joining, syncKey) = found else { throw SealedSyncStop.left }
+        return (joining, try SyncKeys(syncKey: syncKey))
+    }
+
     /// The sync key, nil unless joined. Throws if `key` isn't the vault's.
     func syncKey(key: SymmetricKey) throws -> Data? {
         try db.dbPool.read { try Self.syncKey(key: key, in: $0) }
