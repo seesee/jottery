@@ -196,6 +196,38 @@ fn a_file_taken_out_elsewhere_with_the_lock_goes_into_the_new_note() {
     }
 }
 
+/// The sync is of another copy of the program, such as the command, which has no note open itself.
+#[test]
+fn a_file_of_an_open_note_outlasts_the_sync_of_another_copy_of_the_program() {
+    for typed in [None, Some("Typed for an hour")] {
+        let account = Account::new();
+        let device = account.device();
+        device.write(&id(1), "One");
+        let file = device.attach(&id(1), "a file");
+        device.sync();
+        device.act(|vault| {
+            vault.select(&id(1));
+            press(&mut vault.app, KeyCode::Char('t'));
+            press(&mut vault.app, KeyCode::Esc);
+            if let Some(typed) = typed {
+                vault.app.note_input = typed.to_string();
+            }
+        });
+        account.change_there(&id(1), |body| {
+            body.locked = true;
+            body.attachments.clear();
+        });
+        device.sync();
+        assert!(device.files().is_held(&file).unwrap(), "as long as the note is open");
+
+        press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+        let files: Vec<_> = new_notes(&device).iter().flat_map(|note| &note.attachments).map(|file| file.id.clone()).collect();
+        assert_eq!(files, typed.iter().map(|_| file.clone()).collect::<Vec<_>>());
+        device.sync();
+        assert_eq!(device.files().is_held(&file).unwrap(), typed.is_some());
+    }
+}
+
 /// One that this device hasn't fetched yet is still the note's, and the next sync can fetch it.
 #[test]
 fn a_file_that_hasn_t_come_yet_goes_into_the_new_note_too() {

@@ -19,7 +19,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 
 pub use files::STORAGE_QUOTA;
-pub use lock::LOCK_SUFFIX;
+pub use lock::{LOCK_SUFFIX, NOTE_LOCK_SUFFIX};
 use run::{stop_for, Run, SealedOutcome, Start, StopReason, SyncStopped};
 
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};

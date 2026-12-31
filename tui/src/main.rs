@@ -1003,7 +1003,7 @@ fn reset_vault(db_path: &Path, confirmed: bool) -> Result<()> {
 
     // Sidecars are named by adding to the whole path, whatever the file is called
     let mut paths = vec![db_path.to_path_buf()];
-    for suffix in ["-wal", "-shm", "-journal", sealed_sync::LOCK_SUFFIX] {
+    for suffix in ["-wal", "-shm", "-journal", sealed_sync::LOCK_SUFFIX, sealed_sync::NOTE_LOCK_SUFFIX] {
         let mut sidecar = db_path.as_os_str().to_owned();
         sidecar.push(suffix);
         paths.push(PathBuf::from(sidecar));

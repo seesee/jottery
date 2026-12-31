@@ -45,6 +45,8 @@ use crate::{
 };
 
 
+use crate::repository::sealed::SealedSyncRepository;
+use crate::sealed_sync::lock::{while_a_note_is_open, SyncLock};
 use super::state::{AppState, InputMode, ViewMode};
 use super::operations::sync::NoteAsOpened;
 use super::rendering;
@@ -170,6 +172,8 @@ pub struct App {
     pub(crate) last_sync_absorb: Option<Instant>,
     /// Keeps a background sync and this thread from changing the vault at the same time
     pub(crate) sync_gate: crate::ui::operations::sync::VaultGate,
+    /// Tells other copies of the program that a note is open here
+    note_lock: Option<SyncLock>,
     /// What was too large for the account, so it isn't uploaded, or mentioned, every time
     pub(crate) refused_uploads: crate::ui::operations::sync::RefusedUploads,
     /// The open note couldn't be saved. Until it is, Esc gives up on the edit.
@@ -426,6 +430,7 @@ impl App {
             sync_follows_up: false,
             last_sync_absorb: None,
             sync_gate: Default::default(),
+            note_lock: None,
             refused_uploads: Default::default(),
             save_failed: false,
             server_key_check_owed: false,
@@ -688,6 +693,7 @@ impl App {
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget_told();
         self.save_failed = false;
         self.editing_note_id = None;
+        self.hold_files_of_open_note();
         self.selected_note = 0;
         self.selected_note_id = None;
         self.selected_attachment = 0;
@@ -740,6 +746,20 @@ impl App {
         }
         let open = self.editing_note_id.as_ref().map(|id| NoteAsOpened::new(id, self.opened_note.as_ref()));
         self.sync_gate.set_open_note(open);
+        self.hold_files_of_open_note();
+    }
+
+    /// Have no copy of the program remove files while a note is open here, or its text waits for an
+    /// unlock. Only the sync of a device that has joined a sealed account does.
+    fn hold_files_of_open_note(&mut self) {
+        if self.editing_note_id.is_none() && self.kept_text.is_none() {
+            self.note_lock = None;
+        } else if let (None, Some(db)) = (&self.note_lock, &self.db) {
+            let conn = db.connection();
+            if SealedSyncRepository::new(conn).is_joined().unwrap_or(false) {
+                self.note_lock = while_a_note_is_open(conn);
+            }
+        }
     }
 
     fn wipe_opened_note(&mut self) {
