@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tempfile::NamedTempFile;
 
@@ -25,6 +25,13 @@ static SESSION: OnceLock<Session> = OnceLock::new();
 
 /// Another program has the terminal, so Ctrl+C is meant for it
 static CHILD_HAS_TERMINAL: AtomicBool = AtomicBool::new(false);
+
+/// The signal that asked the TUI to end, or 0
+static ENDED_BY: AtomicI32 = AtomicI32::new(0);
+
+/// What a signal leaves the TUI for saving. A shutdown waits for longer than that.
+#[cfg(unix)]
+const TIME_TO_SAVE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The user has been told that files here reach the disk
 static DISK_WARNING_GIVEN: AtomicBool = AtomicBool::new(false);
@@ -200,6 +207,11 @@ pub fn set_child_has_terminal(has_terminal: bool) {
     CHILD_HAS_TERMINAL.store(has_terminal, Ordering::Relaxed);
 }
 
+/// The signal that asked this process to end, once there was one.
+pub fn ended_by() -> Option<i32> {
+    Some(ENDED_BY.load(Ordering::SeqCst)).filter(|signal| *signal != 0)
+}
+
 /// Remove every temporary file of this run. Safe to call at any time and from anywhere,
 /// including while files are open.
 pub fn remove_everything() {
@@ -256,8 +268,12 @@ pub fn sweep_leftovers() {
 ///
 /// SIGHUP is the dropped SSH connection, and SIGTERM a shutdown. Ctrl+C reaches this
 /// process too while an editor or pager has the terminal, and it's meant for them.
+///
+/// The TUI can have a note open with text that isn't saved, which only its main loop can do.
+/// `ended_by` tells it to, and to end. If it can't, as an editor is running that doesn't stop,
+/// the process ends all the same.
 #[cfg(unix)]
-pub fn install_signal_cleanup(restore_terminal: bool) {
+pub fn install_signal_cleanup(is_tui: bool) {
     use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
     use signal_hook::iterator::Signals;
 
@@ -271,8 +287,12 @@ pub fn install_signal_cleanup(restore_terminal: bool) {
                 continue;
             }
 
+            if is_tui {
+                ENDED_BY.store(signal, Ordering::SeqCst);
+                std::thread::sleep(TIME_TO_SAVE);
+            }
             remove_everything();
-            if restore_terminal {
+            if is_tui {
                 crate::ui::terminal::restore_terminal();
             }
             std::process::exit(128 + signal);
@@ -281,7 +301,7 @@ pub fn install_signal_cleanup(restore_terminal: bool) {
 }
 
 #[cfg(not(unix))]
-pub fn install_signal_cleanup(_restore_terminal: bool) {}
+pub fn install_signal_cleanup(_is_tui: bool) {}
 
 #[cfg(test)]
 mod tests {

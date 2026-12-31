@@ -7,7 +7,7 @@ use std::path::Path;
 
 use crate::{
     export::{export_note, ExportData},
-    repository::{attachment::AttachmentRepository, NoteRepository},
+    repository::{atomically, attachment::AttachmentRepository, History, NoteRepository},
 };
 
 use super::super::app::App;
@@ -23,14 +23,17 @@ fn change_selected(app: &mut App, mut change: impl FnMut(&mut crate::models::Not
 
     let mut changed = 0;
     for note in app.notes.iter_mut().filter(|note| ids.contains(&note.id)) {
-        let mut edited = note.clone();
-        if change(&mut edited) {
-            edited.touch();
-            repo.update(&edited, key)?;
-            // Only once it's stored, or a retry would find nothing left to change
-            *note = edited;
-            changed += 1;
+        if !change(&mut note.clone()) {
+            continue;
         }
+        // Only once it's stored, or a retry would find nothing left to change
+        *note = repo.change(note, key, History::Unchanged, |note| {
+            if change(note) {
+                note.touch();
+            }
+            Ok(())
+        })?;
+        changed += 1;
     }
 
     app.clear_multi_selection();
@@ -98,13 +101,12 @@ pub fn delete_selected(app: &mut App) -> Result<usize> {
     }
 
     let db = app.db.as_ref().context("Database not available")?;
+    let key = app.key.as_ref().context("Key not available")?;
     let repo = NoteRepository::new(db.connection());
 
-    let transaction = db.connection().unchecked_transaction()?;
-    for note_id in &selected_ids {
-        repo.delete(note_id)?;
-    }
-    transaction.commit()?;
+    atomically(db.connection(), || {
+        selected_ids.iter().try_for_each(|note_id| repo.delete(note_id, key))
+    })?;
 
     // Remove deleted notes from the list
     app.notes.retain(|n| !selected_ids.contains(&n.id));
@@ -196,40 +198,38 @@ pub fn combine_selected(app: &mut App) -> Result<usize> {
     let key = app.key.as_ref().context("Key not available")?;
     let repo = NoteRepository::new(db.connection());
 
-    // Get selected notes sorted by creation date (oldest first)
-    let mut selected_notes: Vec<&crate::models::Note> = app
-        .notes
-        .iter()
-        .filter(|n| selected_ids.contains(&n.id))
-        .collect();
-    selected_notes.sort_by_key(|a| a.created_at);
+    let new_note = atomically(db.connection(), || {
+        // As they're stored by now, once joined: see `NoteRepository::change`
+        let is_joined = repo.is_joined()?;
+        let mut selected_notes: Vec<crate::models::Note> = app.notes.iter()
+            .filter(|n| selected_ids.contains(&n.id))
+            .map(|note| if is_joined { repo.get(&note.id, key)?.context("Note not found") } else { Ok(note.clone()) })
+            .collect::<Result<_>>()?;
+        // Oldest first
+        selected_notes.sort_by_key(|a| a.created_at);
+        let selected_notes: Vec<&crate::models::Note> = selected_notes.iter().collect();
 
-    // Combine content with horizontal rule separator
-    let combined_content = build_combined_content(&selected_notes);
-
-    // Merge all unique tags
-    let combined_tags = merge_tags(&selected_notes);
-
-    // Combine all attachments. Notes can share one.
-    let mut combined_attachments: Vec<crate::models::Attachment> = Vec::new();
-    for attachment in selected_notes.iter().flat_map(|n| n.attachments.iter()) {
-        if !combined_attachments.iter().any(|known| known.id == attachment.id) {
-            combined_attachments.push(attachment.clone());
+        let mut new_note = crate::models::Note::new(build_combined_content(&selected_notes));
+        new_note.tags = merge_tags(&selected_notes);
+        // Notes can share an attachment
+        for note in &selected_notes {
+            for attachment in &note.attachments {
+                if !new_note.attachments.iter().any(|known| known.id == attachment.id) {
+                    new_note.attachments.push(attachment.clone());
+                }
+            }
+            if is_joined {
+                new_note.extra.attachments.extend(note.extra.attachments.clone());
+            }
         }
-    }
+        new_note.syntax_language = crate::models::SyntaxLanguage::Markdown;
 
-    // Create new combined note
-    let mut new_note = crate::models::Note::new(combined_content);
-    new_note.tags = combined_tags;
-    new_note.attachments = combined_attachments;
-    new_note.syntax_language = crate::models::SyntaxLanguage::Markdown;
-
-    let transaction = db.connection().unchecked_transaction()?;
-    repo.create(&new_note, key)?;
-    for note_id in &selected_ids {
-        repo.delete(note_id)?;
-    }
-    transaction.commit()?;
+        repo.create(&new_note, key)?;
+        for note_id in &selected_ids {
+            repo.delete(note_id, key)?;
+        }
+        Ok(new_note)
+    })?;
 
     let count = selected_ids.len();
     let new_note_id = new_note.id.clone();
@@ -299,9 +299,7 @@ mod tests {
 
     /// A selection of these notes, the first of them locked.
     fn app_selecting(contents: &[&str]) -> (App, [u8; 32], Vec<String>) {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         let key = crate::crypto::CryptoService::new().generate_master_key();
         let db = crate::db::Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
 

@@ -207,7 +207,8 @@
     "saveFailed": "Nie udało się zapisać zmian w tej notatce.",
     "otherVersionKept": "Tę notatkę zmieniono także gdzie indziej. Twój tekst zapisano, a drugą wersję zachowano w historii wersji.",
     "deletedSavedAsNew": "Tę notatkę usunięto na innym urządzeniu, więc to, co wpisywano, zapisano jako nową notatkę.",
-    "readOnlySavedAsNew": "Tę notatkę zablokowano lub zarchiwizowano gdzie indziej, więc to, co wpisywano, zapisano jako nową notatkę."
+    "readOnlySavedAsNew": "Tę notatkę zablokowano lub zarchiwizowano gdzie indziej, więc to, co wpisywano, zapisano jako nową notatkę.",
+    "unreadableSavedAsNew": "Nie można odczytać zapisanej kopii tej notatki, więc to, co wpisywano, zapisano jako nową notatkę."
   },
   "noteList": {
     "deleteNote": "Usuń notatkę",

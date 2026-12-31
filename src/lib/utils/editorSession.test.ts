@@ -13,6 +13,8 @@ import { syncRepository } from '../services/syncRepository';
 import { versionRepository } from '../services/versionRepository';
 import { isLocked, settings } from '../stores/appStore';
 import { cryptoService } from '../services/crypto';
+import { getDB, STORES } from '../services/db';
+import { ApplicationLockedError } from '../errors';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 import type { DecryptedNote } from '../types';
 import { createSaveQueue, EditorSession } from './editorSession';
@@ -459,6 +461,154 @@ describe('EditorSession', () => {
 
       expect(editor.content).toBe('typed');
       expect(session.hasUnsaved).toBe(true);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+  });
+
+  describe.each([
+    ['under another hash', 'another'],
+    ['under the hash it had', undefined],
+  ])('a note replaced meanwhile by a copy that this vault can\'t read, %s', (_name, otherHash) => {
+    beforeEach(() => {
+      vi.spyOn(toast, 'info').mockImplementation(() => {});
+      isLocked.set(false);
+      vi.mocked(toast.info).mockClear();
+    });
+
+    const row = () => noteRepository.getById(noteId);
+    const readable = () => noteService.getNotesForList('recent');
+
+    /** As a sync stores what a device with another master key had sent */
+    async function spoil(attachments = editor.attachments) {
+      const otherKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      const note = (await row())!;
+      await getDB().put(STORES.NOTES, {
+        ...note,
+        attachments,
+        content: JSON.stringify(await cryptoService.encryptText('theirs', otherKey)),
+        contentHash: otherHash ?? note.contentHash,
+      });
+      return row();
+    }
+
+    it('stays as it is, and what was typed goes into a new one, with its tags, and that is told', async () => {
+      const spoilt = await spoil();
+      editor.content = 'typed';
+
+      const saved = await session.save();
+
+      expect(saved).toMatchObject({ isNew: true, conflict: false, note: { content: 'typed', tags: ['tag'] } });
+      expect(await readable()).toMatchObject([{ id: saved!.note.id, content: 'typed', tags: ['tag'], syntaxLanguage: 'markdown' }]);
+      expect(await row()).toEqual(spoilt);
+      expect(await versionRepository.getVersionsForNote(noteId)).toEqual([]);
+      expect(await syncRepository.getConflictCount()).toBe(0);
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/can't be read/));
+    });
+
+    it('is left once, and typing goes on in the new one', async () => {
+      await spoil();
+      editor.content = 'typed';
+      const first = await session.save();
+      expect(session.noteId).toBe(first?.note.id);
+      expect(session.hasUnsaved).toBe(false);
+
+      editor.content = 'typed more';
+      expect(await session.save()).toMatchObject({ isNew: false, note: { id: session.noteId } });
+
+      expect((await readable()).map(note => note.content)).toEqual(['typed more']);
+      expect(toast.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('is left for a new one also by the save of an editor that was closed', async () => {
+      editor.content = 'typed';
+      session.detach();
+      editor = { ...editor, content: 'another note' };
+      await spoil();
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: 'typed' } });
+      expect(editor.content).toBe('another note');
+    });
+
+    it('is left for a new one also by a refresh, which then shows that', async () => {
+      await spoil();
+      editor.content = 'typed';
+      expect(await session.refresh()).toMatchObject({ isNew: true, note: { content: 'typed' } });
+      expect(editor.content).toBe('typed');
+    });
+
+    it('leaves the editor alone if nothing was typed', async () => {
+      await spoil();
+      expect(await session.refresh()).toBeNull();
+      expect(editor.content).toBe('text');
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+
+    it('keeps the text in the editor while the app is locked, for a save after that', async () => {
+      const spoilt = await spoil();
+      const masterKey = keyManager.getMasterKey()!;
+      editor.content = 'typed';
+      keyManager.clearMasterKey();
+
+      await expect(session.save()).rejects.toBeInstanceOf(ApplicationLockedError);
+
+      expect(editor.content).toBe('typed');
+      expect(session.hasUnsaved).toBe(true);
+      expect(await noteRepository.getAll()).toEqual([spoilt]);
+      expect(toast.info).not.toHaveBeenCalled();
+      keyManager.setMasterKey(masterKey);
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: 'typed' } });
+    });
+
+    it('shares its files with the new one, also one that is still to come, but not those gone from both', async () => {
+      const [here, toCome, gone, added] = await Promise.all(['here', 'to come', 'gone', 'added'].map(name => attachmentService.addAttachment(file(name))));
+      await open('text', [], [here, toCome, gone]);
+      await spoil([here, toCome]);
+      await attachmentRepository.deleteAll(toCome.id);
+      await attachmentRepository.deleteAll(gone.id);
+      editor.content = 'typed';
+      editor.attachments = [here, toCome, gone, added];
+
+      const saved = await session.save();
+
+      expect(ids(saved!.note)).toEqual([here.id, toCome.id, added.id]);
+      expect(ids(editor)).toEqual([here.id, toCome.id, added.id]);
+      expect(ids((await row())!)).toEqual([here.id, toCome.id]);
+    });
+
+    it.each([
+      ['word wrap', () => { editor.wordWrap = false; }],
+      ['type', () => { editor.syntaxLanguage = 'python'; }],
+      ['preview', () => { editor.showPreview = true; }],
+    ])('has nothing to save if only its %s was changed, and that goes into the new one', async (_what, change) => {
+      const spoilt = await spoil();
+      change();
+      expect(await session.save()).toBeNull();
+      expect(session.hasUnsaved).toBe(false);
+      expect(await session.refresh()).toBeNull();
+      expect(await noteRepository.getAll()).toEqual([spoilt]);
+      expect(toast.info).not.toHaveBeenCalled();
+
+      const { wordWrap, syntaxLanguage, showPreview } = editor;
+      editor.content = 'typed';
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: 'typed', wordWrap, syntaxLanguage, showPreview } });
+    });
+
+    it('gets no new one if nothing is left of its text', async () => {
+      const spoilt = await spoil();
+      editor.content = ' ';
+      await expect(session.save()).rejects.toThrow('decrypt failed');
+      expect(await noteRepository.getAll()).toEqual([spoilt]);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+
+    it('leaves the text unsaved if no new note can be made', async () => {
+      const spoilt = await spoil();
+      vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('full'));
+      editor.content = 'typed';
+
+      await expect(session.save()).rejects.toThrow('full');
+
+      expect(session.hasUnsaved).toBe(true);
+      expect(await row()).toEqual(spoilt);
       expect(toast.info).not.toHaveBeenCalled();
     });
   });

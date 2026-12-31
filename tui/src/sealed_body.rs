@@ -9,13 +9,12 @@
 //! Fields this client doesn't know are kept in `extra` and written back, so that a later
 //! version can add one without losing it here.
 
-// Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Timelike, Utc};
 use regex::Regex;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 use crate::crypto::sealed::{RevisionKind, SyncKeys};
@@ -172,7 +171,7 @@ static MIME: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-fn is_token(text: &str) -> bool {
+pub fn is_token(text: &str) -> bool {
     (16..=128).contains(&text.len())
         && text.chars().all(|c| c.is_ascii_alphanumeric() || "+/=_-".contains(c))
 }
@@ -191,8 +190,45 @@ fn date(text: &str) -> Option<DateTime<Utc>> {
     (1..=9999).contains(&read.year()).then_some(read)
 }
 
+/// The date in a row, as every client reads it: one that a body can't hold as it is written
+/// can still be understood. That one is cut to milliseconds, as the web client keeps no more,
+/// and read in UTC if it names no timezone, or two devices that import a file would get two
+/// times. None for one that is no date, or of a day or an hour that doesn't exist.
+pub fn stored_date(text: &str) -> Option<DateTime<Utc>> {
+    if let Some(read) = date(text) {
+        return Some(read);
+    }
+    let read = text.parse::<DateTime<Utc>>().ok()
+        .or_else(|| ["%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"].iter()
+            .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok())
+            .or_else(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0))
+            .map(|read| read.and_utc()))?;
+    // chrono puts a leap second past the last nanosecond of the one before
+    if !(1..=9999).contains(&read.year()) || read.nanosecond() >= 1_000_000_000 {
+        return None;
+    }
+    read.with_nanosecond(read.nanosecond() / 1_000_000 * 1_000_000)
+}
+
+/// The date that goes into the token of an item without one. Every device has to write the
+/// same, whatever its row says, so it is in UTC and cut to milliseconds. One that no body can
+/// hold goes in as its text: how much more a client understands differs.
+pub fn token_date(text: &str) -> String {
+    date(text).map_or_else(|| text.to_string(), |date| date.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+/// The nearest that every client takes for the size of a file
+pub fn nearest_size(stored: i64) -> i64 {
+    stored.clamp(0, MAX_WHOLE)
+}
+
+/// The place of a search. One that no client would take is none
+pub fn nearest_order(stored: i64) -> i64 {
+    if (-MAX_WHOLE..=MAX_WHOLE).contains(&stored) { stored } else { 0 }
+}
+
 /// 3.0 is 3, as it is for the other clients.
-fn whole(value: &Value) -> Option<i64> {
+pub fn whole(value: &Value) -> Option<i64> {
     value.as_i64().or_else(|| {
         value.as_f64()
             .filter(|number| number.fract() == 0.0 && number.abs() <= MAX_WHOLE as f64)
@@ -402,9 +438,51 @@ fn deletion(mut fields: Fields) -> Read<DeletionBody> {
     Ok(DeletionBody { deleted_at, content_hash, hash_chain, extra: fields.0 })
 }
 
+/// Any JSON without the key by which `serde_json` marks a value as the JSON in a text. With
+/// that key first, `Value` reads an object as what its text holds, which no other client does.
+struct OrdinaryKeys;
+
+impl<'de> Deserialize<'de> for OrdinaryKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(OrdinaryKeys)
+    }
+}
+
+impl<'de> Visitor<'de> for OrdinaryKeys {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("JSON")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> { Ok(self) }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> { Ok(self) }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> { Ok(self) }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> { Ok(self) }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> { Ok(self) }
+    fn visit_unit<E>(self) -> Result<Self, E> { Ok(self) }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
+        while entries.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self, A::Error> {
+        // Its name in the source of serde_json, which doesn't export it
+        while let Some(name) = fields.next_key::<Cow<'_, str>>()? {
+            if name == "$serde_json::private::RawValue" {
+                return Err(serde::de::Error::custom("not an ordinary key"));
+            }
+            fields.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+}
+
 /// The body, by itself: whether it is that of the item it came from is for `read_body` to
 /// say.
 fn decode(kind: BodyKind, bytes: &[u8]) -> Read<Body> {
+    serde_json::from_slice::<OrdinaryKeys>(bytes).map_err(|_| BodyRefusal::Unreadable)?;
     // This refuses a byte order mark, half a surrogate pair, a number no double can hold,
     // and more than 127 levels, which the other clients have to look for
     let Ok(Value::Object(object)) = serde_json::from_slice(bytes) else {
@@ -475,6 +553,18 @@ fn write_attachments(attachments: &[AttachmentBody]) -> Value {
             ]))
         })
         .collect()
+}
+
+/// A body as another device reads it, which can be less than what is written: a value that no
+/// client takes is dropped. None if none would read it at all.
+pub fn as_read_back(body: &Body) -> Option<Body> {
+    let kind = match body {
+        Body::Note(_) => BodyKind::Note,
+        Body::Version(_) => BodyKind::Version,
+        Body::Search(_) => BodyKind::Search,
+        Body::Deletion(_) => return None, // It doesn't say of what
+    };
+    decode(kind, &write_body(body).ok()?).ok()
 }
 
 /// Write a body for sealing. Dates are written in UTC.
@@ -549,4 +639,39 @@ pub fn write_body(body: &Body) -> Result<Vec<u8>, BodyRefusal> {
     // With the reader itself, so that the two can't come to differ
     decode(kind, &bytes)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+
+    /// A deletion's body with `field` in it
+    fn deletion_with(field: &str) -> String {
+        format!(r#"{{{field}"gone":true,"deletedAt":"2026-01-01T00:00:00Z","contentHash":"{TOKEN}","hashChain":["{TOKEN}"]}}"#)
+    }
+
+    #[test]
+    fn refuses_the_key_serde_json_takes_for_a_body_in_a_text() {
+        let whole = deletion_with("");
+        assert!(decode(BodyKind::Note, whole.as_bytes()).is_ok());
+
+        // First in its object, it would stand for the body in its text. Further on it would be
+        // kept as an unknown field, and written back first, as they are sorted
+        let inside = Value::String(whole);
+        for key in ["$serde_json::private::RawValue", r"\u0024serde_json::private::RawValue"] {
+            let bodies = [
+                format!(r#"{{"{key}":{inside}}}"#),
+                deletion_with(&format!(r#""{key}":"1","#)),
+                deletion_with(&format!(r#""new":[{{"a":1,"{key}":"1"}}],"#)),
+            ];
+            for body in bodies {
+                assert_eq!(decode(BodyKind::Note, body.as_bytes()), Err(BodyRefusal::Unreadable), "{body}");
+            }
+        }
+
+        // As a value it's only text
+        assert!(decode(BodyKind::Note, deletion_with(r#""new":"$serde_json::private::RawValue","#).as_bytes()).is_ok());
+    }
 }

@@ -633,6 +633,44 @@ test.describe('Drawing in a note', () => {
     expect(made).toBe(2);
   });
 
+  test('text and a drawing over a note that can\'t be read any more go into new notes, once', async ({ page }) => {
+    const before = await withOneDrawing(page);
+    // Under the hash it had, so that nothing but its text says so
+    const content = await page.evaluate(async id => {
+      const { cryptoService } = await import('/src/lib/services/crypto.ts' as string);
+      const { getDB } = await import('/src/lib/services/db.ts' as string);
+      const otherKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+      const content = JSON.stringify(await cryptoService.encryptText('by another key', otherKey));
+      await getDB().put('notes', { ...await getDB().get('notes', id), content });
+      return content;
+    }, before.id);
+    await editButtons(page).click();
+    await app.drawStroke(ANOTHER_LINE);
+    await app.finishDrawing();
+    await expect(page.getByText('your drawing was saved in a new note')).toBeVisible();
+
+    await app.previewButton.click();
+    await app.editorContent.click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type(' typed here');
+    await expect(page.getByText('what you were typing was saved as a new note')).toBeVisible();
+
+    const stored = () => page.evaluate(async id => {
+      const { noteRepository } = await import('/src/lib/services/noteRepository.ts' as string);
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { loadDrawing } = await import('/src/lib/services/inkService.ts' as string);
+      const notes = (await noteService.getNotesForList()) as { content: string; attachments: unknown[] }[];
+      return {
+        unreadable: (await noteRepository.getById(id)).content as string,
+        made: (await Promise.all(notes.map(async note => ({
+          isTyped: note.content.includes('typed here'),
+          strokes: (await loadDrawing(note.attachments[0])).drawing.strokes.length as number,
+        })))).sort((a, b) => a.strokes - b.strokes),
+      };
+    }, before.id);
+    expect(await stored()).toEqual({ unreadable: content, made: [{ isTyped: true, strokes: 1 }, { isTyped: false, strokes: 2 }] });
+  });
+
   test('text typed just before a drawing is edited stays, in the Visual editor', async ({ page }) => {
     await withOneDrawing(page);
     await app.previewButton.click();

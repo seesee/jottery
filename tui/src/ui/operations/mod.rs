@@ -10,6 +10,7 @@
 //! - **attachments**: Attachment management and viewing
 //! - **settings**: Settings management and sync credentials
 //! - **sync**: Bidirectional sync with remote server
+//! - **sealed**: The same for a device that has joined a sealed account
 
 pub mod auth;
 pub mod bulk;
@@ -19,6 +20,7 @@ pub mod inbox;
 pub mod notes;
 pub mod pager;
 pub mod saved_searches;
+mod sealed;
 pub mod attachments;
 pub mod settings;
 pub mod sync;

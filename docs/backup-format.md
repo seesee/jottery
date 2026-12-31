@@ -173,6 +173,27 @@ unsent is unsent again once restored, if it also has a `syncedAt`. One that no s
 the backup was made may have been sent since then, and changed or deleted on another device,
 so it is restored like any other. iOS writes `serverHash` whether or not anything is unsent.
 
+The TUI writes `needsSync` on every note, and `serverHash` (the last hash or token a server
+accepted) whenever it knows it, not only while something is unsent. `onlyBinned` (putting the
+note in the bin is its only unsent change) and `deletionHeld` are there where they are true.
+In a TUI's backup `deletionHeld` can be on a note outside the bin: another device deleted it,
+the user kept it, and no server has accepted that yet.
+
+`syncHash`, which only the TUI writes, is the hash a note had when it was last put in the bin
+with nothing else unsent. It can be older than what the server has. TUIs up to 1.6.2 write it
+and none of the fields above.
+
+The TUI takes `serverHash` for the last accepted hash as it is only with `needsSync: true`.
+Otherwise it does so only if it equals `contentHash`, and treats a `syncHash` without any of
+the fields above in the same way. If they differ, it isn't known what the server had last:
+web leaves `serverHash` as it was when the server accepts an edit.
+
+When the TUI restores a note with `needsSync: true` and a `syncedAt`, the note stays unsent,
+so that a deletion made on another device doesn't take the change with it. Any other note
+counts as sent, unless it changed after the device's last sync. That includes one that no
+server had at the time (`needsSync: true` without `syncedAt`): it can have been sent since,
+and then edited or deleted for good on another device.
+
 `tags` normally has one entry: the whole list, encrypted as a JSON array. An empty list
 means no tags. Older notes can instead have one entry per tag, each an encrypted
 JSON-encoded string, so a reader has to accept both. Soft-deleted notes are included.
@@ -208,10 +229,12 @@ Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `
 `extra`.
 
 **`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
-the same `version`.** In a vault made for sealed sync neither need be so: a version can have
-a UUID for its key, and two devices can give one number. But released clients up to 1.6.2
-look a version up by that key when it is to be restored, and can't hold two with one number:
-web gives up the whole restore, and the TUI leaves one out. So a writer changes them in the
+the same `version`.** In a vault neither need be so: a version can have a UUID for its key,
+if it was made for sealed sync or, on web, by a JSON import that replaced the note, and two
+versions can then have one number ([which of an import's versions, and what that
+means](ARCHITECTURE.md#cross-client-rules)). But released clients up to 1.6.2 look a version
+up by that key when it is to be restored, and can't hold two with one number: web gives up
+the whole restore, and the TUI leaves one out. So a writer changes them in the
 backup, and leaves the vault as it is:
 
 - **`versionId`** (optional) is the key that the version has in the vault, if that isn't its
@@ -234,13 +257,16 @@ field. The number stays as it is in the backup. **It keeps the version under its
   gets it;
 - is the key under which another version is kept.
 
+The TUI can hold a version that exists only on that device, because another version already had
+its number. It leaves those out of a backup.
+
 `reason` says why the version was kept:
 
 | Value | Written by | When |
 |---|---|---|
 | `sync` | iOS, TUI | The note was synced |
-| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time or restored. TUI: before an edit or a restore. iOS: before a note's first edit |
-| `pre-overwrite` | iOS | Before unsaved edits, an import, or the side kept in a conflict, replaced a copy, here or on the server |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import, or a JSON import had just put its contents in a note's place. TUI: before an edit or a restore. iOS: before a note's first edit |
+| `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |
 | `sync-conflict-resolved` | iOS | A conflict was settled with the server's copy |
@@ -326,8 +352,8 @@ The clients restore differently, and this is intended:
   only frees space when a database is deleted, so web deletes first, which is why
   everything is checked before that happens.
 - **iOS merges** the backup into the vault it is unlocked into. A note the vault already
-  has is replaced only if the backup's copy is newer. The backup's password may differ
-  from the vault's.
+  has is replaced only if the backup's copy is newer, and what it held goes into its
+  history, unless that has it already. The backup's password may differ from the vault's.
 - **The TUI merges** too (`jottery restore-backup`): a note the vault lacks is added, and
   a note it already has is overwritten by the backup's copy. Notes the backup lacks stay.
 

@@ -29,13 +29,14 @@ const MAX_REDIRECTS: usize = 5;
 
 /// A client for requests to `endpoint`.
 ///
-/// A redirect is followed only to the same host, and never from HTTPS to plain HTTP:
-/// a 307 or 308 sends the request again as it was, with a password or notes in it, and
-/// the host the user chose is the only one they are for. A reverse proxy that moves
-/// `http://` to `https://` on the same host still works.
+/// A redirect is followed only to the same host, and never from HTTPS to plain HTTP: the host
+/// the user chose is the only one a request is for. A POST is sent again, with a password or
+/// notes in it, only after a 307 or 308. After a 301 or 302 it becomes a GET without its body.
+///
+/// A reverse proxy that moves `http://` to `https://` on the same host still works for the
+/// routes that take a password. Those that take an API key don't: HTTPS is on another port, so
+/// reqwest leaves the `Authorization` header out, and the server refuses the request.
 pub fn client(endpoint: &str, connect: Duration, timeout: Duration) -> Result<Client> {
-    let https = reqwest::Url::parse(endpoint).is_ok_and(|url| url.scheme() == "https");
-
     let same_host_only = reqwest::redirect::Policy::custom(|attempt| {
         let same_host = attempt.previous().first().is_some_and(|first| {
             first.host_str().is_some() && first.host_str() == attempt.url().host_str()
@@ -47,10 +48,29 @@ pub fn client(endpoint: &str, connect: Duration, timeout: Duration) -> Result<Cl
         }
     });
 
-    Client::builder()
+    build(endpoint, connect, timeout, same_host_only)
+}
+
+/// A client for sealed sync. `timeout` is for the start of an answer, and for each part of it.
+///
+/// It follows no redirect: the refusal of a request that lost its API key on the way, as above,
+/// would look as if the key had been revoked, and one that turns a POST into a GET loses what
+/// was sent.
+pub fn sealed_client(endpoint: &str, timeout: Duration) -> Result<Client> {
+    build(endpoint, CONNECT_TIMEOUT, timeout, reqwest::redirect::Policy::none())
+}
+
+fn build(endpoint: &str, connect: Duration, timeout: Duration, redirect: reqwest::redirect::Policy) -> Result<Client> {
+    let https = reqwest::Url::parse(endpoint).is_ok_and(|url| url.scheme() == "https");
+
+    let builder = Client::builder();
+    // The tests sync hundreds of times, with servers that need no certificates
+    #[cfg(test)]
+    let builder = builder.tls_built_in_root_certs(https);
+    builder
         .connect_timeout(connect)
         .timeout(timeout)
-        .redirect(same_host_only)
+        .redirect(redirect)
         .https_only(https)
         .user_agent(concat!("jottery-tui/", env!("CARGO_PKG_VERSION")))
         .build()
@@ -167,9 +187,11 @@ mod tests {
 
     #[test]
     fn an_https_endpoint_is_never_asked_over_plain_http() {
-        let client = account_client("https://notes.example.com").unwrap();
-        let error = client.get("http://notes.example.com/health").send().unwrap_err();
-        assert!(error.is_builder(), "{error:?}");
+        let endpoint = "https://notes.example.com";
+        for client in [account_client(endpoint), sealed_client(endpoint, ACCOUNT_TIMEOUT)] {
+            let error = client.unwrap().get("http://notes.example.com/health").send().unwrap_err();
+            assert!(error.is_builder(), "{error:?}");
+        }
     }
 
     #[test]
@@ -230,13 +252,15 @@ mod tests {
                     check(&path, found);
                     continue;
                 }
-                if path.extension().and_then(|e| e.to_str()) != Some("rs") || path.ends_with("http.rs") {
+                // The sealed client's own tests check that it's built here
+                if path.extension().and_then(|e| e.to_str()) != Some("rs") || path.ends_with("http.rs") || path.iter().any(|part| part == "sealed_sync_tests") {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).unwrap();
                 let code = source.split("#[cfg(test)]\nmod ").next().unwrap_or("");
                 for (number, line) in code.lines().enumerate() {
                     let builds = line.contains("Client::new(") && !line.contains("AuthClient::new(") && !line.contains("SessionClient::new(")
+                        && !line.contains("SealedClient::new(")
                         || line.contains("Client::builder(");
                     let reads_unbounded = [".json()", ".text()", ".bytes()", ".json::<"].iter().any(|read| line.contains(read))
                         && !line.contains("to_string().bytes()");

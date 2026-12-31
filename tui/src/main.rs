@@ -1,6 +1,8 @@
 mod api;
 mod backup;
 mod chain;
+#[cfg(test)]
+mod change_tests;
 mod child;
 mod crypto;
 mod db;
@@ -12,8 +14,14 @@ mod password_storage;
 mod pull_rules;
 mod repository;
 mod sealed_body;
+mod sealed_client;
 #[cfg(test)]
 mod sealed_fixtures;
+mod sealed_items;
+mod sealed_replies;
+mod sealed_sync;
+#[cfg(test)]
+mod sealed_sync_tests;
 mod search;
 mod secure_temp;
 mod sse;
@@ -989,7 +997,7 @@ fn reset_vault(db_path: &Path, confirmed: bool) -> Result<()> {
 
     // Sidecars are named by adding to the whole path, whatever the file is called
     let mut paths = vec![db_path.to_path_buf()];
-    for suffix in ["-wal", "-shm", "-journal"] {
+    for suffix in ["-wal", "-shm", "-journal", sealed_sync::LOCK_SUFFIX] {
         let mut sidecar = db_path.as_os_str().to_owned();
         sidecar.push(suffix);
         paths.push(PathBuf::from(sidecar));
@@ -1571,7 +1579,7 @@ fn run() -> Result<()> {
                 ..Default::default()
             };
 
-            sync_repo.update_metadata(&sync_metadata)?;
+            sync_repo.switch_account(&sync_metadata)?;
 
             // The TUI reads these to decide whether to sync
             let settings_repo = repository::SettingsRepository::new(db.connection());
@@ -1874,6 +1882,29 @@ fn run() -> Result<()> {
         info!("Auto-unlock successful");
     }
 
+    let ended = run_until_quit(&mut tui, &mut app);
+
+    // Ctrl+C and the other keys have saved what was typed. A signal hasn't, nor an error, which
+    // is what a terminal that has gone away gives
+    let told = app.save_before_ending();
+    let restored = tui.exit();
+    if let Some(told) = told {
+        // `errln!` panics if the terminal is what has gone
+        let _ = writeln!(io::stderr(), "⚠ {}", terminal_text::for_stderr(&told));
+    }
+    if let Some(signal) = secure_temp::ended_by() {
+        secure_temp::remove_everything();
+        std::process::exit(128 + signal);
+    }
+    ended?;
+    restored?;
+    app.wait_for_sync(std::time::Duration::from_secs(5));
+
+    Ok(())
+}
+
+/// Show the app and give it its events, until the user quits or a signal asks it to end.
+fn run_until_quit(tui: &mut Tui, app: &mut App) -> Result<()> {
     // Event handler
     let events = EventHandler::default();
 
@@ -1886,7 +1917,7 @@ fn run() -> Result<()> {
     let mut needs_draw = true;
 
     // Main loop
-    while !app.should_quit() {
+    while !app.should_quit() && secure_temp::ended_by().is_none() {
         // Force full redraw when the app state variant changes (e.g., Locked→NoteList,
         // NoteList→Settings). This works around terminals that leave stale characters
         // or spacing artifacts across screen transitions.
@@ -1935,10 +1966,6 @@ fn run() -> Result<()> {
             }
         }
     }
-
-    // Clean exit
-    tui.exit()?;
-    app.wait_for_sync(std::time::Duration::from_secs(5));
 
     Ok(())
 }

@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use chrono::{DateTime, Utc};
 use regex::{Captures, Regex};
+use rusqlite::Connection;
 use rust_i18n::t;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -15,7 +16,7 @@ use std::path::Path;
 use crate::{
     db::Database,
     models::{validation::is_uuid, Attachment, ColorDefinition, Note},
-    repository::{attachment::AttachmentRepository, NoteRepository, SettingsRepository},
+    repository::{atomically, attachment::AttachmentRepository, History, NoteRepository, SettingsRepository},
     ui::regex,
 };
 
@@ -529,13 +530,16 @@ pub fn import_notes<P: AsRef<Path>>(
     let export_data: ExportData = serde_json::from_reader(reader)
         .context("Failed to parse JSON")?;
 
-    let transaction = db.connection().unchecked_transaction()?;
-    let repo = NoteRepository::new(&transaction);
-    let attachments = AttachmentRepository::new(&transaction);
+    atomically(db.connection(), || store_import(db.connection(), key, export_data, strategy))
+}
+
+fn store_import(conn: &Connection, key: &[u8; 32], export_data: ExportData, strategy: ImportStrategy) -> Result<ImportSummary> {
+    let repo = NoteRepository::new(conn);
+    let attachments = AttachmentRepository::new(conn);
     let mut summary = ImportSummary::default();
 
     if let Some(settings) = export_data.settings {
-        import_settings(&transaction, settings, key)?;
+        import_settings(conn, settings, key)?;
     }
 
     for mut imported in export_data.notes {
@@ -561,16 +565,18 @@ pub fn import_notes<P: AsRef<Path>>(
         };
 
         match repo.get(&id, key) {
-            Ok(Some(mut local)) => match strategy {
+            Ok(Some(local)) => match strategy {
                 ImportStrategy::Skip => summary.skipped += 1,
                 ImportStrategy::Newer if local.modified_at >= modified_at => summary.skipped += 1,
                 ImportStrategy::Newer | ImportStrategy::Replace => {
                     let (stored, new_ids, failed) = store_referenced(&attachments, &local.attachments, &imported, key);
                     imported.content = rewrite_attachment_references(&imported.content, &new_ids);
-                    update_from_file(&mut local, imported, modified_at);
-                    local.attachments.extend(stored);
                     summary.failed += failed;
-                    repo.update(&local, key)?;
+                    repo.change(&local, key, History::KeepReplaced, |note| {
+                        update_from_file(note, imported, modified_at);
+                        note.attachments.extend(stored);
+                        Ok(())
+                    })?;
                     summary.updated += 1;
                 }
                 ImportStrategy::Merge => {
@@ -590,8 +596,6 @@ pub fn import_notes<P: AsRef<Path>>(
             }
         }
     }
-
-    transaction.commit()?;
 
     Ok(summary)
 }

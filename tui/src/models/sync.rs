@@ -316,6 +316,24 @@ pub struct ConflictData {
     /// Set if the note was then permanently deleted elsewhere: that time
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_deleted_at: Option<DateTime<Utc>>,
+    // The rest of the server's side, which only a sealed account's conflict has
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_created_at: Option<DateTime<Utc>>,
+    /// Whether the note is in the bin there
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_in_bin: Option<bool>,
+    /// Since when. `server_deleted_at` is for a note deleted for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_binned_at: Option<DateTime<Utc>>,
+    /// Its unknown fields, encrypted as in a note's row
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_extra: Option<String>,
+    /// The account it came from: the id of its sync key, and the generation. None if today's
+    /// sync brought it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_key_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_generation: Option<u64>,
     // Hash chain fields for git-like conflict detection
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server_content_hash: Option<String>,
@@ -330,6 +348,53 @@ pub struct ConflictData {
     pub ancestor_content: Option<String>,  // Encrypted content of common ancestor
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ancestor_tags: Option<Vec<String>>, // Encrypted tags of common ancestor
+}
+
+impl ConflictData {
+    /// Whether the server's side is no note at all, but its deletion for good as a sealed
+    /// account has it. Today's sync only adds the date to the note it found, so there the
+    /// text is the server's last.
+    pub fn is_deletion(&self) -> bool {
+        self.server_deleted_at.is_some()
+            && self.server_key_id.is_some()
+            && self.server_created_at.is_none()
+            && self.server_in_bin.is_none()
+    }
+
+    /// Whether the server's side came from this account and generation. Today's sync says nothing
+    /// of either.
+    pub fn is_from(&self, key_id: &str, generation: u64) -> bool {
+        self.server_key_id.as_deref() == Some(key_id) && self.server_generation == Some(generation)
+    }
+
+    /// Whether the server takes versions of a note that waits in this conflict: it has the note
+    pub fn lets_versions_go(&self, key_id: &str, generation: u64) -> bool {
+        self.is_from(key_id, generation) && !self.is_deletion()
+    }
+
+    /// Whether this and `other` have the same server's side, so that who has seen one has
+    /// seen the other. A token says so. Today's hash leaves out the flags, so without a token
+    /// everything has to be the same.
+    pub fn has_same_servers_side(&self, other: &Self) -> bool {
+        let token = |conflict: &Self| {
+            conflict.server_content_hash.clone().filter(|hash| !hash.is_empty() && conflict.server_key_id.is_some())
+        };
+        if let (Some(one), Some(another)) = (token(self), token(other)) {
+            return one == another
+                && self.server_deleted_at == other.server_deleted_at
+                && self.is_deletion() == other.is_deletion();
+        }
+        let side = |conflict: &Self| {
+            serde_json::to_value(Self {
+                detected_at: DateTime::UNIX_EPOCH,
+                ancestor_hash: None,
+                ancestor_content: None,
+                ancestor_tags: None,
+                ..conflict.clone()
+            }).ok()
+        };
+        side(self) == side(other)
+    }
 }
 
 /// Pull request payload
@@ -617,6 +682,12 @@ mod tests {
             server_locked_at: None,
             detected_at: Utc::now(),
             server_deleted_at: None,
+            server_created_at: None,
+            server_in_bin: None,
+            server_binned_at: None,
+            server_extra: None,
+            server_key_id: None,
+            server_generation: None,
             // Hash chain fields for git-like conflict detection
             server_content_hash: None,
             server_parent_hash: None,

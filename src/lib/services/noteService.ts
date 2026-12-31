@@ -11,16 +11,18 @@ import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { isKeyedByNumber, versionRepository } from './versionRepository';
-import { forHistory, NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNew, recordNewOver, recordVersion } from './recordChange';
+import {
+  forHistory, keepImported, keepReplaced, NOTE_CHANGE_STORES, prepareChange, prepareReplacing, readAgain, recordChange, recordNew, recordNewOver, recordVersion,
+} from './recordChange';
 import { cryptoService, encryptStringArray, decryptStringArray } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
 import {
   ApplicationLockedError,
   AttachmentNotOnNoteError,
-  CryptoError,
   NoteChangedError,
   NoteReadOnlyError,
+  NoteUnreadableError,
   NotFoundError,
   VersionAttachmentsMissingError,
 } from '../errors';
@@ -145,9 +147,11 @@ class NoteService {
 
   /**
    * Put new contents in place of a note's, as an import does: all of what the note held
-   * goes, the bin included. Not of a locked one.
+   * goes into its history, unless that has it, and so do the new contents, as the next edit
+   * may be another device's. The note comes out of the bin. Not a locked one, nor one
+   * whose text can't be read, which stay as they are.
    *
-   * The result is a new note under the old id, with no memory of the old one. Once this
+   * The result is a new note under the old id, which knows no sync of the old one. Once this
    * device has joined a sealed account it is a change to the note instead, which other
    * devices can follow, and what this client doesn't know about the note stays.
    *
@@ -175,16 +179,19 @@ class NoteService {
       if (read.locked) throw new NoteReadOnlyError(id);
 
       if (!joined) {
-        if (await recordNewOver(replacement)) return [];
+        if (await recordNewOver(read, replacement)) return [];
         continue;
       }
 
       const { contentHash: _hash, parentHash: _parent, hashChain: _chain, version: _version, ...contents } = replacement;
       const change = { deletedAt: undefined, binnedAt: undefined, lockedAt: undefined, ...contents };
       const prepared = await prepareChange(read, { ...read, ...change }, { joined });
+      const replacing = await prepareReplacing(read, { ...read, ...change });
       const note = await writeTogether(NOTE_CHANGE_STORES, async tx => {
         const current = await readAgain(tx, read, prepared);
-        return current && recordChange(tx, current, { ...current, ...change }, prepared, replacement.modifiedAt);
+        const updated: Note | null = current && { ...current, ...change };
+        if (!current || !updated || !(await keepReplaced(tx, forHistory(current, prepared), updated, replacing, joined))) return null;
+        return keepImported(tx, await recordChange(tx, current, updated, prepared, replacement.modifiedAt), replacing, joined);
       });
       if (note) return attachmentIdsOf(read);
     }
@@ -444,8 +451,9 @@ class NoteService {
    * deletion on another device.
    *
    * @param basedOn - The note as the caller loaded it. If the stored note's attachments or
-   *   hash differ, this throws `NoteChangedError` and writes nothing. Without it, the
-   *   updates replace whatever is stored.
+   *   hash differ, this throws `NoteChangedError`, and if its text can't be read any more
+   *   `NoteUnreadableError`, and writes nothing. Without it, the updates replace whatever
+   *   is stored.
    */
   async updateNote(id: string, updates: NoteUpdates, basedOn?: NoteBasis): Promise<Note> {
     const masterKey = keyManager.getMasterKey();
@@ -463,7 +471,7 @@ class NoteService {
         throw new NoteChangedError(id);
       }
 
-      const changes = await this.prepareChanges(read, updates, masterKey.key);
+      const changes = await this.prepareChanges(read, updates, masterKey.key, basedOn !== undefined);
       if (Object.keys(changes).length === 0) return read;
       const prepared = await prepareChange(read, { ...read, ...changes }, { joined });
 
@@ -515,19 +523,24 @@ class NoteService {
   }
 
   /** The fields of a note that these updates change, encrypted. Empty if they change nothing. */
-  private async prepareChanges(note: Note, updates: NoteUpdates, key: CryptoKey): Promise<Partial<Note>> {
+  private async prepareChanges(note: Note, updates: NoteUpdates, key: CryptoKey, mustBeReadable: boolean): Promise<Partial<Note>> {
     const changes: Partial<Note> = {};
 
     // Decrypt current content to compare
     let currentContent = '';
     let currentTags: string[] = [];
+    let isTextRead = false;
     try {
       currentContent = await cryptoService.decryptText(JSON.parse(note.content), key);
+      isTextRead = true;
 
       if (note.tags.length > 0 && note.tags[0]) {
         currentTags = await decryptStringArray(JSON.parse(note.tags[0]), key);
       }
     } catch (error) {
+      if (mustBeReadable && !isTextRead) {
+        throw new NoteUnreadableError(note.id, error instanceof Error ? error : undefined);
+      }
       console.error('Failed to decrypt current note for comparison:', error);
     }
 
@@ -1096,7 +1109,7 @@ class NoteService {
         decryptedAt: Date.now(),
       };
     } catch (error) {
-      throw new CryptoError('decrypt', `note ${note.id}`, error instanceof Error ? error : undefined);
+      throw new NoteUnreadableError(note.id, error instanceof Error ? error : undefined);
     }
   }
 

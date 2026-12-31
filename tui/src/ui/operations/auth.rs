@@ -74,7 +74,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
                         metadata.sync_enabled = true;
                         metadata.forget_server_state();
                         metadata.pending_device_name = None; // Clear pending name
-                        sync_repo.update_metadata(&metadata)?;
+                        sync_repo.switch_account(&metadata)?;
 
                         // Update app settings
                         app.settings.sync_enabled = true;
@@ -148,7 +148,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
                         metadata.sync_enabled = true;
                         metadata.forget_server_state();
                         metadata.pending_device_name = None; // Clear pending name
-                        sync_repo.update_metadata(&metadata)?;
+                        sync_repo.switch_account(&metadata)?;
 
                         // Update app settings and save to database
                         app.settings.sync_endpoint = Some(endpoint.to_string());
@@ -172,7 +172,7 @@ pub fn unlock(app: &mut App) -> Result<()> {
                         metadata.api_key = Some(encrypted_api_key);
                         metadata.sync_enabled = true;
                         metadata.forget_server_state();
-                        sync_repo.update_metadata(&metadata)?;
+                        sync_repo.switch_account(&metadata)?;
 
                         // Update app settings and save to database
                         app.settings.sync_endpoint = Some(endpoint.to_string());
@@ -189,9 +189,9 @@ pub fn unlock(app: &mut App) -> Result<()> {
 
     // What's been in the bin long enough goes now, on every client. Not being able to
     // doesn't stop the unlock, and the next one tries again.
-    if let Some(db) = &app.db {
+    if let (Some(db), Some(key)) = (&app.db, &app.key) {
         let cutoff = chrono::Utc::now() - chrono::Duration::days(BIN_RETENTION_DAYS);
-        if let Err(e) = NoteRepository::new(db.connection()).purge_expired_bin(cutoff) {
+        if let Err(e) = NoteRepository::new(db.connection()).purge_expired_bin(cutoff, key) {
             app.debug_log(&format!("Unlock - Could not empty the old part of the bin: {e}"));
         }
     }
@@ -243,12 +243,14 @@ pub fn unlock(app: &mut App) -> Result<()> {
     app.remember_password_checkbox = false;  // Reset checkbox
     app.state = AppState::NoteList;
 
+    // Once the device has the password and a sync behind it, it can repair the server's
+    // copy of the key if an older client left it unreadable. That's for the first sync, which
+    // a kept text can start.
+    app.server_key_check_owed = true;
+    super::notes::save_kept_text(app);
+
     // Start SSE connection for real-time sync notifications
     app.start_sse_if_enabled();
-
-    // Once the device has the password and a sync behind it, it can repair the server's
-    // copy of the key if an older client left it unreadable
-    app.server_key_check_owed = true;
 
     // Trigger an immediate sync to fetch inbox items and any pending changes
     app.trigger_sync();

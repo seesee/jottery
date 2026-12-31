@@ -14,7 +14,10 @@
 
 import type { IDBPTransaction } from 'idb';
 import type { Attachment, ConflictData, DeletionRecord, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
+import { ApplicationLockedError, NoteUnreadableError } from '../errors';
+import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { asTimestampString } from '../utils/timestamps';
+import { attachmentRepository } from './attachmentRepository';
 import { extendChain, placeOn, repairChain, type Revision } from './chain';
 import { applyContentHash, cryptoService, decryptJSON, updateHashChain } from './crypto';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
@@ -23,7 +26,7 @@ import { isSameSave, isSameValue, stampChange } from './noteRepository';
 import { legacyDate } from './sealedBody';
 import { deriveSyncKeys, legacyToken, newToken } from './sealedFormat';
 import { acceptedTokenOf, isJoinedIn, isUnsent, syncRepository } from './syncRepository';
-import { deleteVersionsIn } from './versionRepository';
+import { deleteVersionsIn, isKeyedByNumber, versionRepository } from './versionRepository';
 
 type ChangeStore = 'notes' | 'note_versions' | 'saved_searches' | 'sync_metadata' | 'sealed_sync' | 'deletions';
 export type ChangeTransaction = Pick<IDBPTransaction<JotteryDB, ChangeStore[], 'readwrite'>, 'objectStore'>;
@@ -76,16 +79,20 @@ const sameTags: Comparison = async (before, after) => {
   }
 };
 
-const sameAttachments: Comparison = async (before, after) => {
+const everyAttachment = (compare: (was: Attachment, is: Attachment) => Promise<boolean>): Comparison => async (before, after) => {
   const [was, is] = [before, after].map(attachments => (attachments ?? []) as Attachment[]);
   if (was.length !== is.length) return false;
   for (const [index, a] of was.entries()) {
-    const b = is[index];
-    if (a.id !== b.id || a.mimeType !== b.mimeType || a.size !== b.size) return false;
-    if (!(await sameEncrypted(a.filename, b.filename)) || !(await sameEncrypted(a.extra, b.extra))) return false;
+    if (!(await compare(a, is[index]))) return false;
   }
   return true;
 };
+
+const sameDescription = async (a: Attachment, b: Attachment) =>
+  a.mimeType === b.mimeType && a.size === b.size
+  && await sameEncrypted(a.filename, b.filename) && await sameEncrypted(a.extra, b.extra);
+
+const sameAttachments = everyAttachment(async (a, b) => a.id === b.id && await sameDescription(a, b));
 
 // The fields of the bodies in sealedBody.ts, apart from what says which state it is and when it was
 // made. showPreview isn't among them: each device has its own
@@ -123,6 +130,147 @@ async function changedFields<Item extends object>(fields: Partial<Record<keyof I
     if (!(await compare(before[field], after[field]))) changed.push(field);
   }
   return changed;
+}
+
+// ---------------------------------------------------------------- What history has of a note
+
+type Kept = Pick<NoteVersion, 'content' | 'tags' | 'attachments' | 'wordWrap' | 'syntaxLanguage' | 'color' | 'extra'>;
+
+/** What a version holds of a note, but for its text and files. A preview isn't among it: each device has its own */
+const KEPT_FIELDS = {
+  tags: sameTags,
+  // Old notes can lack it, and then it is on
+  wordWrap: (before, after) => (before ?? true) === (after ?? true),
+  syntaxLanguage: sameName,
+  color: sameName,
+  extra: sameEncrypted,
+} satisfies Partial<Record<keyof Kept, Comparison>>;
+
+/** The bytes of a file on this device, or null if it isn't here or can't be read */
+async function bytesOf({ data }: Attachment): Promise<Uint8Array | null> {
+  const key = keyManager.getMasterKey()?.key;
+  const blob = await attachmentRepository.getBlob(data);
+  if (!key || !blob) return null;
+  try {
+    return new Uint8Array(await cryptoService.decryptBinary(JSON.parse(new TextDecoder().decode(blob)), key));
+  } catch {
+    return null;
+  }
+}
+
+const sameFiles = everyAttachment(async (a, b) => {
+  if (a.data === b.data) return true;
+  const [was, is] = [await bytesOf(a), await bytesOf(b)];
+  return !!was && !!is && was.length === is.length && was.every((byte, index) => byte === is[index]);
+});
+
+/**
+ * Whether two states of a note are the same to its history. An import gives every file an id
+ * of its own, in the text as well, so files are compared by what they hold.
+ */
+async function holdsSame(one: Kept, other: Kept): Promise<boolean> {
+  if ((await changedFields<Kept>(KEPT_FIELDS, one, other)).length > 0) return false;
+  if (await sameAttachments(one.attachments, other.attachments)) return sameEncrypted(one.content, other.content);
+  if (!(await everyAttachment(sameDescription)(one.attachments, other.attachments))) return false;
+
+  const ids = new Map(one.attachments.map(({ id }, index) => [id, other.attachments[index].id]));
+  try {
+    if (rewriteAttachmentReferences(await decrypted(one.content), ids) !== await decrypted(other.content)) return false;
+  } catch {
+    return false;
+  }
+  return sameFiles(one.attachments, other.attachments);
+}
+
+/** What `keepReplaced` is to do, looked up beforehand as a transaction can't wait for any crypto */
+interface Replacing {
+  /** The versions that the note was compared with */
+  versionKeys: string[];
+  /** Whether anything that history keeps is to be another */
+  isReplaced: boolean;
+  /** Whether history has what is replaced already */
+  isHeld: boolean;
+  /** Whether history has what takes its place */
+  isUpdatedHeld: boolean;
+}
+
+/**
+ * @param updated - What takes the note's place
+ * @throws NoteUnreadableError if the note's text can't be read, as nothing would be left of it
+ */
+export async function prepareReplacing(read: Note, updated: Note): Promise<Replacing> {
+  try {
+    await decrypted(read.content);
+  } catch (error) {
+    // Locked, nothing can be read, which says nothing about the note
+    if (!keyManager.getMasterKey()) throw new ApplicationLockedError();
+    throw new NoteUnreadableError(read.id, error instanceof Error ? error : undefined);
+  }
+
+  const versions = await versionRepository.getVersionsForNote(read.id);
+  const isReplaced = !(await holdsSame(read, updated));
+  let isHeld = false;
+  let isUpdatedHeld = false;
+  for (const version of isReplaced ? versions : []) {
+    isHeld ||= await holdsSame(read, version);
+    isUpdatedHeld ||= await holdsSame(updated, version);
+  }
+  // Locked meanwhile, some of it may have been taken for different
+  if (!keyManager.getMasterKey()) throw new ApplicationLockedError();
+  return { versionKeys: versions.map(({ versionKey }) => versionKey), isReplaced, isHeld, isUpdatedHeld };
+}
+
+/**
+ * Put a note into its history before something takes its place, unless history has it. Moves
+ * `updated` on to a number of its own then.
+ * @param current - What `readAgain` gave, as it goes into history
+ * @returns Whether that could be told: false if there are other versions now
+ */
+export async function keepReplaced(
+  tx: ChangeTransaction,
+  current: Note,
+  updated: Note,
+  { versionKeys, isReplaced, isHeld }: Replacing,
+  joined: boolean
+): Promise<boolean> {
+  const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+  const existing = await versions.index('noteId').getAll(current.id);
+  if (existing.length !== versionKeys.length || !existing.every(({ versionKey }) => versionKeys.includes(versionKey))) return false;
+  if (!isReplaced) return true;
+
+  const { version, noteVersion } = versionRepository.buildSnapshot(
+    current, { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined, hasOwnId: true }, existing, isHeld
+  );
+  if (version) await versions.add(version);
+  updated.version = noteVersion;
+  return true;
+}
+
+/**
+ * Put what took a note's place into its history as well, unless that has it, in the same
+ * transaction.
+ *
+ * Not joined, a version goes to the other devices if its key is made from its number, but that can
+ * be the number of another device's, and then only one of them gets there. So it gets one only
+ * if the note's history has no version with a number for its key, and an id otherwise.
+ * @param note - As it is stored now, with its hash or token
+ * @returns The note with the version's number
+ */
+export async function keepImported(tx: ChangeTransaction, note: Note, { isReplaced, isUpdatedHeld }: Replacing, joined: boolean): Promise<Note> {
+  if (!isReplaced || isUpdatedHeld) return note;
+
+  const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+  const existing = await versions.index('noteId').getAll(note.id);
+  const hasOwnId = existing.some(isKeyedByNumber);
+  const { version } = versionRepository.buildSnapshot(
+    note, { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined, hasOwnId }, existing, false
+  );
+  if (!version) return note;
+
+  const kept: Note = { ...note, version: version.version };
+  await versions.add(version);
+  await tx.objectStore(STORES.NOTES).put(kept);
+  return kept;
 }
 
 // ---------------------------------------------------------------- Preparing a change
@@ -375,15 +523,19 @@ export async function recordNew(note: Note): Promise<Note> {
 }
 
 /**
- * Not joined: store a new note over the one with its id, and keep nothing of that one.
- * @returns Null if this device has joined since, when the old one's chain has to go on
+ * Not joined: store a new note over the one with its id, which goes into its history.
+ * @returns Null if that one was changed since it was read, or if this device has joined,
+ *   when its chain has to go on
  */
-export async function recordNewOver(note: Note): Promise<Note | null> {
-  const prepared = await prepareNew(note, false);
-  return writeTogether(NEW_NOTE_STORES, async tx => {
-    if (await isJoinedIn(tx)) return null;
+export async function recordNewOver(read: Note, note: Note): Promise<Note | null> {
+  const made: Note = { ...note, version: read.version };
+  const replacing = await prepareReplacing(read, made);
+  const prepared = await prepareNew(made, false);
+  return writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {
+    const current = await readAgain(tx, read, prepared);
+    if (!current || !(await keepReplaced(tx, current, made, replacing, false))) return null;
     await tx.objectStore(STORES.NOTES).delete(note.id);
-    return addNew(tx, note, prepared);
+    return keepImported(tx, await addNew(tx, made, prepared), replacing, false);
   });
 }
 

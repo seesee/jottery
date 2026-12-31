@@ -9,6 +9,9 @@ use rust_i18n::t;
 use crate::password_storage::StorageBackendType;
 use crate::ui::app::App;
 
+/// What the longest text here takes at 80 columns: that something typed couldn't be saved
+const ERROR_LINES: u16 = 3;
+
 /// Render the locked screen with password input
 pub fn render_locked(app: &App, frame: &mut Frame) {
     let size = frame.area();
@@ -28,7 +31,7 @@ pub fn render_locked(app: &App, frame: &mut Frame) {
             Constraint::Length(3),  // Password field
             Constraint::Length(3),  // Confirm field
             Constraint::Length(2),  // Help text
-            Constraint::Length(3),  // Error (if any)
+            Constraint::Length(ERROR_LINES + 2),  // Error (if any)
             Constraint::Min(0),     // Remaining space
         ]
     } else {
@@ -36,7 +39,7 @@ pub fn render_locked(app: &App, frame: &mut Frame) {
             Constraint::Length(3),  // Password field
             Constraint::Length(2),  // Remember password checkbox
             Constraint::Length(3),  // Help text
-            Constraint::Length(3),  // Error (if any)
+            Constraint::Length(ERROR_LINES + 2),  // Error (if any)
             Constraint::Min(0),     // Remaining space
         ]
     };
@@ -108,6 +111,7 @@ pub fn render_locked(app: &App, frame: &mut Frame) {
         if let Some(err) = &app.error {
             let error = Paragraph::new(err.clone())
                 .style(Style::default().fg(app.color_scheme.error))
+                .wrap(Wrap { trim: true })
                 .block(Block::default().title(t!("error.generic")).borders(Borders::ALL));
             frame.render_widget(error, chunks[3]);
         }
@@ -161,8 +165,38 @@ pub fn render_locked(app: &App, frame: &mut Frame) {
         if let Some(err) = &app.error {
             let error = Paragraph::new(err.clone())
                 .style(Style::default().fg(app.color_scheme.error))
+                .wrap(Wrap { trim: true })
                 .block(Block::default().title(t!("error.generic")).borders(Borders::ALL));
             frame.render_widget(error, chunks[3]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    /// That a text would be lost has to be read to its end, in the smallest usual window.
+    #[test]
+    fn what_became_of_a_text_is_shown_in_full_in_every_language() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
+        let shown = |app: &App| {
+            let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+            terminal.draw(|frame| render_locked(app, frame)).unwrap();
+            let text: String = terminal.backend().buffer().content().iter().map(|cell| cell.symbol()).collect();
+            text.replace([' ', '│'], "")
+        };
+        for locale in rust_i18n::available_locales!() {
+            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new"];
+            for text in keys.map(|key| t!(key, locale = locale)) {
+                app.error = Some(text.to_string());
+                for is_new_database in [false, true] {
+                    app.is_new_database = is_new_database;
+                    assert!(shown(&app).contains(&text.replace(' ', "")), "{locale}: {text}");
+                }
+            }
         }
     }
 }

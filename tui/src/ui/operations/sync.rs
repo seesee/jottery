@@ -30,12 +30,14 @@ use crate::{
         },
     },
     repository::{
-        attachment::AttachmentRepository, note::date_to_outlast, sync::SyncRepository, NoteRepository,
-        NoteVersionRepository, SavedSearchRepository, VersionReason,
+        atomically, attachment::AttachmentRepository, note::date_to_outlast, sealed::SealedSyncRepository,
+        sync::{AccountConnection, SyncRepository}, NoteRepository,
+        NoteVersionRepository, SavedSearchRepository, ServersSide, Settled, VersionReason,
     },
 };
 
 use super::super::app::App;
+use crate::sealed_sync::lock::beside_others;
 
 /// Changes to ask for per pull request.
 const PULL_PAGE_SIZE: i64 = 100;
@@ -57,7 +59,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PULL_PAGES: usize = 100_000;
 
 /// The longest a server can ask this device to wait.
-const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
+pub(super) const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
 
 /// A sync that would remove this many notes asks first.
 const MASS_DELETION_THRESHOLD: usize = 10;
@@ -91,6 +93,8 @@ pub struct SyncOutcome {
     pub quota_exceeded: bool,
     /// Notes the server says to delete, waiting for the user to confirm
     pub deletions_held: usize,
+    /// Something is still to go up that a sync right after this one takes
+    pub has_work_left: bool,
     /// Changes dated too far ahead of the server's clock for it to take. They stay here,
     /// and go once this device's clock is right.
     pub clock_ahead: bool,
@@ -102,6 +106,8 @@ pub struct SyncOutcome {
     /// Why the files sent by themselves didn't all arrive, unless they were too large. The
     /// rest of the sync went ahead, but it failed. The files are still owed.
     pub blob_failure: Option<String>,
+    /// How many seconds the server wants to be left alone, though the sync got through
+    pub(crate) wait: Option<u64>,
     /// The ids of those files
     pub(crate) refused_ids: BTreeSet<String>,
     /// Whether to tell the user about those notes and files, or they've heard lately
@@ -131,7 +137,15 @@ impl SyncOutcome {
         (!messages.is_empty()).then(|| messages.join(" "))
     }
 
-    fn refuse_file(&mut self, id: String, filename: String) {
+    pub(super) fn refused_ids(&self) -> &BTreeSet<String> {
+        &self.refused_ids
+    }
+
+    pub(super) fn set_refusals_due(&mut self, is_due: bool) {
+        self.refusals_due = is_due;
+    }
+
+    pub(super) fn refuse_file(&mut self, id: String, filename: String) {
         self.refused_ids.insert(id);
         self.refused_attachments.push(filename);
     }
@@ -148,6 +162,8 @@ const REFUSAL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 pub struct Refusals {
     /// Files refused by themselves, and when. They stay owed.
     files: HashMap<String, Instant>,
+    /// What a sealed sync knows of files that didn't come
+    pub(crate) sealed_files: crate::sealed_sync::files::FileMemory,
     /// What the user last heard about, and when: the files, and how many notes
     told: Option<(Instant, BTreeSet<String>, usize)>,
 }
@@ -163,7 +179,7 @@ impl Refusals {
 
     /// Whether to tell the user what was refused: when it isn't what they last heard, or
     /// that was a while ago. If so, this counts as telling them.
-    fn due(&mut self, files: &BTreeSet<String>, notes: usize, now: Instant) -> bool {
+    pub(super) fn due(&mut self, files: &BTreeSet<String>, notes: usize, now: Instant) -> bool {
         if files.is_empty() && notes == 0 {
             return false;
         }
@@ -221,9 +237,30 @@ pub struct VaultGate {
     gate: Arc<Mutex<()>>,
     /// A sync has changed the vault since the UI last looked
     changed: Arc<AtomicBool>,
-    /// The note the user has open. Its text is in an input buffer, so a pull that
-    /// replaced the note would be overwritten by the next save.
-    open_note: Arc<Mutex<Option<String>>>,
+    open_note: Arc<Mutex<Option<NoteAsOpened>>>,
+}
+
+/// The note the user has open. Its text is in an input buffer, so a pull that replaced the note
+/// would be overwritten by the next save.
+#[derive(Debug, Clone)]
+pub struct NoteAsOpened {
+    id: String,
+    is_locked: bool,
+    is_archived: bool,
+}
+
+impl NoteAsOpened {
+    /// `shown` is the note as it was when the user opened it.
+    pub fn new(id: &str, shown: Option<&Note>) -> Self {
+        Self { id: id.to_string(), is_locked: shown.is_some_and(|note| note.locked), is_archived: shown.is_some_and(|note| note.archived) }
+    }
+
+    /// Whether a state of it is locked or archived when it wasn't as the user saw it. What they
+    /// type isn't for it any more, though they had no way to know. One that was archived when they
+    /// opened it takes what they type.
+    pub fn is_closed_by(&self, is_locked: bool, is_archived: bool) -> bool {
+        (is_locked && !self.is_locked) || (is_archived && !self.is_archived)
+    }
 }
 
 impl VaultGate {
@@ -243,12 +280,20 @@ impl VaultGate {
     }
 
     /// Say which note is open. Only call this holding the gate.
-    pub fn set_open_note(&self, note_id: Option<&str>) {
-        *self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = note_id.map(String::from);
+    pub fn set_open_note(&self, note: Option<NoteAsOpened>) {
+        *self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = note;
     }
 
-    fn note_is_open(&self, note_id: &str) -> bool {
-        self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref() == Some(note_id)
+    /// Whether a state from elsewhere is of the open note, and saving what is typed would quietly
+    /// undo it. If the state closes the note, saving puts the text in a new one instead.
+    pub(crate) fn would_be_overwritten(&self, note_id: &str, is_locked: bool, is_archived: bool) -> bool {
+        self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref()
+            .is_some_and(|open| open.id == note_id && !open.is_closed_by(is_locked, is_archived))
+    }
+
+    /// Whether any note is. Its text may need the files that it had, also if it goes into a new note
+    pub(crate) fn has_open_note(&self) -> bool {
+        self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
     }
 
     fn mark_changed(&self) {
@@ -264,17 +309,17 @@ impl VaultGate {
 /// One sync's link to the UI thread.
 #[derive(Clone, Default)]
 pub(crate) struct SyncLink {
-    gate: VaultGate,
-    cancelled: Arc<AtomicBool>,
+    pub(crate) gate: VaultGate,
+    pub(crate) cancelled: Arc<AtomicBool>,
     refused_uploads: RefusedUploads,
 }
 
 impl SyncLink {
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
+    pub(crate) fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -340,33 +385,24 @@ fn attachment_refs(crypto: &CryptoService, attachments: &[Attachment], key: &[u8
 /// the server, so every reader takes both.
 fn decrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Vec<String> {
     tags.iter()
-        .flat_map(|tag_json| {
-            let encrypted_tag: EncryptedData = serde_json::from_str(tag_json).ok()?;
-            let tag_json_str = crypto.decrypt_text(&encrypted_tag, key).ok()?;
-
-            if let Ok(tag) = serde_json::from_str::<String>(&tag_json_str) {
-                if !tag.trim().is_empty() {
-                    return Some(vec![tag]);
-                }
-            }
-
-            if let Ok(tags) = serde_json::from_str::<Vec<String>>(&tag_json_str) {
-                let valid_tags: Vec<String> = tags.into_iter()
-                    .filter(|t| !t.trim().is_empty())
-                    .collect();
-                if !valid_tags.is_empty() {
-                    return Some(valid_tags);
-                }
-            }
-
-            None
-        })
+        .filter_map(|tag| read_tags(crypto, key, tag).ok())
         .flatten()
         .collect()
 }
 
+/// The tags in one entry. Blank ones say nothing and are left out.
+fn read_tags(crypto: &CryptoService, key: &[u8; 32], entry: &str) -> Result<Vec<String>> {
+    let encrypted: EncryptedData = serde_json::from_str(entry)?;
+    let json = crypto.decrypt_text(&encrypted, key)?;
+    let tags = match serde_json::from_str::<String>(&json) {
+        Ok(tag) => vec![tag],
+        Err(_) => serde_json::from_str::<Vec<String>>(&json)?,
+    };
+    Ok(tags.into_iter().filter(|tag| !tag.trim().is_empty()).collect())
+}
+
 /// Tags as they go to the server: one ciphertext each, the form notes use.
-fn encrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Result<Vec<String>> {
+pub(crate) fn encrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Result<Vec<String>> {
     tags.iter()
         .map(|tag| {
             let tag_json = serde_json::to_string(tag)?;
@@ -374,6 +410,25 @@ fn encrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Resu
             Ok(serde_json::to_string(&encrypted_tag)?)
         })
         .collect()
+}
+
+/// Store what a server answered, if this device still has the account that was asked. It may have
+/// left it meanwhile, or joined another, also in another copy of the program: then what was
+/// answered is about notes that the account of now hasn't got.
+pub(super) fn write_for<T>(
+    conn: &Connection,
+    link: &SyncLink,
+    account: &AccountConnection,
+    change: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    link.write(|| {
+        atomically(conn, || {
+            if SyncRepository::new(conn).connection()? != *account {
+                return Err(SyncCancelled.into());
+            }
+            change()
+        })
+    })
 }
 
 /// What a sync run works with. Nothing here belongs to the terminal.
@@ -384,6 +439,8 @@ struct Run<'a> {
     client: Client,
     endpoint: String,
     api_key: String,
+    /// What this sync's answers are about
+    account: AccountConnection,
     log: &'a dyn Fn(&str),
     link: &'a SyncLink,
     /// When this sync began, for what was refused before it
@@ -391,6 +448,11 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
+    /// Store something, all of it or nothing, unless this sync was cancelled or its account left.
+    fn write<T>(&self, change: impl FnOnce() -> Result<T>) -> Result<T> {
+        write_for(self.conn, self.link, &self.account, change)
+    }
+
     fn note_repo(&self) -> NoteRepository<'_> {
         NoteRepository::new(self.conn)
     }
@@ -454,6 +516,21 @@ impl Run<'_> {
     }
 }
 
+fn read_api_key(crypto: &CryptoService, key: &[u8; 32], metadata: &SyncMetadata) -> Result<String> {
+    let encrypted_api_key = metadata.api_key.as_ref()
+        .ok_or_else(|| anyhow::anyhow!("No API key configured"))?;
+    let api_key_encrypted: EncryptedData = serde_json::from_str(encrypted_api_key)
+        .map_err(|e| anyhow::anyhow!("Invalid API key format: {}", e))?;
+    crypto.decrypt_text(&api_key_encrypted, key)
+}
+
+/// The server this vault is set up for, and this device's key there
+pub(super) fn credentials(conn: &Connection, crypto: &CryptoService, key: &[u8; 32]) -> Result<(String, String)> {
+    let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
+    let api_key = read_api_key(crypto, key, &metadata)?;
+    Ok((metadata.sync_endpoint, api_key))
+}
+
 /// Connect to the server this vault is set up for.
 fn open_run<'a>(
     conn: &'a Connection,
@@ -464,15 +541,11 @@ fn open_run<'a>(
     link: &'a SyncLink,
     now: Instant,
 ) -> Result<Run<'a>> {
-    let encrypted_api_key = metadata.api_key.as_ref()
-        .ok_or_else(|| anyhow::anyhow!("No API key configured"))?;
-    let api_key_encrypted: EncryptedData = serde_json::from_str(encrypted_api_key)
-        .map_err(|e| anyhow::anyhow!("Invalid API key format: {}", e))?;
-    let api_key = crypto.decrypt_text(&api_key_encrypted, key)?;
-
+    let api_key = read_api_key(crypto, key, metadata)?;
     let client = crate::http::client(&metadata.sync_endpoint, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
+    let account = AccountConnection::of(metadata);
 
-    Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, log, link, now })
+    Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, account, log, link, now })
 }
 
 /// A blob as it goes to the server: encrypted, wrapped in JSON, in base64.
@@ -517,7 +590,7 @@ fn version_for_sync(run: &Run<'_>, version: &crate::repository::NoteVersion) -> 
     let encrypted_content = run.crypto.encrypt_text(&version.content, run.key)?;
 
     Ok(SyncNoteVersion {
-        version_key: format!("{}:{}", version.note_id, version.version),
+        version_key: version.version_key.clone(),
         note_id: version.note_id.clone(),
         version: version.version,
         created_at: version.created_at,
@@ -530,9 +603,10 @@ fn version_for_sync(run: &Run<'_>, version: &crate::repository::NoteVersion) -> 
         show_preview: version.show_preview,
         color: version.color.clone(),
         reason: version.reason.to_string(),
-        // Hash chain fields
-        content_hash: version.content_hash.clone(),
-        parent_hash: version.parent_hash.clone(),
+        // This client has never told a server of today what these are, and one it does have
+        // is a sealed account's token
+        content_hash: None,
+        parent_hash: None,
     })
 }
 
@@ -542,7 +616,7 @@ fn with_hash(run: &Run<'_>, mut note: Note) -> Result<Note> {
     if note.content_hash.is_none() {
         let hash = run.crypto.compute_content_hash(&note, run.key);
         let chain = update_hash_chain(&hash, note.hash_chain.as_deref());
-        run.link.write(|| run.note_repo().set_first_hash(&note.id, &hash, &chain))?;
+        run.write(|| run.note_repo().set_first_hash(&note.id, &hash, &chain))?;
         note.hash_chain = Some(chain);
         note.content_hash = Some(hash);
     }
@@ -572,8 +646,13 @@ impl PushBatch {
         self.bytes += sync_note.content.len();
         self.request.notes.push(sync_note);
 
+        // A server of today knows a version only by its number, and keeps the first it gets
+        // under one. A version from a sealed account needn't be named by its number, so it
+        // stays here, unsent, until it can go by its own id
         for version in run.version_repo().get_unpushed_versions(&note.id, run.key)? {
-            self.request.versions.push(version_for_sync(run, &version)?);
+            if version.is_named_by_number() {
+                self.request.versions.push(version_for_sync(run, &version)?);
+            }
         }
 
         // A missing blob doesn't stop the push: the note syncs without it, the server
@@ -635,6 +714,12 @@ fn conflict_from_rejection(rejected: crate::models::sync::SyncRejected) -> Confl
         server_color: rejected.server_color,
         detected_at: Utc::now(),
         server_deleted_at: None,
+        server_created_at: None,
+        server_in_bin: None,
+        server_binned_at: None,
+        server_extra: None,
+        server_key_id: None,
+        server_generation: None,
         // Hash chain fields for git-like conflict detection
         server_content_hash: rejected.server_content_hash,
         server_parent_hash: rejected.server_parent_hash,
@@ -671,6 +756,12 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
         server_color: remote.color.clone(),
         detected_at: Utc::now(),
         server_deleted_at: None,
+        server_created_at: None,
+        server_in_bin: None,
+        server_binned_at: None,
+        server_extra: None,
+        server_key_id: None,
+        server_generation: None,
         server_content_hash: remote.content_hash.clone(),
         server_parent_hash: remote.parent_hash.clone(),
         server_hash_chain: remote.hash_chain.clone(),
@@ -689,7 +780,7 @@ fn push_batch(run: &Run<'_>, batch: &mut PushBatch, deletions: Vec<SyncDeletion>
     let mut response = SyncPushResponse::parse(&body).context("Failed to parse push response")?;
 
     let attachment_warnings = std::mem::take(&mut response.attachment_warnings);
-    run.link.write(|| record_push(run, batch, response, outcome))?;
+    run.write(|| record_push(run, batch, response, outcome))?;
     repair_missing_blobs(run, batch, &attachment_warnings)
 }
 
@@ -706,8 +797,6 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
 
     let accepted_ids: Vec<String> = response.accepted.iter().map(|note| note.id.clone()).collect();
     let rejected_ids: Vec<String> = response.rejected.iter().map(|note| note.id.clone()).collect();
-
-    let transaction = run.conn.unchecked_transaction()?;
 
     for accepted in &response.accepted {
         let Some(note) = pushed.get(accepted.id.as_str()) else {
@@ -773,8 +862,6 @@ fn record_push(run: &Run<'_>, batch: &PushBatch, response: SyncPushResponse, out
         .partition(|id| refused.contains(id));
     note_repo.forget_deletions(&forgotten)?;
     note_repo.mark_deletions_synced(&delivered)?;
-
-    transaction.commit()?;
     Ok(())
 }
 
@@ -814,7 +901,7 @@ fn repair_missing_blobs(run: &Run<'_>, batch: &PushBatch, warnings: &[Attachment
     if held.is_empty() {
         return Ok(());
     }
-    run.link.write(|| held.into_iter().try_for_each(|id| attachment_repo.mark_owed(id)))
+    run.write(|| held.into_iter().try_for_each(|id| attachment_repo.mark_owed(id)))
 }
 
 /// An owed blob, ready to go, and its filename.
@@ -880,7 +967,7 @@ fn push_owed_blobs(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
         match run.post("/api/v1/sync/push", &request) {
             Ok(_) => {
                 (run.log)(&format!("[Sync] Sent {} attachments by themselves", request.attachments.len()));
-                run.link.write(|| {
+                run.write(|| {
                     request.attachments.iter().try_for_each(|blob| run.attachment_repo().mark_pushed(&blob.id))
                 })?;
             }
@@ -924,7 +1011,7 @@ fn push_changes(run: &Run<'_>, metadata: &mut SyncMetadata, outcome: &mut SyncOu
     // there's a change that outlasts a deletion made elsewhere. A new note has one already.
     let first_sync = metadata.last_sync_at.is_none();
     if first_sync {
-        run.link.write(|| run.saved_search_repo().mark_all_pending())?;
+        run.write(|| run.saved_search_repo().mark_all_pending())?;
     }
 
     let mut notes = note_repo.get_pending(run.key)?.notes;
@@ -1080,9 +1167,10 @@ fn read_note_attachments(page: &PullPage<'_>, remote_note: &SyncNote) -> Result<
     Ok((note_attachments, unreadable))
 }
 
-/// What to do with a pulled note this device already has.
+/// What to do with a pulled note this device already has. For a sealed account
+/// `crate::pull_rules` says that.
 #[derive(Debug, PartialEq, Eq)]
-enum PullAction {
+enum LegacyPullAction {
     /// It's the note this device has
     Ignore,
     /// It's older than the local edit, which stays and gets pushed
@@ -1112,46 +1200,46 @@ fn differs_despite_equal_hash(local: &Note, remote: &SyncNote) -> bool {
 ///
 /// Any pull can deliver a note this device already has, so this has to be idempotent,
 /// and it must never overwrite a local edit that hasn't been pushed.
-fn decide_pull(local: &Note, remote: &SyncNote, force: bool) -> PullAction {
+fn legacy_decide_pull(local: &Note, remote: &SyncNote, force: bool) -> LegacyPullAction {
     let pending = local.needs_sync;
 
     if let (Some(local_hash), Some(remote_hash)) = (&local.content_hash, &remote.content_hash) {
         if local_hash == remote_hash {
             return if !pending && differs_despite_equal_hash(local, remote) {
-                PullAction::Take
+                LegacyPullAction::Take
             } else {
-                PullAction::Ignore
+                LegacyPullAction::Ignore
             };
         }
 
         if !pending {
-            return PullAction::Take;
+            return LegacyPullAction::Take;
         }
 
         let local_has_seen_it = local.parent_hash.as_ref() == Some(remote_hash)
             || local.hash_chain.as_ref().is_some_and(|chain| chain.contains(remote_hash));
         if local_has_seen_it {
-            return PullAction::KeepLocal;
+            return LegacyPullAction::KeepLocal;
         }
 
         let includes_local_edit = remote.hash_chain.as_ref().is_some_and(|chain| chain.contains(local_hash));
-        return if includes_local_edit { PullAction::Take } else { PullAction::Conflict };
+        return if includes_local_edit { LegacyPullAction::Take } else { LegacyPullAction::Conflict };
     }
 
     // Without hashes on both sides, the times are all there is to go on
     let remote_is_newer = remote.modified_at > local.modified_at;
 
     if pending {
-        return if remote_is_newer { PullAction::Conflict } else { PullAction::KeepLocal };
+        return if remote_is_newer { LegacyPullAction::Conflict } else { LegacyPullAction::KeepLocal };
     }
 
     let lists_differ = local.attachments.len() != remote.attachments.len();
     let gains_a_hash = local.content_hash.is_none() && remote.content_hash.is_some();
 
     if force || remote_is_newer || lists_differ || gains_a_hash {
-        PullAction::Take
+        LegacyPullAction::Take
     } else {
-        PullAction::Ignore
+        LegacyPullAction::Ignore
     }
 }
 
@@ -1189,8 +1277,15 @@ fn take_remote_note(
     }
     let complete = attachments.len() == remote_note.attachments.len();
 
-    // Capture local version BEFORE overwriting with remote
-    let _ = run.version_repo().create_version(&local_note, page.synced_at, VersionReason::Sync, run.key);
+    // Capture local version BEFORE overwriting with remote. A text that a server has is only
+    // kept if its number is free: the web app sends a note many times under one
+    // number while it's being written, and those drafts would fill the history.
+    let version_repo = run.version_repo();
+    if run.note_repo().is_unsent(&local_note.id)? {
+        version_repo.create_version(&local_note, page.synced_at, VersionReason::Sync, run.key)?;
+    } else if !version_repo.is_number_taken(&local_note)? {
+        let _ = version_repo.create_version(&local_note, page.synced_at, VersionReason::Sync, run.key);
+    }
 
     local_note.content = decrypted_content;
     local_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
@@ -1216,8 +1311,11 @@ fn take_remote_note(
     local_note.parent_hash = remote_note.parent_hash.clone();
     local_note.hash_chain = remote_note.hash_chain.clone();
     local_note.needs_sync = false;
+    local_note.only_binned = false;
+    local_note.deleted_elsewhere = false;
+    local_note.accepted_token = remote_note.content_hash.clone();
 
-    run.note_repo().store(&local_note, run.key)?;
+    run.note_repo().store_as_given(&local_note, run.key)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1257,8 +1355,9 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
     new_note.parent_hash = remote_note.parent_hash.clone();
     new_note.hash_chain = remote_note.hash_chain.clone();
     new_note.needs_sync = false;
+    new_note.accepted_token = remote_note.content_hash.clone();
 
-    run.note_repo().create(&new_note, run.key)?;
+    run.note_repo().create_as_given(&new_note, run.key)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1304,28 +1403,27 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
         return Ok(applied);
     }
 
-    match decide_pull(&local_note, &remote_note, page.force) {
-        PullAction::Ignore => {
+    match legacy_decide_pull(&local_note, &remote_note, page.force) {
+        LegacyPullAction::Ignore => {
             // A full pull that agrees with this device proves its list
             let same_list = !differs_despite_equal_hash(&local_note, &remote_note);
             if same_list && !local_note.attachments_complete && !local_note.needs_sync && unreadable == 0 {
                 let mut proven = local_note;
                 proven.attachments_complete = true;
-                run.note_repo().store(&proven, run.key)?;
+                run.note_repo().store_as_given(&proven, run.key)?;
             }
         }
-        PullAction::KeepLocal => {}
-        PullAction::Conflict => {
+        LegacyPullAction::KeepLocal => {}
+        LegacyPullAction::Conflict => {
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
-        // Its text is in an input buffer, and saving that would quietly undo this. It's
-        // a conflict the moment the user types, so it's one now.
-        PullAction::Take if run.link.gate.note_is_open(&remote_note.id) => {
+        // It's a conflict the moment the user types, so it's one now
+        LegacyPullAction::Take if run.link.gate.would_be_overwritten(&remote_note.id, remote_note.locked, remote_note.archived) => {
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
-        PullAction::Take => {
+        LegacyPullAction::Take => {
             take_remote_note(page, local_note, &remote_note, attachments, unreadable)?;
             applied.changed = true;
         }
@@ -1377,9 +1475,9 @@ fn apply_remote_version(run: &Run<'_>, server_version: &SyncNoteVersion) -> Resu
         show_preview: server_version.show_preview,
         color: server_version.color.clone(),
         reason,
-        // Hash chain fields from server
-        content_hash: server_version.content_hash.clone(),
-        parent_hash: server_version.parent_hash.clone(),
+        content_hash: None,
+        parent_hash: None,
+        extra: Default::default(),
     }, run.key)
 }
 
@@ -1444,25 +1542,40 @@ fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>, server_now
 /// gets is bounded: notes only ever go to the bin, and a pull that would take away a lot
 /// waits for the user to say whether that's expected.
 fn settle_remote_deletions(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
-    let note_repo = run.note_repo();
-    let transaction = run.conn.unchecked_transaction()?;
+    let settled = settle_held_deletions(&run.note_repo(), Utc::now(), run.key)?;
+    outcome.synced += settled.applied;
+    outcome.deletions_held = settled.waiting;
+    Ok(())
+}
+
+/// What became of the deletions that a pull held
+#[derive(Default)]
+pub(crate) struct SettledDeletions {
+    /// Notes that went to the bin
+    pub applied: usize,
+    /// Notes that the user is asked about
+    pub waiting: usize,
+}
+
+/// The same for either kind of sync, in the caller's transaction.
+pub(crate) fn settle_held_deletions(note_repo: &NoteRepository<'_>, now: DateTime<Utc>, key: &[u8; 32]) -> Result<SettledDeletions> {
+    let mut settled = SettledDeletions::default();
 
     // What's gone lately counts, or a server could stay under the limit on every sync.
     // What's been asked about stays asked, or taking some of it away would free the rest.
     let held = note_repo.count_held_deletions()?;
-    let window_start = Utc::now() - chrono::Duration::hours(MASS_DELETION_WINDOW_HOURS);
+    let window_start = now - chrono::Duration::hours(MASS_DELETION_WINDOW_HOURS);
     let lately = note_repo.count_arrived_in_bin_since(window_start)?;
 
     if held > 0 && (note_repo.has_unanswered_deletions()? || held + lately >= MASS_DELETION_THRESHOLD) {
         note_repo.mark_held_deletions_asked()?;
-        outcome.deletions_held = held;
+        settled.waiting = held;
     } else {
-        outcome.synced += note_repo.apply_held_deletions()?;
+        settled.applied = note_repo.apply_held_deletions(now)?;
     }
 
-    note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(REMOTE_DELETION_RETENTION_DAYS))?;
-    transaction.commit()?;
-    Ok(())
+    note_repo.purge_remote_deletions(now - chrono::Duration::days(REMOTE_DELETION_RETENTION_DAYS), key)?;
+    Ok(settled)
 }
 
 /// Store the saved searches of a pull. A live row has to open with this vault's key, as
@@ -1483,7 +1596,7 @@ fn apply_remote_saved_searches(
             continue;
         }
 
-        repo.apply(&search, false, Some(synced_at))?;
+        repo.apply_stored(&search, false, Some(synced_at))?;
     }
 
     Ok(())
@@ -1514,7 +1627,7 @@ fn push_saved_searches(run: &Run<'_>, server_now: Option<DateTime<Utc>>, outcome
     }
 
     let now = Utc::now();
-    run.link.write(|| {
+    run.write(|| {
         let repo = run.saved_search_repo();
         request.saved_searches.iter().try_for_each(|search| repo.mark_pushed(search, now))
     })
@@ -1555,13 +1668,15 @@ fn fetch_missing_blobs(run: &Run<'_>, limit: usize) {
 
         match fetch_blob(run, &attachment.id) {
             Ok(Some(data)) => {
-                let stored = run.link.write(|| {
+                let stored = run.write(|| {
                     let attachment_repo = run.attachment_repo();
                     attachment_repo.store(&attachment.id, &attachment.filename, &attachment.mime_type, attachment.size, &data, run.key)?;
                     attachment_repo.mark_pushed(&attachment.id)
                 });
-                if let Err(e) = stored {
-                    tracing::warn!("Could not store attachment {}: {e}", attachment.id);
+                match stored {
+                    Err(e) if e.is::<SyncCancelled>() => return,
+                    Err(e) => tracing::warn!("Could not store attachment {}: {e}", attachment.id),
+                    Ok(()) => {}
                 }
             }
             Ok(None) => tracing::warn!("The server has no usable file for attachment {}", attachment.id),
@@ -1642,10 +1757,8 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
         let attachment_data = read_blobs(run, &response.attachments);
         let page = PullPage { run, attachment_data: &attachment_data, synced_at: response.synced_at, force };
 
-        let restarting = run.link.write(|| {
-            // A page applies whole or not at all, along with the position it moves to
-            let transaction = run.conn.unchecked_transaction()?;
-
+        let restarting = run.write(|| {
+            // A page applies whole or not at all, along with the position it moves to.
             // A note that can't be read costs that note, not the sync. Stopping here
             // would hold the cursor back and block every later change for good.
             for remote_note in response.notes {
@@ -1681,7 +1794,6 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
             let restarting = cursor_mode && std::mem::take(&mut full_pull_owed);
 
             if restarting {
-                transaction.commit()?;
                 return Ok(true);
             }
 
@@ -1698,7 +1810,6 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
                 request.offset = Some(request.offset.unwrap_or(0) + page_note_count);
             }
 
-            transaction.commit()?;
             Ok(false)
         })?;
 
@@ -1723,14 +1834,17 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
 /// What a finished sync leaves for the running app.
 pub struct SyncReport {
     pub outcome: SyncOutcome,
-    pub inbox_items: Vec<InboxItem>,
+    /// None if that isn't known
+    pub inbox_items: Option<Vec<InboxItem>>,
     /// A password change still owes the server a new wrapping of the key
     pub server_key_stale: bool,
     /// What the user needs to hear about the server's copy of the key, if anything
     pub server_key_notice: Option<String>,
 }
 
-/// Push and pull everything, working only with the database.
+/// Push and pull everything, working only with the database. Every sync comes through here, and
+/// this is the one place that chooses which: a device that has joined a sealed account never runs
+/// what is below, nor any other device what `sealed_sync` does.
 ///
 /// An error says what was too large as well, because the outcome that would is lost.
 fn sync_vault(
@@ -1742,6 +1856,16 @@ fn sync_vault(
     link: &SyncLink,
     now: Instant,
 ) -> Result<SyncReport> {
+    // Held until this ends, so that the device can't join meanwhile. A sealed sync has its own.
+    let lock = beside_others(conn);
+    if SealedSyncRepository::new(conn).is_joined()? {
+        drop(lock);
+        return super::sealed::sync_sealed_vault(conn, crypto, key, force, log, link, now);
+    }
+    let Some(_lock) = lock else {
+        return Err(super::sealed::another_is_syncing());
+    };
+
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     let run = open_run(conn, crypto, key, &metadata, log, link, now)?;
     if force {
@@ -1760,7 +1884,7 @@ fn sync_vault(
 
     match result {
         Ok((inbox_items, server_key_stale)) => {
-            Ok(SyncReport { outcome, inbox_items, server_key_stale, server_key_notice: None })
+            Ok(SyncReport { outcome, inbox_items: Some(inbox_items), server_key_stale, server_key_notice: None })
         }
         Err(e) => Err(match outcome.too_large_message() {
             // As context, so that callers can still tell which error it is
@@ -1782,7 +1906,7 @@ fn push_and_pull(
 ) -> Result<(Vec<InboxItem>, bool)> {
     push_changes(run, &mut metadata, outcome)?;
     let pulled = pull_changes(run, &mut metadata, force, outcome)?;
-    run.link.write(|| settle_remote_deletions(run, outcome))?;
+    run.write(|| settle_remote_deletions(run, outcome))?;
 
     // The server's time at the start of the pull
     let server_now = metadata.last_pull_at;
@@ -1795,7 +1919,7 @@ fn push_and_pull(
     // last_sync_at stays on this device's clock. The pull position in last_pull_at
     // is the server's.
     metadata.last_sync_at = Some(Utc::now());
-    run.link.write(|| {
+    run.write(|| {
         // The next sync isn't a first one, and only sends what's marked
         run.note_repo().mark_undelivered_pending(&outcome.undelivered)?;
         run.sync_repo().record_finished_sync(&metadata)
@@ -1843,10 +1967,18 @@ pub struct BackgroundSync {
     cancelled: Arc<AtomicBool>,
     force: bool,
     #[cfg(test)]
+    pub(crate) is_server_key_checked: bool,
+    #[cfg(test)]
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl BackgroundSync {
+    /// Its thread, for a test that waits for its end.
+    #[cfg(test)]
+    pub(crate) fn thread(&mut self) -> std::thread::JoinHandle<()> {
+        self.thread.take().unwrap()
+    }
+
     /// Wait up to `patience` for it to finish, dropping the result.
     pub fn wait(&self, patience: Duration) {
         let _ = self.receiver.recv_timeout(patience);
@@ -1891,6 +2023,8 @@ fn start_background_sync(
         receiver,
         cancelled,
         force,
+        #[cfg(test)]
+        is_server_key_checked: app.server_key_check_owed,
         #[cfg(test)]
         thread: Some(thread),
     });
@@ -1944,7 +2078,9 @@ pub fn poll_background_sync(app: &mut App) {
 fn finish_background_sync(app: &mut App, result: Result<SyncReport>, force: bool) {
     match result {
         Ok(report) => {
-            app.inbox_items = report.inbox_items;
+            if let Some(items) = report.inbox_items {
+                app.inbox_items = items;
+            }
             app.server_key_check_owed = false;
             report_finished_sync(app, &report.outcome, force, report.server_key_notice);
         }
@@ -2042,6 +2178,16 @@ pub(crate) fn report_finished_sync(
     let failure = outcome.blob_failure.as_ref().map(|error| failure_message(error, force));
     app.notify(failure.clone().unwrap_or(status_msg));
     report_problems(app, outcome, server_key_notice, failure, reload_failure);
+    if let Some(seconds) = outcome.wait {
+        app.sync_paused_until = Some(Instant::now() + Duration::from_secs(seconds));
+    }
+
+    // Only once, or a server that always leaves something would be asked without end. After that
+    // it waits for the next change or timer
+    app.sync_follows_up = outcome.has_work_left && !app.sync_follows_up;
+    if app.sync_follows_up {
+        app.sync_requested = Some(app.sync_requested.unwrap_or(false));
+    }
 
     // A disabled account gets its stream back when it's turned on again
     if app.sse_gave_up {
@@ -2066,6 +2212,9 @@ fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
             app.sync_paused_until = Some(Instant::now() + ACCOUNT_DISABLED_PAUSE);
         }
         Some(SyncRefused::QuotaExceeded(_) | SyncRefused::TooLarge(_)) | None => {}
+    }
+    if super::sealed::is_another_syncing(error) {
+        app.sync_requested = Some(force || app.sync_requested.unwrap_or(false));
     }
 
     let message = failure_message(error, force);
@@ -2109,7 +2258,7 @@ fn report_problems(
 /// Accept what the server said about a large number of deletions: they go to the bin.
 pub fn apply_held_deletions(app: &mut App) -> Result<()> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
-    let moved = NoteRepository::new(db.connection()).apply_held_deletions()?;
+    let moved = NoteRepository::new(db.connection()).apply_held_deletions(Utc::now())?;
 
     app.held_deletions = 0;
     super::notes::load_notes(app)?;
@@ -2120,7 +2269,8 @@ pub fn apply_held_deletions(app: &mut App) -> Result<()> {
 /// Refuse a large number of deletions: the notes stay, and go back to the server.
 pub fn refuse_held_deletions(app: &mut App) -> Result<()> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
-    NoteRepository::new(db.connection()).refuse_held_deletions()?;
+    let key = app.key.as_ref().ok_or_else(|| anyhow::anyhow!("Encryption key not available"))?;
+    NoteRepository::new(db.connection()).refuse_held_deletions(key)?;
 
     app.held_deletions = 0;
     if app.settings.sync_enabled {
@@ -2157,7 +2307,9 @@ fn perform_sync_at(app: &mut App, force: bool, now: Instant) -> Result<SyncOutco
 
     let link = SyncLink { refused_uploads: app.refused_uploads.clone(), ..Default::default() };
     let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link, now)?;
-    app.inbox_items = report.inbox_items;
+    if let Some(items) = report.inbox_items {
+        app.inbox_items = items;
+    }
 
     // Reload notes to ensure UI is up to date
     super::notes::load_notes(app)?;
@@ -2180,14 +2332,21 @@ pub fn fetch_all_missing_blobs(app: &App) -> Result<usize> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
     let key = app.key.as_ref().ok_or_else(|| anyhow::anyhow!("Encryption key not available"))?;
 
-    let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
     let link = SyncLink::default();
-    let log = |_: &str| {};
-    let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
-
-    let before = run.attachment_repo().list_missing_blobs()?.len();
-    fetch_missing_blobs(&run, usize::MAX);
-    Ok(before - run.attachment_repo().list_missing_blobs()?.len())
+    let files = AttachmentRepository::new(db.connection());
+    let before = files.list_missing_blobs()?.len();
+    let lock = beside_others(db.connection());
+    if SealedSyncRepository::new(db.connection()).is_joined()? {
+        drop(lock);
+        super::sealed::fetch_files(db.connection(), &app.crypto, key, &link)?;
+    } else {
+        let _lock = lock.ok_or_else(super::sealed::another_is_syncing)?;
+        let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
+        let log = |_: &str| {};
+        let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
+        fetch_missing_blobs(&run, usize::MAX);
+    }
+    Ok(before.saturating_sub(files.list_missing_blobs()?.len()))
 }
 
 /// Open conflict resolution for a note
@@ -2213,8 +2372,11 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
     // Decrypt server content
-    let encrypted_content: crate::crypto::EncryptedData = serde_json::from_str(&conflict_data.server_content)?;
-    let server_content = app.crypto.decrypt_text(&encrypted_content, key)?;
+    let server_content = if conflict_data.is_deletion() {
+        String::new()
+    } else {
+        app.crypto.decrypt_text(&serde_json::from_str(&conflict_data.server_content)?, key)?
+    };
 
     // Decrypt server tags
     let server_tags = decrypt_tags(&app.crypto, key, &conflict_data.server_tags);
@@ -2268,6 +2430,8 @@ fn build_on_server_version(crypto: &CryptoService, key: &[u8; 32], note: &mut No
     note.modified_at = date_to_outlast(conflict.server_deleted_at);
     note.version = note.version.max(conflict.server_version) + 1;
     note.needs_sync = true;
+    note.only_binned = false;
+    note.accepted_token = conflict.server_content_hash.clone();
 }
 
 /// The server's attachment list from a conflict, and whether all of it could be read.
@@ -2287,6 +2451,39 @@ fn server_attachments(crypto: &CryptoService, key: &[u8; 32], conflict: &Conflic
     (attachments, complete)
 }
 
+/// The server's side of a conflict, once this device has joined a sealed account, or None
+/// if the note was deleted for good there. A part that can't be read is an error: a token on
+/// what's left would take the rest away everywhere.
+pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Result<Option<ServersSide>> {
+    if conflict.is_deletion() {
+        return Ok(None);
+    }
+    let content = crypto.decrypt_text(&serde_json::from_str(&conflict.server_content)?, key)?;
+    let tags = conflict.server_tags.iter()
+        .map(|entry| read_tags(crypto, key, entry))
+        .collect::<Result<Vec<_>>>()
+        .context("Some of the server's tags can't be read")?
+        .concat();
+    let (attachments, complete) = server_attachments(crypto, key, conflict);
+    if !complete {
+        anyhow::bail!("Some of the server's attachments can't be read");
+    }
+    let extra = conflict.server_key_id.is_some()
+        .then(|| crate::repository::sealed::read_extra(crypto, conflict.server_extra.as_deref(), key))
+        .transpose()?;
+    Ok(Some(ServersSide { content, tags, attachments, extra }))
+}
+
+/// The same as it's on screen, without what can't be read of its tags
+fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> ServersSide {
+    ServersSide {
+        content: app.conflict_server_content.clone(),
+        tags: app.conflict_server_tags.clone(),
+        attachments,
+        extra: None,
+    }
+}
+
 /// When the server deleted a note in conflict, if it has. A sync can hear of that while
 /// the conflict is open on screen.
 fn stored_server_deletion(sync_repo: &SyncRepository<'_>, note_id: &str) -> Result<Option<DateTime<Utc>>> {
@@ -2297,7 +2494,7 @@ fn stored_server_deletion(sync_repo: &SyncRepository<'_>, note_id: &str) -> Resu
 
 /// Resolve conflict by keeping local version
 /// Clears conflict status and marks note for sync
-pub fn resolve_keep_local(app: &mut App) -> Result<()> {
+pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2309,26 +2506,45 @@ pub fn resolve_keep_local(app: &mut App) -> Result<()> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
-    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-    let transaction = db.connection().unchecked_transaction()?;
-    if let Some(mut note) = note_repo.get(&note_id, key)? {
-        build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
-        note_repo.store(&note, key)?;
-    }
-    sync_repo.clear_conflict(&note_id)?;
-    transaction.commit()?;
+    let settled = atomically(db.connection(), || {
+        if note_repo.is_joined()? {
+            return note_repo.settle_conflict(&note_id, &conflict_data, key, |note, conflict| {
+                // The server keeps no version of what it has, so once this side replaces it there,
+                // nobody has the other. One that can't be read couldn't be read in the history either
+                match servers_side(&app.crypto, key, &conflict) {
+                    Ok(Some(side)) => {
+                        let theirs = state_of_servers_side(&conflict, side);
+                        NoteVersionRepository::new(db.connection()).keep_state(&theirs, Utc::now(), key)?;
+                    }
+                    Ok(None) => {} // A deletion says nothing
+                    Err(e) => tracing::warn!("The other side of the conflict of note {note_id} can't be read: {e}"),
+                }
+                note_repo.settle_for_mine(note, &conflict, key)
+            });
+        }
+        conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
+        if let Some(mut note) = note_repo.get(&note_id, key)? {
+            if !conflict_data.is_deletion() {
+                // As above, with what was shown
+                let (attachments, _) = server_attachments(&app.crypto, key, &conflict_data);
+                let theirs = state_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
+                NoteVersionRepository::new(db.connection()).keep_servers_side(&theirs, &note, Utc::now(), key)?;
+            }
+            build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
+            note_repo.store_as_given(&note, key)?;
+        }
+        sync_repo.clear_conflict(&note_id)?;
+        Ok(Settled::Done(()))
+    })?;
 
-    // Clear conflict state in app
-    clear_conflict_state(app);
-    super::notes::load_notes(app)?;
-
-    Ok(())
+    leave_conflict(app, &note_id, &settled)?;
+    Ok(settled)
 }
 
 /// Resolve conflict by keeping server version
 /// Replaces local content with server version and clears conflict
-pub fn resolve_keep_server(app: &mut App) -> Result<()> {
+pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2340,73 +2556,94 @@ pub fn resolve_keep_server(app: &mut App) -> Result<()> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
-    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
     let version_repo = NoteVersionRepository::new(db.connection());
 
-    let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
-
-    let transaction = db.connection().unchecked_transaction()?;
-
-    // Get the local note to save a version before overwriting
-    if let Some(local_note) = note_repo.get(&note_id, key)? {
-        // Create version snapshot of local before overwriting
-        let _ = version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key);
-
-        // Create updated note with server content (already decrypted in conflict_server_content)
-        let mut updated_note = local_note.clone();
-        updated_note.content = app.conflict_server_content.clone();
-        updated_note.tags = app.conflict_server_tags.clone();
-        updated_note.attachments = attachments.clone();
-        updated_note.attachments_complete = complete;
-        // The server may have deleted the note since. The user chose to keep it, so it goes
-        // up again, dated to come back. Not from the bin, though: another device's bin
-        // needn't have it back.
-        let gone_from_server = conflict_data.server_deleted_at.is_some() && !local_note.deleted;
-        updated_note.modified_at = if gone_from_server {
-            date_to_outlast(conflict_data.server_deleted_at)
-        } else {
-            conflict_data.server_modified_at
-        };
-        updated_note.synced_at = Some(Utc::now());
-        updated_note.version = conflict_data.server_version;
-        updated_note.pinned = conflict_data.server_pinned;
-        updated_note.archived = conflict_data.server_archived;
-        updated_note.archived_at = conflict_data.server_archived_at;
-        updated_note.locked = conflict_data.server_locked;
-        updated_note.locked_at = conflict_data.server_locked_at;
-        if let Some(ref lang) = conflict_data.server_syntax_language {
-            updated_note.set_syntax_name(lang);
+    let settled = atomically(db.connection(), || {
+        if note_repo.is_joined()? {
+            return note_repo.settle_conflict(&note_id, &conflict_data, key, |local_note, conflict| {
+                version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
+                match servers_side(&app.crypto, key, &conflict)? {
+                    Some(side) => note_repo.settle_for_servers_side(&local_note, side, &conflict, key),
+                    None => note_repo.settle_for_deletion(local_note, &conflict, key),
+                }
+            });
         }
-        if let Some(wrap) = conflict_data.server_word_wrap {
-            updated_note.word_wrap = wrap;
+        if conflict_data.is_deletion() {
+            // From an account this device has left. It has no text, so the one here goes into
+            // history, and into the bin for its 30 days from now
+            if let Some(local_note) = note_repo.get(&note_id, key)? {
+                version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
+                note_repo.delete(&note_id, key)?;
+                note_repo.start_days_in_bin(&note_id)?;
+            }
+            sync_repo.clear_conflict(&note_id)?;
+            return Ok(Settled::Done(()));
         }
-        updated_note.show_preview = conflict_data.server_show_preview;
-        updated_note.color = conflict_data.server_color.clone();
-        // It's the server's note now, history and all, so there's nothing else to push
-        updated_note.content_hash = conflict_data.server_content_hash.clone();
-        updated_note.parent_hash = conflict_data.server_parent_hash.clone();
-        updated_note.hash_chain = conflict_data.server_hash_chain.clone();
-        updated_note.needs_sync = gone_from_server;
+        conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
+        let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
 
-        note_repo.store(&updated_note, key)?;
-    }
+        // Get the local note to save a version before overwriting
+        if let Some(local_note) = note_repo.get(&note_id, key)? {
+            // Create version snapshot of local before overwriting, or leave it as it is
+            version_repo.create_version(&local_note, Utc::now(), VersionReason::Sync, key)?;
 
-    // Clear conflict status
-    sync_repo.clear_conflict(&note_id)?;
-    transaction.commit()?;
+            // Create updated note with server content (already decrypted in conflict_server_content)
+            let mut updated_note = local_note.clone();
+            updated_note.content = app.conflict_server_content.clone();
+            updated_note.tags = app.conflict_server_tags.clone();
+            updated_note.attachments = attachments.clone();
+            updated_note.attachments_complete = complete;
+            // The server may have deleted the note since. The user chose to keep it, so it goes
+            // up again, dated to come back. Not from the bin, though: another device's bin
+            // needn't have it back.
+            let gone_from_server = conflict_data.server_deleted_at.is_some() && !local_note.deleted;
+            updated_note.modified_at = if gone_from_server {
+                date_to_outlast(conflict_data.server_deleted_at)
+            } else {
+                conflict_data.server_modified_at
+            };
+            updated_note.synced_at = Some(Utc::now());
+            updated_note.version = conflict_data.server_version;
+            updated_note.pinned = conflict_data.server_pinned;
+            updated_note.archived = conflict_data.server_archived;
+            updated_note.archived_at = conflict_data.server_archived_at;
+            updated_note.locked = conflict_data.server_locked;
+            updated_note.locked_at = conflict_data.server_locked_at;
+            if let Some(ref lang) = conflict_data.server_syntax_language {
+                updated_note.set_syntax_name(lang);
+            }
+            if let Some(wrap) = conflict_data.server_word_wrap {
+                updated_note.word_wrap = wrap;
+            }
+            updated_note.show_preview = conflict_data.server_show_preview;
+            updated_note.color = conflict_data.server_color.clone();
+            // It's the server's note now, history and all, so there's nothing else to push
+            updated_note.content_hash = conflict_data.server_content_hash.clone();
+            updated_note.parent_hash = conflict_data.server_parent_hash.clone();
+            updated_note.hash_chain = conflict_data.server_hash_chain.clone();
+            updated_note.needs_sync = gone_from_server;
+            updated_note.only_binned = false;
+            updated_note.accepted_token = conflict_data.server_content_hash.clone();
+            updated_note.deleted_elsewhere = conflict_data.server_deleted_at.is_some() && local_note.deleted;
 
-    // Clear conflict state in app and reload notes
-    clear_conflict_state(app);
-    super::notes::load_notes(app)?;
+            note_repo.store_as_given(&updated_note, key)?;
+        }
 
-    Ok(())
+        // Clear conflict status
+        sync_repo.clear_conflict(&note_id)?;
+        Ok(Settled::Done(()))
+    })?;
+
+    leave_conflict(app, &note_id, &settled)?;
+    Ok(settled)
 }
 
 /// Resolve conflict by keeping both versions.
 ///
 /// The server's version becomes a new note and the local edit stays where it is, on top
-/// of what the server has. Both are pending, so both reach every device.
-pub fn resolve_keep_both(app: &mut App) -> Result<String> {
+/// of what the server has. Both are pending, so both reach every device. The outcome has the
+/// new note's id, or None if there's nothing to copy because the server deleted the note.
+pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
     let note_id = app.conflict_note_id.clone()
         .ok_or_else(|| anyhow::anyhow!("No conflict being resolved"))?;
 
@@ -2418,48 +2655,87 @@ pub fn resolve_keep_both(app: &mut App) -> Result<String> {
 
     let note_repo = NoteRepository::new(db.connection());
     let sync_repo = SyncRepository::new(db.connection());
-    conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-    let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
+    let settled = atomically(db.connection(), || {
+        if note_repo.is_joined()? {
+            return note_repo.settle_conflict(&note_id, &conflict_data, key, |local_note, conflict| {
+                let copy = servers_side(&app.crypto, key, &conflict)?
+                    .map(|side| copy_of_servers_side(&conflict, side));
+                if let Some(copy) = &copy {
+                    note_repo.create(copy, key)?;
+                }
+                note_repo.settle_for_mine(local_note, &conflict, key)?;
+                Ok(copy.map(|copy| copy.id))
+            });
+        }
+        conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
 
-    // Create a new note from the server version
-    let mut new_note = Note::new(app.conflict_server_content.clone());
-    new_note.tags = app.conflict_server_tags.clone();
-    new_note.attachments = attachments.clone();
-    new_note.attachments_complete = complete;
-    new_note.pinned = conflict_data.server_pinned;
-    new_note.archived = conflict_data.server_archived;
-    new_note.archived_at = conflict_data.server_archived_at;
-    new_note.locked = conflict_data.server_locked;
-    new_note.locked_at = conflict_data.server_locked_at;
-    if let Some(ref lang) = conflict_data.server_syntax_language {
-        new_note.set_syntax_name(lang);
-    }
-    if let Some(wrap) = conflict_data.server_word_wrap {
-        new_note.word_wrap = wrap;
-    }
-    new_note.show_preview = conflict_data.server_show_preview;
-    new_note.color = conflict_data.server_color.clone();
+        // Create a new note from the server version, if there is one: an account this device
+        // has left can have found a deletion
+        let mut copy_id = None;
+        if !conflict_data.is_deletion() {
+            let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
+            let mut new_note = copy_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
+            new_note.attachments_complete = complete;
+            note_repo.create(&new_note, key)?;
+            copy_id = Some(new_note.id);
+        }
 
-    let new_note_id = new_note.id.clone();
+        if let Some(mut local_note) = note_repo.get(&note_id, key)? {
+            build_on_server_version(&app.crypto, key, &mut local_note, &conflict_data);
+            note_repo.store_as_given(&local_note, key)?;
+        }
 
-    let transaction = db.connection().unchecked_transaction()?;
-    note_repo.create(&new_note, key)?;
+        // Clear conflict status on the original note
+        sync_repo.clear_conflict(&note_id)?;
+        Ok(Settled::Done(copy_id))
+    })?;
 
-    if let Some(mut local_note) = note_repo.get(&note_id, key)? {
-        build_on_server_version(&app.crypto, key, &mut local_note, &conflict_data);
-        note_repo.store(&local_note, key)?;
-    }
+    leave_conflict(app, &note_id, &settled)?;
+    Ok(settled)
+}
 
-    // Clear conflict status on the original note
-    sync_repo.clear_conflict(&note_id)?;
-    transaction.commit()?;
-
-    // Clear conflict state in app and reload notes
+/// Close the conflict screen, or show the conflict as it is by now if it changed.
+fn leave_conflict<T>(app: &mut App, note_id: &str, settled: &Settled<T>) -> Result<()> {
     clear_conflict_state(app);
     super::notes::load_notes(app)?;
+    if matches!(settled, Settled::Changed) {
+        open_conflict_resolution(app, note_id)?;
+    }
+    Ok(())
+}
 
-    Ok(new_note_id)
+/// A new note that says what the server's side of a conflict does
+pub(crate) fn copy_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
+    let mut copy = Note::new(side.content);
+    copy.tags = side.tags;
+    copy.attachments = side.attachments;
+    copy.extra = side.extra.unwrap_or_default();
+    copy.pinned = conflict.server_pinned;
+    copy.archived = conflict.server_archived;
+    copy.archived_at = conflict.server_archived_at;
+    copy.locked = conflict.server_locked;
+    copy.locked_at = conflict.server_locked_at;
+    if let Some(lang) = &conflict.server_syntax_language {
+        copy.set_syntax_name(lang);
+    }
+    if let Some(wrap) = conflict.server_word_wrap {
+        copy.word_wrap = wrap;
+    }
+    copy.show_preview = conflict.server_show_preview;
+    copy.color = conflict.server_color.clone();
+    copy
+}
+
+/// The server's side of a conflict as a state of the note, for its history
+pub(crate) fn state_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
+    Note {
+        id: conflict.note_id.clone(),
+        version: conflict.server_version,
+        content_hash: conflict.server_content_hash.clone(),
+        parent_hash: conflict.server_parent_hash.clone(),
+        ..copy_of_servers_side(conflict, side)
+    }
 }
 
 /// Clear conflict resolution state in app
@@ -2488,6 +2764,9 @@ mod tests {
     use crate::models::sync::SyncMetadata;
     use chrono::{DateTime, TimeZone, Utc};
     use crate::test_support::{read_request, Request};
+
+    /// Joining a sealed account, or leaving this one, while one of these syncs runs
+    mod another_account;
     use serde_json::{json, Value};
     use std::io::Write;
     use std::net::TcpListener;
@@ -2858,9 +3137,7 @@ mod tests {
 
     /// An unlocked app whose sync settings point at `endpoint`.
     fn app_connected_to(endpoint: &str) -> App {
-        let dir = std::env::temp_dir().join(format!("jottery-sync-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut app = App::new(dir.join("test.db"), None).unwrap();
+        let mut app = App::in_test_folder();
         let db = Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap();
 
         let api_key = app.crypto.encrypt_text("device-api-key", key()).unwrap();
@@ -2880,13 +3157,10 @@ mod tests {
     /// An unlocked app syncing in the background, as the terminal app does. A second
     /// connection needs a database on disk.
     fn app_syncing_in_background(endpoint: &str) -> App {
-        let dir = std::env::temp_dir().join(format!("jottery-sync-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("test.db");
         let password = uuid::Uuid::new_v4().to_string();
 
-        let mut app = App::new(path.clone(), None).unwrap();
-        let db = Database::open(&path, &password).unwrap();
+        let mut app = App::in_test_folder();
+        let db = Database::open(&app.db_path, &password).unwrap();
         let api_key = app.crypto.encrypt_text("device-api-key", key()).unwrap();
         SyncRepository::new(db.connection()).update_metadata(&SyncMetadata {
             api_key: Some(serde_json::to_string(&api_key).unwrap()),
@@ -3482,7 +3756,7 @@ mod tests {
 
         let mut edited = stale.clone();
         edited.content = "Saved after the push read it".to_string();
-        repo.store(&edited, key()).unwrap();
+        repo.store_as_given(&edited, key()).unwrap();
 
         let link = SyncLink::default();
         let log = |_: &str| {};
@@ -3509,7 +3783,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         repo.create(&note, key()).unwrap();
-        repo.store(&note, key()).unwrap();
+        repo.store_as_given(&note, key()).unwrap();
 
         let mut remote = remote_notes(1).remove(0);
         remote["content"] = json!(encrypted("Changed elsewhere"));
@@ -3517,7 +3791,7 @@ mod tests {
         remote["hashChain"] = json!(["remote-hash", "local-hash"]);
         server.script(vec![cursor_page(vec![remote], "c1", false)]);
 
-        app.sync_gate.set_open_note(Some(&note.id));
+        app.sync_gate.set_open_note(Some(NoteAsOpened::new(&note.id, None)));
         trigger_sync(&mut app);
         finish_background_sync_now(&mut app);
 
@@ -3526,6 +3800,47 @@ mod tests {
         assert_eq!(stored.content, "As opened");
         let sync = SyncRepository::new(db.connection()).get_note_sync(&note.id).unwrap().unwrap();
         assert!(sync.conflict_data.is_some());
+    }
+
+    /// It's as it arrived, and what was typed goes into a new note: the open one can't take it.
+    #[test]
+    fn a_pull_that_locks_or_archives_an_open_note_is_stored() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for closed in ["locked", "archived"] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_syncing_in_background(&server.endpoint);
+            let note = Note { id: note_id(0), needs_sync: false, content_hash: Some("local-hash".to_string()), ..Note::new("As opened".to_string()) };
+            NoteRepository::new(app.db.as_ref().unwrap().connection()).create_as_given(&note, key()).unwrap();
+            super::super::notes::load_notes(&mut app).unwrap();
+            let mut remote = remote_notes(1).remove(0);
+            remote["content"] = json!(encrypted("As it arrived"));
+            remote["contentHash"] = json!("remote-hash");
+            remote["hashChain"] = json!(["remote-hash", "local-hash"]);
+            remote[closed] = json!(true);
+            // One change after another, the second of a note that is locked or archived here by then
+            let mut first = remote.clone();
+            first["content"] = json!(encrypted("In between"));
+            first["contentHash"] = json!("first-hash");
+            first["hashChain"] = json!(["first-hash", "local-hash"]);
+            remote["hashChain"] = json!(["remote-hash", "first-hash", "local-hash"]);
+            server.script(vec![cursor_page(vec![first], "c1", true), cursor_page(vec![remote], "c2", false)]);
+
+            app.handle_key(KeyEvent::from(KeyCode::Char('t'))).unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Esc)).unwrap();
+            app.note_input = "Typed for an hour".to_string();
+            trigger_sync(&mut app);
+            finish_background_sync_now(&mut app);
+            app.settings.sync_enabled = false;
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))).unwrap();
+
+            let conn = app.db.as_ref().unwrap().connection();
+            let mut notes = NoteRepository::new(conn).list_not_deleted(key()).unwrap().notes;
+            notes.sort_by_key(|other| other.id != note.id);
+            let states: Vec<_> = notes.iter().map(|note| (note.content.as_str(), note.locked || note.archived, note.needs_sync)).collect();
+            assert_eq!(states, [("As it arrived", true, false), ("Typed for an hour", false, true)], "{closed}");
+            assert!(SyncRepository::new(conn).get_note_sync(&note.id).unwrap().is_none_or(|sync| sync.conflict_data.is_none()), "{closed}");
+            assert_eq!(app.error.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()), "{closed}");
+        }
     }
 
     #[test]
@@ -3763,7 +4078,7 @@ mod tests {
         let mut app = app_connected_to(&server.endpoint);
         let db = app.db.as_ref().unwrap();
         let repo = SavedSearchRepository::new(db.connection());
-        repo.apply(
+        repo.apply_stored(
             &serde_json::from_value(wire_saved_search(1, "Going", "x")).unwrap(),
             false,
             None,
@@ -3832,7 +4147,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         repo.create(&note, key()).unwrap();
-        repo.store(&note, key()).unwrap();
+        repo.store_as_given(&note, key()).unwrap();
 
         let earlier = remote_notes(1).remove(0);
         let mut conflict = conflict_from_pull(&note, &serde_json::from_value(earlier).unwrap());
@@ -3898,8 +4213,8 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         let thirty_days_ago = Utc::now() - chrono::Duration::days(30);
-        repo.purge_expired_bin(thirty_days_ago).unwrap();
-        repo.purge_remote_deletions(thirty_days_ago).unwrap();
+        repo.purge_expired_bin(thirty_days_ago, key()).unwrap();
+        repo.purge_remote_deletions(thirty_days_ago, key()).unwrap();
 
         assert!(repo.get(&note_id(0), key()).unwrap().is_some());
     }
@@ -4246,8 +4561,8 @@ mod tests {
     fn keeping_either_side_of_a_conflict_over_a_note_deleted_elsewhere_brings_it_back() {
         type Resolve = fn(&mut App) -> Result<()>;
         let choices: [(Resolve, &str); 3] = [
-            (resolve_keep_server, "The server's text"),
-            (resolve_keep_local, "My edit"),
+            (|app| resolve_keep_server(app).map(|_| ()), "The server's text"),
+            (|app| resolve_keep_local(app).map(|_| ()), "My edit"),
             (|app| resolve_keep_both(app).map(|_| ()), "My edit"),
         ];
         for (resolve, text) in choices {
@@ -4293,7 +4608,7 @@ mod tests {
             note.content = "Edited, then binned".to_string();
             note.content_hash = Some("edited-here".to_string());
         });
-        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let sent = stored_note(&app, &note.id);
         let server = server_that_outranks(&sent);
         connect_to(&app, &server);
@@ -4328,12 +4643,41 @@ mod tests {
         assert_eq!(stored.content, "Edited while the pull was out");
     }
 
+    #[test]
+    fn a_text_whose_note_was_deleted_meanwhile_is_saved_by_closing_the_note_or_locking() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for locks in [false, true] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_syncing_in_background(&server.endpoint);
+            let note = synced_note(&app, "In agreement");
+            let mut page = cursor_page(vec![], "c1", false);
+            page["deletions"] = json!([{ "id": note.id, "deletedAt": "2031-01-01T00:00:00Z" }]);
+            server.script(vec![page]);
+
+            super::super::notes::load_notes(&mut app).unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Char('t'))).unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Esc)).unwrap();
+            app.note_input = "Typed for an hour".to_string();
+            trigger_sync(&mut app);
+            finish_background_sync_now(&mut app);
+            assert!(app.notes.is_empty(), "the list doesn't have it any more");
+
+            app.settings.sync_enabled = false;
+            let (path, password) = (app.db_path.clone(), app.unlock_password.clone().unwrap());
+            if locks { app.lock() } else { app.handle_key(KeyEvent::from(KeyCode::Char('q'))).unwrap() }
+            let db = Database::open(&path, &password).unwrap();
+            let texts: Vec<String> = NoteRepository::new(db.connection()).list(false, key()).unwrap().into_iter().map(|note| note.content).collect();
+            assert_eq!(texts, ["Typed for an hour"], "locks: {locks}");
+            assert_eq!(app.error.as_deref(), Some(t!("note.deleted_saved_as_new").as_ref()));
+        }
+    }
+
     /// The bin is where a deletion would put it, so it stays there and stops being sent.
     #[test]
     fn a_binned_note_deleted_for_good_elsewhere_stays_in_the_bin_and_stops_being_sent() {
         let mut app = app_connected_to("http://127.0.0.1:1");
         let note = synced_note(&app, "Binned here");
-        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
 
@@ -4450,7 +4794,7 @@ mod tests {
         let source = app_connected_to("http://127.0.0.1:1");
         let live = pending_note(&source, "Live");
         let binned = pending_note(&source, "Binned");
-        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id).unwrap();
+        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id, key()).unwrap();
         let server = StubServer::start(vec![], vec![]);
         let mut app = app_restored_from(&source, &server);
 
@@ -4470,7 +4814,7 @@ mod tests {
     fn a_restored_binned_note_deleted_for_good_since_stays_in_the_bin() {
         let source = app_connected_to("http://127.0.0.1:1");
         let note = pending_note(&source, "Binned");
-        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id).unwrap();
+        NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let note = stored_note(&source, &note.id);
         let server = server_that_outranks(&note);
         let mut app = app_restored_from(&source, &server);
@@ -4535,7 +4879,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = NoteRepository::new(db.connection());
         repo.create(&other, key()).unwrap();
-        repo.store(&other, key()).unwrap();
+        repo.store_as_given(&other, key()).unwrap();
         SyncRepository::new(db.connection()).update_last_sync(Utc::now()).unwrap();
         server.add_to_push_replies(json!({ "skippedDeleted": [other.id] }));
 
@@ -4617,7 +4961,7 @@ mod tests {
         let repo = SavedSearchRepository::new(db.connection());
         let mut row: SyncSavedSearch = serde_json::from_value(wire_saved_search(1, "Ahead", "x")).unwrap();
         row.modified_at = server_time(0) + chrono::Duration::hours(25);
-        repo.apply(&row, true, None).unwrap();
+        repo.apply_stored(&row, true, None).unwrap();
 
         let outcome = perform_sync(&mut app, false).unwrap();
 
@@ -4943,27 +5287,27 @@ mod tests {
     #[test]
     fn the_same_note_is_left_alone_whether_or_not_an_edit_is_pending() {
         let (local, remote) = pair(("a", None, &["a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Ignore);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Ignore);
 
         let (local, remote) = pair(("a", None, &["a"], false), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Ignore);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Ignore);
     }
 
     #[test]
     fn a_copy_older_than_the_local_edit_keeps_the_edit() {
         // The local parent
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
 
         // Further back along the local chain
         let (local, remote) = pair(("c", Some("b"), &["c", "b", "a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
     }
 
     #[test]
     fn a_copy_that_includes_the_local_edit_is_taken() {
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("c", &["c", "b", "a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
     }
 
     /// Sharing an ancestor doesn't make the pulled note newer. Every note's chain starts
@@ -4971,13 +5315,13 @@ mod tests {
     #[test]
     fn two_edits_from_one_parent_are_a_conflict() {
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("c", &["c", "a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Conflict);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Conflict);
     }
 
     #[test]
     fn with_no_edit_pending_a_different_note_is_taken() {
         let (local, remote) = pair(("a", None, &["a"], false), ("b", &["b"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
     }
 
     /// Not every client's hash covers these, so an equal hash doesn't settle it.
@@ -4985,16 +5329,16 @@ mod tests {
     fn a_state_change_with_an_equal_hash_still_arrives() {
         let (local, mut remote) = pair(("a", None, &["a"], false), ("a", &["a"]));
         remote.deleted = true;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
 
         let (local, mut remote) = pair(("a", None, &["a"], false), ("a", &["a"]));
         remote.pinned = true;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
 
         // A pending edit pushes its own state instead
         let (local, mut remote) = pair(("a", None, &["a"], true), ("a", &["a"]));
         remote.deleted = true;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Ignore);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Ignore);
     }
 
     #[test]
@@ -5003,19 +5347,19 @@ mod tests {
         local.content_hash = None;
         remote.content_hash = None;
         remote.modified_at = local.modified_at - chrono::Duration::days(1);
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
 
         remote.modified_at = local.modified_at + chrono::Duration::days(1);
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Conflict);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Conflict);
 
         local.needs_sync = false;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
     }
 
     #[test]
     fn force_sync_does_not_overwrite_a_pending_edit() {
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, true), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, true), LegacyPullAction::KeepLocal);
     }
 
     /// A note this device has already seen, as a server would resend it.
@@ -5969,6 +6313,441 @@ mod tests {
         (note, versions)
     }
 
+    fn accepted_token(app: &App, id: &str) -> Option<String> {
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).accepted_token(id).unwrap()
+    }
+
+    #[test]
+    fn a_refused_hash_is_never_the_accepted_token() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, "First");
+        perform_sync(&mut app, false).unwrap();
+        let first = accepted_token(&app, &note.id);
+        assert!(first.is_some());
+        assert_eq!(first, stored_note(&app, &note.id).content_hash);
+
+        edit_note(&app, &note.id, |note| note.content = "Refused".to_string());
+        server.refuse(&note.id);
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(accepted_token(&app, &note.id), first);
+    }
+
+    #[test]
+    fn a_note_taken_from_the_server_brings_its_accepted_token() {
+        let mut remote = remote_notes(1);
+        remote[0]["contentHash"] = json!("one");
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        server.script(vec![cursor_page(remote.clone(), "c1", false)]);
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(accepted_token(&app, &note_id(0)).as_deref(), Some("one"));
+
+        remote[0]["contentHash"] = json!("two");
+        remote[0]["modifiedAt"] = json!("2020-01-02T00:00:00Z");
+        server.script(vec![cursor_page(remote, "c2", false)]);
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(accepted_token(&app, &note_id(0)).as_deref(), Some("two"));
+
+        edit_note(&app, &note_id(0), |note| note.content = "Edited here".to_string());
+        assert_eq!(accepted_token(&app, &note_id(0)).as_deref(), Some("two"));
+    }
+
+    /// The bin is no longer all there is to send: the text differs from the server's.
+    #[test]
+    fn settling_a_conflict_takes_the_servers_token_and_ends_being_only_binned() {
+        type Resolve = fn(&mut App) -> Result<()>;
+        let choices: [Resolve; 3] = [
+            |app| resolve_keep_local(app).map(|_| ()),
+            |app| resolve_keep_server(app).map(|_| ()),
+            |app| resolve_keep_both(app).map(|_| ()),
+        ];
+        for resolve in choices {
+            let mut note = Note::new("My edit".to_string());
+            note.only_binned = true;
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            assert_eq!(accepted_token(&app, &note.id), None);
+
+            resolve(&mut app).unwrap();
+
+            assert_eq!(accepted_token(&app, &note.id).as_deref(), Some("server-hash"));
+            assert!(!stored_note(&app, &note.id).only_binned);
+        }
+    }
+
+    /// Give a note a version from a sealed account, as a restored backup does.
+    fn add_version(app: &App, note: &Note, key_in_vault: &str, number: i32, text: &str) {
+        let made: DateTime<Utc> = "2026-01-01T00:00:00Z".parse().unwrap();
+        let versions = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+        versions.insert_version_from_sync(&crate::repository::NoteVersion {
+            version_key: key_in_vault.to_string(),
+            note_id: note.id.clone(),
+            version: number,
+            created_at: made + chrono::Duration::seconds(text.len() as i64),
+            synced_at: made,
+            content: text.to_string(),
+            tags: vec![],
+            attachments: vec![],
+            syntax_language: None,
+            word_wrap: None,
+            show_preview: None,
+            color: None,
+            reason: VersionReason::Sync,
+            content_hash: None,
+            parent_hash: None,
+            extra: Default::default(),
+        }, key()).unwrap();
+        versions.mark_all_unpushed().unwrap();
+    }
+
+    /// The texts of a note's history, in a stable order.
+    fn history(app: &App, note_id: &str) -> Vec<String> {
+        let mut texts: Vec<String> = NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+            .get_versions_for_note(note_id, key()).unwrap()
+            .into_iter().map(|version| version.content).collect();
+        texts.sort();
+        texts
+    }
+
+    /// A note at version 5 and five versions of it: one named by its number, 3, and four that
+    /// only a sealed account can have made. Two of those have that number as well, one has 2
+    /// to itself, and one is named by a number it doesn't have. Returns those four's keys.
+    fn app_with_versions_from_a_sealed_account(server: &StubServer) -> (App, Note, Vec<String>) {
+        let app = app_connected_to(&server.endpoint);
+        let note = Note { version: 5, ..Note::new("Now".to_string()) };
+        NoteRepository::new(app.db.as_ref().unwrap().connection()).create(&note, key()).unwrap();
+        add_version(&app, &note, &format!("{}:3", note.id), 3, "Named by its number");
+
+        let mut sealed = vec![
+            uuid::Uuid::new_v4().to_string(),
+            uuid::Uuid::new_v4().to_string(),
+            format!("{}:local:{}", note.id, uuid::Uuid::new_v4()),
+            format!("{}:90", note.id),
+        ];
+        for (version_key, number) in sealed.iter().zip([2, 3, 3, 4]) {
+            add_version(&app, &note, version_key, number, &format!("Sealed {version_key}"));
+        }
+        sealed.sort();
+        (app, note, sealed)
+    }
+
+    /// The server knows one version by that number, and another device can have sent it.
+    #[test]
+    fn a_restored_version_whose_id_was_taken_never_goes_to_a_server_of_today() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, "Now");
+        let own = format!("{}:3", note.id);
+        add_version(&app, &note, &own, 3, "The backup's");
+        let backup = {
+            let db = app.db.as_ref().unwrap();
+            crate::vault::store_local_envelope(db.connection(), &app.crypto, "notes password", key()).unwrap();
+            let backup = crate::backup::create_backup(db, key(), None).unwrap();
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            backup
+        };
+        add_version(&app, &note, &own, 3, "From here");
+        crate::backup::restore_backup(app.db.as_ref().unwrap(), &backup, &crate::backup::RestoreKeys::within(*key()), None).unwrap();
+        let mut renamed = unpushed_versions(&app, &note.id);
+        renamed.retain(|version_key| *version_key != own);
+        assert_eq!(renamed.len(), 1);
+        assert!(uuid::Uuid::parse_str(&renamed[0]).is_ok(), "{}", renamed[0]);
+
+        for text in ["Later", "Later still"] {
+            edit_note(&app, &note.id, |note| note.content = text.to_string());
+            perform_sync(&mut app, false).unwrap();
+            let push = server.last_push();
+            assert!(!sent_versions(&push, &note.id).contains(&renamed[0]));
+            assert!(!push.to_string().contains(&renamed[0]));
+            assert!(unpushed_versions(&app, &note.id).contains(&renamed[0]), "it waits for sealed sync");
+        }
+        assert!(history(&app, &note.id).contains(&"The backup's".to_string()));
+    }
+
+    /// Under a number made up for it, it would take that number from the version another
+    /// device makes later, whose text would then be in no history.
+    #[test]
+    fn a_version_not_named_by_its_number_never_goes_to_a_server_of_today() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, sealed) = app_with_versions_from_a_sealed_account(&server);
+        let still_unsent = |app: &App| {
+            let mut unsent = unpushed_versions(app, &note.id);
+            unsent.retain(|version_key| sealed.contains(version_key));
+            unsent.sort();
+            unsent
+        };
+
+        perform_sync(&mut app, false).unwrap();
+
+        // The note goes, and the version that can
+        assert_eq!(sent_versions(&server.last_push(), &note.id), [format!("{}:3", note.id)]);
+        assert!(!stored_note(&app, &note.id).needs_sync);
+        assert!(!unpushed_versions(&app, &note.id).contains(&format!("{}:3", note.id)));
+        assert_eq!(still_unsent(&app), sealed);
+
+        // Nor later, when only what's new does
+        edit_note(&app, &note.id, |note| note.content = "Later".to_string());
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_versions(&server.last_push(), &note.id), [format!("{}:5", note.id)]);
+        assert_eq!(still_unsent(&app), sealed);
+
+        let everything = json!(server.all_pushes()).to_string();
+        assert!(sealed.iter().all(|version_key| !everything.contains(version_key.as_str())));
+
+        // They're in the history and can be restored
+        app.notes = vec![stored_note(&app, &note.id)];
+        app.versions_note_id = Some(note.id.clone());
+        for version_key in &sealed {
+            crate::ui::operations::notes::restore_version(&mut app, version_key).unwrap();
+            assert_eq!(stored_note(&app, &note.id).content, format!("Sealed {version_key}"));
+        }
+    }
+
+    #[test]
+    fn a_pulled_version_is_stored_by_its_key_whatever_numbers_are_held() {
+        let server = StubServer::start(vec![], vec![]);
+        let (mut app, note, _) = app_with_versions_from_a_sealed_account(&server);
+        perform_sync(&mut app, false).unwrap();
+        let before = history(&app, &note.id);
+
+        // One under a number that a sealed one has, and one this device has already
+        let mut theirs = server.last_push()["versions"][0].clone();
+        let known = theirs.clone();
+        theirs["versionKey"] = json!(format!("{}:2", note.id));
+        theirs["version"] = json!(2);
+        theirs["content"] = json!(encrypted("Theirs"));
+        let mut page = cursor_page(vec![], "c9", false);
+        page["versions"] = json!([theirs, known]);
+        server.script(vec![page]);
+        perform_sync(&mut app, true).unwrap();
+
+        let mut expected = before;
+        expected.push("Theirs".to_string());
+        expected.sort();
+        assert_eq!(history(&app, &note.id), expected);
+    }
+
+    #[test]
+    fn an_accepted_note_is_in_the_history_though_its_number_is_taken() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, "Mine");
+        add_version(&app, &note, &format!("{}:{}", note.id, note.version), note.version, "Theirs");
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(history(&app, &note.id), ["Mine", "Theirs"]);
+    }
+
+    /// Note 0 as the web app sends it, with a hash made from its text.
+    fn web_note(text: &str, version: i32, minute: usize) -> Value {
+        let mut note = remote_notes(1).remove(0);
+        note["content"] = json!(encrypted(text));
+        note["version"] = json!(version);
+        note["contentHash"] = json!(text);
+        note["hashChain"] = json!([text]);
+        note["modifiedAt"] = json!(format!("2020-01-01T00:{minute:02}:00Z"));
+        note
+    }
+
+    /// A version of note 0 as the web app sends it.
+    fn web_version(text: &str, version: i32) -> Value {
+        json!({
+            "versionKey": format!("{}:{version}", note_id(0)), "noteId": note_id(0), "version": version,
+            "createdAt": "2020-01-01T00:30:00Z", "syncedAt": "2020-01-01T00:30:00Z", "content": encrypted(text),
+            "tags": [], "attachments": [], "syntaxLanguage": "plain", "wordWrap": true, "reason": "manual-sync",
+        })
+    }
+
+    /// Note 0 at version 1, with nothing unsent, whose key another state has.
+    fn app_with_a_taken_number(server: &StubServer) -> App {
+        let mut app = app_connected_to(&server.endpoint);
+        let mut page = cursor_page(vec![web_note("Here", 1, 1)], "c1", false);
+        page["versions"] = json!([web_version("Theirs", 1)]);
+        server.script(vec![page]);
+        perform_sync(&mut app, false).unwrap();
+        app
+    }
+
+    /// Fail every version stored from now on.
+    fn fail_snapshots(app: &App) {
+        app.db.as_ref().unwrap().connection().execute_batch(
+            "CREATE TRIGGER no_snapshots BEFORE INSERT ON note_versions
+             BEGIN SELECT RAISE(ABORT, 'No room'); END",
+        ).unwrap();
+    }
+
+    /// A restored note isn't marked as unsent, though no server may have its text.
+    #[test]
+    fn a_text_no_server_accepted_is_kept_when_a_pull_replaces_it() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_with_a_taken_number(&server);
+        app.db.as_ref().unwrap().connection().execute("UPDATE notes SET synced_at = NULL", []).unwrap();
+        assert!(!stored_note(&app, &note_id(0)).needs_sync);
+
+        server.script(vec![cursor_page(vec![web_note("Elsewhere", 1, 5)], "c2", false)]);
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(stored_note(&app, &note_id(0)).content, "Elsewhere");
+        assert_eq!(history(&app, &note_id(0)), ["Here", "Theirs"]);
+    }
+
+    /// The web app sends a note after each pause in the typing, always with one number. When
+    /// the editor is left, that text becomes the next number's version.
+    #[test]
+    fn pulling_a_note_as_it_is_written_takes_no_number_from_its_real_versions() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let id = note_id(0);
+        for (index, text) in ["Draft 1", "Draft 2", "Draft 3", "Draft 4"].into_iter().enumerate() {
+            server.script(vec![cursor_page(vec![web_note(text, 1, index + 1)], &format!("c{index}"), false)]);
+            perform_sync(&mut app, false).unwrap();
+        }
+        let mut page = cursor_page(vec![web_note("Closed B", 3, 10)], "c8", false);
+        page["versions"] = json!([web_version("Closed A", 2), web_version("Closed B", 3)]);
+        server.script(vec![page]);
+
+        perform_sync(&mut app, false).unwrap();
+
+        assert_eq!(history(&app, &id), ["Closed A", "Closed B", "Draft 1"]);
+        edit_note(&app, &id, |note| note.content = "Edited here".to_string());
+        perform_sync(&mut app, false).unwrap();
+        assert_eq!(sent_versions(&server.last_push(), &id), [format!("{id}:1")]);
+    }
+
+    /// Another device's history can hold a number this one reaches later.
+    #[test]
+    fn edits_that_meet_a_taken_number_are_all_in_the_history() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let id = note_id(0);
+        let mut page = cursor_page(vec![web_note("Five", 5, 1)], "c1", false);
+        page["versions"] = json!([web_version("Taken", 6)]);
+        server.script(vec![page]);
+        perform_sync(&mut app, false).unwrap();
+
+        for text in ["Six", "Seven", "Eight"] {
+            edit_note(&app, &id, |note| note.content = text.to_string());
+            perform_sync(&mut app, false).unwrap();
+        }
+
+        assert_eq!(history(&app, &id), ["Eight", "Seven", "Six", "Taken"]);
+        // The one that can't have its number stays here
+        assert_eq!(sent_versions(&server.last_push(), &id), [format!("{id}:7")]);
+    }
+
+    #[test]
+    fn a_version_only_this_device_has_is_never_sent_and_can_be_restored() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_with_a_taken_number(&server);
+        let id = note_id(0);
+        app.notes = vec![stored_note(&app, &id)];
+        app.versions_note_id = Some(id.clone());
+        let made = NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+            .create_version(&app.notes[0], Utc::now(), VersionReason::Sync, key()).unwrap().unwrap();
+        assert!(made.starts_with(&format!("{id}:local:")));
+
+        for text in ["Later", "Later still"] {
+            edit_note(&app, &id, |note| note.content = text.to_string());
+            perform_sync(&mut app, true).unwrap();
+        }
+        assert!(!json!(server.all_pushes()).to_string().contains(":local:"));
+        assert!(unpushed_versions(&app, &id).contains(&made));
+
+        app.notes = vec![stored_note(&app, &id)];
+        crate::ui::operations::notes::restore_version(&mut app, &made).unwrap();
+        assert_eq!(stored_note(&app, &id).content, "Here");
+    }
+
+    /// The server's copy is built on an edit it accepted but whose reply never came.
+    #[test]
+    fn a_pull_keeps_the_unsent_text_it_replaces_or_does_not_replace_it() {
+        for fails in [false, true] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_with_a_taken_number(&server);
+            let id = note_id(0);
+            let mut unsent = stored_note(&app, &id);
+            unsent.content = "Unsent".to_string();
+            unsent.content_hash = Some("Unsent".to_string());
+            unsent.needs_sync = true;
+            NoteRepository::new(app.db.as_ref().unwrap().connection()).store_as_given(&unsent, key()).unwrap();
+            if fails {
+                fail_snapshots(&app);
+            }
+            let mut newer = web_note("Newer", 3, 9);
+            newer["hashChain"] = json!(["Newer", "Unsent"]);
+            server.pass_over(&id);
+            server.script(vec![cursor_page(vec![newer], "c2", false)]);
+
+            perform_sync(&mut app, false).unwrap();
+
+            let stored = stored_note(&app, &id);
+            if fails {
+                assert_eq!((stored.content.as_str(), stored.needs_sync), ("Unsent", true));
+            } else {
+                assert_eq!(stored.content, "Newer");
+                assert_eq!(history(&app, &id), ["Theirs", "Unsent"]);
+            }
+        }
+    }
+
+    #[test]
+    fn keeping_the_servers_side_keeps_the_text_it_replaces_though_its_number_is_taken() {
+        let note = Note::new("My edit".to_string());
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_resolving_a_conflict(&server, &note);
+        add_version(&app, &note, &format!("{}:{}", note.id, note.version), note.version, "Theirs");
+
+        resolve_keep_server(&mut app).unwrap();
+
+        assert_eq!(stored_note(&app, &note.id).content, "The server's text");
+        assert_eq!(history(&app, &note.id), ["My edit", "Theirs"]);
+    }
+
+    #[test]
+    fn a_snapshot_that_fails_leaves_the_conflict_and_the_text() {
+        let note = Note::new("My edit".to_string());
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_resolving_a_conflict(&server, &note);
+        fail_snapshots(&app);
+
+        assert!(resolve_keep_server(&mut app).is_err());
+
+        let stored = stored_note(&app, &note.id);
+        assert_eq!((stored.content.as_str(), stored.needs_sync), ("My edit", true));
+        let conflicts = SyncRepository::new(app.db.as_ref().unwrap().connection()).get_conflict_note_ids().unwrap();
+        assert_eq!(conflicts, std::slice::from_ref(&note.id));
+        assert!(app.conflict_note_id.is_some());
+    }
+
+    /// For a vault without versions like that, what goes to the server is what always went.
+    #[test]
+    fn a_version_named_by_its_number_goes_as_it_always_has() {
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let note = pending_note(&app, "Now");
+        add_version(&app, &note, &format!("{}:1", note.id), 1, "1");
+        add_version(&app, &note, &format!("{}:4", note.id), 4, "4");
+
+        perform_sync(&mut app, false).unwrap();
+
+        let push = server.last_push();
+        let mut sent = push["versions"].as_array().unwrap().clone();
+        for version in &mut sent {
+            assert!(version["content"].is_string() && version["tags"].is_array());
+            version["content"] = Value::Null;
+        }
+        let expected = |number: i32| json!({
+            "versionKey": format!("{}:{number}", note.id), "noteId": note.id, "version": number,
+            "createdAt": "2026-01-01T00:00:01Z", "syncedAt": "2026-01-01T00:00:00Z", "content": null,
+            "tags": [], "attachments": [], "syntaxLanguage": "plain", "wordWrap": true, "showPreview": null,
+            "color": null, "reason": "sync",
+        });
+        assert_eq!(sent, [expected(4), expected(1)]);
+    }
+
     /// The server only stores the versions of a note it accepts.
     #[test]
     fn a_rejected_notes_versions_are_sent_again_once_it_is_accepted() {
@@ -6063,6 +6842,192 @@ mod tests {
         assert_eq!(pushed["hashChain"][2], json!("older-hash"));
     }
 
+    /// The server keeps no version of what it has, and the other device may not have made one. A tag
+    /// that can't be read is no reason to lose the text.
+    #[test]
+    fn keeping_mine_keeps_the_servers_side_in_the_history_of_every_device() {
+        for is_tag_readable in [true, false] {
+            let note = Note::new("My edit".to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let sync = SyncRepository::new(app.db.as_ref().unwrap().connection());
+            let mut conflict = sync.get_note_sync(&note.id).unwrap().unwrap().conflict_data.unwrap();
+            let tags = ["theirs".to_string(), "too".to_string()];
+            conflict.server_tags = encrypt_tags(&crate::crypto::CryptoService::new(), key(), &tags).unwrap();
+            if !is_tag_readable {
+                conflict.server_tags[1] = "damaged".to_string();
+            }
+            conflict.server_attachments = vec![AttachmentRef {
+                id: ATTACHMENT_ID.to_string(),
+                filename: encrypted("server.txt"),
+                mime_type: "text/plain".to_string(),
+                size: 3,
+                data: ATTACHMENT_ID.to_string(),
+            }];
+            sync.set_conflict(&note.id, &conflict).unwrap();
+            open_conflict_resolution(&mut app, &note.id).unwrap();
+
+            resolve_keep_local(&mut app).unwrap();
+
+            let history = NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+                .get_versions_for_note(&note.id, key()).unwrap();
+            assert_eq!(history.len(), 1);
+            let theirs = &history[0];
+            assert_eq!(theirs.content, "The server's text");
+            assert_eq!(theirs.tags.join(" "), if is_tag_readable { "theirs too" } else { "theirs" });
+            assert_eq!(theirs.attachments[0].filename, "server.txt");
+            assert_eq!(theirs.version, conflict.server_version);
+            assert_eq!(stored_note(&app, &note.id).content, "My edit");
+
+            perform_sync(&mut app, false).unwrap();
+            assert!(sent_versions(&server.last_push(), &note.id).contains(&theirs.version_key));
+        }
+    }
+
+    /// The text that both sides started from is in the history, as this device's edit put it there.
+    /// If that is still the server's, its side can differ in all else that a history shows.
+    #[test]
+    fn keeping_mine_keeps_a_servers_side_that_has_the_text_that_the_history_has() {
+        type Change = fn(&mut ConflictData);
+        let changes: [(&str, Change); 6] = [
+            ("nothing", |_| {}),
+            ("a file", |conflict| conflict.server_attachments = vec![AttachmentRef {
+                id: ATTACHMENT_ID.to_string(),
+                filename: encrypted("server.txt"),
+                mime_type: "text/plain".to_string(),
+                size: 3,
+                data: ATTACHMENT_ID.to_string(),
+            }]),
+            ("the tags", |conflict| {
+                conflict.server_tags = encrypt_tags(&CryptoService::new(), key(), &["theirs".to_string()]).unwrap();
+            }),
+            ("the colour", |conflict| conflict.server_color = Some("green".to_string())),
+            ("the type", |conflict| conflict.server_syntax_language = Some("python".to_string())),
+            ("the word wrap", |conflict| conflict.server_word_wrap = Some(false)),
+        ];
+        for (what, change) in changes {
+            use base64::Engine as _;
+            let file = serde_json::to_vec(&CryptoService::new().encrypt_binary(b"abc", key()).unwrap()).unwrap();
+            let server = StubServer::with_attachments(vec![], vec![json!({
+                "id": ATTACHMENT_ID,
+                "data": base64::engine::general_purpose::STANDARD.encode(file),
+            })]);
+            let note = Note::new("My edit".to_string());
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let mut conflict = app.conflict_data.clone().unwrap();
+            let common = state_of_servers_side(&conflict, shown_servers_side(&app, vec![]));
+            let versions = |app: &App| {
+                NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap()
+            };
+            {
+                let connection = app.db.as_ref().unwrap().connection();
+                NoteVersionRepository::new(connection)
+                    .create_version(&common, Utc::now(), VersionReason::ManualSync, key()).unwrap().unwrap();
+                conflict.server_version += 1;
+                change(&mut conflict);
+                SyncRepository::new(connection).set_conflict(&note.id, &conflict).unwrap();
+            }
+            let before: Vec<String> = versions(&app).into_iter().map(|version| version.version_key).collect();
+
+            open_conflict_resolution(&mut app, &note.id).unwrap();
+            resolve_keep_local(&mut app).unwrap();
+
+            let kept: Vec<_> = versions(&app).into_iter().filter(|version| !before.contains(&version.version_key)).collect();
+            assert_eq!(kept.len(), usize::from(what != "nothing"), "{what}");
+            assert_eq!(stored_note(&app, &note.id).content, "My edit");
+            let Some(theirs) = kept.first() else { continue };
+            assert_eq!((theirs.content.as_str(), theirs.version, theirs.reason.to_string()), ("The server's text", conflict.server_version, "sync".to_string()), "{what}");
+            assert_eq!(theirs.tags, if what == "the tags" { vec!["theirs"] } else { vec![] }, "{what}");
+            assert_eq!(theirs.color, conflict.server_color, "{what}");
+            assert_eq!(theirs.syntax_language == Some(crate::models::SyntaxLanguage::Python), what == "the type", "{what}");
+            assert_eq!(theirs.word_wrap, Some(what != "the word wrap"), "{what}");
+            assert_eq!(theirs.attachments.len(), usize::from(what == "a file"), "{what}");
+            perform_sync(&mut app, false).unwrap();
+            assert!(sent_versions(&server.last_push(), &note.id).contains(&theirs.version_key), "{what}");
+
+            // Whoever restores it gets its file, as with any version
+            if what == "a file" {
+                app.versions_note_id = Some(note.id.clone());
+                crate::ui::operations::notes::load_notes(&mut app).unwrap();
+                crate::ui::operations::notes::restore_version(&mut app, &theirs.version_key).unwrap();
+                perform_sync(&mut app, false).unwrap();
+                let files = AttachmentRepository::new(app.db.as_ref().unwrap().connection());
+                assert_eq!(files.get(ATTACHMENT_ID, key()).unwrap().unwrap().3, b"abc");
+            }
+        }
+    }
+
+    /// The version has the server's number and is sent, so that every device gets it, unless
+    /// another state has that number here.
+    #[test]
+    fn keeping_mine_makes_a_version_only_where_one_is_needed() {
+        const THEIRS: &str = "The server's text";
+        // The text of mine and of a version with the server's number, whether only this device has
+        // that version, and whether the one that is made is sent, if any is
+        for (mine, in_history, is_only_here, made) in [
+            (THEIRS, None, false, None),
+            ("My edit", None, false, Some(true)),
+            ("My edit", Some(THEIRS), false, None),
+            ("My edit", Some(THEIRS), true, Some(true)),
+            ("My edit", Some("Another"), false, Some(false)),
+        ] {
+            let note = Note::new(mine.to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let connection = app.db.as_ref().unwrap().connection();
+            let versions = NoteVersionRepository::new(connection);
+            if let Some(text) = in_history {
+                let side = ServersSide { content: text.to_string(), ..shown_servers_side(&app, vec![]) };
+                let state = state_of_servers_side(app.conflict_data.as_ref().unwrap(), side);
+                versions.create_version(&state, Utc::now(), VersionReason::Sync, key()).unwrap().unwrap();
+                if is_only_here {
+                    connection.execute("UPDATE note_versions SET version_key = note_id || ':local:x'", []).unwrap();
+                }
+            }
+            // From a sealed account that this device has left. Today's sync brings none of these
+            let mut stored = stored_note(&app, &note.id);
+            stored.extra.fields.insert("later".to_string(), json!(1));
+            NoteRepository::new(connection).store_as_given(&stored, key()).unwrap();
+            let before = versions.get_versions_for_note(&note.id, key()).unwrap();
+
+            resolve_keep_local(&mut app).unwrap();
+
+            let versions = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+            let sent: Vec<bool> = versions.get_versions_for_note(&note.id, key()).unwrap().iter()
+                .filter(|version| !before.iter().any(|old| old.version_key == version.version_key))
+                .map(|version| !version.is_device_only())
+                .collect();
+            assert_eq!(sent, made.into_iter().collect::<Vec<_>>(), "{mine}, {in_history:?}, {is_only_here}");
+        }
+    }
+
+    #[test]
+    fn keeping_mine_against_a_deletion_or_a_text_that_the_history_has_adds_nothing_to_it() {
+        for is_deletion in [false, true] {
+            let note = Note::new("My edit".to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let mut conflict = app.conflict_data.clone().unwrap();
+            let versions = |app: &App| {
+                NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap().len()
+            };
+            if is_deletion {
+                // From a sealed account that this device has left
+                conflict.server_content.clear();
+                conflict.server_deleted_at = Some(Utc::now());
+                conflict.server_key_id = Some("key".to_string());
+                assert!(conflict.is_deletion());
+            } else {
+                resolve_keep_local(&mut app).unwrap();
+                assert_eq!(versions(&app), 1);
+            }
+            SyncRepository::new(app.db.as_ref().unwrap().connection()).set_conflict(&note.id, &conflict).unwrap();
+            open_conflict_resolution(&mut app, &note.id).unwrap();
+            resolve_keep_local(&mut app).unwrap();
+            assert_eq!(versions(&app), !is_deletion as usize);
+        }
+    }
+
     #[test]
     fn keeping_the_servers_copy_takes_its_attachments_and_hashes_and_pushes_nothing() {
         let note = Note::new("My edit".to_string());
@@ -6107,7 +7072,9 @@ mod tests {
             data: ATTACHMENT_ID.to_string(),
         }];
 
-        let copy_id = resolve_keep_both(&mut app).unwrap();
+        let Settled::Done(Some(copy_id)) = resolve_keep_both(&mut app).unwrap() else {
+            panic!("There's a copy");
+        };
         perform_sync(&mut app, false).unwrap();
 
         let pushed = server.last_push();
@@ -6304,9 +7271,9 @@ mod tests {
 
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
-        assert_eq!(note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(1)).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(1), key()).unwrap(), 0);
 
-        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1)).unwrap(), 1);
+        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1), key()).unwrap(), 1);
         assert!(note_repo.get(&notes[0].id, key()).unwrap().is_none());
     }
 
@@ -6375,8 +7342,8 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
         let thirty_days_ago = Utc::now() - chrono::Duration::days(30);
-        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago).unwrap(), 0);
-        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago, key()).unwrap(), 0);
+        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago, key()).unwrap(), 0);
     }
 
     #[test]
@@ -6433,8 +7400,8 @@ mod tests {
 
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
-        note_repo.delete(&notes[0].id).unwrap();
-        note_repo.delete(&notes[1].id).unwrap();
+        note_repo.delete(&notes[0].id, key()).unwrap();
+        note_repo.delete(&notes[1].id, key()).unwrap();
 
         let outcome = perform_sync(&mut app, false).unwrap();
 
@@ -6472,8 +7439,8 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let note_repo = NoteRepository::new(db.connection());
         let thirty_days_ago = Utc::now() - chrono::Duration::days(30);
-        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago).unwrap(), 0);
-        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago).unwrap(), 0);
+        assert_eq!(note_repo.purge_expired_bin(thirty_days_ago, key()).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(thirty_days_ago, key()).unwrap(), 0);
         assert!(note_repo.get_pending_deletions().unwrap().is_empty());
     }
 
@@ -6506,7 +7473,7 @@ mod tests {
         note.restore();
         note_repo.update(&note, key()).unwrap();
 
-        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1)).unwrap(), 0);
+        assert_eq!(note_repo.purge_remote_deletions(Utc::now() + chrono::Duration::days(1), key()).unwrap(), 0);
     }
 
     /// A TypeScript note from the web used to come back from an edit here as Markdown.
@@ -6530,5 +7497,60 @@ mod tests {
         perform_sync(&mut app, false).unwrap();
 
         assert_eq!(server.last_push()["notes"][0]["syntaxLanguage"], json!("rust"));
+    }
+
+    /// What only sealed sync keeps is for its own bodies. Today's server would refuse some of
+    /// it, and the rest would tell it what the ciphertext doesn't.
+    #[test]
+    fn todays_push_carries_nothing_of_sealed_sync() {
+        use crate::models::UnknownFields;
+        use crate::repository::saved_search::SearchSyncState;
+
+        let extra = || UnknownFields {
+            fields: json!({ "laterField": 1 }).as_object().unwrap().clone(),
+            attachments: [(ATTACHMENT_ID.to_string(), json!({ "laterField": 2 }).as_object().unwrap().clone())].into(),
+        };
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_connected_to(&server.endpoint);
+        let mut note = Note::new("Text".to_string());
+        note.attachments.push(Attachment {
+            id: ATTACHMENT_ID.to_string(), filename: "f".to_string(), mime_type: "image/png".to_string(), size: 1,
+            data: ATTACHMENT_ID.to_string(), thumbnail_data: None,
+        });
+        note.only_binned = true;
+        note.deleted_elsewhere = true;
+        note.extra = extra();
+        {
+            let conn = app.db.as_ref().unwrap().connection();
+            NoteRepository::new(conn).create(&note, key()).unwrap();
+            let versions = NoteVersionRepository::new(conn);
+            versions.create_version(&note, Utc::now(), VersionReason::Sync, key()).unwrap();
+            let mut version = versions.get_versions_for_note(&note.id, key()).unwrap().remove(0);
+            conn.execute("DELETE FROM note_versions", []).unwrap();
+            version.content_hash = Some("token".to_string());
+            version.parent_hash = Some("before".to_string());
+            version.extra = extra();
+            versions.insert_version_from_sync(&version, key()).unwrap();
+            versions.mark_all_unpushed().unwrap();
+            let searches = SavedSearchRepository::new(conn);
+            let search = searches.create("Work", "#work", key()).unwrap();
+            searches.set_sync_state(&search.id, &SearchSyncState {
+                content_hash: Some("token".to_string()), needs_sync: true, extra: extra(), ..Default::default()
+            }, key()).unwrap();
+        }
+
+        perform_sync(&mut app, false).unwrap();
+
+        let pushes = server.pushes.lock().unwrap().clone();
+        let versions: Vec<&Value> = pushes.iter().flat_map(|push| push["versions"].as_array().unwrap()).collect();
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].get("contentHash").is_none() && versions[0].get("parentHash").is_none());
+        let searches: Vec<&Value> = pushes.iter().filter_map(|push| push["savedSearches"].as_array()).flatten().collect();
+        assert_eq!(searches.len(), 1);
+        assert!(searches[0].get("contentHash").is_none());
+        let text = serde_json::to_string(&pushes).unwrap();
+        for field in ["laterField", "extra", "onlyBinned", "deletedElsewhere", "deletionHeld"] {
+            assert!(!text.contains(field), "{field}");
+        }
     }
 }

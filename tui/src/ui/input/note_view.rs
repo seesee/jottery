@@ -84,9 +84,9 @@ pub fn handle_note_view_key(app: &mut App, key: KeyEvent) -> Result<()> {
             KeyCode::Char('q') | KeyCode::Esc => {
                 // Save and return to list. A failed save stays here with the text
                 // intact, as leaving would throw the edit away.
+                app.error = None;
                 match operations::notes::save_note(app) {
                     Ok(()) => {
-                        app.error = None;
                         app.editing_note_id = None;
                         app.state = AppState::NoteList;
                         if let Err(e) = operations::notes::load_notes(app) {

@@ -207,7 +207,8 @@
     "saveFailed": "Your changes to this note couldn't be saved.",
     "otherVersionKept": "This note was also changed elsewhere. Your text was saved, and the other version was kept in version history.",
     "deletedSavedAsNew": "This note was deleted on another device, so what you were typing was saved as a new note.",
-    "readOnlySavedAsNew": "This note was locked or archived elsewhere, so what you were typing was saved as a new note."
+    "readOnlySavedAsNew": "This note was locked or archived elsewhere, so what you were typing was saved as a new note.",
+    "unreadableSavedAsNew": "The stored copy of this note can't be read, so what you were typing was saved as a new note."
   },
   "noteList": {
     "deleteNote": "Delete note",

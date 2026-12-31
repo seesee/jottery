@@ -1066,7 +1066,9 @@ struct ChangeSitesTests {
         "SyncRepository.swift": ["record.save(db"],
         "SyncRepository+Sealed.swift": ["heldAt).save(db", "noteId).save(db", "own.update(db", "replaced.save(db"],
         "VaultFromBackup.swift": ["metadata.insert(db"],
-        "VersionRepository.swift": ["record.insert(db", "version.insert(db", "version.insert(db"],
+        "VersionRepository.swift": [
+            "record.insert(db", "record.insert(db", "version.delete(db", "version.insert(db", "version.insert(db", "version.insert(db",
+        ],
     ]
 
     private static let writes: String = {

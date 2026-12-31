@@ -309,7 +309,7 @@ The server takes the note back only if its `modifiedAt` is later than the deleti
 
 The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause.
 
-**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. On web and iOS the same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual.
+**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. On web and iOS the same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual. If the stored copy can't be read any more on web, as when a device with another master key had sent it, the text goes into a new note too, and that copy stays as it is.
 <!-- TUI: fill in once merged -->
 
 A save that changes nothing doesn't write the note, or mark it as unsent.

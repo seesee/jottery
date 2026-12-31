@@ -514,9 +514,7 @@ mod tests {
 
     /// An app waiting for the account password, with `notes_password` as its unlock password.
     fn app_at_the_password_prompt(notes_password: &str) -> App {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("test.db"), None).unwrap();
-        std::mem::forget(dir);
+        let mut app = App::in_test_folder();
         app.unlock_password = Some(Zeroizing::new(notes_password.to_string()));
         app.state = AppState::RegisterInputPassword {
             // Nothing listens here, so reaching the network would fail the test

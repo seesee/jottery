@@ -666,22 +666,34 @@ describe('files that come down', () => {
     expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([]);
   });
 
-  it('of a note go when an import replaces it, unless its history or another note names them', async () => {
-    const { note, files: [, shared, old] } = await noteWith('taken', 'shared', 'old');
-    await noteService.createNote('another', [], { attachments: [shared] });
-    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync' } as NoteVersion);
+  it('of a note stay when an import replaces it, as its history names them, and go once nothing does', async () => {
+    const { note, files } = await noteWith('taken', 'other');
+    const own = files.map(({ id }) => id);
     await importOver([note]);
-    const [brought] = (await noteOf(note.id)).attachments;
-    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([shared.id, old.id, brought.id].sort());
+    const [first] = (await noteOf(note.id)).attachments;
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([...own, first.id].sort());
+
+    // The same again: history has the first one, and needs nothing of the second, whose file was another copy
+    await importOver([note]);
+    const [second] = (await noteOf(note.id)).attachments;
+    await importOver([note]);
+    const [third] = (await noteOf(note.id)).attachments;
+    expect(new Set([first.id, second.id, third.id]).size).toBe(3);
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([...own, first.id, third.id].sort());
   });
 
   it('of all notes that an import replaces are looked for once, at its end', async () => {
-    const all = [await noteWith('one'), await noteWith('two'), await noteWith('three')].map(({ note }) => note);
+    const all = [await noteWith('one'), await noteWith('two'), await noteWith('three')];
+    const notes = all.map(({ note }) => note);
+    const idsNow = () => Promise.all(notes.map(async ({ id }) => (await noteOf(id)).attachments[0].id));
+    await importOver(notes);
+    const firsts = await idsNow();
+    await importOver(notes);
     const reads = vi.spyOn(IDBObjectStore.prototype, 'getAll');
-    await importOver(all);
+    await importOver(notes);
     expect((reads.mock.contexts as IDBObjectStore[]).filter(store => store.name === STORES.NOTES && store.transaction.mode === 'readwrite')).toHaveLength(1);
-    const brought = await Promise.all(all.map(async ({ id }) => (await noteOf(id)).attachments[0].id));
-    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual(brought.sort());
+    const own = all.flatMap(({ files }) => files.map(({ id }) => id));
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([...own, ...firsts, ...await idsNow()].sort());
   });
 
   it('for the server\'s side of a conflict go when both are kept, as the copy has files of its own', async () => {

@@ -1,0 +1,216 @@
+//! A note is open, with text in it that isn't saved, while a sync brings its deletion or a lock. All of it
+//! goes the way it does in the program: by key presses, with the sync on a thread of its own, and
+//! the list reloaded when that is done.
+
+use crossterm::event::{KeyCode, KeyEvent};
+use rust_i18n::t;
+use zeroize::Zeroizing;
+
+use super::device::{id, Account, Device};
+use super::entries::connect;
+use crate::change_tests::vault::PASSWORD;
+use crate::sealed_body::NoteBody;
+use crate::ui::app::App;
+use crate::ui::operations::sync::{poll_background_sync, trigger_sync, NoteAsOpened};
+use crate::ui::state::AppState;
+
+fn press(app: &mut App, key: KeyCode) {
+    app.handle_key(KeyEvent::from(key)).unwrap();
+}
+
+/// The note was open when `change_there` came. `typed` is what `$EDITOR` left in the note view.
+fn open_while(typed: Option<&str>, change_there: impl FnOnce(&Account)) -> (Account, Device, String) {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.write(&id(2), "Two");
+    let file = device.attach(&id(1), "a file");
+    device.sync();
+    connect(&device);
+    change_there(&account);
+    device.act(|vault| {
+        vault.select(&id(1));
+        let app = &mut vault.app;
+        app.unlock_password = Some(Zeroizing::new(PASSWORD.to_string()));
+        app.enable_background_sync();
+        press(app, KeyCode::Char('t'));
+        press(app, KeyCode::Esc);
+        assert!(matches!(app.state, AppState::NoteView));
+        if let Some(typed) = typed {
+            app.note_input = typed.to_string();
+        }
+        sync_behind(app);
+        // Nothing else is to sync
+        app.settings.sync_enabled = false;
+    });
+    (account, device, file)
+}
+
+fn sync_behind(app: &mut App) {
+    trigger_sync(app);
+    app.sync_job.as_mut().unwrap().thread().join().unwrap();
+    poll_background_sync(app);
+}
+
+fn open_while_deleted(typed: Option<&str>) -> (Account, Device, String) {
+    let opened = open_while(typed, |account| {
+        account.delete_there(&id(1));
+    });
+    assert!(opened.1.vault.borrow().app.notes.iter().all(|note| note.id != id(1)), "the list doesn't have it any more");
+    opened
+}
+
+fn new_notes(device: &Device) -> Vec<crate::models::Note> {
+    device.notes().list(false, &device.key).unwrap().into_iter().filter(|note| ![id(1), id(2)].contains(&note.id)).collect()
+}
+
+fn assert_saved_as_new(device: &Device, file: &str) {
+    let new = new_notes(device);
+    assert_eq!(new.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed for an hour"]);
+    assert_eq!(new[0].attachments.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), [file]);
+    assert_eq!(device.text(&id(1)), "One", "the one in the bin is as it was");
+    assert_eq!(device.vault.borrow().app.error.as_deref(), Some(t!("note.deleted_saved_as_new").as_ref()));
+}
+
+#[test]
+fn a_text_whose_note_was_deleted_meanwhile_is_saved_by_closing_the_note() {
+    let (_account, device, file) = open_while_deleted(Some("Typed for an hour"));
+    press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+    assert_saved_as_new(&device, &file);
+    let vault = device.vault.borrow();
+    assert!(matches!(vault.app.state, AppState::NoteList) && !vault.app.save_failed);
+    assert!(vault.app.notes.iter().any(|note| note.content == "Typed for an hour"));
+}
+
+#[test]
+fn a_text_whose_note_was_deleted_meanwhile_is_saved_by_locking() {
+    let (_account, device, file) = open_while_deleted(Some("Typed for an hour"));
+    device.vault.borrow_mut().app.lock();
+    assert_saved_as_new(&device, &file);
+    assert!(device.vault.borrow().app.note_input.is_empty());
+}
+
+#[test]
+fn an_open_note_that_was_only_read_leaves_nothing_when_it_is_deleted() {
+    for locks in [false, true] {
+        let (_account, device, _) = open_while_deleted(None);
+        {
+            let app = &mut device.vault.borrow_mut().app;
+            if locks { app.lock() } else { press(app, KeyCode::Char('q')) }
+            assert!(!matches!(app.state, AppState::NoteView));
+            assert_eq!(app.error, None);
+        }
+        assert!(new_notes(&device).is_empty());
+    }
+}
+
+/// Another device has locked or archived it, and may have written in it before that. It's stored as
+/// it came: a conflict, as any other change to an open note is, would let the text into it.
+#[test]
+fn a_note_that_another_device_locks_or_archives_while_it_is_open_stays_as_it_arrived() {
+    let closings: [fn(&mut NoteBody); 3] = [
+        |body| body.locked = true,
+        |body| body.archived = true,
+        |body| { body.locked = true; body.content = "One, and more".to_string() },
+    ];
+    for closing in closings {
+        for typed in [None, Some("Typed for an hour")] {
+            let mut arrived = None;
+            let (account, device, file) = open_while(typed, |account| arrived = Some(account.change_there(&id(1), closing)));
+            let arrived = arrived.unwrap();
+            press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+
+            assert!(device.conflict(&id(1)).is_none());
+            let note = device.note(&id(1));
+            assert_eq!((&note.content, note.locked, note.archived), (&arrived.content, arrived.locked, arrived.archived));
+            assert_eq!(note.content_hash.as_ref(), Some(&arrived.content_hash));
+            assert!(!device.is_unsent(&id(1)) && device.history(&id(1)).is_empty());
+            let told = device.vault.borrow().app.error.clone();
+            let new = new_notes(&device);
+            if typed.is_none() {
+                assert!(new.is_empty() && told.is_none(), "{told:?}");
+                continue;
+            }
+            assert_eq!(told.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()));
+            assert_eq!(new.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed for an hour"]);
+            assert_eq!(new[0].attachments.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), [file.as_str()]);
+            device.sync();
+            assert_eq!(account.note(&id(1)).unwrap().content_hash, arrived.content_hash);
+            assert_eq!(account.note(&new[0].id).unwrap().content, "Typed for an hour");
+        }
+    }
+}
+
+/// The next change comes while the note is open still, in a later round of the same sync. It isn't
+/// one for the user to choose about: both sides would be of other devices.
+#[test]
+fn a_change_after_the_lock_of_an_open_note_is_no_conflict() {
+    for closing in [(|body| body.locked = true) as fn(&mut NoteBody), |body| body.archived = true] {
+        let (account, device, _) = open_while(Some("Typed for an hour"), |account| {
+            account.change_there(&id(1), closing);
+        });
+        account.change_there(&id(1), |body| body.content = "One, and more".to_string());
+        device.act(|vault| {
+            vault.app.settings.sync_enabled = true;
+            sync_behind(&mut vault.app);
+            vault.app.settings.sync_enabled = false;
+            press(&mut vault.app, KeyCode::Char('q'));
+        });
+        assert!(device.conflict(&id(1)).is_none());
+        assert_eq!(device.text(&id(1)), "One, and more");
+        assert_eq!(new_notes(&device).iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed for an hour"]);
+    }
+}
+
+/// Another device has taken the file out as well, but the text here may show it. It stays for as
+/// long as the note is open, and goes with the next sync if nothing took it over.
+#[test]
+fn a_file_taken_out_elsewhere_with_the_lock_goes_into_the_new_note() {
+    for typed in [None, Some("Typed for an hour")] {
+        let (account, device, file) = open_while(typed, |account| {
+            account.change_there(&id(1), |body| {
+                body.locked = true;
+                body.attachments.clear();
+            });
+        });
+        assert!(device.files().is_held(&file).unwrap(), "as long as the note is open");
+        press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+
+        let new = new_notes(&device);
+        let files: Vec<_> = new.iter().flat_map(|note| &note.attachments).map(|file| file.id.clone()).collect();
+        assert_eq!(files, typed.iter().map(|_| file.clone()).collect::<Vec<_>>());
+        device.sync();
+        assert_eq!(device.files().is_held(&file).unwrap(), typed.is_some());
+        if typed.is_some() {
+            assert_eq!(account.note(&new[0].id).unwrap().attachments.len(), 1);
+        }
+    }
+}
+
+/// One that this device hasn't fetched yet is still the note's, and the next sync can fetch it.
+#[test]
+fn a_file_that_hasn_t_come_yet_goes_into_the_new_note_too() {
+    let (_account, device, file) = open_while(Some("Typed for an hour"), |account| {
+        account.change_there(&id(1), |body| body.locked = true);
+    });
+    device.conn().execute("DELETE FROM attachments WHERE id = ?1", [&file]).unwrap();
+    press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+    assert_eq!(new_notes(&device)[0].attachments.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), [file.as_str()]);
+    device.sync();
+    assert!(device.files().is_held(&file).unwrap());
+}
+
+/// What was saved before the lock came is a conflict, as always.
+#[test]
+fn an_edit_from_before_a_lock_elsewhere_is_a_conflict_still() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.sync();
+    device.edit(&id(1), "Saved here");
+    account.change_there(&id(1), |body| body.locked = true);
+    device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), None)));
+    device.sync();
+    assert_eq!(device.text(&id(1)), "Saved here");
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("One"));
+}
