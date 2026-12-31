@@ -11,7 +11,9 @@ import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
 import { isKeyedByNumber, versionRepository } from './versionRepository';
-import { forHistory, NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNew, recordNewOver, recordVersion } from './recordChange';
+import {
+  forHistory, keepReplaced, NOTE_CHANGE_STORES, prepareChange, prepareReplacing, readAgain, recordChange, recordNew, recordNewOver, recordVersion,
+} from './recordChange';
 import { cryptoService, encryptStringArray, decryptStringArray } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
@@ -145,9 +147,10 @@ class NoteService {
 
   /**
    * Put new contents in place of a note's, as an import does: all of what the note held
-   * goes, the bin included. Not of a locked one.
+   * goes into its history, unless that has it, and the note comes out of the bin. Not a
+   * locked one.
    *
-   * The result is a new note under the old id, with no memory of the old one. Once this
+   * The result is a new note under the old id, which knows no sync of the old one. Once this
    * device has joined a sealed account it is a change to the note instead, which other
    * devices can follow, and what this client doesn't know about the note stays.
    *
@@ -175,16 +178,19 @@ class NoteService {
       if (read.locked) throw new NoteReadOnlyError(id);
 
       if (!joined) {
-        if (await recordNewOver(replacement)) return [];
+        if (await recordNewOver(read, replacement)) return [];
         continue;
       }
 
       const { contentHash: _hash, parentHash: _parent, hashChain: _chain, version: _version, ...contents } = replacement;
       const change = { deletedAt: undefined, binnedAt: undefined, lockedAt: undefined, ...contents };
       const prepared = await prepareChange(read, { ...read, ...change }, { joined });
+      const replacing = await prepareReplacing(read, { ...read, ...change });
       const note = await writeTogether(NOTE_CHANGE_STORES, async tx => {
         const current = await readAgain(tx, read, prepared);
-        return current && recordChange(tx, current, { ...current, ...change }, prepared, replacement.modifiedAt);
+        const updated: Note | null = current && { ...current, ...change };
+        if (!current || !updated || !(await keepReplaced(tx, forHistory(current, prepared), updated, replacing, joined))) return null;
+        return recordChange(tx, current, updated, prepared, replacement.modifiedAt);
       });
       if (note) return attachmentIdsOf(read);
     }

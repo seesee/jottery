@@ -10,8 +10,12 @@ import { searchService } from './searchService';
 import { keyManager } from './keyManager';
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
+import { attachmentService } from './attachmentService';
+import { getConflicts, resolveKeepMine, storeConflict } from './conflictService';
+import { storageToSync } from './tagConversionService';
+import { versionRepository } from './versionRepository';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
-import type { ExportData } from '../types';
+import type { ExportData, Note, NoteVersion } from '../types';
 
 const GOOD_ID = 'a0000000-0000-4000-8000-000000000030';
 const HOSTILE = '"><img src=x onerror=alert(1)>';
@@ -86,6 +90,199 @@ describe('importing notes', () => {
       expect(result.imported).toBe(1);
       expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
       expect(await noteRepository.getAll()).toHaveLength(1);
+    });
+
+    describe('and its history', () => {
+      const replaceWith = (overrides: Record<string, unknown> = {}) =>
+        importNotes(file([exported({ content: 'the replacement', ...overrides })]), 'replace');
+      const versions = () => versionRepository.getVersionsForNote(GOOD_ID);
+      const plain = async ({ content }: Pick<NoteVersion, 'content'>) =>
+        cryptoService.decryptText(JSON.parse(content), keyManager.getMasterKey()!.key);
+      const texts = async () => (await Promise.all((await versions()).map(plain))).sort();
+      const FILE_ID = 'b0000000-0000-4000-8000-000000000001';
+      const withFile = (data: string, overrides: Record<string, unknown> = {}) => ({
+        content: `see ![a](attachment:${FILE_ID})`,
+        attachments: [{ id: FILE_ID, filename: 'a.txt', mimeType: 'text/plain', data: btoa(data) }],
+        ...overrides,
+      });
+
+      beforeEach(async () => {
+        await importNotes(file([exported({ content: 'the original' })]), 'skip');
+      });
+
+      it('has the text that was replaced, though it was never sent', async () => {
+        await noteService.updateNote(GOOD_ID, { content: 'typed since', tags: ['mine'], color: 'red', syntaxLanguage: 'python' });
+        const replaced = (await noteRepository.getById(GOOD_ID))!;
+        const before = await versions();
+
+        await replaceWith();
+
+        const [kept, ...others] = (await versions()).filter(version => !before.some(({ versionKey }) => versionKey === version.versionKey));
+        expect(others).toEqual([]);
+        expect(await plain(kept)).toBe('typed since');
+        expect(kept).toMatchObject({
+          tags: replaced.tags, color: 'red', syntaxLanguage: 'python', contentHash: replaced.contentHash, reason: 'manual-sync',
+        });
+        expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
+      });
+
+      it('can give it back', async () => {
+        await replaceWith();
+        const [kept] = await versions();
+        await noteService.restoreNoteVersion(GOOD_ID, kept.versionKey);
+        expect((await noteService.getNote(GOOD_ID))?.content).toBe('the original');
+        expect(await texts()).toEqual(['the original', 'the replacement']);
+      });
+
+      it('leaves every number to the versions of other devices, and shows none as the current one', async () => {
+        await replaceWith();
+
+        const [kept] = await versions();
+        const note = (await noteRepository.getById(GOOD_ID))!;
+        expect(note.version).not.toBe(kept.version);
+        for (const version of [0, 1, 2]) {
+          await versionRepository.storeRemoteVersion({ ...kept, version, contentHash: `another ${version}` });
+        }
+        expect((await versions()).map(({ contentHash }) => contentHash).sort())
+          .toEqual(['another 0', 'another 1', 'another 2', kept.contentHash].sort());
+      });
+
+      it('has nothing twice when the same file is imported again', async () => {
+        await replaceWith(withFile('a'));
+        await replaceWith(withFile('a'));
+        await replaceWith(withFile('a'));
+        expect(await texts()).toEqual(['the original']);
+      });
+
+      it('has nothing new when the file holds what the note does', async () => {
+        await replaceWith({ content: 'the original', pinned: true });
+        expect(await versions()).toEqual([]);
+        expect(await noteRepository.getById(GOOD_ID)).toMatchObject({ pinned: true });
+      });
+
+      it('has nothing twice of a note that goes back and forth', async () => {
+        for (let i = 0; i < 2; i++) {
+          await replaceWith(withFile('a'));
+          await replaceWith({ content: 'the original' });
+        }
+        expect(await texts()).toHaveLength(2);
+      });
+
+      it('has nothing twice of what closing the editor kept', async () => {
+        await noteService.keepClosingVersion(GOOD_ID);
+        const before = await versions();
+        await replaceWith();
+        expect(await versions()).toEqual(before);
+        // Which has the number that the note had, and isn't what the note is now
+        expect((await noteRepository.getById(GOOD_ID))!.version).not.toBe(before[0].version);
+      });
+
+      it.each([
+        ['colour', { color: 'red' }],
+        ['tags', { tags: ['other'] }],
+        ['language', { syntaxLanguage: 'python' }],
+        ['word wrap', { wordWrap: false }],
+      ])('has it as well when only the %s is another than in a version', async (_what, updates) => {
+        await noteService.keepClosingVersion(GOOD_ID);
+        await noteService.updateNote(GOOD_ID, updates);
+        await replaceWith();
+        expect(await texts()).toEqual(['the original', 'the original']);
+      });
+
+      it.each([
+        ['bytes', withFile('b')],
+        ['name', { ...withFile('a'), attachments: [{ ...withFile('a').attachments[0], filename: 'b.txt' }] }],
+      ])('has it as well when only the %s of a file are others', async (_what, other) => {
+        await replaceWith(withFile('a'));
+        await replaceWith(other);
+        expect(await versions()).toHaveLength(2);
+      });
+
+      it('has the files of what was replaced, which stay', async () => {
+        await replaceWith(withFile('a'));
+        const { attachments: [replaced] } = (await noteRepository.getById(GOOD_ID))!;
+
+        await replaceWith();
+
+        const kept = (await versions()).find(version => version.attachments.length > 0)!;
+        expect(kept.attachments).toEqual([replaced]);
+        expect(await (await attachmentService.getAttachmentData(replaced)).text()).toBe('a');
+      });
+
+      it('stays as it was when the new note cannot be written', async () => {
+        const original = (await noteRepository.getById(GOOD_ID))!;
+        const add = IDBObjectStore.prototype.add;
+        const put = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementation(function (this: IDBObjectStore, ...args) {
+          if (this.name === STORES.NOTES) throw new Error('storage is full');
+          return add.apply(this, args);
+        });
+
+        const result = await replaceWith();
+        put.mockRestore();
+
+        expect(result.errors).toHaveLength(1);
+        expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
+        expect(await versions()).toEqual([]);
+      });
+
+      it('has what was saved while the note was being replaced', async () => {
+        const getVersions = versionRepository.getVersionsForNote.bind(versionRepository);
+        vi.spyOn(versionRepository, 'getVersionsForNote').mockImplementationOnce(async id => {
+          const found = await getVersions(id);
+          await noteService.updateNote(GOOD_ID, { content: 'saved meanwhile' });
+          return found;
+        });
+        await replaceWith();
+        expect(await texts()).toContain('saved meanwhile');
+        expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
+      });
+
+      it('has nothing twice of what was kept while the note was being replaced', async () => {
+        const getVersions = versionRepository.getVersionsForNote.bind(versionRepository);
+        vi.spyOn(versionRepository, 'getVersionsForNote').mockImplementationOnce(async id => {
+          const found = await getVersions(id);
+          await versionRepository.createVersion((await noteRepository.getById(GOOD_ID))!, { syncedAt: DATE, reason: 'sync' });
+          return found;
+        });
+        await replaceWith();
+        expect(await texts()).toEqual(['the original']);
+      });
+
+      it('loses nothing to a lock while the note is being replaced', async () => {
+        const original = (await noteRepository.getById(GOOD_ID))!;
+        const getVersions = versionRepository.getVersionsForNote.bind(versionRepository);
+        vi.spyOn(versionRepository, 'getVersionsForNote').mockImplementationOnce(async id => {
+          keyManager.clearMasterKey();
+          return getVersions(id);
+        });
+        expect((await replaceWith()).errors).toHaveLength(1);
+        expect(await noteRepository.getById(GOOD_ID)).toEqual(original);
+      });
+
+      it('has nothing of a text that nobody could read there either', async () => {
+        const other = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+        const damaged: Note = { ...(await noteRepository.getById(GOOD_ID))!, content: JSON.stringify(await cryptoService.encryptText('lost', other)) };
+        await getDB().put(STORES.NOTES, damaged);
+        await replaceWith();
+        expect(await versions()).toEqual([]);
+        expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
+      });
+
+      it('gets the other side of a waiting conflict once that is settled', async () => {
+        const key = keyManager.getMasterKey()!.key;
+        const content = JSON.stringify(await cryptoService.encryptText('on the server', key));
+        await storeConflict(GOOD_ID, {
+          serverContent: content, serverTags: await storageToSync([JSON.stringify(await cryptoService.encryptText('["ok"]', key))], key),
+          serverModifiedAt: DATE, serverVersion: 1, serverAttachments: [], serverPinned: false, serverContentHash: 'server', serverHashChain: ['server'],
+        });
+
+        await replaceWith();
+        expect(await getConflicts()).toHaveLength(1);
+        await resolveKeepMine(GOOD_ID);
+
+        expect(await texts()).toEqual(['on the server', 'the original']);
+        expect((await noteService.getNote(GOOD_ID))?.content).toBe('the replacement');
+      });
     });
   });
 

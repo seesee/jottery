@@ -39,6 +39,7 @@ import { noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { ownTokenOf } from './recordChange';
 import { savedSearchRepository } from './savedSearchRepository';
+import { isOnlyHere } from './sealedVersions';
 import { deriveSyncKeys, legacyToken } from './sealedFormat';
 import { acceptedTokenOf, isUnsent, syncRepository } from './syncRepository';
 import { versionRepository } from './versionRepository';
@@ -936,8 +937,27 @@ describe('joined, importing', () => {
     await noteService.updateNote(MAIN, { attachments: [] });
     const was = await stored(MAIN);
     const { content, tags, color } = (await noteService.getNote(MAIN))!;
+    const history = await versionRepository.getVersionsForNote(MAIN);
     await importOver({ content, tags, color, createdAt: was.createdAt });
     expect(await stored(MAIN)).toStrictEqual(was);
+    expect(await versionRepository.getVersionsForNote(MAIN)).toEqual(history);
+  });
+
+  it('has what it replaced in the history once, to be sent with the rest, and its files stay', async () => {
+    const { wasNote } = await joinedVault('unsent');
+    const before = await versionRepository.getVersionsForNote(MAIN);
+    const files = await getDB().getAllKeys(STORES.ATTACHMENTS);
+    const file = { id: ID(70), filename: 'in.txt', mimeType: 'text/plain', data: 'AAAA' };
+
+    for (let i = 0; i < 3; i++) await importOver({ content: `![in](attachment:${file.id})`, attachments: [file] });
+
+    const kept = (await versionRepository.getVersionsForNote(MAIN)).filter(({ versionKey }) => !before.some(held => held.versionKey === versionKey));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatchObject({ contentHash: wasNote(MAIN).contentHash, content: wasNote(MAIN).content, attachments: wasNote(MAIN).attachments });
+    expect(isOnlyHere(kept[0])).toBe(false);
+    // Those that the first two imports brought are named by nothing any more
+    const { attachments: [{ id: brought }] } = await stored(MAIN);
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([...files, brought].sort());
   });
 
   it('leaves alone a note that was locked meanwhile', async () => {

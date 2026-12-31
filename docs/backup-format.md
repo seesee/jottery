@@ -239,7 +239,7 @@ field. The number stays as it is in the backup. **It keeps the version under its
 | Value | Written by | When |
 |---|---|---|
 | `sync` | iOS, TUI | The note was synced |
-| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time or restored. TUI: before an edit or a restore. iOS: before a note's first edit |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import. TUI: before an edit or a restore. iOS: before a note's first edit |
 | `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |

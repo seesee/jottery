@@ -14,6 +14,8 @@ interface SnapshotMetadata {
   reason: 'sync' | 'manual-sync';
   /** Whether this device has joined a sealed account. Other devices then choose numbers too, so the version gets an id */
   joined?: boolean;
+  /** An id without having joined. Today's sync leaves it out, so its number is in no other version's way */
+  hasOwnId?: boolean;
   /** It is never sent, see `isOnlyHere` in sealedVersions.ts */
   isOnlyHere?: boolean;
 }
@@ -68,7 +70,7 @@ function firstFreeNumber(note: Note, existing: NoteVersion[]): number {
 
 function versionOf(note: Note, number: number, metadata: SnapshotMetadata): NoteVersion {
   return {
-    versionKey: metadata.isOnlyHere ? `${note.id}:local:${crypto.randomUUID()}` : metadata.joined ? crypto.randomUUID() : `${note.id}:${number}`,
+    versionKey: metadata.isOnlyHere ? `${note.id}:local:${crypto.randomUUID()}` : metadata.joined || metadata.hasOwnId ? crypto.randomUUID() : `${note.id}:${number}`,
     noteId: note.id,
     version: number,
     createdAt: new Date().toISOString(),
@@ -156,10 +158,16 @@ class VersionRepository {
   /**
    * What `snapshot` would store, given all the note's stored versions. For a caller that
    * writes it in a transaction of its own.
+   * @param isHeld - Whether history has it already
    */
-  buildSnapshot(note: Note, metadata: SnapshotMetadata, existing: NoteVersion[]): Snapshot {
+  buildSnapshot(
+    note: Note,
+    metadata: SnapshotMetadata,
+    existing: NoteVersion[],
+    isHeld = existing.some(version => holdsSameContents(version, note))
+  ): Snapshot {
     const number = firstFreeNumber(note, existing);
-    if (existing.some(version => holdsSameContents(version, note))) {
+    if (isHeld) {
       // Often under the note's own number, which it has to leave behind: its contents are
       // about to change, and history marks the version with its number as the current one
       return { version: null, noteVersion: number };

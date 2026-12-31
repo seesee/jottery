@@ -246,12 +246,12 @@ export const NOTE_CHANGES: Change[] = [
   { name: 'import a new note', run: importing('skip', { id: ID(50) }), joined: { ...nothing, makes: 1 } },
   { name: 'import as another', run: importing('merge', { id: MAIN }), joined: { ...nothing, makes: 1 } },
   { name: 'import what is here', run: importing('skip', { id: MAIN }), joined: nothing },
-  { name: 'import and replace', run: importing('replace', { id: MAIN }), joined: extended },
+  { name: 'import and replace', run: importing('replace', { id: MAIN }), joined: { ...extended, versions: 1 } },
   {
-    name: 'import and replace, with files', joined: extended,
+    name: 'import and replace, with files', joined: { ...extended, versions: 1 },
     run: importing('replace', { id: MAIN, archived: true, locked: true, attachments: [{ id: FILE, filename: 'a.txt', mimeType: 'text/plain', data: 'AAAA' }] }),
   },
-  { name: 'import over a note in the bin', run: importing('replace', { id: BINNED }), joined: { ...extended, note: BINNED } },
+  { name: 'import over a note in the bin', run: importing('replace', { id: BINNED }), joined: { ...extended, note: BINNED, versions: 1 } },
   { name: 'close the editor', run: () => noteService.keepClosingVersion(MAIN), joined: { record: 'only here', versions: 1 } },
   { name: 'restore a version', run: () => noteService.restoreNoteVersion(MAIN, `${MAIN}:0`), joined: { ...extended, versions: 1 } },
   {
