@@ -34,8 +34,10 @@ struct SyncAndAccountTests {
     private func device(
         gone: String = UUID().uuidString.lowercased(), at request: Request, _ act: @escaping @Sendable (SealedDevice) -> Void
     ) throws -> SealedDevice {
-        let device = try SealedDevice(joined: false)
-        try device.sync.beginAccount(userId: "me")
+        let registered = try SealedDevice(joined: false)
+        try registered.sync.beginAccount(userId: "me")
+        // With a service for that account
+        let device = registered.reopened()
         let hasActed = OSAllocatedUnfairLock(initialState: false)
         device.server.change { $0.before = { asked in
             guard let version1 = Request(rawValue: asked.name) else { return nil }
@@ -105,5 +107,57 @@ struct SyncAndAccountTests {
         device.server.change { $0.before = { _ in .failure(.notConnectedToInternet) } }
         await #expect(throws: (any Error).self) { try await device.service.sync() }
         try device.join()
+    }
+
+    // MARK: - Leaving
+
+    enum Leaving: CaseIterable, Sendable {
+        case forGood, forAnother, toComeBack
+
+        func act(_ sync: SyncRepository) throws {
+            try sync.clearAccount()
+            switch self {
+            case .forGood: break
+            case .forAnother: try sync.beginAccount(userId: "another")
+            case .toComeBack: try sync.beginAccount(userId: "me")
+            }
+        }
+    }
+
+    /// The next account would go on from there, and never hear of its older changes.
+    @Test(arguments: [(Entry.sync, Request.key)] + Entry.allCases.flatMap { [($0, .push), ($0, .pull)] }, Leaving.allCases)
+    func aSyncStoresNothingOfAnAccountThatWasLeft(_ at: (entry: Entry, request: Request), _ leaving: Leaving) async throws {
+        let device = try device(at: at.request) { try? leaving.act($0.sync) }
+        try device.note("mine")
+        if at.request == .key { try device.sync.savePendingWrappedKey("waiting") }
+        try? await at.entry.run(device.service)
+
+        let left = try #require(try device.sync.getMetadata())
+        #expect([left.lastSyncAt, left.lastPushAt, left.lastPullAt, left.pullCursor].allSatisfy { $0 == nil })
+        #expect(!left.serverKeyOpened && left.pendingWrappedKey == nil)
+    }
+
+    @Test(arguments: Entry.allCases) func aSyncKeepsItsPlaceInTheAccount(_ entry: Entry) async throws {
+        let device = try device(at: .push) { _ in }
+        try device.note("mine")
+        try await entry.run(device.service)
+        let left = try #require(try device.sync.getMetadata())
+        #expect([left.lastSyncAt, left.lastPushAt, left.lastPullAt].allSatisfy { $0 != nil } && left.pullCursor == "theirs")
+    }
+
+    @Test(arguments: Leaving.allCases) func aSealedSyncStoresNothingOfItEither(_ leaving: Leaving) async throws {
+        let device = try SealedDevice()
+        try device.note("mine")
+        device.server.change { $0.after = { request, _ in
+            if request.name == "v2/sync/pull" {
+                try? leaving.act(device.sync)
+                if leaving != .forGood { try? device.join() }
+            }
+            return nil
+        } }
+        #expect(try await device.syncing().stop == .left)
+        #expect(try device.sync.sealedState()?.cursor == nil && device.sync.sealedState()?.lastFullPull == nil)
+        #expect(try device.sync.getMetadata()?.lastSyncAt == nil)
+        #expect(await device.service.lastSyncAt == nil)
     }
 }

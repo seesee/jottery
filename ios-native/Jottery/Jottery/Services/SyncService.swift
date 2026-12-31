@@ -13,6 +13,8 @@ actor SyncService {
     private let savedSearchRepo: SavedSearchRepository
     private let conflictRepo: ConflictRepository
     private let key: SymmetricKey
+    /// What `syncClient` is for.
+    private let connection: Int
     private let sseClient: SSEClient
 
     private(set) var isSyncing = false
@@ -65,6 +67,7 @@ actor SyncService {
         self.savedSearchRepo = savedSearchRepo
         self.conflictRepo = ConflictRepository(db: noteRepo.db)
         self.key = key
+        connection = syncRepo.db.syncTurns.connection
         self.sseClient = sseClient ?? SSEClient(syncClient: syncClient)
         self.surroundings = surroundings
     }
@@ -604,7 +607,7 @@ actor SyncService {
             }
         }
 
-        try syncRepo.updateLastPush(at: Date().iso8601)
+        try syncRepo.updateLastPush(at: Date().iso8601, ifStill: connection)
         if quotaReached { throw SyncClientError.storageQuotaExceeded }
         return changes
     }
@@ -948,7 +951,7 @@ actor SyncService {
                     startedAt = nil
                     continue
                 }
-                try syncRepo.updatePullCursor(nextCursor)
+                try syncRepo.updatePullCursor(nextCursor, ifStill: connection)
                 let advanced = nextCursor != request.cursor
                 request.cursor = nextCursor
                 // Only `hasMore` decides: a page can hold no notes at all and
@@ -956,7 +959,7 @@ actor SyncService {
                 // fetch the same page for ever.
                 guard hasMore, advanced else { break }
             } else {
-                try syncRepo.updatePullCursor(nil)
+                try syncRepo.updatePullCursor(nil, ifStill: connection)
                 let received = page.receivedNoteCount ?? page.notes.count
                 request.offset = (request.offset ?? 0) + received
                 // An older server pages by notes, so an empty page can't move on.
@@ -968,8 +971,8 @@ actor SyncService {
         // The next sync isn't a first one, and only sends what's queued.
         try noteRepo.markNeedingSync(ids: undelivered, key: key)
         undelivered = []
-        try syncRepo.updateLastSync(at: overlapped.iso8601)
-        try syncRepo.updateLastPull(at: Date().iso8601)
+        try syncRepo.updateLastSync(at: overlapped.iso8601, ifStill: connection)
+        try syncRepo.updateLastPull(at: Date().iso8601, ifStill: connection)
         return changes
     }
 

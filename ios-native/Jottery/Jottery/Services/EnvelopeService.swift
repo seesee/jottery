@@ -179,6 +179,7 @@ enum EnvelopeService {
             return true
         }
 
+        let connection = syncRepo.db.syncTurns.connection
         do {
             guard let syncMeta = try syncRepo.getMetadata(),
                   let userId = syncMeta.userId,
@@ -203,7 +204,7 @@ enum EnvelopeService {
                 masterKeyData: masterKeyData,
                 as: write
             )
-            try syncRepo.markServerKeyOpened()
+            try syncRepo.markServerKeyOpened(ifStill: connection)
 
             // Generate device salt and derive device key for local wrapping
             let deviceSalt = CryptoService.generateSalt()
@@ -239,7 +240,7 @@ enum EnvelopeService {
             // A repair that lost means another device just wrote it, and this
             // device must never try to repair it again.
             if case .repair = write {
-                try? syncRepo.markServerKeyOpened()
+                try? syncRepo.markServerKeyOpened(ifStill: connection)
                 appState.accountKeyNotice = .passwordChangedElsewhere
             }
             return false
@@ -565,6 +566,7 @@ enum EnvelopeService {
         appState: AppState, password: String, masterKey: SymmetricKey, syncClient: SyncClient,
         syncRepo: SyncRepository, encryptionRepo: EncryptionRepository
     ) async throws -> Bool {
+        let connection = syncRepo.db.syncTurns.connection
         guard let syncMeta = try syncRepo.getMetadata(),
               let userId = syncMeta.userId,
               !userId.isEmpty else {
@@ -594,11 +596,11 @@ enum EnvelopeService {
             Log.debug("[Envelope] Server key check: \(outcome)")
             switch outcome {
             case .published, .leftAlone, .repaired, .changedUnderThisDevice:
-                try syncRepo.markServerKeyOpened()
+                try syncRepo.markServerKeyOpened(ifStill: connection)
             case .passwordChangedElsewhere:
                 // Set here too for a key that changed under a repair: that
                 // blob is no old one, so this device must leave it for good.
-                try syncRepo.markServerKeyOpened()
+                try syncRepo.markServerKeyOpened(ifStill: connection)
                 appState.accountKeyNotice = .passwordChangedElsewhere
             case .unreadable:
                 break
@@ -634,7 +636,7 @@ enum EnvelopeService {
 
         if let serverKeyData {
             Log.debug("[Envelope] Server has wrapped key — onboarding from server")
-            try syncRepo.markServerKeyOpened()
+            try syncRepo.markServerKeyOpened(ifStill: connection)
             let localKeyData = masterKey.withUnsafeBytes { Data($0) }
             if serverKeyData == localKeyData {
                 _ = try adoptServerKey(
@@ -745,10 +747,11 @@ enum EnvelopeService {
     /// couldn't be uploaded, and the key stays queued.
     static func flushPendingWrappedKey(syncClient: SyncClient, syncRepo: SyncRepository) async throws {
         _ = try await syncRepo.unlessJoined {
+            let connection = syncRepo.db.syncTurns.connection
             guard let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
             try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
-            try syncRepo.markServerKeyOpened()
-            try syncRepo.savePendingWrappedKey(nil)
+            try syncRepo.markServerKeyOpened(ifStill: connection)
+            try syncRepo.savePendingWrappedKey(nil, ifStill: connection)
         }
     }
 }

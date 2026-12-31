@@ -81,6 +81,15 @@ struct SyncRepository: Sendable {
 
     // MARK: - Global Sync Metadata
 
+    private func write(ifStill connection: Int?, _ change: (Database) throws -> Void) throws {
+        let turns = db.syncTurns
+        try db.dbPool.write { db in
+            // Leaving and starting afresh are writes too
+            guard connection == nil || connection == turns.connection else { return }
+            try change(db)
+        }
+    }
+
     func getMetadata() throws -> SyncMetadataRecord? {
         try db.dbPool.read { db in
             try SyncMetadataRecord.fetchOne(db, key: 1)
@@ -93,30 +102,32 @@ struct SyncRepository: Sendable {
         }
     }
 
-    func updateLastSync(at timestamp: String) throws {
-        try db.dbPool.write { db in
+    /// `ifStill`, here and below, is for what a sync found out: the connection that it began with. If
+    /// that is over, nothing is stored, as the next account would go on from it.
+    func updateLastSync(at timestamp: String, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: """
                 UPDATE sync_metadata SET last_sync_at = ? WHERE id = 1
             """, arguments: [timestamp])
         }
     }
 
-    func updatePullCursor(_ cursor: String?) throws {
-        try db.dbPool.write { db in
+    func updatePullCursor(_ cursor: String?, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: "UPDATE sync_metadata SET pull_cursor = ? WHERE id = 1", arguments: [cursor])
         }
     }
 
-    func updateLastPush(at timestamp: String) throws {
-        try db.dbPool.write { db in
+    func updateLastPush(at timestamp: String, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: """
                 UPDATE sync_metadata SET last_push_at = ? WHERE id = 1
             """, arguments: [timestamp])
         }
     }
 
-    func updateLastPull(at timestamp: String) throws {
-        try db.dbPool.write { db in
+    func updateLastPull(at timestamp: String, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: """
                 UPDATE sync_metadata SET last_pull_at = ? WHERE id = 1
             """, arguments: [timestamp])
@@ -129,7 +140,9 @@ struct SyncRepository: Sendable {
     /// here belongs to one account on one server: keeping it would mean pulling
     /// from the wrong place, and treating another account's key as known.
     func beginAccount(userId: String) throws {
+        let turns = db.syncTurns
         try db.dbPool.write { db in
+            turns.changeConnection()
             try db.execute(sql: """
                 UPDATE sync_metadata SET
                     user_id = ?,
@@ -147,7 +160,9 @@ struct SyncRepository: Sendable {
 
     /// Forget the account after disconnecting this device or deleting it.
     func clearAccount() throws {
+        let turns = db.syncTurns
         try db.dbPool.write { db in
+            turns.changeConnection()
             try db.execute(sql: """
                 UPDATE sync_metadata SET
                     user_id = NULL,
@@ -166,14 +181,14 @@ struct SyncRepository: Sendable {
 
     // MARK: - Wrapped Key
 
-    func markServerKeyOpened() throws {
-        try db.dbPool.write { db in
+    func markServerKeyOpened(ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: "UPDATE sync_metadata SET server_key_opened = 1 WHERE id = 1")
         }
     }
 
-    func savePendingWrappedKey(_ blob: String?) throws {
-        try db.dbPool.write { db in
+    func savePendingWrappedKey(_ blob: String?, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(
                 sql: "UPDATE sync_metadata SET pending_wrapped_key = ? WHERE id = 1",
                 arguments: [blob]
