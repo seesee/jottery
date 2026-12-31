@@ -82,9 +82,8 @@ extension AppState {
     }
 
     /// The same for the name of a drawing's page. `text` puts it into the note's text, with `page` if that
-    /// was only on the screen so far. `known` is the note as it was
-    /// last read, for one that's gone for good. Returns
-    /// the new note's id, and the new id of each of its files.
+    /// was only on the screen so far. `known` is the note as it was last read, for one that's gone for
+    /// good. Returns the new note's id, and the new id of each of its files.
     func savePageNameInNewNote(
         of known: DecryptedNote, adding page: (png: Data, filename: String)?,
         text: (_ content: String, _ page: AttachmentRef?) -> String

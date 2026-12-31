@@ -258,12 +258,11 @@ final class DrawingPages {
         // First, as the note is read again on the way
         pages[index].label = label
         do {
-            if let shown, shown.id == id, let target = shown.target {
-                // What is drawn on the canvas goes to the same place later
-                _ = try target.save(blank)
-            } else if let opening = opening(of: index) {
-                _ = try opening.target.save(blank)
-            }
+            // What is drawn on the canvas goes to the same place later
+            let onCanvas = shown.flatMap { $0.id == id ? $0.target : nil }
+            let saved = try (onCanvas ?? opening(of: index)?.target)?.save(blank)
+            // Locked at the last moment
+            if case .newNote = saved { appState.reportWhenSeen(L.editorReadOnlySavedAsNew) }
         } catch {
             if let index = self.index(of: id), pages[index].isNew { pages[index].label = "" }
             throw error
