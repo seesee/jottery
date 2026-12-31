@@ -1366,8 +1366,11 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
             applied.conflict = true;
         }
         // Its text is in an input buffer, and saving that would quietly undo this. It's
-        // a conflict the moment the user types, so it's one now.
-        LegacyPullAction::Take if run.link.gate.note_is_open(&remote_note.id) => {
+        // a conflict the moment the user types, so it's one now. Unless it's locked or archived
+        // there: saving puts the text in a new note then.
+        LegacyPullAction::Take
+            if run.link.gate.note_is_open(&remote_note.id) && !super::notes::closes(&local_note, remote_note.locked, remote_note.archived) =>
+        {
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
@@ -3708,6 +3711,41 @@ mod tests {
         assert_eq!(stored.content, "As opened");
         let sync = SyncRepository::new(db.connection()).get_note_sync(&note.id).unwrap().unwrap();
         assert!(sync.conflict_data.is_some());
+    }
+
+    /// It's as it arrived, and what was typed goes into a new note: the open one can't take it.
+    #[test]
+    fn a_pull_that_locks_or_archives_an_open_note_is_stored() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for closed in ["locked", "archived"] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_syncing_in_background(&server.endpoint);
+            let note = Note { id: note_id(0), needs_sync: false, content_hash: Some("local-hash".to_string()), ..Note::new("As opened".to_string()) };
+            NoteRepository::new(app.db.as_ref().unwrap().connection()).create_as_given(&note, key()).unwrap();
+            super::super::notes::load_notes(&mut app).unwrap();
+            let mut remote = remote_notes(1).remove(0);
+            remote["content"] = json!(encrypted("As it arrived"));
+            remote["contentHash"] = json!("remote-hash");
+            remote["hashChain"] = json!(["remote-hash", "local-hash"]);
+            remote[closed] = json!(true);
+            server.script(vec![cursor_page(vec![remote], "c1", false)]);
+
+            app.handle_key(KeyEvent::from(KeyCode::Char('t'))).unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Esc)).unwrap();
+            app.note_input = "Typed for an hour".to_string();
+            trigger_sync(&mut app);
+            finish_background_sync_now(&mut app);
+            app.settings.sync_enabled = false;
+            app.handle_key(KeyEvent::from(KeyCode::Char('q'))).unwrap();
+
+            let conn = app.db.as_ref().unwrap().connection();
+            let mut notes = NoteRepository::new(conn).list_not_deleted(key()).unwrap().notes;
+            notes.sort_by_key(|other| other.id != note.id);
+            let states: Vec<_> = notes.iter().map(|note| (note.content.as_str(), note.locked || note.archived, note.needs_sync)).collect();
+            assert_eq!(states, [("As it arrived", true, false), ("Typed for an hour", false, true)], "{closed}");
+            assert!(SyncRepository::new(conn).get_note_sync(&note.id).unwrap().is_none_or(|sync| sync.conflict_data.is_none()), "{closed}");
+            assert_eq!(app.error.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()), "{closed}");
+        }
     }
 
     #[test]

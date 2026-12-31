@@ -74,7 +74,7 @@ note:
   colour_none: "已清除颜色"
   view_hint: "Enter/e: 用 $EDITOR 编辑 | t: 标签 | q/Esc: 保存并退出"
   deleted_saved_as_new: "此笔记已在另一台设备上删除，因此您正在输入的内容已另存为新笔记。"
-  locked_saved_as_new: "此笔记在此期间已被锁定，因此您正在输入的内容已另存为新笔记。"
+  closed_saved_as_new: "此笔记已在其他地方被锁定或归档，因此您正在输入的内容已另存为新笔记。"
   changed_saved_as_new: "此笔记在此期间已被更改，因此您正在输入的内容已另存为新笔记。"
   kept_until_unlock: "无法保存您正在输入的内容。在您解锁之前，它会以加密形式保留。如果现在退出，内容将会丢失。"
 archive:

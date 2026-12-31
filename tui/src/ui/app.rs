@@ -552,7 +552,7 @@ impl App {
             return Ok(None);
         }
         let open = self.editing_note_id.clone();
-        crate::ui::operations::notes::save_for_absent_user(self)?;
+        crate::ui::operations::notes::save_note(self)?;
         // It went into a new note
         let is_elsewhere = open.is_some() && self.editing_note_id != open;
         Ok(if is_elsewhere { self.error.take() } else { None })

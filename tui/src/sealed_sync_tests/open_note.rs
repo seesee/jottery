@@ -1,4 +1,4 @@
-//! A note is open, with text in it that isn't saved, while a sync brings its deletion. All of it
+//! A note is open, with text in it that isn't saved, while a sync brings its deletion or a lock. All of it
 //! goes the way it does in the program: by key presses, with the sync on a thread of its own, and
 //! the list reloaded when that is done.
 
@@ -9,6 +9,7 @@ use zeroize::Zeroizing;
 use super::device::{id, Account, Device};
 use super::entries::connect;
 use crate::change_tests::vault::PASSWORD;
+use crate::sealed_body::NoteBody;
 use crate::ui::app::App;
 use crate::ui::operations::sync::{poll_background_sync, trigger_sync};
 use crate::ui::state::AppState;
@@ -17,8 +18,8 @@ fn press(app: &mut App, key: KeyCode) {
     app.handle_key(KeyEvent::from(key)).unwrap();
 }
 
-/// The note was open when its deletion came. `typed` is what `$EDITOR` left in the note view.
-fn open_while_deleted(typed: Option<&str>) -> (Account, Device, String) {
+/// The note was open when `change_there` came. `typed` is what `$EDITOR` left in the note view.
+fn open_while(typed: Option<&str>, change_there: impl FnOnce(&Account)) -> (Account, Device, String) {
     let account = Account::new();
     let device = account.device();
     device.write(&id(1), "One");
@@ -26,7 +27,7 @@ fn open_while_deleted(typed: Option<&str>) -> (Account, Device, String) {
     let file = device.attach(&id(1), "a file");
     device.sync();
     connect(&device);
-    account.delete_there(&id(1));
+    change_there(&account);
     device.act(|vault| {
         vault.select(&id(1));
         let app = &mut vault.app;
@@ -41,11 +42,18 @@ fn open_while_deleted(typed: Option<&str>) -> (Account, Device, String) {
         trigger_sync(app);
         app.sync_job.as_mut().unwrap().thread().join().unwrap();
         poll_background_sync(app);
-        assert!(app.notes.iter().all(|note| note.id != id(1)), "the list doesn't have it any more");
         // Nothing else is to sync
         app.settings.sync_enabled = false;
     });
     (account, device, file)
+}
+
+fn open_while_deleted(typed: Option<&str>) -> (Account, Device, String) {
+    let opened = open_while(typed, |account| {
+        account.delete_there(&id(1));
+    });
+    assert!(opened.1.vault.borrow().app.notes.iter().all(|note| note.id != id(1)), "the list doesn't have it any more");
+    opened
 }
 
 fn new_notes(device: &Device) -> Vec<crate::models::Note> {
@@ -90,4 +98,56 @@ fn an_open_note_that_was_only_read_leaves_nothing_when_it_is_deleted() {
         }
         assert!(new_notes(&device).is_empty());
     }
+}
+
+/// Another device has locked or archived it, and may have written in it before that. It's stored as
+/// it came: a conflict, as any other change to an open note is, would let the text into it.
+#[test]
+fn a_note_that_another_device_locks_or_archives_while_it_is_open_stays_as_it_arrived() {
+    let closings: [fn(&mut NoteBody); 3] = [
+        |body| body.locked = true,
+        |body| body.archived = true,
+        |body| { body.locked = true; body.content = "One, and more".to_string() },
+    ];
+    for closing in closings {
+        for typed in [None, Some("Typed for an hour")] {
+            let mut arrived = None;
+            let (account, device, file) = open_while(typed, |account| arrived = Some(account.change_there(&id(1), closing)));
+            let arrived = arrived.unwrap();
+            press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+
+            assert!(device.conflict(&id(1)).is_none());
+            let note = device.note(&id(1));
+            assert_eq!((&note.content, note.locked, note.archived), (&arrived.content, arrived.locked, arrived.archived));
+            assert_eq!(note.content_hash.as_ref(), Some(&arrived.content_hash));
+            assert!(!device.is_unsent(&id(1)) && device.history(&id(1)).is_empty());
+            let told = device.vault.borrow().app.error.clone();
+            let new = new_notes(&device);
+            if typed.is_none() {
+                assert!(new.is_empty() && told.is_none(), "{told:?}");
+                continue;
+            }
+            assert_eq!(told.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()));
+            assert_eq!(new.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed for an hour"]);
+            assert_eq!(new[0].attachments.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), [file.as_str()]);
+            device.sync();
+            assert_eq!(account.note(&id(1)).unwrap().content_hash, arrived.content_hash);
+            assert_eq!(account.note(&new[0].id).unwrap().content, "Typed for an hour");
+        }
+    }
+}
+
+/// What was saved before the lock came is a conflict, as always.
+#[test]
+fn an_edit_from_before_a_lock_elsewhere_is_a_conflict_still() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.sync();
+    device.edit(&id(1), "Saved here");
+    account.change_there(&id(1), |body| body.locked = true);
+    device.link.gate.set_open_note(Some(&id(1)));
+    device.sync();
+    assert_eq!(device.text(&id(1)), "Saved here");
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("One"));
 }

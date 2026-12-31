@@ -74,16 +74,11 @@ pub fn change_listed(
 /// An existing note saves whatever the buffer holds, empty included: clearing a note is
 /// an edit like any other, and leaves a version behind. A new note with nothing in it
 /// isn't a note.
+///
+/// A text that its note can't take any more, as that has gone or been locked or archived since it
+/// was opened, goes into a new one, and the user is told.
 pub fn save_note(app: &mut App) -> Result<()> {
-    let result = write_open_note(app, false);
-    app.save_failed = result.is_err();
-    result
-}
-
-/// The same with nobody there to say what becomes of a text that its note can't take, as that
-/// was locked meanwhile. It goes into a new one then.
-pub fn save_for_absent_user(app: &mut App) -> Result<()> {
-    let result = write_open_note(app, true);
+    let result = write_open_note(app);
     app.save_failed = result.is_err();
     result
 }
@@ -154,7 +149,7 @@ pub fn save_kept_text(app: &mut App) {
     app.opened_note = open.opened.take();
     app.is_kept_text_open = true;
 
-    match save_for_absent_user(app) {
+    match save_note(app) {
         Ok(()) => {
             app.editing_note_id = None;
             app.note_input.zeroize();
@@ -171,27 +166,27 @@ pub fn save_kept_text(app: &mut App) {
 /// Where the text of an open note went
 enum Written {
     There(Box<Note>),
-    /// Another device, or another copy of the program, has deleted, locked or changed the note meanwhile.
+    /// Another device, or another copy of the program, has deleted, locked, archived or changed the
+    /// note meanwhile.
     /// With what the user is told of it
     InNewNote(String, &'static str),
     /// The same, and nothing was left of it here as well
     Nowhere,
 }
 
-fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
+fn write_open_note(app: &mut App) -> Result<()> {
     if let (Some(db), Some(key)) = (&app.db, &app.key) {
         let repo = NoteRepository::new(db.connection());
 
         if let Some(note_id) = &app.editing_note_id {
             // Update existing note. A sync that deleted it has taken it off the list, but what
-            // it was when it was opened is still known
+            // it was when it was opened is still known. The list can also be newer than that, and
+            // what was typed is what differs from the note that the user saw
             let listed = app.notes.iter().find(|n| &n.id == note_id);
             let is_listed = listed.is_some();
             let opened = app.opened_note.as_ref().filter(|n| &n.id == note_id);
-            // A kept text is from before the lock, and the list from after it
             let is_kept = app.is_kept_text_open;
-            let known = if is_kept { opened.or(listed) } else { listed.or(opened) };
-            let note = &known.cloned().unwrap_or_else(|| Note::new(String::new()));
+            let note = &opened.or(listed).cloned().unwrap_or_else(|| Note::new(String::new()));
 
             // Opening a note and closing it again isn't an edit. Saving it anyway
             // would date it now, and let it beat a newer edit from elsewhere.
@@ -206,35 +201,38 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
             let files = AttachmentRepository::new(db.connection());
             let written = atomically(db.connection(), || {
                 let has_gone = !is_listed || repo.has_gone_since(&note)?;
-                // One that a sync took off the list as it can't be read would fail here each time
-                let stored = if !has_gone && (is_user_absent || is_kept) { repo.get(&note.id, key)? } else { None };
-                let is_locked = || is_user_absent && stored.as_ref().is_some_and(|stored| stored.locked);
-                let is_newer = || is_kept && text.is_some()
-                    && stored.as_ref().is_some_and(|stored| stored.content != note.content || stored.tags != note.tags);
-                let told = if has_gone {
-                    Some("note.deleted_saved_as_new")
-                } else if is_locked() {
-                    Some("note.locked_saved_as_new")
-                } else if is_newer() {
-                    Some("note.changed_saved_as_new")
-                } else {
-                    None
+                // One that can't be read, which would fail here each time, has gone too
+                let stored = if has_gone { None } else { repo.get(&note.id, key).ok().flatten() };
+                let has_same = |stored: &Note| stored.content == typed && stored.tags == app.current_tags;
+                let told = match &stored {
+                    None => Some("note.deleted_saved_as_new"),
+                    Some(stored) if closes(&note, stored.locked, stored.archived) => {
+                        if has_same(stored) {
+                            return Ok(Written::Nowhere);
+                        }
+                        Some("note.closed_saved_as_new")
+                    }
+                    Some(stored) if is_kept && text.is_some() && (stored.content != note.content || stored.tags != note.tags) => {
+                        Some("note.changed_saved_as_new")
+                    }
+                    Some(_) => None,
                 };
                 let Some(told) = told else {
-                    let shown = stored.as_ref().filter(|_| is_kept).unwrap_or(&note);
-                    let tags = tags.map(|tags| if is_kept { with_the_same_changes(&shown.tags, &note.tags, &tags) } else { tags });
+                    // What another copy of the program changed meanwhile stays, or is in the history
+                    let shown = stored.as_ref().unwrap_or(&note);
+                    let tags = tags.map(|tags| if shown.tags == note.tags { tags } else { with_the_same_changes(&shown.tags, &note.tags, &tags) });
                     // The state before it goes into the history, so that it can be got back
-                    return repo.change(shown, key, History::KeepAsSynced, |note| {
-                        if note.locked {
+                    return repo.change(shown, key, History::KeepAsSynced, |stored| {
+                        if stored.locked || note.locked {
                             anyhow::bail!("{}", t!("note.locked_cannot_edit"));
                         }
                         if let Some(text) = text {
-                            note.content = text;
+                            stored.content = text;
                         }
                         if let Some(tags) = tags {
-                            note.tags = tags;
+                            stored.tags = tags;
                         }
-                        note.touch();
+                        stored.touch();
                         Ok(())
                     }).map(|stored| Written::There(Box::new(stored)));
                 };
@@ -285,6 +283,13 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
         note_saved(app);
     }
     Ok(())
+}
+
+/// Whether a note is locked or archived now that wasn't as the user saw it. What they type isn't
+/// for it any more, though they had no way to know. One that was archived when they opened it
+/// takes what they type.
+pub fn closes(shown: &Note, is_locked: bool, is_archived: bool) -> bool {
+    (is_locked && !shown.locked) || (is_archived && !shown.archived)
 }
 
 /// `tags` with what was added and removed between `before` and `after`
@@ -805,6 +810,27 @@ mod tests {
         assert!(save_note(&mut app).is_err());
 
         assert_eq!(stored_note(&app, &id).content, before);
+    }
+
+    /// Enter opens `$EDITOR` at once, and what comes back is saved before the note view shows
+    #[test]
+    fn a_text_from_the_editor_goes_into_a_new_note_if_its_own_was_closed_meanwhile() {
+        for closed in ["locked", "archived"] {
+            let mut app = unlocked_app();
+            let id = app.notes[0].id.clone();
+            app.current_tags = app.notes[0].tags.clone();
+            // As another copy of the program does it while the editor has the terminal
+            app.db.as_ref().unwrap().connection().execute_batch(&format!("UPDATE notes SET {closed} = 1")).unwrap();
+
+            save_edit(&mut app, "Written in the editor".to_string());
+
+            let old = stored_note(&app, &id);
+            assert_eq!((old.content.as_str(), old.locked || old.archived), ("Original", true), "{closed}");
+            let new: Vec<_> = app.notes.iter().filter(|note| note.id != id).map(|note| (note.content.as_str(), note.locked, note.archived)).collect();
+            assert_eq!(new, [("Written in the editor", false, false)], "{closed}");
+            assert_eq!(app.error.as_deref(), Some(t!("note.closed_saved_as_new").as_ref()), "{closed}");
+            assert_eq!(app.editing_note_id, None);
+        }
     }
 
     #[test]

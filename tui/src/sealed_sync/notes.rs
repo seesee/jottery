@@ -16,6 +16,7 @@ use crate::repository::sealed_state::{has_same_contents, has_same_flags, HeldNot
 use crate::repository::StoredNote;
 use crate::sealed_body::{as_read_back, Body, DeletionBody, NoteBody, VersionBody};
 use crate::sealed_items::{deletion_from, note_from, stored_chain, SealedItems};
+use crate::ui::operations::notes::closes;
 use crate::ui::operations::sync::{copy_of_servers_side, encrypt_tags, servers_side};
 
 /// The server's copy of a note, once it has opened
@@ -214,8 +215,10 @@ impl Meeting<'_, '_> {
 
     fn take(mut self, body: &NoteBody, arrival: &Arrival<'_>) -> Result<()> {
         // Its text is in an input buffer, and saving that would quietly undo this. It's a conflict
-        // the moment the user types, so it's one now
-        if self.held.row.is_some() && self.run.link.gate.note_is_open(self.id) {
+        // the moment the user types, so it's one now. Unless it's locked or archived there: saving
+        // puts the text in a new note then
+        let closes = self.held.note.as_ref().is_some_and(|note| closes(note, body.locked, body.archived));
+        if self.held.row.is_some() && !closes && self.run.link.gate.note_is_open(self.id) {
             return self.conflict(body, arrival);
         }
         self.keep_lost_side()?;

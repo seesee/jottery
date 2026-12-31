@@ -74,7 +74,7 @@ note:
   colour_none: "Usunięto kolor"
   view_hint: "Enter/e: edytuj w $EDITOR | t: tagi | q/Esc: zapisz i wyjdź"
   deleted_saved_as_new: "Tę notatkę usunięto na innym urządzeniu, więc to, co wpisywano, zapisano jako nową notatkę."
-  locked_saved_as_new: "Tę notatkę w międzyczasie zablokowano, więc to, co wpisywano, zapisano jako nową notatkę."
+  closed_saved_as_new: "Tę notatkę zablokowano lub zarchiwizowano gdzie indziej, więc to, co wpisywano, zapisano jako nową notatkę."
   changed_saved_as_new: "Tę notatkę w międzyczasie zmieniono, więc to, co wpisywano, zapisano jako nową notatkę."
   kept_until_unlock: "Nie udało się zapisać tego, co wpisywano. Tekst pozostaje zaszyfrowany w pamięci do odblokowania. Jeśli teraz zamkniesz program, przepadnie."
 archive:

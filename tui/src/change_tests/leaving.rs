@@ -169,38 +169,146 @@ fn new_note_has_it(vault: &Vault, id: &str) {
     assert_eq!(states, [("As stored", 0, true), ("Typed for an hour", 1, false)]);
 }
 
-/// Another device has locked the note since it was opened. The list can know it already.
+type End = fn(&mut App) -> Option<String>;
+/// Each way that a text leaves the note view. The lock wipes the app, so what it says goes with it.
+const ENDS: [(&str, End); 4] = [
+    ("closed", |app| { press(app, KeyCode::Char('q')); app.error.clone() }),
+    ("the timer", |app| { stay_away(app); app.error.clone() }),
+    ("Ctrl+L", |app| { press_ctrl(app, 'l'); app.error.clone() }),
+    ("the end of the program", App::save_before_ending),
+];
+
+fn lock(note: &mut Note) {
+    note.locked = true;
+}
+
+fn archive(note: &mut Note) {
+    note.archived = true;
+}
+
+/// Everything of a note that this could change
+fn rows_of(vault: &Vault, id: &str) -> impl PartialEq + std::fmt::Debug {
+    let note = |notes: Vec<Note>| notes.into_iter().find(|note| note.id == id).map(|note| format!("{note:?}"));
+    let db = another(vault);
+    let versions = crate::repository::NoteVersionRepository::new(db.connection()).get_versions_for_note(id, &vault.key).unwrap();
+    (note(all_stored(vault)), versions.len())
+}
+
+/// Archived ones too
+fn all_stored(vault: &Vault) -> Vec<Note> {
+    NoteRepository::new(another(vault).connection()).list_not_deleted(&vault.key).unwrap().notes
+}
+
+/// Another device has locked or archived the note since it was opened, or another copy of the
+/// program has. The list can know it already. What was typed is in a new note then, once, and the
+/// old one stays as it arrived.
 #[test]
-fn a_text_for_a_note_that_was_locked_meanwhile_goes_into_a_new_one() {
-    type End = fn(&mut App) -> Option<String>;
-    let ends: [End; 2] = [|app| { stay_away(app); app.error.clone() }, App::save_before_ending];
-    for end in ends {
-        for is_listed in [false, true] {
-            let mut vault = with_a_note_open();
-            let mut note = vault.app.notes[0].clone();
-            note.locked = true;
-            vault.notes().update(&note, &vault.key).unwrap();
-            if is_listed {
-                crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+fn a_text_for_a_note_that_was_locked_or_archived_meanwhile_goes_into_a_new_one() {
+    for is_joined in [false, true] {
+        for (closing, close) in [("locked", lock as fn(&mut Note)), ("archived", archive)] {
+            for is_listed in [false, true] {
+                for (how, end) in ENDS {
+                    let name = format!("{closing}, {how}, joined: {is_joined}, listed: {is_listed}");
+                    let mut vault = with_a_note_open();
+                    if is_joined {
+                        vault.join(1);
+                    }
+                    let mut note = vault.app.notes[0].clone();
+                    close(&mut note);
+                    // It can have another text as well
+                    note.content = "As it arrived".to_string();
+                    vault.notes().store_as_given(&note, &vault.key).unwrap();
+                    let before = rows_of(&vault, &note.id);
+                    if is_listed {
+                        crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+                    }
+
+                    assert_eq!(end(&mut vault.app), Some(t!("note.closed_saved_as_new").to_string()), "{name}");
+                    assert!(!matches!(vault.app.state, AppState::NoteView) || how == "the end of the program", "{name}");
+                    assert_eq!(rows_of(&vault, &note.id), before, "{name}");
+                    let new: Vec<_> = all_stored(&vault).into_iter().filter(|other| other.id != note.id).collect();
+                    let states: Vec<_> = new.iter()
+                        .map(|new| (new.content.as_str(), new.tags.join(" "), new.locked, new.archived, new.pinned, new.syntax_language))
+                        .collect();
+                    assert_eq!(states, [("Typed for an hour", "new".to_string(), false, false, false, SyntaxLanguage::Python)], "{name}");
+                    assert!(new[0].needs_sync, "{name}");
+                }
             }
-            assert_eq!(end(&mut vault.app), Some(t!("note.locked_saved_as_new").to_string()));
-            new_note_has_it(&vault, &note.id);
         }
     }
 }
 
-/// With the user there, the text stays where it is, for them to say what becomes of it.
+/// A tag is typed too. Nothing typed is nothing to keep, whatever text arrived with the lock.
 #[test]
-fn a_locked_note_is_only_told_of_while_the_user_is_there() {
-    let mut vault = with_a_note_open();
-    let mut note = vault.app.notes[0].clone();
-    note.locked = true;
-    vault.notes().update(&note, &vault.key).unwrap();
-    crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
-    press(&mut vault.app, KeyCode::Char('q'));
-    assert!(matches!(vault.app.state, AppState::NoteView) && vault.app.save_failed);
-    assert_eq!(vault.app.note_input, "Typed for an hour");
-    assert_eq!(stored(&vault).len(), 1);
+fn only_what_was_typed_in_a_note_that_was_locked_meanwhile_goes_into_a_new_one() {
+    const STORED: &str = "As stored";
+    // What is in the note view, what arrived with the lock, and whether there is something to keep
+    let cases: [(&str, &[&str], &str, &[&str], bool); 5] = [
+        (STORED, &["new"], STORED, &[], true),
+        (STORED, &["new"], STORED, &["new"], false),
+        (STORED, &[], "As it arrived", &["theirs"], false),
+        ("Typed for an hour", &[], "Typed for an hour", &[], false),
+        (" ", &[], STORED, &[], false),
+    ];
+    for (typed, tags, arrived, their_tags, is_kept) in cases {
+        for is_listed in [false, true] {
+            let owned = |tags: &[&str]| tags.iter().map(|tag| tag.to_string()).collect::<Vec<_>>();
+            let mut vault = with_a_note_open();
+            vault.app.note_input = typed.to_string();
+            vault.app.current_tags = owned(tags);
+            let note = Note { locked: true, content: arrived.to_string(), tags: owned(their_tags), ..vault.app.notes[0].clone() };
+            vault.notes().store_as_given(&note, &vault.key).unwrap();
+            if is_listed {
+                crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+            }
+            press(&mut vault.app, KeyCode::Char('q'));
+            assert!(matches!(vault.app.state, AppState::NoteList), "{typed} {tags:?}");
+            assert_eq!(all_stored(&vault).len(), 1 + is_kept as usize, "{typed} {tags:?}, listed: {is_listed}");
+            assert_eq!(vault.app.error.is_some(), is_kept, "{typed} {tags:?}");
+            let stored = vault.note(&note.id);
+            assert_eq!((stored.content.as_str(), stored.tags, stored.locked), (arrived, owned(their_tags), true));
+        }
+    }
+}
+
+/// Another copy of the program has changed the note since it was opened, and the list may know it.
+/// Before a device joins, a save took what the list had when the note was opened, and wrote it all.
+#[test]
+fn a_save_leaves_what_another_copy_of_the_program_changed() {
+    for is_joined in [false, true] {
+        for is_listed in [false, true] {
+            for is_typed in [false, true] {
+                let name = format!("joined: {is_joined}, listed: {is_listed}, typed: {is_typed}");
+                let mut vault = with_a_note_open();
+                if is_joined {
+                    vault.join(1);
+                }
+                if !is_typed {
+                    vault.app.note_input = "As stored".to_string();
+                    vault.app.current_tags.clear();
+                }
+                let note = Note { content: "By the other".to_string(), pinned: true, color: Some("red".to_string()), ..vault.app.notes[0].clone() };
+                vault.notes().update(&note, &vault.key).unwrap();
+                if is_listed {
+                    crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+                }
+                press(&mut vault.app, KeyCode::Char('q'));
+
+                let stored = vault.note(&note.id);
+                assert_eq!((stored.pinned, stored.color.as_deref()), (true, Some("red")), "{name}");
+                let history: Vec<_> = vault.versions().get_versions_for_note(&note.id, &vault.key).unwrap()
+                    .into_iter().map(|version| version.content).collect();
+                if is_typed {
+                    assert_eq!(stored.content, "Typed for an hour", "{name}");
+                    assert_eq!(history, ["By the other"], "{name}");
+                } else {
+                    assert_eq!(stored.content, "By the other", "{name}");
+                    assert!(history.is_empty(), "{name}");
+                }
+                assert_eq!(all_stored(&vault).len(), 1, "{name}");
+            }
+        }
+    }
 }
 
 const DISK_FULL: &str = "CREATE TRIGGER full BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END;
@@ -256,14 +364,14 @@ fn a_text_that_a_lock_can_t_save_is_saved_by_the_next_unlock() {
 
 #[test]
 fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() {
-    for told in ["note.locked_saved_as_new", "note.deleted_saved_as_new"] {
+    for told in ["note.closed_saved_as_new", "note.deleted_saved_as_new"] {
         let mut vault = with_a_kept_text();
         let id = stored(&vault).remove(0).id;
         {
             let db = another(&vault);
             let notes = NoteRepository::new(db.connection());
             db.connection().execute_batch(DISK_FREED).unwrap();
-            if told.contains("locked") {
+            if told.contains("closed") {
                 let note = notes.get(&id, &vault.key).unwrap().unwrap();
                 notes.update(&Note { locked: true, ..note }, &vault.key).unwrap();
             } else {
@@ -273,7 +381,7 @@ fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() 
         }
         unlock(&mut vault.app, PASSWORD);
         assert_eq!(vault.app.error, Some(t!(told).to_string()));
-        if told.contains("locked") {
+        if told.contains("closed") {
             new_note_has_it(&vault, &id);
         } else {
             assert_stored(&vault, told);

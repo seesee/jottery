@@ -189,7 +189,7 @@ mod tests {
             text.replace([' ', '│'], "")
         };
         for locale in rust_i18n::available_locales!() {
-            let keys = ["note.kept_until_unlock", "note.locked_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new"];
+            let keys = ["note.kept_until_unlock", "note.closed_saved_as_new", "note.deleted_saved_as_new", "note.changed_saved_as_new"];
             for text in keys.map(|key| t!(key, locale = locale)) {
                 app.error = Some(text.to_string());
                 for is_new_database in [false, true] {
