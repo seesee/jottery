@@ -76,6 +76,10 @@ struct SealedSyncDevicesTests {
             onlyHere.forEach { here[$0] = nil }
             for (item, body) in here {
                 guard let there = server[item], there != body else { continue }
+                if case .note(let mine) = body, case .note(let theirs) = there, home.isBehindForItsBackup(mine, theirs, on: member) {
+                    Household.count("allowed: a full chain that lacks what went up as its backup was made")
+                    continue
+                }
                 throw Trouble("\(name) has \(item) otherwise than the server:\n\(body)\n\(there)")
             }
 

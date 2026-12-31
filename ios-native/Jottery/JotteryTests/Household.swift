@@ -29,6 +29,8 @@ final class Household: @unchecked Sendable {
         var device: SealedDevice
         var editor: Editor?
         var backup: URL?
+        /// The notes of the backup that lack what the server had taken by then.
+        var backupBehind: [String: ChainBehind] = [:]
 
         init(_ name: String, _ device: SealedDevice) { (self.name, self.device) = (name, device) }
     }
@@ -50,6 +52,8 @@ final class Household: @unchecked Sendable {
     /// Files that somebody deleted with their note before they had gone up. If the note or a version that
     /// names one had, and another device brings the note back, nobody has the file.
     private(set) var deletedFiles: Set<String> = []
+    /// By device that was lost, the notes that its backup has brought back so.
+    private var behind: [String: [String: ChainBehind]] = [:]
     private var random: SealedSyncRandomTests.Seeded
     private var number = 0
     private var opened: [String: [Int]] = [:]
@@ -415,6 +419,7 @@ final class Household: @unchecked Sendable {
         )
         if let old = member.backup { try? FileManager.default.removeItem(at: old) }
         member.backup = url
+        member.backupBehind = try chainsBehind(member)
     }
 
     private func restore(_ url: URL, to device: SealedDevice) throws {
@@ -439,6 +444,7 @@ final class Household: @unchecked Sendable {
         Self.discard(old)
         try restore(backup, to: member.device)
         if !isJoinedFirst { try member.device.join() }
+        behind[member.name] = member.backupBehind
         lostFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(server.vault(of: old.account).blobs.keys))
         var inHistory = Set(try members.flatMap(textsHere).filter(\.isVersion).flatMap(\.texts))
         for case .version(let version) in try onServer().values { inHistory.formUnion(marks(version.content)) }
@@ -914,6 +920,38 @@ final class Household: @unchecked Sendable {
                 Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
             )
         }
+    }
+
+    // MARK: - Chains
+
+    /// A note whose chain is full in a backup, and lacks the state that the server had by then, though the
+    /// device had sent it: more was saved than a chain holds while that was on its way up. The device knows
+    /// what was taken, and sends it in the chain all the same. Its backup only has the chain.
+    struct ChainBehind {
+        let contentHash: String
+        let lacking: String
+    }
+
+    private func chainsBehind(_ member: Member) throws -> [String: ChainBehind] {
+        let there = try onServer()
+        return try notes(member) { !$0.deletedElsewhere }.reduce(into: [:]) { all, record in
+            guard case .note(let taken)? = there["note \(record.id)"], let own = record.contentHash, let stored = record.hashChain,
+                  case let chain = try JSONDecoder().decode([String].self, from: Data(stored.utf8)),
+                  chain.count == Chain.maxLength, !chain.contains(taken.contentHash),
+                  try member.device.history(record.id).contains(where: { $0.contentHash == taken.contentHash }) else { return }
+            all[record.id] = ChainBehind(contentHash: own, lacking: taken.contentHash)
+        }
+    }
+
+    /// Whether the two are the same but for the one entry that this device's backup lacked: it was made
+    /// with that revision, and nothing has been changed since. A chain that is full is a hint, not a proof.
+    func isBehindForItsBackup(_ here: NoteBody, _ there: NoteBody, on member: Member) -> Bool {
+        guard let behind = behind[member.name]?[here.id], here.contentHash == behind.contentHash,
+              here.hashChain.count == Chain.maxLength, there.hashChain.count == Chain.maxLength,
+              there.hashChain.contains(behind.lacking), !here.hashChain.contains(behind.lacking) else { return false }
+        var same = there
+        same.hashChain = here.hashChain
+        return here == same && there.hashChain.filter { $0 != behind.lacking } == Array(here.hashChain.dropLast())
     }
 
     /// By the ids that notes and versions name them by.
