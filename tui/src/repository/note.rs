@@ -871,6 +871,22 @@ impl<'a> NoteRepository<'a> {
     /// versions, their sync state, and any file nothing else refers to. Nothing else does
     /// this, as the database has no foreign keys.
     pub(super) fn remove_for_good(&self, condition: &str, parameters: &[&dyn rusqlite::ToSql]) -> Result<usize> {
+        let (count, attachment_ids) = self.remove_but_for_files(condition, parameters)?;
+        for attachment_id in attachment_ids {
+            if !self.attachment_in_use(&attachment_id)? {
+                self.conn.execute("DELETE FROM attachments WHERE id = ?1", params![&attachment_id])?;
+            }
+        }
+        Ok(count)
+    }
+
+    /// The same without the files, which it names: whether anything else refers to one takes
+    /// reading every note.
+    pub(super) fn remove_but_for_files(
+        &self,
+        condition: &str,
+        parameters: &[&dyn rusqlite::ToSql],
+    ) -> Result<(usize, std::collections::HashSet<String>)> {
         let ids = self.matching(condition, parameters)?;
 
         let mut attachment_ids = std::collections::HashSet::new();
@@ -889,13 +905,7 @@ impl<'a> NoteRepository<'a> {
             self.conn.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
         }
 
-        for attachment_id in attachment_ids {
-            if !self.attachment_in_use(&attachment_id)? {
-                self.conn.execute("DELETE FROM attachments WHERE id = ?1", params![&attachment_id])?;
-            }
-        }
-
-        Ok(ids.len())
+        Ok((ids.len(), attachment_ids))
     }
 
     /// Whether any note or version still refers to this attachment. Notes can share one,

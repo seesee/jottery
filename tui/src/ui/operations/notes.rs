@@ -5,7 +5,7 @@ use rust_i18n::t;
 
 use crate::{
     models::Note,
-    repository::{atomically, History, NoteRepository, NoteVersionRepository},
+    repository::{atomically, attachment::AttachmentRepository, History, NoteRepository, NoteVersionRepository},
 };
 
 use super::super::app::App;
@@ -93,6 +93,40 @@ fn write_open_note(app: &mut App) -> Result<()> {
                 return Ok(());
             }
 
+            // Another device may have deleted it while the text was being typed
+            let (note, typed) = (note.clone(), app.note_input.clone());
+            let files = AttachmentRepository::new(db.connection());
+            let moved = atomically(db.connection(), || {
+                if !repo.has_gone_since(&note)? {
+                    return Ok(None);
+                }
+                if typed.trim().is_empty() {
+                    return Ok(Some(None));
+                }
+                let mut new = Note::new(typed);
+                new.tags = app.current_tags.clone();
+                new.syntax_language = note.syntax_language;
+                // The text may show them
+                for file in note.attachments {
+                    if files.is_held(&file.id)? {
+                        new.attachments.push(file);
+                    }
+                }
+                repo.create(&new, key)?;
+                Ok(Some(Some(new.id)))
+            })?;
+            if let Some(id) = moved {
+                // Nothing was left of the note, here as well as there
+                let Some(id) = id else { return Ok(()) };
+                let new = repo.get(&id, key)?.context("Note not found")?;
+                app.notes.insert(0, new);
+                app.editing_note_id = Some(id);
+                note_saved(app);
+                // Where a failure is told, as that stays: the sync that starts now has the other line
+                app.error = Some(t!("note.deleted_saved_as_new").to_string());
+                return Ok(());
+            }
+
             // The state before it goes into the history, so that it can be got back
             change_listed(app, &note_id.clone(), History::KeepAsSynced, |note| {
                 if note.locked {
@@ -118,15 +152,19 @@ fn write_open_note(app: &mut App) -> Result<()> {
             return Ok(());
         }
 
-        // Invalidate filter cache since notes changed
-        app.invalidate_filter_cache();
-
-        // Trigger sync to push changes to server
-        if app.settings.sync_enabled {
-            app.trigger_sync();
-        }
+        note_saved(app);
     }
     Ok(())
+}
+
+fn note_saved(app: &mut App) {
+    // Invalidate filter cache since notes changed
+    app.invalidate_filter_cache();
+
+    // Trigger sync to push changes to server
+    if app.settings.sync_enabled {
+        app.trigger_sync();
+    }
 }
 
 /// Go to the note a link points at. If the search hides it, the search goes.

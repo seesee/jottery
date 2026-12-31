@@ -5,7 +5,7 @@
 //! the account, in this program or another copy of it. So a sync takes nothing for true: each
 //! transaction reads again what it goes by.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -221,8 +221,8 @@ pub struct Run<'a> {
     /// Clean notes, each with its token, of which the server skipped a version: it may not have
     /// the note
     pub skipped: BTreeMap<String, String>,
-    /// Notes that it was asked for, for that or for their files
-    pub asked_for: HashSet<String>,
+    /// Those that it was asked for, each with its token then, and notes asked for for their files
+    pub asked_for: HashMap<String, String>,
     pub asked_for_files: HashSet<String>,
     /// Items the server called bad. They are only to blame if it takes something else
     pub accused: Vec<Accused>,
@@ -321,7 +321,7 @@ impl<'a> Run<'a> {
             has_ended_fetching: false,
             ask_again: Vec::new(),
             skipped: BTreeMap::new(),
-            asked_for: HashSet::new(),
+            asked_for: HashMap::new(),
             asked_for_files: HashSet::new(),
             accused: Vec::new(),
             makes_sense: false,

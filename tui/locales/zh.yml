@@ -73,6 +73,7 @@ note:
   colour_set: "颜色：%{colour}"
   colour_none: "已清除颜色"
   view_hint: "Enter/e: 用 $EDITOR 编辑 | t: 标签 | q/Esc: 保存并退出"
+  deleted_saved_as_new: "此笔记已在另一台设备上删除，因此您正在输入的内容已另存为新笔记。"
 archive:
   archived: "已归档"
   unarchived: "已取消归档"

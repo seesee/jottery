@@ -8,10 +8,11 @@ use serde_json::json;
 
 use super::device::{id, note_body, save, search_body, version_body, Account, Device, LONG_AGO};
 use super::server::{Answer, WireItem};
-use crate::change_tests::vault::{token, Choice};
+use crate::change_tests::vault::{token, Choice, Vault};
 use crate::repository::sealed::ItemKind;
 use crate::sealed_body::Body;
-use crate::sealed_sync::run::StopReason;
+use crate::sealed_sync::files::remove_freed;
+use crate::sealed_sync::run::{Point, Run, StopReason};
 
 /// A note that a device has as the server has it
 fn shared(text: &str) -> (Account, Device, String) {
@@ -208,7 +209,21 @@ fn another_text_under_the_same_token_takes_its_place_and_the_one_here_stays_in_t
     account.put_note(body);
     device.sync();
     assert_eq!(device.text(&id), "Other");
-    assert!(device.history_texts(&id).contains("One"));
+    let history = device.history(&id);
+    assert_eq!(history.iter().map(|version| version.content.as_str()).collect::<Vec<_>>(), ["One"]);
+    // Under the old one there could be a version already, which would hide it
+    assert_ne!(history[0].content_hash, Some(device.token(&id)));
+    assert!(account.head("version", &history[0].version_key).is_some());
+}
+
+#[test]
+fn another_text_under_the_token_of_a_side_that_waits_leaves_that_side_here() {
+    let (account, device, id) = in_conflict();
+    account.put_note(note_body(&id, "Other", &[&device.token(&id)]));
+    device.sync();
+    assert!(device.conflict(&id).is_none());
+    assert_eq!(device.text(&id), "Mine");
+    assert!(device.history_texts(&id).contains("Theirs"));
 }
 
 #[test]
@@ -308,15 +323,23 @@ fn a_conflict_is_over_if_the_server_went_on_from_this_side() {
 #[test]
 fn a_conflict_of_another_joining_is_replaced_by_the_first_pull() {
     let (_account, device, id) = in_conflict();
-    let mut old = device.conflict(&id).unwrap();
-    old.server_generation = None;
-    old.server_key_id = None;
-    old.server_created_at = None;
-    crate::repository::sync::SyncRepository::new(device.conn()).set_conflict(&id, &old).unwrap();
-    device.sealed().begin_full_pull().unwrap();
-    device.sync();
-    let conflict = device.conflict(&id).unwrap();
-    assert_eq!((conflict.server_generation, conflict.server_created_at.is_some()), (Some(1), true));
+    let now = device.conflict(&id).unwrap();
+    for (generation, key_id, created_at) in [
+        (None, None, None),
+        // Otherwise the very same side
+        (Some(2), now.server_key_id.clone(), now.server_created_at),
+        (Some(1), Some("another".to_string()), now.server_created_at),
+    ] {
+        let old = crate::models::sync::ConflictData {
+            server_generation: generation, server_key_id: key_id, server_created_at: created_at, ..now.clone()
+        };
+        crate::repository::sync::SyncRepository::new(device.conn()).set_conflict(&id, &old).unwrap();
+        device.sealed().begin_full_pull().unwrap();
+        device.sync();
+        let conflict = device.conflict(&id).unwrap();
+        assert_eq!((conflict.server_generation, &conflict.server_key_id), (Some(1), &now.server_key_id));
+        assert!(conflict.server_created_at.is_some());
+    }
 }
 
 // ---------------------------------------------------------------- Deletions
@@ -636,7 +659,7 @@ fn a_server_that_goes_round_in_circles_or_has_no_end_makes_no_sense() {
             })))
         });
         assert_eq!(device.stops_for(), Some(StopReason::UnreadableReply));
-        assert!(account.server.seen().len() < 40);
+        assert!(account.server.seen().len() < if turn < 3 { 6 } else { 40 });
     }
 }
 
@@ -727,4 +750,144 @@ fn a_search_under_the_same_token_is_taken_if_it_says_something_else() {
     device.sync();
     assert_eq!(device.search_names(), ["There".to_string()].into());
     assert_eq!(account.pushes().len(), 1, "only the first time");
+}
+
+#[test]
+fn the_versions_of_a_note_that_the_server_lost_go_up_again() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "First");
+    device.edit(&id(1), "Second");
+    device.sync();
+    let version = device.history(&id(1))[0].version_key.clone();
+    assert!(account.head("version", &version).is_some());
+    account.server.vault(&account.on_server, |vault| vault.lose("version", &version));
+    account.put_note(note_body(&id(1), "Another branch", &[&token("x")]));
+    assert!(device.sync().lost_by_server.contains(&id(1)));
+    assert!(account.head("version", &version).is_some());
+}
+
+#[test]
+fn a_note_in_a_conflict_waits_though_the_server_was_put_back() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "First");
+    device.sync();
+    let before = account.head("note", &id(1)).unwrap();
+    account.change_there(&id(1), |note| note.content = "Theirs".to_string());
+    device.retype(&id(1), "Mine");
+    device.sync();
+    let stored = device.keep();
+    account.plant(before);
+    account.server.seen();
+    device.sync();
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs"));
+    assert!(stored.is_same_but_for(&device.keep(), &["sealed_sync", "sync_metadata"]));
+    assert_eq!(account.server.seen().iter().filter(|seen| seen.is("POST sync/pull")).count(), 1);
+}
+
+#[test]
+fn a_deletion_that_is_held_back_makes_no_more_rounds() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "First");
+    device.sync();
+    device.purge(&id(1));
+    // So that the pull brings it
+    account.server.vault(&account.on_server, |vault| {
+        let note = vault.held("note", &id(1)).unwrap().clone();
+        vault.plant(note);
+    });
+    account.server.before(|seen| seen.is("POST sync/push").then(|| Answer::refused(413)));
+    account.server.seen();
+    device.sync();
+    assert_eq!(account.server.seen().iter().filter(|seen| seen.is("POST sync/pull")).count(), 1);
+    assert_eq!(device.sealed().held_back().unwrap().len(), 1);
+}
+
+#[test]
+fn a_pull_from_the_beginning_forgets_what_the_server_sent_but_not_what_it_did_with_a_push() {
+    let (_account, device, _) = shared("One");
+    let reasons = ["noHead", "contradiction", "unreadable"];
+    for (number, reason) in (50..).zip(reasons) {
+        device.sealed().report_unverified(ItemKind::Note, &id(number), None, reason).unwrap();
+    }
+    device.sealed().begin_full_pull().unwrap();
+    let left: Vec<_> = device.sealed().unverified().unwrap().into_iter().map(|item| item.reason).collect();
+    assert_eq!(left, reasons[..2]);
+}
+
+#[test]
+fn a_file_goes_at_the_end_of_the_sync_once_nothing_names_it() {
+    let account = Account::new();
+    let device = account.device();
+    for number in [1, 2, 3] {
+        device.write(&id(number), "One");
+    }
+    let alone = device.attach(&id(1), "alone");
+    let shared = device.attach(&id(1), "shared");
+    let named_later = device.attach(&id(1), "named later");
+    let files = device.note(&id(1)).attachments;
+    let name = move |vault: &mut Vault, note: &str, file: usize| {
+        let file = files[file].clone();
+        vault.change(note, move |note| note.attachments.push(file));
+    };
+    device.act(|vault| name(vault, &id(2), 1));
+    device.sync();
+    account.delete_there(&id(1));
+    device.sync();
+    device.wait(Duration::days(31));
+
+    // It ends when the note is gone and the files aren't looked for yet
+    let (cancelled, vault) = (device.link.cancelled.clone(), device.vault.clone());
+    let waiting = move || {
+        vault.borrow().conn().query_row("SELECT EXISTS (SELECT 1 FROM freed_files)", [], |row| row.get::<_, bool>(0)).unwrap()
+    };
+    let is_waiting = waiting.clone();
+    Device::at_points(move |_| {
+        if is_waiting() {
+            cancelled.store(true, Ordering::SeqCst);
+        }
+    });
+    device.try_sync();
+    device.link.cancelled.store(false, Ordering::SeqCst);
+    assert!(device.find(&id(1)).is_none());
+    assert!(device.files().is_held(&alone).unwrap());
+
+    // While they're looked for, another note comes to name one
+    let vault = device.vault.clone();
+    let mut act = Some(name);
+    Device::at_points(move |point| {
+        if let Some(name) = act.take_if(|_| point == Point::BeforeStoring) {
+            name(&mut vault.borrow_mut(), &id(3), 2);
+        }
+    });
+    device.start(|start| remove_freed(&mut Run::start(start).unwrap())).unwrap();
+    Device::at_no_points();
+    assert!(device.files().is_held(&alone).unwrap(), "they wait, as it may have been any of them");
+    device.sync();
+    assert_eq!(device.count("freed_files"), 0);
+    let held = [&alone, &shared, &named_later].map(|file| device.files().is_held(file).unwrap());
+    assert_eq!(held, [false, true, true]);
+}
+
+#[test]
+fn a_good_copy_settles_no_push_that_went_wrong() {
+    let (account, device, note) = shared("One");
+    device.edit(&note, "Mine");
+    for reason in ["noHead", "contradiction", "unreadable"] {
+        device.sealed().forget_unverified(ItemKind::Note, &note).unwrap();
+        device.sealed().report_unverified(ItemKind::Note, &note, None, reason).unwrap();
+        // Nothing gets through but the pull, which brings the note
+        account.server.before(|seen| seen.is("POST sync/push").then(|| Answer::refused(503)));
+        account.server.vault(&account.on_server, |vault| {
+            let there = vault.held("note", &note).unwrap().clone();
+            vault.plant(there);
+        });
+        let left = device.try_sync().unverified.len();
+        assert_eq!(left, (reason != "unreadable") as usize, "{reason}");
+        account.server.behave();
+    }
+    device.sealed().report_unverified(ItemKind::Note, &note, None, "noHead").unwrap();
+    assert!(device.sync().unverified.is_empty(), "it went up");
 }

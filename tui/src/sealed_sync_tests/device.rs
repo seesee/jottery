@@ -227,7 +227,15 @@ pub fn search_body(id: &str, name: &str, modified_at: &str, chain: &[&str]) -> S
 // ---------------------------------------------------------------- A device
 
 /// All that a device has stored
+#[derive(PartialEq)]
 pub struct Kept(Vec<(String, Vec<Vec<Value>>)>);
+
+impl Kept {
+    pub fn is_same_but_for(&self, other: &Self, tables: &[&str]) -> bool {
+        let others = |kept: &Self| kept.0.iter().filter(|(table, _)| !tables.contains(&table.as_str())).cloned().collect::<Vec<_>>();
+        others(self) == others(other)
+    }
+}
 
 pub struct Device {
     pub vault: Rc<RefCell<Vault>>,

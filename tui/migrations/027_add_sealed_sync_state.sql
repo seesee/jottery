@@ -117,4 +117,10 @@ CREATE TABLE waiting_versions (
 );
 CREATE INDEX idx_waiting_versions_note ON waiting_versions(note_id);
 
+-- Files of notes that a sync removed. They go once it's known that nothing else names them,
+-- which takes reading every note, so it's done for all of them at the end of a sync.
+CREATE TABLE freed_files (
+    id TEXT PRIMARY KEY NOT NULL
+);
+
 INSERT INTO schema_version (version, applied_at) VALUES (27, datetime('now'));

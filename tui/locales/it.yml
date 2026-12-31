@@ -73,6 +73,7 @@ note:
   colour_set: "Colore: %{colour}"
   colour_none: "Colore rimosso"
   view_hint: "Enter/e: modifica con $EDITOR | t: tag | q/Esc: salva ed esci"
+  deleted_saved_as_new: "Questa nota è stata eliminata su un altro dispositivo, quindi ciò che stavi scrivendo è stato salvato come nuova nota."
 archive:
   archived: "Archiviata"
   unarchived: "Ripristinata"

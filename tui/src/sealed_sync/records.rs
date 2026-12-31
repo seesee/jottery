@@ -6,7 +6,7 @@ use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 
 use super::run::{Accused, Run, StopReason, SyncStopped};
-use crate::repository::sealed::{HeldBackItem, ItemKind, UnverifiedItem};
+use crate::repository::sealed::{HeldBackItem, ItemKind, UnverifiedItem, CONTRADICTION, NO_HEAD};
 use crate::sealed_items::SealedItem;
 
 /// The connection may be lost because the server closed it on a file that is too large, before
@@ -14,10 +14,6 @@ use crate::sealed_items::SealedItem;
 const MAX_LOST_UPLOADS: u32 = 3;
 
 const BAD_REQUEST: &str = "bad_request";
-/// The answer to a push had no room for the server's copy, also when the item went by itself
-pub const NO_HEAD: &str = "noHead";
-/// The server refused an item for a state that it was told the item is built on
-pub const CONTRADICTION: &str = "contradiction";
 
 /// Whether an item that was refused is still to wait: it's as it was, and it isn't a day later
 /// yet. The clock may have been put back since.

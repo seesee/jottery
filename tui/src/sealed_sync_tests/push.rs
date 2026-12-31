@@ -11,7 +11,7 @@ use crate::change_tests::vault::{token, Choice};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::repository::VersionReason;
 use crate::sealed_body::Body;
-use crate::sealed_sync::run::StopReason;
+use crate::sealed_sync::run::{Point, StopReason};
 
 fn new() -> (Account, Device) {
     let account = Account::new();
@@ -745,6 +745,70 @@ fn a_skipped_version_of_a_note_that_was_deleted_elsewhere_brings_nothing_back() 
         device.sync();
         assert!(account.pushes().concat().iter().all(|item| item.kind != "note"));
     }
+}
+
+#[test]
+fn a_version_that_is_skipped_though_its_note_is_there_is_told_and_tried_again() {
+    let (account, device, note) = shared("One");
+    keep_version(&device, &note);
+    let version = device.history(&note)[0].version_key.clone();
+    let skipped = version.clone();
+    account.server.before(move |seen| seen.is("POST sync/push").then(|| Answer::json(json!({
+        "accepted": [], "rejected": [], "skipped": [{ "kind": "version", "id": skipped }], "missingBlobs": [],
+    }))));
+    for _ in 0..2 {
+        account.server.seen();
+        let outcome = device.sync();
+        let told: Vec<_> = outcome.unverified.iter().map(|item| (item.kind, item.id.clone(), item.reason.as_str(), item.note_id.clone())).collect();
+        assert_eq!(told, [(ItemKind::Version, version.clone(), "noHead", Some(note.clone()))]);
+        let seen = account.server.seen();
+        let count = |line: &str| seen.iter().filter(|seen| seen.is(line)).count();
+        assert_eq!((count("GET items/note"), count("POST sync/push")), (1, 2), "asked for once, and sent once more");
+        assert!(!device.is_unsent(&note));
+    }
+
+    account.server.behave();
+    let outcome = device.sync();
+    assert!(outcome.unverified.is_empty());
+    assert!(account.head("version", &version).is_some());
+}
+
+#[test]
+fn a_skipped_version_is_not_told_of_if_its_note_changed_or_is_in_the_bin() {
+    // Changed while the server says for the second time that it skips the version
+    let (account, device, note) = shared("One");
+    keep_version(&device, &note);
+    let version = device.history(&note)[0].version_key.clone();
+    let skipped = Answer::json(json!({
+        "accepted": [], "rejected": [], "skipped": [{ "kind": "version", "id": version }], "missingBlobs": [],
+    }));
+    let answer = skipped.clone();
+    account.server.before(move |seen| seen.is("POST sync/push").then(|| answer.clone()));
+    let (vault, changed, server) = (device.vault.clone(), note.clone(), account.server.clone());
+    let mut pushes = 0;
+    let mut is_done = false;
+    Device::at_points(move |point| {
+        pushes += server.seen().iter().filter(|seen| seen.is("POST sync/push")).count();
+        if !is_done && pushes == 2 && point == Point::BeforeStoring {
+            is_done = true;
+            vault.borrow_mut().change(&changed, |note| note.content = "Two".to_string());
+        }
+    });
+    let outcome = device.sync();
+    Device::at_no_points();
+    assert!(device.is_unsent(&note) && outcome.unverified.is_empty());
+
+    // Told, and then the note is deleted elsewhere
+    let (account, device, note) = shared("One");
+    keep_version(&device, &note);
+    let version = device.history(&note)[0].version_key.clone();
+    account.server.before(move |seen| seen.is("POST sync/push").then(|| Answer::json(json!({
+        "accepted": [], "rejected": [], "skipped": [{ "kind": "version", "id": version }], "missingBlobs": [],
+    }))));
+    assert_eq!(device.sync().unverified.len(), 1);
+    account.delete_there(&note);
+    let outcome = device.sync();
+    assert!(device.note(&note).deleted_elsewhere && outcome.unverified.is_empty());
 }
 
 // ---------------------------------------------------------------- A list of files that may lack some

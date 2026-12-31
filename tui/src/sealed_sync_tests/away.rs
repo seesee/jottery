@@ -192,3 +192,18 @@ fn a_held_notes_own_text_goes_into_history_when_another_device_brings_the_note_b
         assert_eq!(keeper.history(&id(1)).iter().filter(|version| version.content == "Only here").count(), 1);
     }
 }
+
+#[test]
+fn a_chain_with_the_note_s_own_token_is_no_loss_though_the_accepted_one_is_cut_off() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "First");
+    device.sync();
+    // The server took this, and the answer was lost
+    device.bin(&id(1));
+    let own = device.token(&id(1));
+    account.put_note(note_body(&id(1), "Settled", &[&token("settled"), &own]));
+    let outcome = device.sync();
+    assert_eq!((device.text(&id(1)).as_str(), outcome.lost_by_server.len()), ("Settled", 0));
+    assert!(device.history(&id(1)).is_empty());
+}

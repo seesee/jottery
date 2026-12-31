@@ -1355,11 +1355,60 @@ fn a_change_to_a_note_that_is_gone_is_an_error() {
     let before = vault.rows();
 
     assert!(crate::ui::operations::notes::toggle_word_wrap(&mut vault.app).is_err());
-    vault.app.editing_note_id = Some(PLAIN.to_string());
-    vault.app.note_input = "Typed".to_string();
-    assert!(crate::ui::operations::notes::save_note(&mut vault.app).is_err());
-
     assert_eq!(vault.rows(), before);
+}
+
+#[test]
+fn a_text_typed_in_a_note_that_goes_meanwhile_is_saved_in_a_new_note() {
+    type Goes = fn(&Vault);
+    let goes: [(&str, Goes); 3] = [
+        ("deleted elsewhere", |vault| {
+            vault.conn().execute("UPDATE notes SET deleted = 1, deleted_elsewhere = 1, needs_sync = 0 WHERE id = ?1", params![PLAIN]).unwrap();
+        }),
+        ("binned by another copy of the program", |vault| vault.notes().delete(PLAIN, &vault.key).unwrap()),
+        ("gone for good", |vault| {
+            vault.conn().execute("DELETE FROM notes WHERE id = ?1", params![PLAIN]).unwrap();
+        }),
+    ];
+    for (name, go) in goes {
+        let (mut vault, _) = Vault::joined();
+        vault.select(PLAIN);
+        vault.app.editing_note_id = Some(PLAIN.to_string());
+        go(&vault);
+        let before = vault.notes().get(PLAIN, &vault.key).unwrap().map(|note| (note.content, note.content_hash, note.deleted));
+
+        // Nothing typed is nothing to keep
+        let shown = vault.app.notes.iter().find(|note| note.id == PLAIN).unwrap().clone();
+        vault.app.note_input = shown.content.clone();
+        vault.app.current_tags = shown.tags.clone();
+        let count = vault.app.notes.len();
+        crate::ui::operations::notes::save_note(&mut vault.app).unwrap();
+        assert_eq!(vault.app.notes.len(), count, "{name}");
+
+        vault.app.note_input = " ".to_string();
+        crate::ui::operations::notes::save_note(&mut vault.app).unwrap();
+        assert_eq!((vault.app.notes.len(), &vault.app.error), (count, &None), "{name}");
+
+        vault.app.note_input = "Typed".to_string();
+        crate::ui::operations::notes::save_note(&mut vault.app).unwrap();
+        let id = vault.app.editing_note_id.clone().unwrap();
+        assert_ne!(id, PLAIN, "{name}");
+        let new = vault.note(&id);
+        assert_eq!((new.content.as_str(), &new.tags, new.deleted), ("Typed", &shown.tags, false), "{name}");
+        assert!(new.content_hash.is_some() && new.needs_sync, "{name}");
+        assert_eq!(vault.app.error.as_deref(), Some(rust_i18n::t!("note.deleted_saved_as_new").as_ref()), "{name}");
+        let after = vault.notes().get(PLAIN, &vault.key).unwrap().map(|note| (note.content, note.content_hash, note.deleted));
+        assert_eq!(after, before, "{name}");
+
+        let files = |note: &Note| note.attachments.iter().map(|file| file.id.clone()).collect::<Vec<_>>();
+        assert_eq!(files(&new), files(&shown), "{name}");
+        assert!(!new.attachments.is_empty());
+
+        // Saving on goes into that one
+        vault.app.note_input = "Typed on".to_string();
+        crate::ui::operations::notes::save_note(&mut vault.app).unwrap();
+        assert_eq!(vault.note(&id).content, "Typed on", "{name}");
+    }
 }
 
 #[test]

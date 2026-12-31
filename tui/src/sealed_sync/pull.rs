@@ -11,7 +11,7 @@ use super::notes::{apply_note, Arrival, TheirNote};
 use super::run::{Run, StopReason, SyncStopped};
 use super::searches::apply_search;
 use super::versions::apply_version;
-use crate::repository::sealed::ItemKind;
+use crate::repository::sealed::{ItemKind, NO_HEAD};
 use crate::repository::sealed_state::HeldNote;
 use crate::repository::sync::SyncRepository;
 use crate::sealed_body::Body;
@@ -179,7 +179,7 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
         }
         // What was found wrong with the answer to a push isn't settled by this
         if !run.given_up.contains(&(kind, id.to_string())) {
-            run.sealed().forget_unverified(kind, id)?;
+            run.sealed().forget_bad_copy(kind, id)?;
         }
         Ok(())
     })?;
@@ -194,13 +194,25 @@ fn clean_token(held: &HeldNote) -> Option<&String> {
     (held.row.is_some() && !held.is_unsent && !held.is_deleted_elsewhere).then_some(&held.token)
 }
 
-/// The server skipped a version, which it does if it lacks the note or holds its deletion.
-pub fn note_skipped(run: &mut Run<'_>, note_id: &str) -> Result<()> {
+/// The server skipped a version, which it does if it lacks the note or holds its deletion. If it
+/// has said since that it has the note, it contradicts itself. That is told, and the version goes
+/// again with the next sync.
+pub fn version_skipped(run: &mut Run<'_>, version: &SealedItem) -> Result<()> {
+    let Some(note_id) = &version.note_id else { return Ok(()) };
     let held = run.notes().held(note_id, run.key)?;
-    if let Some(token) = clean_token(&held).filter(|_| !run.asked_for.contains(note_id)) {
-        run.skipped.insert(note_id.to_string(), token.clone());
+    let Some(token) = clean_token(&held) else { return Ok(()) };
+    match run.asked_for.get(note_id) {
+        None => {
+            run.skipped.insert(note_id.clone(), token.clone());
+            return Ok(());
+        }
+        // What the server said was of another state
+        Some(asked) if asked != token => return Ok(()),
+        Some(_) => {}
     }
-    Ok(())
+    run.given_up.insert((ItemKind::Version, version.id.clone()));
+    run.sealed().report_unverified(ItemKind::Version, &version.id, None, NO_HEAD)?;
+    run.name_note(version)
 }
 
 /// Ask for those notes. One that the server doesn't have goes up again as it is. This comes after
@@ -214,10 +226,13 @@ pub fn ask_for_skipped(run: &mut Run<'_>) -> Result<()> {
         if clean_token(&run.read(|| run.notes().held(&id, run.key))?) != Some(&token) {
             continue;
         }
-        run.asked_for.insert(id.clone());
+        run.asked_for.insert(id.clone(), token.clone());
         match run.client.item(&run.vault, ItemKind::Note.as_str(), &id)? {
             Some(item) => {
                 apply_items(run, vec![item])?;
+                run.has_more_to_push |= run.read(|| {
+                    Ok(clean_token(&run.notes().held(&id, run.key)?).is_some() && !run.versions().unsent_ids(&id)?.is_empty())
+                })?;
             }
             None => run.store(|run| {
                 if clean_token(&run.notes().held(&id, run.key)?) != Some(&token) {

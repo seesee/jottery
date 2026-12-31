@@ -73,6 +73,7 @@ note:
   colour_set: "Цвет: %{colour}"
   colour_none: "Цвет убран"
   view_hint: "Enter/e: править в $EDITOR | t: теги | q/Esc: сохранить и выйти"
+  deleted_saved_as_new: "Эту заметку удалили на другом устройстве, поэтому то, что вы вводили, сохранено как новая заметка."
 archive:
   archived: "Архивировано"
   unarchived: "Разархивировано"

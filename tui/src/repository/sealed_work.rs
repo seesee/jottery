@@ -4,6 +4,8 @@
 //!
 //! Only names are given. An item is read when its turn comes, as it can change until then.
 
+use std::collections::HashSet;
+
 use anyhow::Result;
 use rusqlite::params;
 
@@ -32,6 +34,13 @@ pub struct NamedFiles {
     pub attachments: Vec<Attachment>,
     /// The other side's, whose names are encrypted
     pub theirs: Vec<Attachment>,
+}
+
+/// What can name a file
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedBy {
+    Notes,
+    Versions,
 }
 
 /// Whether the server has a note or is to have it, so that its files belong there. One that
@@ -161,6 +170,52 @@ impl SealedSyncRepository<'_> {
             },
         )?;
         Ok(part)
+    }
+
+    /// A note that named this file was removed.
+    pub(super) fn free_file(&self, id: &str) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO freed_files (id) VALUES (?1)", params![id])?;
+        Ok(())
+    }
+
+    pub fn freed_files(&self) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM freed_files")?;
+        let ids = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
+    /// Take those out of `files` that anything in one part of `place` names: notes with the
+    /// other sides of their conflicts, or versions. A list that can't be read names whatever id
+    /// is in it. False once there is no more.
+    pub fn drop_named(&self, files: &mut HashSet<String>, of: NamedBy, place: &mut Option<Place>) -> Result<bool> {
+        let query = match of {
+            NamedBy::Notes => {
+                "SELECT id, attachments || COALESCE((
+                    SELECT conflict_data FROM note_sync_metadata WHERE note_id = notes.id AND last_sync_status = 'conflict'
+                 ), '') FROM notes WHERE id > ?1 ORDER BY id"
+            }
+            NamedBy::Versions => "SELECT version_key, attachments FROM note_versions WHERE version_key > ?1 ORDER BY version_key",
+        };
+        let part = self.part(place, query, |row| row.get::<_, String>(1))?;
+        for text in part.iter().flatten().filter(|text| *text != "[]") {
+            files.retain(|id| !text.contains(id.as_str()));
+        }
+        Ok(part.is_some())
+    }
+
+    /// Something that changes with every change to the vault, from here or from elsewhere
+    pub fn state_of_vault(&self) -> Result<(i64, u64)> {
+        let others = self.conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+        Ok((others, self.conn.total_changes()))
+    }
+
+    /// Of the freed files, `unnamed` go, and the others were named by something else all along.
+    pub fn remove_freed_files(&self, unnamed: &HashSet<String>) -> Result<()> {
+        for id in unnamed {
+            self.conn.execute("DELETE FROM attachments WHERE id = ?1", params![id])?;
+        }
+        self.conn.execute("DELETE FROM freed_files", [])?;
+        Ok(())
     }
 
     /// Whether anything here still names a file: a note, a version, or the other side of a

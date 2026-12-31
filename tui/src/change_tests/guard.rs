@@ -25,7 +25,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     // What the changes and the arrivals below are stored with
     ("repository/note.rs", "insert", 1),
     ("repository/note.rs", "store_as_given", 1),
-    ("repository/note.rs", "remove_for_good", 2),
+    ("repository/note.rs", "remove_but_for_files", 2),
     ("repository/note_version.rs", "insert_version_from_sync", 1),
     ("repository/saved_search.rs", "apply_stored", 1),
     ("repository/saved_search.rs", "set_sync_state", 1),

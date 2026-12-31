@@ -338,6 +338,19 @@ impl NoteRepository<'_> {
         Ok(())
     }
 
+    /// Whether a note that the user still sees isn't one to save in any more: it's gone, or, once
+    /// joined, something put it in the bin meanwhile. Until then a save brings it back, as it
+    /// always did. Ask in the transaction that the answer is for.
+    pub fn has_gone_since(&self, shown: &Note) -> Result<bool> {
+        let is_binned = self.conn
+            .query_row("SELECT deleted FROM notes WHERE id = ?1", params![shown.id], |row| row.get::<_, bool>(0))
+            .optional()?;
+        Ok(match is_binned {
+            None => true,
+            Some(is_binned) => is_binned && !shown.deleted && self.is_joined()?,
+        })
+    }
+
     /// Permanently delete every note in the bin, telling the server.
     pub fn empty_trash(&self, key: &[u8; 32]) -> Result<usize> {
         atomically(self.conn, || {
@@ -360,15 +373,21 @@ impl NoteRepository<'_> {
     }
 
     /// Permanently remove notes deleted elsewhere that have been in the bin long enough.
-    /// Only a sealed account has to be told: some of them may be merely in the bin there.
+    /// Only a sealed account has to be told: some of them may be merely in the bin there. Its
+    /// sync also sees to their files, at its end.
     pub fn purge_remote_deletions(&self, older_than: DateTime<Utc>, key: &[u8; 32]) -> Result<usize> {
         const EXPIRED: &str = "remote_deleted_at < ?1";
         let cutoff = older_than.to_rfc3339();
         atomically(self.conn, || {
-            if self.is_joined()? {
-                self.record_deletions(EXPIRED, params![&cutoff], key)?;
+            if !self.is_joined()? {
+                return self.remove_for_good(EXPIRED, params![&cutoff]);
             }
-            self.remove_for_good(EXPIRED, params![&cutoff])
+            self.record_deletions(EXPIRED, params![&cutoff], key)?;
+            let (count, files) = self.remove_but_for_files(EXPIRED, params![&cutoff])?;
+            for id in files {
+                self.sealed().free_file(&id)?;
+            }
+            Ok(count)
         })
     }
 

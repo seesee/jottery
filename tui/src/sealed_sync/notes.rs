@@ -117,11 +117,8 @@ impl Meeting<'_, '_> {
         };
         let now = self.run.now();
         if self.held.is_in_conflict {
-            // The server took this side, so the other one is over. If it holds something else under
-            // this token, that is taken, and this side goes into the history
-            if self.own_body().is_none_or(|own| !has_same_contents(&own, body)) {
-                return self.take(body, &Arrival::default());
-            }
+            // The server took this side, so the other one is over. It may hold something else under
+            // this token, but this side wasn't in step yet, so that waits until it is
             let is_same_side = self.held.conflict.as_ref().is_some_and(|conflict| conflict.server_content_hash.as_ref() == Some(&self.token));
             if !is_same_side {
                 self.keep_lost_side()?;
@@ -159,7 +156,8 @@ impl Meeting<'_, '_> {
         let LocalItem::Live { unsent, only_binned, .. } = self.held.local() else {
             return Trace::Known;
         };
-        if (unsent && !only_binned) || self.held.accepted.as_ref().is_some_and(|accepted| self.chain.contains(accepted)) {
+        let is_built_on = |token: &String| self.chain.contains(token);
+        if (unsent && !only_binned) || is_built_on(&self.held.token) || self.held.accepted.as_ref().is_some_and(is_built_on) {
             Trace::Known
         } else if is_cut_before(&self.chain, &self.held.chain) {
             Trace::TooFarBack

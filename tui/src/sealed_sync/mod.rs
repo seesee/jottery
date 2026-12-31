@@ -112,7 +112,7 @@ fn rounds(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> 
             break;
         }
     }
-    Ok(())
+    files::remove_freed(run)
 }
 
 /// Have this device's copy go up over one of the server's that can't be verified, as the user

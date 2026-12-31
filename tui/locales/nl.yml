@@ -73,6 +73,7 @@ note:
   colour_set: "Kleur: %{colour}"
   colour_none: "Kleur verwijderd"
   view_hint: "Enter/e: bewerken met $EDITOR | t: tags | q/Esc: opslaan en sluiten"
+  deleted_saved_as_new: "Deze notitie is op een ander apparaat verwijderd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
 archive:
   archived: "Gearchiveerd"
   unarchived: "Uit archief gehaald"

@@ -74,6 +74,7 @@ note:
   colour_set: "Colour: %{colour}"
   colour_none: "Colour removed"
   view_hint: "Enter/e: edit with $EDITOR | t: tags | q/Esc: save & quit"
+  deleted_saved_as_new: "This note was deleted on another device, so what you were typing was saved as a new note."
 
 # Archive operations
   duplicated: "Note duplicated"

@@ -73,6 +73,7 @@ note:
   colour_set: "Renk: %{colour}"
   colour_none: "Renk kaldırıldı"
   view_hint: "Enter/e: $EDITOR ile düzenle | t: etiketler | q/Esc: kaydet ve çık"
+  deleted_saved_as_new: "Bu not başka bir cihazda silindi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
 archive:
   archived: "Arşivlendi"
   unarchived: "Arşivden çıkarıldı"

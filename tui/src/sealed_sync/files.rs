@@ -10,7 +10,7 @@ use super::records::is_held_now;
 use super::run::{stop_for, Run, StopReason, SyncStopped};
 use crate::models::Attachment;
 use crate::repository::sealed::ItemKind;
-use crate::repository::sealed_work::Place;
+use crate::repository::sealed_work::{NamedBy, Place};
 use crate::sealed_client::SealedSyncError;
 use crate::sealed_items::SealedItems;
 use crate::ui::operations::sync::filename_from_sync;
@@ -332,4 +332,27 @@ fn fetch_file(run: &mut Run<'_>, file: &Attachment) -> Result<bool> {
         run.clear_records(ItemKind::File, &file.id)
     })?;
     Ok(true)
+}
+
+// ---------------------------------------------------------------- Files of notes that are gone
+
+/// Remove the files that only removed notes had. Whether nothing else names one takes reading
+/// every note and version, so that is done once, for all of them, and holds nobody up. If the
+/// vault has changed by the end of it, they wait for the next sync, as the change may name one.
+pub fn remove_freed(run: &mut Run<'_>) -> Result<()> {
+    let sealed = run.sealed();
+    let (mut unnamed, before) = run.read(|| Ok((sealed.freed_files()?, sealed.state_of_vault()?)))?;
+    if unnamed.is_empty() {
+        return Ok(());
+    }
+    for of in [NamedBy::Notes, NamedBy::Versions] {
+        let mut place = Place::start();
+        while run.read(|| sealed.drop_named(&mut unnamed, of, &mut place))? {}
+    }
+    run.store(|run| {
+        if run.sealed().state_of_vault()? != before {
+            return Ok(());
+        }
+        run.sealed().remove_freed_files(&unnamed)
+    })
 }

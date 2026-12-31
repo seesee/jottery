@@ -18,6 +18,12 @@ use crate::crypto::{CryptoService, EncryptedData};
 use crate::models::{Attachment, UnknownFields};
 use crate::sealed_body::token_date;
 
+/// The answer to a push had no room for the server's copy, also when the item went by itself. Or
+/// a version was skipped for its note, which the server says it has
+pub const NO_HEAD: &str = "noHead";
+/// The server refused an item for a state that it was told the item is built on
+pub const CONTRADICTION: &str = "contradiction";
+
 /// What a record is about, by the protocol's name for it. Files have no kind there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
@@ -307,7 +313,10 @@ impl<'a> SealedSyncRepository<'a> {
     /// way, but for what the user chose to put this device's copy over.
     pub fn begin_full_pull(&self) -> Result<()> {
         self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1", [])?;
-        self.conn.execute("DELETE FROM unverified_items WHERE replaced = 0", [])?;
+        self.conn.execute(
+            "DELETE FROM unverified_items WHERE replaced = 0 AND reason NOT IN (?1, ?2)",
+            params![NO_HEAD, CONTRADICTION],
+        )?;
         Ok(())
     }
 
@@ -384,6 +393,16 @@ impl<'a> SealedSyncRepository<'a> {
         self.conn.execute(
             "UPDATE unverified_items SET replaced = 1 WHERE kind = ?1 AND id = ?2",
             params![kind.as_str(), id],
+        )?;
+        Ok(())
+    }
+
+    /// A pull brought a good copy, or starts anew. What the server did with this device's push is
+    /// no fault of a copy, and that record goes only once nothing is unsent.
+    pub fn forget_bad_copy(&self, kind: ItemKind, id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM unverified_items WHERE kind = ?1 AND id = ?2 AND reason NOT IN (?3, ?4)",
+            params![kind.as_str(), id, NO_HEAD, CONTRADICTION],
         )?;
         Ok(())
     }

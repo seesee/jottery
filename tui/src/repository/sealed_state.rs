@@ -401,7 +401,8 @@ impl NoteRepository<'_> {
             KeptFor::ThisDevice => NoteVersion::device_only_key(id),
             KeptFor::All | KeptFor::AllDespiteToken => uuid::Uuid::new_v4().to_string(),
         };
-        let (token, has_parent) = if held.is_deleted_elsewhere { (&new_token(), false) } else { (&held.token, true) };
+        // A version under the token that both have may exist, and would hide this one
+        let (token, has_parent) = if goes_by_contents { (&new_token(), false) } else { (&held.token, true) };
         self.conn.execute(
             "INSERT INTO note_versions (
                 version_key, note_id, version, created_at, synced_at, content, tags, attachments, syntax_language,

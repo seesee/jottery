@@ -73,6 +73,7 @@ note:
   colour_set: "색상: %{colour}"
   colour_none: "색상을 지웠습니다"
   view_hint: "Enter/e: $EDITOR로 편집 | t: 태그 | q/Esc: 저장 후 나가기"
+  deleted_saved_as_new: "이 노트가 다른 기기에서 삭제되어 입력 중이던 내용을 새 노트로 저장했습니다."
 archive:
   archived: "보관됨"
   unarchived: "보관 해제됨"

@@ -10,13 +10,13 @@ use anyhow::Result;
 
 use super::files::{files_to_send, send_files, send_named};
 use super::notes::{apply_note, is_from_here, own_body, Arrival, TheirNote};
-use super::pull::note_skipped;
-use super::records::{is_held_now, CONTRADICTION, NO_HEAD};
+use super::pull::version_skipped;
+use super::records::is_held_now;
 use super::run::{stop_for, ItemName, Run, StopReason};
 use super::searches::{apply_search, search_accepted};
 use super::versions::version_accepted;
 use crate::models::validation::is_uuid;
-use crate::repository::sealed::{ItemKind, StoredDeletion};
+use crate::repository::sealed::{ItemKind, StoredDeletion, CONTRADICTION, NO_HEAD};
 use crate::repository::sealed_state::{has_same_contents, HeldNote};
 use crate::repository::sealed_work::{Place, UnsentNote};
 use crate::repository::StoredNote;
@@ -385,9 +385,7 @@ fn settle(run: &mut Run<'_>, outcome: PushOutcome, headless: &mut Vec<ItemName>)
                 }
             }
             for outgoing in &skipped {
-                if let Some(note_id) = &outgoing.item.note_id {
-                    note_skipped(run, note_id)?;
-                }
+                version_skipped(run, &outgoing.item)?;
             }
             Ok(())
         })?;
