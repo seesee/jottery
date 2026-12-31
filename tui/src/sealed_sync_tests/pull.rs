@@ -737,6 +737,26 @@ fn a_full_pull_that_is_begun_during_a_pull_isn_t_forgotten() {
     }
 }
 
+#[test]
+fn a_bad_copy_in_the_answer_to_a_push_is_settled_by_a_good_one_in_the_pull() {
+    let (account, device, id) = shared("One");
+    account.change_there(&id, |note| note.content = "Theirs".to_string());
+    device.edit(&id, "Mine");
+    let data = account.put_note(note_body(&super::device::id(7), "Other", &[&token("o")])).data;
+    account.server.after(move |seen, answer| {
+        let mut reply = answer.value();
+        if !seen.is("POST sync/push") || reply["rejected"][0]["head"].is_null() {
+            return answer;
+        }
+        reply["rejected"][0]["head"]["data"] = json!(data);
+        Answer::json(reply)
+    });
+    let outcome = device.sync();
+    assert_eq!(device.conflict_text(&id).as_deref(), Some("Theirs"), "the pull brought it");
+    assert!(outcome.unverified.is_empty(), "{:?}", outcome.unverified);
+    assert!(device.sync().unverified.is_empty());
+}
+
 /// How much a server may send goes by what it says is left, which is another number then.
 #[test]
 fn a_full_pull_that_is_begun_during_a_small_one_isn_t_too_long() {

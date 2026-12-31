@@ -51,8 +51,7 @@ impl Run<'_> {
         self.store(|run| run.sealed().report_unverified(kind, id, rev, reason))
     }
 
-    /// The same of an answer to a push. The item isn't pushed again in this sync, and a pull that
-    /// finds nothing wrong doesn't settle it.
+    /// The same of an answer to a push. The item isn't pushed again in this sync.
     pub fn give_up(&mut self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<()> {
         self.given_up.insert((kind, id.to_string()));
         self.report_unverified(kind, id, rev, reason)

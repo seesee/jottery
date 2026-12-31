@@ -187,11 +187,8 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
             }
             _ => {}
         }
-        // What was found wrong with the answer to a push isn't settled by this
-        if !run.given_up.contains(&(kind, id.to_string())) {
-            run.sealed().forget_bad_copy(kind, id)?;
-        }
-        Ok(())
+        // Also one that came with the answer to a push of this sync
+        run.sealed().forget_bad_copy(kind, id)
     })?;
     run.name_note(item)?;
     Ok(true)
