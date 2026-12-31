@@ -238,6 +238,17 @@ actor SyncService {
         }
     }
 
+    /// What `ask` gets, an answer or an error, unless this device has left the account meanwhile, or
+    /// begun with it again. The app lets go of a sync that still waits, and what that one is told is
+    /// about nothing that is here: this then throws `CancellationError`. Nothing more is asked either.
+    private func whileConnected<Answer>(_ ask: () async throws -> Answer) async throws -> Answer {
+        guard syncRepo.isStill(connection) else { throw CancellationError() }
+        let answer: Result<Answer, Error>
+        do { answer = .success(try await ask()) } catch { answer = .failure(error) }
+        guard syncRepo.isStill(connection) else { throw CancellationError() }
+        return try answer.get()
+    }
+
     /// How far ahead of its clock the server lets a time be (docs/sync-protocol.md).
     private static let clockTolerance: TimeInterval = 24 * 60 * 60
 
@@ -494,7 +505,8 @@ actor SyncService {
             guard !group.isEmpty else { break }
 
             do {
-                _ = try await syncClient.push(SyncPushRequest(notes: [], attachments: blobs, versions: []))
+                let request = SyncPushRequest(notes: [], attachments: blobs, versions: [])
+                _ = try await whileConnected { try await syncClient.push(request) }
                 try attachmentRepo.markUploaded(ids: group.map(\.ref.data))
                 Log.debug("[Sync] push: sent \(group.count) attachment(s) by themselves")
             } catch SyncClientError.httpError(let status, _) where status == 413 {
@@ -636,7 +648,7 @@ actor SyncService {
 
         let response: SyncPushResponse
         do {
-            response = try await syncClient.push(request)
+            response = try await whileConnected { try await syncClient.push(request) }
         } catch SyncClientError.httpError(let status, _) where status == 413 && batch.count == 1 && !blobs.isEmpty {
             return try await pushBatch(batch, blobBudget: 0, pushed: pushed, changes: &changes)
         }
@@ -821,12 +833,13 @@ actor SyncService {
     /// newer edit, and the note comes back through a normal pull. Sending it
     /// again would only re-announce the note to every device on every push.
     private func pushDeletions(_ deletions: [(id: String, deletedAt: String)]) async throws {
-        let response = try await syncClient.push(SyncPushRequest(
+        let request = SyncPushRequest(
             notes: [],
             attachments: [],
             versions: [],
             deletions: deletions.map { SyncDeletion(id: $0.id, deletedAt: $0.deletedAt) }
-        ))
+        )
+        let response = try await whileConnected { try await syncClient.push(request) }
         if let refused = response.rejectedDeletions, !refused.isEmpty {
             Log.debug("[Sync] push: \(refused.count) deletion(s) refused: the notes have newer edits")
         }
@@ -847,9 +860,8 @@ actor SyncService {
                 version: record.version
             )
         }
-        let response = try await syncClient.push(SyncPushRequest(
-            notes: [], attachments: [], versions: [], savedSearches: syncSavedSearches
-        ))
+        let request = SyncPushRequest(notes: [], attachments: [], versions: [], savedSearches: syncSavedSearches)
+        let response = try await whileConnected { try await syncClient.push(request) }
 
         // Searches are all this request holds, so an error means one was skipped.
         // Nothing says which, and sending them all again is harmless.
@@ -936,7 +948,7 @@ actor SyncService {
 
         for _ in 0..<Self.maxPullPages {
             let requestedAt = Date()
-            let page = SyncValidation.sanitised(try await syncClient.pull(request))
+            let page = SyncValidation.sanitised(try await whileConnected { try await syncClient.pull(request) })
             try apply(page, skipping: pendingDeletions, changes: &changes)
             let serverTime = page.syncedAt.flatMap { Date(iso8601: $0) }
             lastServerTime = lastServerTime ?? serverTime

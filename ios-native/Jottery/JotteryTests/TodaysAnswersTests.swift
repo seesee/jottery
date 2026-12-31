@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import GRDB
+import os
 import Testing
 
 @testable import Jottery
@@ -97,5 +98,75 @@ extension SealedDevice {
         })
         try await device.service.sync()
         #expect(try device.stored(id) == nil && device.history(id).isEmpty)
+    }
+
+    // MARK: - An account that was left
+
+    enum Answer: CaseIterable { case accepted, rejected, deleted, search, pulled }
+
+    /// The app lets go of a sync that still waits for its answer. That is about notes of an account
+    /// that this device isn't in any more, and the next one can be another's.
+    @Test(arguments: Answer.allCases) func aPageThatComesAfterDisconnectingIsNotStored(_ answer: Answer) async throws {
+        let device = try SealedDevice(joined: false)
+        let (id, theirs) = (try device.note("mine"), UUID().uuidString.lowercased())
+        try device.search("mine")
+        let gone = try device.note("gone")
+        let left = Left()
+        /// Leaves, and says what the vault is like then.
+        let leave: @Sendable () throws -> Void = {
+            try device.sync.clearAccount()
+            try device.notes.permanentlyDelete(id: gone)
+            left.set(try device.everything(), after: device.server.requests.count)
+        }
+        device.answersToday(push: { request in
+            let isIt = switch answer {
+            case .accepted, .rejected, .deleted: !request.notes.isEmpty
+            case .search: request.savedSearches != nil
+            case .pulled: false
+            }
+            if isIt { try leave() }
+            var response = SealedDevice.accepting(request)
+            guard isIt, answer == .rejected || answer == .deleted else { return response }
+            let note = try device.today(id, "theirs", chain: ["theirs"])
+            response = SyncPushResponse(
+                accepted: [], rejected: answer == .deleted ? [] : [SyncRejected(
+                    id: id, reason: "conflict", serverModifiedAt: note.modifiedAt, serverContent: note.content, serverTags: [],
+                    serverVersion: 3, serverAttachments: [], serverPinned: false
+                )],
+                skippedDeleted: answer == .deleted ? [id] : nil
+            )
+            return response
+        }, pull: { _ in
+            guard answer == .pulled else { return SealedDevice.page() }
+            try leave()
+            var page = SealedDevice.page(notes: [try device.today(theirs, "theirs", chain: ["theirs"])])
+            page.deletions = [SyncDeletion(id: id, deletedAt: "2030-01-01T00:00:00.000Z")]
+            page.attachments = [SyncAttachment(id: theirs, data: Data("file".utf8).base64EncodedString())]
+            page.hasMore = true
+            return page
+        })
+        _ = try? await device.service.sync()
+
+        let (before, count) = try #require(left.value)
+        #expect(try device.everything() == before)
+        #expect(device.server.requests.count == count)
+        #expect(await device.service.pendingConflicts.isEmpty)
+    }
+
+    /// What a vault was like when its account was left, and how many requests there had been.
+    private final class Left: Sendable {
+        private let held = OSAllocatedUnfairLock<(rows: [String], requests: Int)?>(initialState: nil)
+        var value: (rows: [String], requests: Int)? { held.withLock { $0 } }
+        func set(_ rows: [String], after requests: Int) { held.withLock { $0 = (rows, requests) } }
+    }
+}
+
+extension SealedDevice {
+    /// Every row of the tables that a sync writes to.
+    func everything() throws -> [String] {
+        try read { db in
+            try ["notes", "note_versions", "saved_searches", "attachments", "note_deletions", "note_sync_metadata", "sync_metadata"]
+                .flatMap { table in try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY 1, 2").map { "\(table) \($0)" } }
+        }
     }
 }
