@@ -94,14 +94,16 @@ describe('the files of a note that is deleted', () => {
     expect(await isHere(attachment.id)).toBe(true);
   });
 
-  it('go even if the sync ends before its end', async () => {
+  it('go even if the sync ends before its end, and their thumbnails with them', async () => {
     const [{ note, attachment }] = await deletedElsewhere(1);
+    await getDB().put(STORES.THUMBNAILS, new ArrayBuffer(1), attachment.id);
     for (let n = 0; n < 120; n++) vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: ID(500 + n) })));
     let pulls = 0;
     vault.server.before = async ({ path }) => path === '/api/v2/sync/pull' && ++pulls === 2 ? new Response('{}', { status: 500 }) : undefined;
     expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError' });
     expect(await noteOf(note.id)).toBeUndefined();
     expect(await isHere(attachment.id)).toBe(false);
+    expect(await getDB().getKey(STORES.THUMBNAILS, attachment.id)).toBeUndefined();
   });
 
   it('are never taken from a note that the person makes with them meanwhile', async () => {

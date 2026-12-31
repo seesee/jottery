@@ -9,6 +9,7 @@ import { resolveKeepServer } from './conflictService';
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import { push, sendMissing } from './sealedPush';
+import { fetchAgain } from './sealedRepair';
 import { syncSealed } from './sealedSync';
 import { lostUploadsKey, syncRepository } from './syncRepository';
 
@@ -263,6 +264,37 @@ describe('a record of what isn\'t in step', () => {
       const note = await badVersion(true);
       await noteService.permanentlyDeleteNote(note.id);
       expect((await synced(vault)).unverified).toEqual([]);
+    });
+
+    it('is over with the note too if it was found by asking for the version', async () => {
+      const note = await badVersion(true);
+      await getDB().delete(STORES.SEALED_SYNC, `unverified:version:${ID(30)}`);
+      expect((await fetchAgain('version', ID(30))).result).toBe('failed');
+      expect((await synced(vault)).unverified).toHaveLength(1);
+      await noteService.permanentlyDeleteNote(note.id);
+      expect((await synced(vault)).unverified).toEqual([]);
+    });
+
+    it('stays if the note may be still to come in a later round, as in the first', async () => {
+      const mine = await noteService.createNote('mine');
+      await synced(vault);
+      let pulls = 0;
+      vault.server.before = async request => {
+        if (!isPull(request)) return undefined;
+        pulls++;
+        if (pulls === 1) {
+          // Brings another round, in which there is more than a page
+          vault.server.plant(vault.account, await sealedDeletion(vault.keys, mine.id, [token('gone'), ...(await noteOf(mine.id))!.hashChain!]));
+          await noteService.updateNote(mine.id, { content: 'typed meanwhile' });
+        }
+        if (pulls === 2) {
+          const item = await sealed(vault.keys, versionBody({ noteId: ID(1) }));
+          vault.server.plant(vault.account, { ...item, data: item.data.replace(/^..../, 'AAAA') });
+          for (let n = 0; n < 120; n++) vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: ID(500 + n) })));
+        }
+        return pulls === 3 ? json({}, 500) : undefined;
+      };
+      expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true, unverified: [{ kind: 'version' }] });
     });
 
     it('stays while the note may be still to come, or didn\'t open either', async () => {
