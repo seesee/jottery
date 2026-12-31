@@ -69,11 +69,50 @@ extension AppState {
             )
         }
         let note = try stored.map { try Self.withCopiedFiles(of: $0, in: attachmentRepo, key: key, make: make) } ?? make([], [:])
+        goOn(in: note, after: edit, newFileIds: newFileIds, isReadOnly: isReadOnly)
+    }
+
+    /// What was typed in one note has gone into a new one.
+    private func goOn(in note: DecryptedNote, after edit: NoteEditorFields, newFileIds: [String: String], isReadOnly: Bool) {
         editInNewNote = (edit, note.id, newFileIds)
         changeLists { notes.insert(note, at: 0) }
         if selectedNoteId == edit.noteId { selectedNoteId = note.id }
         reportWhenSeen(isReadOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)
         scheduleAutoSync()
+    }
+
+    /// The same for the name of a drawing's page. `text` puts it into the note's text, with `page` if that
+    /// was only on the screen so far. `known` is the note as it was
+    /// last read, for one that's gone for good. Returns
+    /// the new note's id, and the new id of each of its files.
+    func savePageNameInNewNote(
+        of known: DecryptedNote, adding page: (png: Data, filename: String)?,
+        text: (_ content: String, _ page: AttachmentRef?) -> String
+    ) throws -> (noteId: String, newFileIds: [String: String], page: AttachmentRef?) {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        let stored = try noteRepo.get(id: known.id, key: key)
+        let note = stored ?? known
+        var (newFileIds, added): ([String: String], AttachmentRef?) = ([:], nil)
+        let made = try Self.withCopiedFiles(of: note, in: attachmentRepo, key: key) { attachments, newIds in
+            newFileIds = newIds
+            added = try page.map {
+                try Self.storeEncryptedAttachment(
+                    $0.png, filename: $0.filename, mimeType: DrawingFile.mimeType, key: key, in: attachmentRepo
+                )
+            }
+            do {
+                return try noteRepo.create(
+                    content: NoteCombining.content(text(note.content, added), followingCopies: newIds), tags: note.tags,
+                    copying: note, attachments: attachments + (added.map { [$0] } ?? []), key: key
+                )
+            } catch {
+                if let added { try? attachmentRepo.deleteBlob(id: added.data) }
+                throw error
+            }
+        }
+        goOn(in: made, after: NoteEditorFields(note: note), newFileIds: newFileIds, isReadOnly: stored.map { !$0.deleted } ?? false)
+        return (made.id, newFileIds, added)
     }
 
     /// Add what was picked, pasted or dropped. One that can't go in doesn't stop

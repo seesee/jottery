@@ -32,6 +32,11 @@ final class OpenDrawing {
         let insert: (_ content: String, _ attachmentId: String, _ beside: String?) -> String
         /// What it's called in a note of its own.
         let label: () -> String
+        /// The new note that has the page already, as its name couldn't be saved in this one, and what it
+        /// is there.
+        let elsewhere: () -> (noteId: String, attachment: AttachmentRef)?
+        /// The page is in that note now, as this.
+        let isElsewhere: (_ noteId: String, _ attachmentId: String) -> Void
     }
 
     /// How often to look at a note again that keeps changing.
@@ -50,7 +55,7 @@ final class OpenDrawing {
     private let insertAt: Int?
     private let page: PageRules?
     /// Whether its note is one made for it, and not the one it was opened in.
-    private var isElsewhere = false
+    private(set) var isElsewhere = false
     /// If the note got it from here, and not only another in its place: the text
     /// before and after.
     private var added: (before: String, after: String, id: String)?
@@ -128,6 +133,10 @@ final class OpenDrawing {
     }
 
     private func saveInNewNote(_ png: Data) throws -> SavedAs {
+        if let there = page?.elsewhere() {
+            (noteId, attachment, isElsewhere) = (there.noteId, there.attachment, true)
+            return try trySave(png)
+        }
         let tags = try appState.storedNote(id: noteId)?.tags ?? openedTags
         let made = try appState.createNote(
             forDrawing: png, named: newName(), tags: tags,
@@ -166,7 +175,11 @@ final class OpenDrawing {
     private func settle() {
         guard let note = appState.displayedNote(id: noteId) else { return }
         listed = note.attachments
-        if !isElsewhere { page?.follow(note) }
+        if !isElsewhere {
+            page?.follow(note)
+        } else if let attachment {
+            page?.isElsewhere(noteId, attachment.id)
+        }
     }
 
     // MARK: - Taking it back
