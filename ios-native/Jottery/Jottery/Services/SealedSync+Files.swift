@@ -21,7 +21,6 @@ extension SealedSync {
     }
 
     /// Send the files that the answers to a push have named, whatever was known of them before.
-    /// Throws `storageQuotaExceeded` too.
     func sendMissingFiles() async throws {
         let (missing, again) = (missingFiles, toAskAgain)
         (missingFiles, toAskAgain) = ([], [])
@@ -48,14 +47,16 @@ extension SealedSync {
 
     /// One after another. A file that fails for now is left for the next sync, and what isn't a
     /// file goes in any case. Two in a row, and it isn't the file: the rest is left too. So it is
-    /// at once, for this whole sync, if the server asks to be left alone.
+    /// at once, for this whole sync, if the server asks to be left alone, or if one doesn't fit.
     @discardableResult
     private func send(_ files: [File]) async throws -> (count: Int, isSetBack: Bool) {
-        var (count, inARow, isSetBack) = (0, 0, isBusy)
-        for file in files where !isBusy && !triedFiles.contains(file.id) {
+        var (count, inARow, isSetBack) = (0, 0, isBusy || isFullForFiles)
+        for file in files where !isBusy && !isFullForFiles && !triedFiles.contains(file.id) {
             switch try await send(file.id, storedAs: file.data) {
             case .sent: (count, inARow) = (count + 1, 0)
-            case .notTaken: inARow = 0
+            case .notTaken:
+                inARow = 0
+                isSetBack = isSetBack || isFullForFiles
             case .failed(let stop):
                 setBack(by: stop)
                 (inARow, isSetBack) = (inARow + 1, true)
@@ -126,6 +127,8 @@ extension SealedSync {
             try SyncRepository.clearLostUploads(id: id, in: db)
         }
         try serverHasTakenSome()
+        lostUploads.remove(id)
+        try requestGotThrough()
         return .sent
     }
 
@@ -145,22 +148,21 @@ extension SealedSync {
             if hasServerTakenAny { try serverHasTakenSome() }
             return .notTaken
         case .storageQuotaExceeded:
-            // There may be room once the deletions have gone
-            triedFiles.remove(id)
-            throw error
+            // The deletions have gone already. What is no file is small, and may still fit
+            try hold(id, HeldBackItem.overQuota)
+            isFullForFiles = true
+            return .notTaken
         case .busy(let wait):
             // It asks to be left alone, whatever is sent
             return .failed(.busy(retryAfter: wait))
         default:
             guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
-            let times = try store.write { try SyncRepository.countLostUpload(id: id, in: $0) }
-            guard times >= Self.maxLostUploads else { return .failed(stop) }
-            try hold(id, HeldBackItem.connectionLost)
-            return .notTaken
+            lostUploads.insert(id)
+            return .failed(stop)
         }
     }
 
-    private func hold(_ id: String, _ reason: String) throws {
+    func hold(_ id: String, _ reason: String) throws {
         try store.write { db in
             try SyncRepository.recordHeldBack(
                 kind: HeldBackItem.file, id: id, token: id, reason: reason, heldAt: store.now, in: db
@@ -194,6 +196,11 @@ extension SealedSync {
                     absentFiles.failed.withLock { _ = $0.remove(ref.id) }
                 } catch {
                     guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
+                    if case .busy = stop {
+                        // Twice is enough
+                        if isBusy { throw error }
+                        (isBusy, inARow) = (true, 2)
+                    }
                     setBack(by: stop)
                     inARow += 1
                     failedFetches.insert(ref.id)
@@ -239,6 +246,7 @@ extension SealedSync {
             try store.write { try record(ItemKey(kind: HeldBackItem.file, id: ref.id), rev: "", .sealed, in: $0) }
             return false
         }
+        try requestGotThrough()
         let blob = try SealedFiles.blob(of: file, key: key)
         try store.write { db in
             // The user may have removed it meanwhile

@@ -1,0 +1,294 @@
+import CryptoKit
+import Foundation
+import GRDB
+import os
+import Testing
+
+@testable import Jottery
+
+/// What a sync keeps, whatever the server says: a state that a server accepted and then lost, the
+/// notes beside a file that doesn't fit, and no record of what is settled.
+struct SealedSyncKeepsTests {
+    private let key = SealedDevice.key
+    private typealias Reply = FakeSealedServer.Reply
+
+    /// A note that the server accepted, and then forgot: it has the state before again.
+    private func forgotten() async throws -> (device: SealedDevice, id: String, before: String) {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let before = try #require(try device.stored(id)?.contentHash)
+        let old = try #require(device.server.held("note", id, in: device.account))
+        try device.edit(id, "an hour of work")
+        try await device.synced()
+        device.server.vault(of: device.account) { vault in
+            vault.items = vault.items.filter { !$0.value.item.isVersion }
+            vault.store(old)
+        }
+        return (device, id, before)
+    }
+
+    // MARK: - What a server accepted and lost
+
+    @Test func aStateThatTheServerLostGoesIntoHistory() async throws {
+        let (device, id, before) = try await forgotten()
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken(), before])
+        let outcome = try await device.synced()
+        #expect(try device.text(id) == "theirs" && outcome.conflictNoteIds.isEmpty)
+        #expect(try device.historyTexts(id).contains("an hour of work"))
+        // And goes up, so that the other devices have it too
+        let other = try device.another()
+        try await other.synced()
+        #expect(try other.historyTexts(id).contains("an hour of work"))
+    }
+
+    @Test func aNoteThatIsDeletedWithoutItIsHeld() async throws {
+        let (device, id, before) = try await forgotten()
+        try device.plantDeletion(id, chain: [SyncKeys.newToken(), before])
+        try await device.synced()
+        #expect(try device.text(id) == "bin: an hour of work" && device.stored(id)?.deletedElsewhere == true)
+    }
+
+    /// A pin that was lost is no text.
+    @Test func equalContentsNeedNoCopy() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let count = try device.history(id).count
+        try device.plant(id, "text", chain: [SyncKeys.newToken()])
+        try await device.synced()
+        #expect(try device.history(id).count == count)
+    }
+
+    /// What the server's copy was built on is in its history already.
+    @Test func whatTheOtherSideKnewNeedsNoCopy() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let (count, token) = (try device.history(id).count, try #require(try device.stored(id)?.contentHash))
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken(), token])
+        try await device.synced()
+        #expect(try device.text(id) == "theirs" && device.history(id).count == count)
+    }
+
+    // MARK: - A skipped version
+
+    /// The server says that it lacks the note. It isn't believed before the pull.
+    @Test func aSkippedVersionRepairsAServerThatLostTheNote() async throws {
+        let (device, id) = try await withUnsentVersion()
+        let token = try device.stored(id)?.contentHash
+        device.server.vault(of: device.account) { $0.items = [:] }
+        let requests = try await device.requests { try await device.synced() }
+        #expect(try device.textOnServer(id) == "text" && device.stored(id)?.contentHash == token)
+        #expect(try device.history(id).allSatisfy(\.sent) && device.stored(id)?.needsSync == false)
+        #expect(device.server.vault(of: device.account).items.values.count { $0.item.isVersion } == (try device.history(id).count))
+        let pull = try #require(requests.firstIndex(of: "v2/sync/pull")), ask = try #require(requests.firstIndex(of: "v2/items"))
+        #expect(pull < ask && requests.count { $0 == "v2/items" } == 1)
+        #expect(try await device.requests { try await device.synced() } == ["v2/vault", "v2/sync/pull"])
+    }
+
+    /// It has been deleted, and this device was never told: the note doesn't come back.
+    @Test func aSkippedVersionOfADeletedNoteBringsNothingBack() async throws {
+        let (device, id) = try await withUnsentVersion()
+        let token = try #require(try device.stored(id)?.contentHash)
+        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token])
+        // As if it had been in an earlier page
+        let seq = device.server.vault(of: device.account).seq
+        try device.write { try $0.execute(sql: "UPDATE sealed_sync SET cursor = ?", arguments: ["v2.1.\(seq)"]) }
+        try await device.synced()
+        #expect(try device.text(id) == "bin: text" && device.textOnServer(id) == "deleted")
+    }
+
+    @Test func aDeletionThatIsPulledAnswersForASkippedVersion() async throws {
+        let (device, id) = try await withUnsentVersion()
+        let token = try #require(try device.stored(id)?.contentHash)
+        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token])
+        #expect(try await device.requests { try await device.synced() }.contains("v2/items") == false)
+        #expect(try device.text(id) == "bin: text" && device.textOnServer(id) == "deleted")
+    }
+
+    private func withUnsentVersion() async throws -> (SealedDevice, String) {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        var version = NoteVersionRecord.from(try #require(try device.stored(id)), reason: "sync")
+        (version.versionKey, version.content, version.contentHash) =
+            (UUID().uuidString.lowercased(), try ChangeVault.sealed("before"), SyncKeys.newToken())
+        try device.write { [version] in try version.insert($0) }
+        return (device, id)
+    }
+
+    // MARK: - No room
+
+    /// One that doesn't fit says nothing about a note, which is small.
+    @Test func aFileThatDoesNotFitStopsNoNote() async throws {
+        let device = try SealedDevice()
+        let files = try (0..<2).map { try device.file("file \($0)") }
+        let id = try device.note("text", files: files), search = try device.search("q")
+        let gone = try device.note("gone")
+        try device.notes.permanentlyDelete(id: gone, key: key)
+        device.server.change { $0.before = { $0.method == "PUT" ? FakeSealedServer.refuse(507, "storage_quota_exceeded") : nil } }
+        var outcome: SealedSyncOutcome?
+        let requests = try await device.requests { outcome = try await device.syncing() }
+        #expect(outcome?.stop == .overQuota && outcome?.heldBack.map(\.reason) == ["overQuota"])
+        #expect(try device.textOnServer(id) == "text" && device.onServer("search", search) != nil)
+        #expect(requests.count { $0 == "v2/blobs" } == 1)
+        // What makes room goes first
+        #expect(requests.filter { $0 != "v2/vault" }.first == "v2/sync/push" && requests.dropFirst(2).first == "v2/blobs")
+
+        device.server.change { $0.before = { _ in nil } }
+        try await device.synced()
+        #expect(device.server.vault(of: device.account).blobs.count == 1)
+        device.clock.pass(days: 1.1)
+        #expect(try await device.synced().heldBack.isEmpty)
+        #expect(device.server.vault(of: device.account).blobs.count == 2)
+    }
+
+    // MARK: - Lost uploads
+
+    /// If nothing gets through any more, it wasn't the file.
+    @Test func aLineThatIsGoneIsNotCountedAgainstAFile() async throws {
+        let device = try SealedDevice()
+        try device.note("text", files: [try device.file("a file")])
+        let isGone = OSAllocatedUnfairLock(initialState: false)
+        device.server.change { $0.before = { request in
+            let isGone = isGone.withLock { isGone in
+                isGone = isGone || request.method == "PUT"
+                return isGone
+            }
+            return isGone ? .failure(.networkConnectionLost) : nil
+        } }
+        for _ in 0..<4 {
+            isGone.withLock { $0 = false }
+            #expect(try await device.reopened().syncing().heldBack.isEmpty)
+        }
+        #expect(device.server.requests.count { $0.method == "PUT" } == 4)
+    }
+
+    /// One that can't be fetched keeps neither the next round nor anything in it from going.
+    @Test func aFileThatCannotBeFetchedEndsNoRound() async throws {
+        let device = try SealedDevice()
+        let (withFile, other) = (try device.note("file", files: [try device.file("a file")]), try device.note("first"))
+        try await device.synced()
+        try device.write { try $0.execute(sql: "DELETE FROM attachments") }
+        let token = try #require(try device.stored(other)?.contentHash)
+        try device.edit(other, "mine")
+        device.server.change { $0.before = { $0.method == "GET" && $0.path.contains("blobs") ? .status(502) : nil } }
+        // The answer to the push has a deletion, over which the edit goes up in the next round
+        try device.plantDeletion(other, chain: [SyncKeys.newToken(), token])
+        #expect(try await device.syncing().stop == .serverFault)
+        #expect(try device.textOnServer(other) == "mine" && device.text(withFile) == "file")
+    }
+
+    // MARK: - Records of what is settled
+
+    @Test func aFileOfANoteThatIsGoneIsNoLongerHeldBack() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text", files: [try device.file("large")])
+        device.server.change { $0.before = { $0.method == "PUT" ? .status(413) : nil } }
+        #expect(try await device.synced().heldBack.count == 1)
+        try device.notes.permanentlyDelete(id: id, key: key)
+        #expect(try await device.synced().heldBack.isEmpty)
+    }
+
+    /// It's sent by the vault's health check, for one.
+    @Test func aFileThatWasSentAnotherWayIsNoLongerHeldBack() async throws {
+        let device = try SealedDevice()
+        let file = try device.file("large")
+        try device.note("text", files: [file])
+        device.server.change { $0.before = { $0.method == "PUT" ? .status(413) : nil } }
+        #expect(try await device.synced().heldBack.count == 1)
+        try device.files.markUploaded(ids: [file.data])
+        #expect(try await device.synced().heldBack.isEmpty)
+    }
+
+    @Test func aNoteThatTakesTheServersSideIsNoLongerHeldBack() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let token = try #require(try device.stored(id)?.contentHash)
+        try device.edit(id, "refused")
+        try device.search("taken")
+        device.server.change { $0.isBad = { $0.kind == "note" && !$0.gone } }
+        #expect(try await device.synced().heldBack.map(\.id) == [id])
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken(), token])
+        #expect(try await device.synced().conflictNoteIds == [id])
+        _ = try await device.service.resolveConflict(noteId: id, strategy: .keepServer)
+        let outcome = try await device.synced()
+        #expect(try device.text(id) == "theirs" && outcome.heldBack.isEmpty)
+    }
+
+    /// The count of a file that nobody can send any more.
+    @Test func whatWasCountedOfAFileThatIsGoneIsDropped() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text", files: [try device.file("a file")])
+        device.server.change { $0.before = { $0.method == "PUT" ? .status(500) : nil } }
+        try await device.syncing()
+        func counted() throws -> Int? { try device.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM sealed_lost_uploads") } }
+        #expect(try counted() == 1)
+        try device.notes.permanentlyDelete(id: id, key: key)
+        try await device.synced()
+        #expect(try counted() == 0)
+    }
+
+    // MARK: - A pull without an end
+
+    /// Each page has another cursor and an item, and there's always more.
+    @Test func aPullThatNeverEndsIsLeft() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let held = try #require(device.server.held("note", id, in: device.account))
+        let pages = OSAllocatedCounter()
+        device.server.change { $0.before = { request in
+            guard request.name == "v2/sync/pull" else { return nil }
+            let number = pages.next()
+            guard number < 400 else { return .failure(.networkConnectionLost) }
+            return FakeSealedServer.json(Page(
+                items: (0..<100).map { _ in held }, nextCursor: "c\(number)", hasMore: true, remaining: 1
+            ))
+        } }
+        #expect(try await device.syncing().stop == .unreadableReply)
+        #expect(pages.next() == 101)
+    }
+
+    @Test func aPullOfMoreThanAnyAccountHasIsLeft() async throws {
+        let device = try SealedDevice()
+        device.server.change { $0.before = { request in
+            request.name != "v2/sync/pull" ? nil
+                : FakeSealedServer.json(Page(items: [], nextCursor: "c", hasMore: false, remaining: 10_000_001))
+        } }
+        #expect(try await device.syncing().stop == .unreadableReply)
+    }
+
+    private struct Page: Encodable {
+        let items: [WireItem], nextCursor: String, hasMore: Bool, remaining: Int, inboxCount = 0
+    }
+
+    // MARK: - Beside the user's work
+
+    /// Reading what is to go up waits for nobody who writes, and so nobody waits for it.
+    @Test func readingWhatIsSentTakesNoTurnAmongTheWriters() async throws {
+        let device = try SealedDevice()
+        try device.search("one")
+        try device.search("two")
+        let (isWriting, isPushed, isDone) = (DispatchSemaphore(value: 0), DispatchSemaphore(value: 0), OSAllocatedUnfairLock(initialState: false))
+        device.server.change { $0.before = { request in
+            if request.name == "v2/vault" {
+                Thread.detachNewThread {
+                    try? device.write { _ in
+                        isWriting.signal()
+                        // Ends by itself only if the push waits for it
+                        let didPush = isPushed.wait(timeout: .now() + 10) == .success
+                        isDone.withLock { $0 = didPush }
+                    }
+                }
+                isWriting.wait()
+            }
+            if request.name == "v2/sync/push" { isPushed.signal() }
+            return nil
+        } }
+        try await device.synced()
+        #expect(isDone.withLock { $0 })
+    }
+}

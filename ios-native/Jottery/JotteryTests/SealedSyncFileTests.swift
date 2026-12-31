@@ -156,7 +156,7 @@ struct SealedSyncFileTests {
         device.server.change { $0.before = losesIt }
         // Counted across the closing of the app
         for _ in 0..<2 { #expect(try await device.reopened().syncing().stop == .connectionLost) }
-        let outcome = try await device.reopened().synced()
+        let outcome = try await device.reopened().syncing()
         #expect(outcome.heldBack.map(\.reason) == ["connectionLost"])
         #expect(try device.textOnServer(id) == "text")
     }

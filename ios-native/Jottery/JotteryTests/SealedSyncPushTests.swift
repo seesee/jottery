@@ -32,7 +32,7 @@ struct SealedSyncPushTests {
         }
 
         let requests = try await device.requests { try await device.synced() }
-        #expect(requests.prefix(4) == ["v2/vault", "v2/blobs", "v2/sync/push", "v2/sync/push"])
+        #expect(requests.prefix(4) == ["v2/vault", "v2/sync/push", "v2/blobs", "v2/sync/push"])
         let pushes = device.server.requests.filter { $0.name == "v2/sync/push" }.map(\.pushed)
         try #require(pushes.count == 2)
         #expect(Set(pushes[0].map(\.name)) == ["note \(gone)", "search \(goneSearch)"] && pushes[0].allSatisfy(\.gone))
@@ -341,9 +341,9 @@ struct SealedSyncPushTests {
 
         #expect(outcome?.stop == .overQuota && outcome?.pulled ?? 0 > 0)
         #expect(try device.textOnServer(kept) == "deleted")
-        #expect(try device.stored(id)?.needsSync == true && device.sync.heldBackItems().isEmpty)
-        // The file, the deletions, the file again now that there may be room, and no more
-        #expect(requests.filter { $0 != "v2/vault" && $0 != "v2/sync/pull" } == ["v2/blobs", "v2/sync/push", "v2/blobs"])
+        #expect(try device.stored(id)?.needsSync == true && device.sync.heldBackItems().map(\.kind) == ["file"])
+        // The deletions, the file, the notes, and no more
+        #expect(requests.filter { $0 != "v2/vault" && $0 != "v2/sync/pull" } == ["v2/sync/push", "v2/blobs", "v2/sync/push"])
 
         device.server.change { $0.isFull = false }
         try await device.synced()

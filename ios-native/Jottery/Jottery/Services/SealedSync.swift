@@ -78,10 +78,16 @@ actor SealedSync {
     /// Files that this sync has sent, or tried to. Once is enough.
     var triedFiles: Set<String> = []
     var failedFetches: Set<String> = []
-    /// Whether the server asked to be left alone when a file was sent.
+    /// Whether the server asked to be left alone when a file was sent or fetched.
     var isBusy = false
+    /// Whether a file didn't fit into the account. It's then asked to take no other.
+    var isFullForFiles = false
+    /// Files whose upload was lost, until another request gets through: only then was it the file.
+    var lostUploads: Set<String> = []
     /// What was taken by an answer that had no room for every file that is missing.
     var toAskAgain: [SealedPushQueue.Sent] = []
+    /// Notes that the server seems to lack, as it passed over a version, with their tokens.
+    var doubtedNotes: [String: String] = [:]
 
     /// What `hasStored` hasn't been told of.
     var untold = SyncChanges()
@@ -123,7 +129,8 @@ actor SealedSync {
             await end(for: error)
         }
         await tell()
-        if outcome.error == nil { outcome.stop = setback }
+        if outcome.error == nil { outcome.stop = isFullForFiles ? .overQuota : setback }
+        try? store.write(SyncRepository.dropSettledRecords)
         // Told however it ended, but not of another account
         if outcome.stop != .left {
             let records = SyncRepository(db: store.db)
@@ -144,6 +151,7 @@ actor SealedSync {
             var isWhole = try await sending { try await self.push() }
             await tell()
             try await pull()
+            try await askForDoubted()
             try await fetchFiles()
             await tell()
             if outcome.stop != .overQuota { isWhole = try await sending { try await self.sendMissingFiles() } && isWhole }
@@ -175,6 +183,16 @@ actor SealedSync {
 
     /// The first one is told, unless something else ends the sync.
     func setBack(by stop: SealedSyncStop) { setback = setback ?? stop }
+
+    /// The line is there, so an upload that was lost before this may have been the file's fault.
+    func requestGotThrough() throws {
+        guard !lostUploads.isEmpty else { return }
+        for id in lostUploads {
+            let times = try store.write { try SyncRepository.countLostUpload(id: id, in: $0) }
+            if times >= Self.maxLostUploads { try hold(id, HeldBackItem.connectionLost) }
+        }
+        lostUploads = []
+    }
 
     /// Go on only if the account is the one that this device has joined. A server that is behind
     /// this device comes first: whatever else it says is from before what is known here.

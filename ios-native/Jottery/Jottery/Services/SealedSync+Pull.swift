@@ -9,15 +9,26 @@ extension SealedSync {
     /// then finds.
     static let timeBetweenFullPulls: TimeInterval = 30 * 24 * 60 * 60
 
+    /// More than any account has.
+    static let mostItems = 10_000_000
+
     func pull() async throws {
         let (start, isWhole) = try begin()
         // By their bytes. Each page can be a good answer, and the server still go round in circles
         var followed: Set<Data> = []
+        // Nor go on for ever, with another cursor each time
+        var (count, limit) = (0, Int?.none)
         var (cursor, hasMore) = (start, true)
         while hasMore {
             followed.insert(Data(cursor.utf8))
             let page = try await client.pull(cursor: cursor)
-            guard !page.hasMore || !followed.contains(Data(page.nextCursor.utf8)) else { throw SealedSyncError.unreadableReply }
+            guard !page.hasMore || !followed.contains(Data(page.nextCursor.utf8)),
+                  page.remaining <= Self.mostItems else { throw SealedSyncError.unreadableReply }
+            // Other devices can add to it meanwhile
+            let most = limit ?? 2 * page.remaining + 10_000
+            (count, limit) = (count + page.items.count, most)
+            guard count <= most else { throw SealedSyncError.unreadableReply }
+            try requestGotThrough()
             outcome.inboxCount = page.inboxCount
             hasMore = page.hasMore
             try await store(page, isLastOfAll: isWhole && !page.hasMore)

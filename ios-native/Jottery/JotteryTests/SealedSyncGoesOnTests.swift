@@ -95,7 +95,7 @@ struct SealedSyncGoesOnTests {
             #expect(try await device.reopened().syncing().heldBack.isEmpty)
         }
         device.server.change { $0.before = { $0.method == "PUT" ? .failure(.networkConnectionLost) : nil } }
-        #expect(try await device.reopened().synced().heldBack.map(\.id) == files.map(\.id))
+        #expect(try await device.reopened().syncing().heldBack.map(\.id) == files.map(\.id))
         try await device.synced()
         #expect(puts(device).count == 3)
     }
@@ -195,7 +195,9 @@ struct SealedSyncGoesOnTests {
         let outcome = try await other.syncing()
         #expect(outcome.stop == setback.stop && outcome.lackingFiles.isEmpty)
         #expect(try other.text(notes[0]) == "one")
-        #expect(try files.map { try other.fileText($0) } == [nil, "file 1", "file 2"])
+        // A busy server is asked for nothing more of the kind
+        let isBusy = setback.testDescription == "busy"
+        #expect(try files.map { try other.fileText($0) } == (isBusy ? [nil, nil, nil] : [nil, "file 1", "file 2"]))
 
         // Two in a row are taken for the server. The next time those come last
         try other.write { try $0.execute(sql: "DELETE FROM attachments") }
@@ -204,7 +206,7 @@ struct SealedSyncGoesOnTests {
         } }
         let before = gets().count
         for _ in 0..<2 { try await other.syncing() }
-        #expect(try setback.testDescription == "busy" || other.fileText(files[2]) == "file 2")
+        #expect(try isBusy || other.fileText(files[2]) == "file 2")
         #expect(gets().count - before <= 5)
     }
 

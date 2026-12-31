@@ -294,6 +294,57 @@ extension SyncRepository {
         try clearHeldBack(kind: kind, id: id, in: db)
     }
 
+    static func hasRecords(in db: Database) throws -> Bool {
+        try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (SELECT 1 FROM sealed_held_back) OR EXISTS (SELECT 1 FROM sealed_lost_uploads)
+                OR EXISTS (SELECT 1 FROM sealed_unverified)
+            """) == true
+    }
+
+    /// Forget what was set aside for a reason that is gone. An item that waits to be sent waits no
+    /// more once nothing of it is unsent, and a file once it's sent, or nothing names it. What the
+    /// server has that doesn't open stays until it has something better, or no note names that file.
+    static func dropSettledRecords(in db: Database) throws {
+        guard try hasRecords(in: db) else { return }
+        let hasNothingUnsent = """
+            (kind = 'note' AND id NOT IN (
+                SELECT id FROM notes WHERE \(NoteRepository.isUnsentSQL)
+                UNION SELECT id FROM note_deletions WHERE kind = 'note' AND sent = 0))
+            OR (kind = 'search' AND id NOT IN (
+                SELECT id FROM saved_searches WHERE needs_sync = 1 OR (sync_hash IS NULL AND synced_at IS NULL)
+                UNION SELECT id FROM note_deletions WHERE kind = 'search' AND sent = 0))
+            OR (kind = 'version' AND id NOT IN (SELECT version_key FROM note_versions WHERE sent = 0))
+            """
+        // The server refused a push and gave no copy to go by, so that is about what was sent
+        try db.execute(sql: """
+            DELETE FROM sealed_held_back WHERE \(hasNothingUnsent);
+            DELETE FROM sealed_unverified WHERE is_replaced = 0 AND reason IN ('noHead', 'contradiction') AND (\(hasNothingUnsent));
+            """)
+
+        let ofFiles = Set(try String.fetchAll(db, sql: """
+            SELECT id FROM sealed_held_back WHERE kind = 'file' UNION SELECT id FROM sealed_lost_uploads
+            """))
+        let unopened = Set(try String.fetchAll(db, sql: "SELECT id FROM sealed_unverified WHERE kind = 'file'"))
+        guard !ofFiles.isEmpty || !unopened.isEmpty else { return }
+        // Where this device keeps each, by id, if anything names it
+        var named: [String: String] = [:]
+        for list in try String.fetchAll(db, sql: """
+            SELECT attachments FROM notes WHERE attachments != '[]' UNION SELECT attachments FROM note_versions WHERE attachments != '[]'
+            """) {
+            for ref in SyncService.decodeAttachments(list) { named[ref.id] = ref.data }
+        }
+        let uploaded = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, uploaded FROM attachments").map {
+            ($0["id"] as String, $0["uploaded"] as Int == 1)
+        })
+        for id in ofFiles where named[id].flatMap({ uploaded[$0] }) != false {
+            try clearHeldBack(kind: HeldBackItem.file, id: id, in: db)
+            try clearLostUploads(id: id, in: db)
+        }
+        for id in unopened where named[id].map({ uploaded[$0] != nil }) ?? true {
+            try clearUnverified(kind: HeldBackItem.file, id: id, in: db)
+        }
+    }
+
     /// The connection was lost while a file was being sent. Returns how many times in a row.
     static func countLostUpload(id: String, in db: Database) throws -> Int {
         try Int.fetchOne(db, sql: """

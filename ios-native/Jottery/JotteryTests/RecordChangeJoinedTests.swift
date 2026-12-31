@@ -1031,10 +1031,11 @@ struct ChangeSitesTests {
             "nil).insert(db", "now).save(db", "pushed.update(db", "rebased.update(db",
         ],
         "SealedArrivals+Notes.swift": [
-            ".cancelDeletion(", "held.update(db", "note.update(db", "now).save(db", "settled.update(db", "waiting.update(db",
+            ".cancelDeletion(", "arrived.save(db", "held.update(db", "note.update(db", "settled.update(db", "waiting.update(db",
         ],
+        // The first marks a note that the server has lost, under the token that it has
         "SealedSync+Push.swift": [
-            "changed.update(db", "deletion.update(db", "held.save(db", "item.save(db", "note.update(db", "search.update(db",
+            "UPDATE notes", "changed.update(db", "deletion.update(db", "held.save(db", "item.save(db", "note.update(db", "search.update(db",
         ],
         // Other tables
         "EncryptionRepository.swift": ["metadata.save(db"],

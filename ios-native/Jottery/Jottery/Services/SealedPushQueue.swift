@@ -17,8 +17,9 @@ final class SealedPushQueue: Sequence, Sendable {
     /// An item on its way, as it was when it was sealed.
     struct Sent: Sendable {
         enum Record: Sendable {
-            case note(NoteRecord)
-            case version(NoteVersionRecord)
+            /// Nil once it's been let go.
+            case note(NoteRecord?)
+            case version(noteId: String)
             case search
             case deletion
         }
@@ -32,6 +33,15 @@ final class SealedPushQueue: Sequence, Sendable {
         let record: Record
         /// Files that it names: where this device keeps each, by id.
         let files: [String: String]
+
+        /// Without what is in it, to be kept until the end of a sync.
+        var withoutContents: Sent {
+            let record: Record = switch record {
+            case .note: .note(nil)
+            case .version, .search, .deletion: record
+            }
+            return Sent(key: key, token: token, storedToken: storedToken, state: state, record: record, files: [:])
+        }
     }
 
     private struct State {
@@ -88,14 +98,15 @@ final class SealedPushQueue: Sequence, Sendable {
     }
 
     /// Read an item, and seal it unless it's held back or this sync has given it up. One that
-    /// no client could read is held back at once: no server has to say so.
+    /// no client could read is held back at once: no server has to say so. Only reads, so that
+    /// nobody who writes a note has to wait.
     private func seal(
         kind: String, id: String, _ read: (Database) throws -> (item: OutgoingItem, sent: Sent)?
     ) throws -> OutgoingItem? {
         guard !givenUp.contains(ItemKey(kind: kind, id: id)) else { return nil }
         var token = ""
         do {
-            let made = try store.write { db -> (item: OutgoingItem, sent: Sent)? in
+            let made = try store.read { db -> (item: OutgoingItem, sent: Sent)? in
                 token = try storedToken(kind: kind, id: id, in: db)
                 guard try !store.isHeldBack(kind: kind, id: id, token: token, in: db) else { return nil }
                 guard let (item, sent) = try read(db) else { return nil }
@@ -151,15 +162,21 @@ final class SealedPushQueue: Sequence, Sendable {
             // One that waits for the user isn't sent
             guard let note = try NoteRecord.fetchOne(db, key: id), note.isMarkedUnsent,
                   try !ConflictRepository.isWaiting(noteId: id, in: db) else { return nil }
-            // As today's sync does once the server has a state. Two sides that were built on it
-            // can then be compared with it
-            try VersionRepository.createVersion(from: note, reason: "sync", key: items.key, in: db)
             let item = try items.outgoing(note)
             let state = try items.local(note, isUnsent: true, isWaiting: false, deletion: nil)
             return (item, Sent(
                 key: ItemKey(kind: NoteRecord.kind, id: id), token: item.token, storedToken: note.contentHash ?? "",
                 state: state.toBeSent, record: .note(note), files: Self.files(note.attachments)
             ))
+        }
+        if let item, case .note(let note?) = isSent(ItemKey(kind: NoteRecord.kind, id: id))?.record {
+            // As today's sync does once the server has a state. Two sides that were built on it
+            // can then be compared with it. Before it's sent, as nobody may be there afterwards
+            try store.write { db in
+                guard try NoteRecord.exists(db, key: id) else { return }
+                try VersionRepository.createVersion(from: note, reason: "sync", key: items.key, in: db)
+            }
+            if isAlone { return item }
         }
         guard !isAlone else { return item }
         let versions = try store.read { db -> [String] in
@@ -189,7 +206,7 @@ final class SealedPushQueue: Sequence, Sendable {
             let item = try items.outgoing(version)
             return (item, Sent(
                 key: ItemKey(kind: "version", id: versionKey), token: item.token, storedToken: version.contentHash ?? "",
-                state: .none, record: .version(version), files: Self.files(version.attachments)
+                state: .none, record: .version(noteId: version.noteId), files: Self.files(version.attachments)
             ))
         }
     }
@@ -225,6 +242,7 @@ extension HeldBackItem {
     static let tooLarge = "tooLarge"
     static let badRequest = "badRequest"
     static let connectionLost = "connectionLost"
+    static let overQuota = "overQuota"
     static let unreadable = "unreadable"
 }
 

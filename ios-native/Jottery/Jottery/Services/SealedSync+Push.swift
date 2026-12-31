@@ -14,39 +14,34 @@ extension SealedSync {
         var others: [SealedPushQueue.Step] = []
     }
 
-    /// Throws `storageQuotaExceeded` once the account is full, though the deletions went first.
+    /// Throws `storageQuotaExceeded` once the account has no room for what is no file, though the
+    /// deletions went first.
     func push() async throws {
-        let work = try store.write(Self.readWork)
-        var isFull = false
-        do {
-            try await sendFiles()
-        } catch SealedSyncError.storageQuotaExceeded {
-            isFull = true
-        }
+        try settleNameless()
+        if try store.read(SyncRepository.hasRecords) { try store.write(SyncRepository.dropSettledRecords) }
+        let work = try store.read(Self.readWork)
         try await send(work.deletions)
-        // There may be room now
-        if isFull { try await sendFiles() }
+        try await sendFiles()
         try await send(work.others)
     }
 
-    private static func readWork(_ db: Database) throws -> Work {
-        // No other device can have an item with an id that is no UUID, so there's nobody to tell
-        for deletion in try DeletionRecord.filter(Column("sent") == false).fetchAll(db) where !FieldRules.isUUID(deletion.id) {
-            try db.execute(
-                sql: "UPDATE note_deletions SET sent = 1 WHERE kind = ? AND id = ?", arguments: [deletion.kind, deletion.id]
-            )
+    /// No other device can have an item with an id that is no UUID, so there's nobody to tell of
+    /// its deletion.
+    private func settleNameless() throws {
+        let nameless = try store.read { db in
+            try DeletionRecord.filter(Column("sent") == false).fetchAll(db).filter { !FieldRules.isUUID($0.id) }
         }
-        // What was held back and is gone has nothing left to say
-        try db.execute(sql: """
-            DELETE FROM sealed_held_back WHERE
-                (kind = 'note' AND id NOT IN (SELECT id FROM notes UNION SELECT id FROM note_deletions WHERE kind = 'note' AND sent = 0))
-                OR (kind = 'search' AND id NOT IN
-                    (SELECT id FROM saved_searches UNION SELECT id FROM note_deletions WHERE kind = 'search' AND sent = 0))
-                OR (kind = 'version' AND id NOT IN (SELECT version_key FROM note_versions))
-                OR (kind = 'file' AND NOT EXISTS (SELECT 1 FROM notes WHERE instr(attachments, sealed_held_back.id) > 0)
-                    AND NOT EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, sealed_held_back.id) > 0))
-            """)
+        guard !nameless.isEmpty else { return }
+        try store.write { db in
+            for deletion in nameless {
+                try db.execute(
+                    sql: "UPDATE note_deletions SET sent = 1 WHERE kind = ? AND id = ?", arguments: [deletion.kind, deletion.id]
+                )
+            }
+        }
+    }
 
+    private static func readWork(_ db: Database) throws -> Work {
         var work = Work()
         work.deletions = try Row.fetchAll(db, sql: """
             SELECT kind, id FROM note_deletions WHERE sent = 0 AND (
@@ -82,13 +77,19 @@ extension SealedSync {
         try await client.pushItems(queue) { answer in
             headless.add(try await self.take(answer, to: queue, isAgain: isAgain))
         }
-        if let error = queue.error { throw error }
+        if let error = queue.error {
+            try requireSense()
+            throw error
+        }
         return headless.all
     }
 
     /// A server that calls everything bad says nothing about any of it, and isn't understood.
+    /// Whatever it takes later in this sync, that isn't held against the items.
     private func requireSense() throws {
-        if accused.count > 1, !hasServerTakenAny { throw SealedSyncStop.unreadableReply }
+        guard accused.count > 1, !hasServerTakenAny else { return }
+        accused = []
+        throw SealedSyncStop.unreadableReply
     }
 
     // MARK: - Answers
@@ -103,9 +104,11 @@ extension SealedSync {
         // What was typed since the push has to count before the server's side is stored
         if !heads.isEmpty { await store.surroundings.saveUnsavedText() }
 
+        try requestGotThrough()
         if answer.results.contains(where: { !$0.isRefused }) { hasServerTakenAny = true }
         var (effects, lost, headless) = (SealedEffects(), [ItemKey](), [SealedPushQueue.Step]())
         var (accused, again) = ([HeldBackItem](), [SealedPushQueue.Sent]())
+        var (skipped, doubted) = (Set<String>(), [String: String]())
         try store.write { db in
             if hasServerTakenAny { try holdAccused(in: db) }
             // First, as nothing says it again once the items that name the files are marked as taken
@@ -119,7 +122,7 @@ extension SealedSync {
                     let isAnother = rev != result.rev
                     // A version that lost its id to another says nothing about its own files
                     if !answer.namesAllMissingBlobs, !sent.files.isEmpty, !isAnother {
-                        again.append(sent)
+                        again.append(sent.withoutContents)
                     } else {
                         try arrivals.accepted(sent, isAnother: isAnother)
                     }
@@ -133,7 +136,8 @@ extension SealedSync {
                 case .rejected(.some):
                     guard let copies = heads[result.key] else { continue }
                     if try !apply(copies.head, copies.ancestor, to: sent, &arrivals) { lost.append(result.key) }
-                case .skipped: break
+                case .skipped:
+                    if case .version(let noteId) = sent.record { skipped.insert(noteId) }
                 case .refused(let refusal):
                     let held = HeldBackItem(
                         kind: sent.key.kind, id: sent.key.id, token: sent.storedToken, reason: refusal.rawValue, heldAt: store.now
@@ -141,8 +145,12 @@ extension SealedSync {
                     if refusal == .badRequest, !hasServerTakenAny { accused.append(held) } else { try held.save(db) }
                 }
             }
+            for id in skipped {
+                if let token = try cleanToken(of: id, in: db) { doubted[id] = token }
+            }
             effects = arrivals.effects
         }
+        doubtedNotes.merge(doubted) { $1 }
         queue.forget(answer.results.map(\.key))
         add(effects)
         givenUp.formUnion(lost)
@@ -151,6 +159,55 @@ extension SealedSync {
         accuse(accused)
         if self.accused.count > 1, !hasServerTakenAny { queue.end(for: SealedSyncStop.unreadableReply) }
         return headless
+    }
+
+    // MARK: - What the server seems to lack
+
+    /// Nil unless the note is here, in step with the server as far as is known.
+    private func cleanToken(of id: String, in db: Database) throws -> String? {
+        guard let note = try NoteRecord.fetchOne(db, key: id), !note.isMarkedUnsent, !note.deletedElsewhere,
+              try !ConflictRepository.isWaiting(noteId: id, in: db) else { return nil }
+        return try note.ownToken(keys: keys)
+    }
+
+    /// The server passed over a version of a note that is in step here, so it lacks the note, or
+    /// has deleted it. Only after a pull, which may have brought the deletion: a note that was
+    /// sent again before that would come back.
+    func askForDoubted() async throws {
+        let doubted = doubtedNotes
+        doubtedNotes = [:]
+        for (id, token) in doubted where try store.read({ try cleanToken(of: id, in: $0) }) == token {
+            var found: SealedItem?
+            do {
+                found = try await client.item(kind: NoteRecord.kind, id: id)
+            } catch SealedSyncError.notFound {
+                // It has none, so this device's goes up as it was
+            } catch {
+                guard let stop = SealedSyncStop(error), stop.isPassing else { throw error }
+                setBack(by: stop)
+                continue
+            }
+            try requestGotThrough()
+            var effects = SealedEffects()
+            try store.write { db in
+                guard try cleanToken(of: id, in: db) == token else { return }
+                guard let found else {
+                    try db.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [id])
+                    try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
+                    effects.hasMoreToPush = true
+                    return
+                }
+                switch open(found) {
+                case .opened(let body):
+                    var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
+                    try arrivals.apply(kind: NoteRecord.kind, id: id, body)
+                    effects = arrivals.effects
+                case .refused(let reason): try record(ItemKey(kind: NoteRecord.kind, id: id), rev: found.rev, reason, in: db)
+                case .unknown: break
+                }
+            }
+            add(effects)
+        }
     }
 
     /// The server's copy goes through the same rules as one that is pulled. Returns false if it
@@ -242,14 +299,14 @@ extension SealedArrivals {
         try SyncRepository.clearSetAside(kind: sent.key.kind, id: sent.key.id, in: db)
         switch sent.record {
         case .note(let pushed): try accepted(pushed, sent)
-        case .version(let pushed): try accepted(pushed, sent, isAnother: isAnother)
+        case .version: try acceptedVersion(sent, isAnother: isAnother)
         case .search: try acceptedSearch(sent)
         case .deletion: try acceptedDeletion(sent)
         }
     }
 
-    private mutating func accepted(_ pushed: NoteRecord, _ sent: SealedPushQueue.Sent) throws {
-        guard var note = try NoteRecord.fetchOne(db, key: pushed.id) else { return try acceptedBeforeDeletion(sent) }
+    private mutating func accepted(_ pushed: NoteRecord?, _ sent: SealedPushQueue.Sent) throws {
+        guard var note = try NoteRecord.fetchOne(db, key: sent.key.id) else { return try acceptedBeforeDeletion(sent) }
         let token = try note.ownToken(keys: items.keys)
         if try ConflictRepository.isWaiting(noteId: note.id, in: db) {
             note.syncHash = sent.token
@@ -259,7 +316,7 @@ extension SealedArrivals {
         } else if note.isMarkedUnsent {
             (note.syncHash, note.syncedAt, note.needsSync) = (sent.token, now, true)
             // Another device's deletion may take it along only if that is all that was done to it since
-            note.onlyBinned = BodyComparison(key: key).difference(from: pushed, to: note) == .binned
+            note.onlyBinned = pushed.map { BodyComparison(key: key).difference(from: $0, to: note) == .binned } ?? false
         } else {
             return
         }
@@ -319,9 +376,9 @@ extension SealedArrivals {
     }
 
     /// `isAnother`: the server has another version under this one's id.
-    private mutating func accepted(_ pushed: NoteVersionRecord, _ sent: SealedPushQueue.Sent, isAnother: Bool) throws {
+    private mutating func acceptedVersion(_ sent: SealedPushQueue.Sent, isAnother: Bool) throws {
         // A pull can have renamed it meanwhile
-        guard let version = try NoteVersionRecord.fetchOne(db, key: pushed.versionKey),
+        guard let version = try NoteVersionRecord.fetchOne(db, key: sent.key.id),
               try items.token(of: version) == sent.token else { return }
         if isAnother { try rename(version) } else { try Self.markSent(version.versionKey, in: db) }
     }

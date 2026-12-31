@@ -30,8 +30,12 @@ extension SealedArrivals {
             if case .gone = remote { try NoteRepository.deleteHistory(of: id, in: db) }
         case .take:
             guard case .note(let theirs) = body else { return }
-            if let note { try keepOtherSide(of: conflict, over: note, remote) }
-            try items.note(from: theirs, held: note, at: now).save(db)
+            let arrived = try items.note(from: theirs, held: note, at: now)
+            if let note {
+                try keepOtherSide(of: conflict, over: note, remote)
+                try keepUnlessKnown(note, local, over: arrived, remote)
+            }
+            try arrived.save(db)
             try ConflictRepository.remove(noteId: id, in: db)
             try SyncRepository.cancelDeletion(id: id, in: db)
             effects.pulled += 1
@@ -122,6 +126,21 @@ extension SealedArrivals {
                 content: conflict.serverEncryptedContent, syncTags: conflict.serverEncryptedTags, key: key
               ) != nil else { return }
         try SyncService.keepServerSideInHistory(of: conflict, over: note, syncedAt: now, key: key, in: db)
+        effects.hasMoreToPush = true
+    }
+
+    /// A state that a server accepted, and then lost: it was put back from a backup, or lied. The
+    /// other side never saw it, so it goes into history, and up from there. (A deletion leaves
+    /// the note in the bin, so that needs none.)
+    private mutating func keepUnlessKnown(
+        _ note: NoteRecord, _ local: LocalItem, over arrived: NoteRecord, _ remote: RemoteItem
+    ) throws {
+        guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
+              !remote.chain.contains(accepted),
+              !BodyComparison(key: key).isSame(NoteVersionRecord.from(note, reason: ""), as: arrived) else { return }
+        try VersionRepository.createVersion(from: note, reason: "pre-overwrite", key: key, in: db)
+        // It can be there already, and have been lost with the note
+        try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
     }
 
