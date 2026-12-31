@@ -85,7 +85,7 @@ async function run(seed: number): Promise<void> {
     expect(home.server.requests.map(({ method, path }) => `${method} ${path}`), `${device.name} has nothing left to send`).toEqual(['GET /api/v2/vault', 'POST /api/v2/sync/pull']);
     expect(await home.dump(), `${device.name} has nothing left to store`).toBe(before);
   }
-  expect(home.leaks, 'files that a sync left behind').toEqual([]);
+  expect(home.leaks, 'files that something left behind').toEqual([]);
   expect(await home.lostTexts(), 'texts that are nowhere').toEqual([]);
 }
 

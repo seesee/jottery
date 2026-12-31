@@ -93,7 +93,7 @@ export interface Device {
   account: TestAccount;
   editor?: Editor;
   backup?: Awaited<ReturnType<typeof createBatchedBackup>>;
-  /** Files that nothing named any more after something other than a sync. The app has a tidy-up for them */
+  /** Files that nothing names, as the app was closed or a sync stopped before they could go. The app has a tidy-up for them */
   strays: Set<string>;
 }
 
@@ -102,7 +102,7 @@ export class Household {
   readonly devices: Device[] = [];
   readonly log: string[] = [];
   readonly typed: Typed[] = [];
-  /** Files that a sync left behind */
+  /** Files that something left behind */
   readonly leaks: string[] = [];
   /** Notes that somebody deleted for good. One that others had changed meanwhile can be back */
   readonly deleted = new Set<string>();
@@ -379,11 +379,16 @@ export class Household {
     this.pass(1000 + this.below(100_000));
     await this.acts[chosen]();
     await this.lookAtHistory();
-    const strays = await this.countStrays();
-    if (strays) Household.count(`strays after ${chosen}`, strays);
+    // In the middle of a sync, that is still to clear up
+    if (!this.isSyncing) await this.lookForLeaks();
   }
 
-  /** A sync that got to its end leaves no file that nothing names any more */
+  private async lookAtHistory(): Promise<void> {
+    const texts = (await Promise.all((await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[]).map(({ content }) => this.openText(content)))).join('\n');
+    for (const typed of this.typed) if (texts.includes(typed.mark)) typed.isInHistory = true;
+  }
+
+  /** Nothing that a person does, nor a sync that got to its end, leaves a file that nothing names any more */
   private async lookForLeaks(): Promise<void> {
     const { named, stored } = await this.files();
     const left = [...stored].filter(id => !named.has(id) && !this.device.strays.has(id));
@@ -392,18 +397,9 @@ export class Household {
     this.leaks.push(...left.map(id => `${this.device.name} ${id}`));
   }
 
-  private async lookAtHistory(): Promise<void> {
-    const texts = (await Promise.all((await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[]).map(({ content }) => this.openText(content)))).join('\n');
-    for (const typed of this.typed) if (texts.includes(typed.mark)) typed.isInHistory = true;
-  }
-
-  /** @returns How many there are more */
-  private async countStrays(): Promise<number> {
+  private async excuseStrays(): Promise<void> {
     const { named, stored } = await this.files();
-    const { strays } = this.device;
-    const before = strays.size;
-    for (const id of stored) if (!named.has(id)) strays.add(id);
-    return strays.size - before;
+    for (const id of stored) if (!named.has(id)) this.device.strays.add(id);
   }
 
   private async to(find: () => Promise<Note | undefined>, what: string, act: (id: string) => Promise<unknown>): Promise<void> {
@@ -608,13 +604,13 @@ export class Household {
     reset();
     Household.count(`sync ${isDone || isClosed || how === 'offline' ? how : 'well'}`);
     if (!isClosed) {
-      if (outcome.stopped) await this.countStrays();
+      if (outcome.stopped) await this.excuseStrays();
       this.judge(outcome);
       await this.follow();
       return;
     }
     // The app starts again. What was typed had been saved, or it is lost with the page
-    await this.countStrays();
+    await this.excuseStrays();
     const { editor } = this.device;
     if (!editor) return;
     editor.stop();
