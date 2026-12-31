@@ -32,6 +32,8 @@ final class Household: @unchecked Sendable {
         var isImported = false
         /// The server took a state of a note with it, so there has to be a version.
         var isSent = false
+        /// Somebody chose another device's deletion over it, in a conflict.
+        var isGivenUp = false
         /// Its save got to the end.
         var isSaved = false
         /// By the same person, on the same device, in the same sitting.
@@ -623,6 +625,9 @@ final class Household: @unchecked Sendable {
         guard try await member.device.service.resolveConflict(noteId: id, strategy: strategy) else {
             throw Trouble("the service doesn't know the conflict over \(short(id))")
         }
+        if strategy == .keepServer, conflict.serverDeletedForGoodAt != nil, let note = try member.device.stored(id) {
+            for text in try marks(sealed: note.content) { typed[text].isGivenUp = true }
+        }
     }
 
     // MARK: - Syncing
@@ -879,8 +884,13 @@ final class Household: @unchecked Sendable {
 
     /// What has got into a history has to stay in one, and what was sent has to be in one.
     private func look(_ member: Member) throws {
-        for note in try notes(member, { !$0.needsSync && !$0.deletedElsewhere }) where try member.device.sync.isJoined() {
+        for note in try notes(member, { (!$0.needsSync || $0.onlyBinned) && !$0.deletedElsewhere }) where try member.device.sync.isJoined() {
             for text in try marks(sealed: note.content) { typed[text].isSent = true }
+        }
+        // An edit that no server has had outlives a deletion
+        for note in try notes(member, { !$0.needsSync && $0.deletedElsewhere }) {
+            let unsent = try marks(sealed: note.content).filter { !typed[$0].isSent && !typed[$0].isGivenUp }
+            guard unsent.isEmpty else { throw Trouble("an unsent edit went into the bin for a deletion: \(unsent.map { typed[$0].mark })") }
         }
         for (id, isVersion, texts) in try textsHere(member) where isVersion { for text in texts { typed[text].inHistoryOf.insert(id) } }
     }

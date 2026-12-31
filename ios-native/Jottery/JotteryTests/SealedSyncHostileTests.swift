@@ -403,6 +403,7 @@ struct SealedSyncHostileTests {
         Case("a cursor of the wrong type", page { page, _, _ in page["nextCursor"] = 7 }),
         Case("a huge cursor", page { page, _, _ in page["nextCursor"] = .string(String(repeating: "c", count: 100_000)) }),
         Case("less than nothing that is left", page { page, _, _ in page["remaining"] = -1 }),
+        Case("less than nothing in the inbox", page { page, _, _ in page["inboxCount"] = -1 }),
         Case("more left than there can be", page { page, _, _ in page["remaining"] = 1_000_000_000_000 }),
         Case("a count that is no number", page { page, _, _ in page["inboxCount"] = "none" }),
         Case("no list", page { page, _, _ in page["items"] = nil }),
