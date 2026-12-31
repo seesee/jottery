@@ -920,12 +920,14 @@ class NoteService {
   async permanentlyDeleteNote(id: string): Promise<void> {
     const note = await noteRepository.getById(id);
     const versions = await versionRepository.getVersionsForNote(id);
+    // The other side of a conflict that it waits in goes with it, and has files too
+    const theirs = (await syncRepository.getNoteSyncMetadata(id))?.conflictData?.serverAttachments ?? [];
 
     // With its versions, which can't be reached once the note has gone, and which would
     // keep its attachments in use for good
     await noteRepository.permanentDelete(id);
 
-    await deleteUnreferencedAttachments([...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf));
+    await deleteUnreferencedAttachments([...[...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf), ...theirs.map(file => file.id)]);
   }
 
   /**

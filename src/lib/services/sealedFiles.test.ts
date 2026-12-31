@@ -585,6 +585,18 @@ describe('files that come down', () => {
     });
   });
 
+  it('for the server\'s side of a conflict go with the note when that is deleted for good', async () => {
+    const note = await noteService.createNote('base');
+    await synced(vault);
+    const attachment = await file('theirs');
+    await onlyThere(attachment);
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id, attachments: [inBody(attachment)], hashChain: [token('theirs'), note.contentHash!] })));
+    await noteService.updateNote(note.id, { content: 'mine' });
+    expect((await synced(vault)).conflictNoteIds).toEqual([note.id]);
+    await noteService.permanentlyDeleteNote(note.id);
+    expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([]);
+  });
+
   it('of a note go when an import replaces it, unless its history or another note names them', async () => {
     const { note, files: [, shared, old] } = await noteWith('taken', 'shared', 'old');
     await noteService.createNote('another', [], { attachments: [shared] });
