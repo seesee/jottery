@@ -147,10 +147,12 @@ extension SealedSync {
             }
             for (id, versions) in skipped {
                 guard let token = try cleanToken(of: id, in: db) else { continue }
-                guard askedNotes.contains(id) else {
+                guard let asked = askedNotes[id] else {
                     doubted[id] = token
                     continue
                 }
+                // It was about another state, so that's for the next sync
+                guard asked == token else { continue }
                 // It has the note, by its own word, and passes over its versions all the same
                 lost += versions
                 for version in versions { try record(version, of: id, rev: "", .noHead, in: db) }
@@ -197,7 +199,7 @@ extension SealedSync {
                 setBack(by: stop)
                 continue
             }
-            askedNotes.insert(id)
+            var asked = token
             try requestGotThrough()
             var effects = SealedEffects()
             try store.write { db in
@@ -215,10 +217,12 @@ extension SealedSync {
                     effects = arrivals.effects
                     // It may have come after the versions were passed over, so they get another try
                     if case .note = body { effects.hasMoreToPush = true }
+                    asked = try cleanToken(of: id, in: db) ?? token
                 case .refused(let reason): try record(ItemKey(kind: NoteRecord.kind, id: id), rev: found.rev, reason, in: db)
                 case .unknown: break
                 }
             }
+            askedNotes[id] = asked
             add(effects)
         }
     }

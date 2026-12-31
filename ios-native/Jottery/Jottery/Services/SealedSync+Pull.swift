@@ -80,7 +80,7 @@ extension SealedSync {
             var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
             for (key, body) in opened {
                 try arrivals.apply(kind: key.kind, id: key.id, body)
-                if !givenUp.contains(key) { try SyncRepository.clearUnverified(kind: key.kind, id: key.id, in: db) }
+                if !givenUp.contains(key) { try SyncRepository.clearUnopened(kind: key.kind, id: key.id, in: db) }
             }
             for (key, noteId, rev, reason) in refused { try record(key, of: noteId, rev: rev, reason, in: db) }
             try SyncRepository.setSealedCursor(page.nextCursor, in: db)

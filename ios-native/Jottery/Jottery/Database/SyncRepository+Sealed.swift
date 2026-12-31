@@ -201,12 +201,11 @@ extension SyncRepository {
     }
 
     /// Have the next pull start from the beginning, and count as a full one until it ends.
-    /// Everything comes again, so what still doesn't open is found again. What went wrong with a push
-    /// stays until nothing of that is unsent, as the pull says nothing of it.
+    /// Everything comes again, so what still doesn't open is found again.
     static func beginFullPull(in db: Database) throws {
         try db.execute(sql: """
             UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1;
-            DELETE FROM sealed_unverified WHERE is_replaced = 0 AND reason NOT IN ('noHead', 'contradiction');
+            DELETE FROM sealed_unverified WHERE is_replaced = 0 AND NOT \(isAboutPush);
             """)
     }
 
@@ -229,6 +228,17 @@ extension SyncRepository {
         // The user's choice was about that very copy
         let isReplaced = try replacedRev(kind: kind, id: id, in: db) == rev
         try UnverifiedItem(kind: kind, id: id, rev: rev, reason: reason, isReplaced: isReplaced, noteId: noteId).save(db)
+    }
+
+    /// What went wrong with a push. It stays until nothing of that is unsent, or the server gives an
+    /// answer that makes sense: a pull says nothing of it.
+    private static let isAboutPush = "reason IN ('noHead', 'contradiction')"
+
+    /// A pull has brought something better than the copy that didn't open.
+    static func clearUnopened(kind: String, id: String, in db: Database) throws {
+        try db.execute(
+            sql: "DELETE FROM sealed_unverified WHERE kind = ? AND id = ? AND NOT \(isAboutPush)", arguments: [kind, id]
+        )
     }
 
     static func clearUnverified(kind: String, id: String, in db: Database) throws {
@@ -313,8 +323,10 @@ extension SyncRepository {
     }
 
     /// Forget what was set aside for a reason that is gone. An item that waits to be sent waits no
-    /// more once nothing of it is unsent, and a file once it's sent, or nothing names it. What the
-    /// server has that doesn't open stays until it has something better, or no note names that file.
+    /// more once nothing of it is unsent, and a file once it's sent, or nothing names it. Nor does a
+    /// version whose note is in the bin for another device's deletion, as it only goes up if the
+    /// note does. What the server has that doesn't open stays until it has something better, or no
+    /// note names that file.
     static func dropSettledRecords(in db: Database) throws {
         guard try hasRecords(in: db) else { return }
         let hasNothingUnsent = """
@@ -324,13 +336,15 @@ extension SyncRepository {
             OR (kind = 'search' AND id NOT IN (
                 SELECT id FROM saved_searches WHERE needs_sync = 1 OR (sync_hash IS NULL AND synced_at IS NULL)
                 UNION SELECT id FROM note_deletions WHERE kind = 'search' AND sent = 0))
-            OR (kind = 'version' AND id NOT IN (SELECT version_key FROM note_versions WHERE sent = 0))
+            OR (kind = 'version' AND id NOT IN (
+                SELECT version_key FROM note_versions WHERE sent = 0 AND note_id NOT IN (
+                    SELECT id FROM notes WHERE deleted_elsewhere = 1 AND NOT (\(NoteRepository.isUnsentSQL)))))
             """
         // Of what is unverified, that's what the user has replaced, and a push that was refused with
         // no copy to go by
         try db.execute(sql: """
             DELETE FROM sealed_held_back WHERE \(hasNothingUnsent);
-            DELETE FROM sealed_unverified WHERE (is_replaced = 1 OR reason IN ('noHead', 'contradiction')) AND (\(hasNothingUnsent));
+            DELETE FROM sealed_unverified WHERE (is_replaced = 1 OR \(isAboutPush)) AND (\(hasNothingUnsent));
             """)
 
         let ofFiles = Set(try String.fetchAll(db, sql: """

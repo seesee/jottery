@@ -88,8 +88,8 @@ actor SealedSync {
     var toAskAgain: [SealedPushQueue.Sent] = []
     /// Notes that the server seems to lack, as it passed over a version, with their tokens.
     var doubtedNotes: [String: String] = [:]
-    /// Those that it has been asked about. Once is enough.
-    var askedNotes: Set<String> = []
+    /// Those that it has been asked about, with the tokens that they have since. Once is enough.
+    var askedNotes: [String: String] = [:]
 
     /// What `hasStored` hasn't been told of.
     var untold = SyncChanges()

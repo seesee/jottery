@@ -136,14 +136,15 @@ extension SealedArrivals {
     /// What became of a state that the server had accepted.
     private enum Fate { case known, tooFarBack, lost }
 
-    /// The other side was built on this state, if its chain has the token. If not, the server lost it:
+    /// The other side was built on this state, if its chain has the token, or that of an edit on top
+    /// of it: the server took that as well, though its answer may be lost. If not, the server lost it:
     /// it was put back from a backup, or lied. But a chain that is full says that only of what is no
     /// older than its end. After a day of saves by another device it has nothing of this one's, but
     /// for its last, which can be far older: `Chain.cut` keeps the token there that a device had
     /// accepted when it settled a conflict.
     private func fate(of note: NoteRecord, _ local: LocalItem, _ remote: RemoteItem) -> Fate {
         guard let accepted = note.isMarkedUnsent ? note.syncHash?.nonEmpty ?? local.token : local.token,
-              !remote.chain.contains(accepted) else { return .known }
+              !remote.chain.contains(accepted), local.token.map(remote.chain.contains) != true else { return .known }
         let isCut = remote.chain.count >= Chain.maxLength && Set(remote.chain.dropLast()).isDisjoint(with: local.chain)
         return isCut ? .tooFarBack : .lost
     }

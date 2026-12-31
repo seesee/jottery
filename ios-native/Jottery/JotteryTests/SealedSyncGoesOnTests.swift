@@ -156,6 +156,36 @@ struct SealedSyncGoesOnTests {
         #expect(sent.contains("note \(ids[0])") && !sent.contains("note \(ids[5])"))
     }
 
+    /// The pull that follows brings the item, but it says nothing about the push.
+    @Test func whatWentWrongWithAPushOutlivesAPull() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("good")
+        try await device.synced()
+        let head = try #require(device.server.held("note", id, in: device.account))
+        try device.edit(id, "mine")
+        try device.write { try SyncRepository.recordUnverified(kind: "note", id: id, rev: "", reason: "noHead", in: $0) }
+        // Not pushed in this sync, but pulled
+        device.server.plant(head, in: device.account)
+        device.server.change { $0.before = { $0.name == "v2/sync/push" ? .status(500) : nil } }
+        #expect(try await device.syncing().unverified.map(\.reason) == ["noHead"])
+        device.server.change { $0.before = { _ in nil } }
+        #expect(try await device.synced().unverified.isEmpty)
+    }
+
+    /// A version can come before its note, and the pull end between the two.
+    @Test func aBadVersionIsRememberedUntilItsNoteComes() async throws {
+        let device = try SealedDevice()
+        let id = UUID().uuidString.lowercased(), version = UUID().uuidString.lowercased()
+        try device.plant(version: "before", key: version, of: id)
+        device.server.vault(of: device.account) { $0.items["version \(version)"]?.item.data = WireItem.bytes(100) }
+        for _ in 0..<2 { #expect(try await device.synced().unverified.map(\.id) == [version]) }
+        let token = SyncKeys.newToken()
+        try device.plant(id, "text", chain: [token])
+        #expect(try await device.synced().unverified.map(\.id) == [version])
+        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token])
+        #expect(try await device.synced().unverified.isEmpty)
+    }
+
     /// The first request decides, and all of it: what comes after the bad ones may be good.
     @Test func aRequestThatStartsWithBadItemsIsJudgedWhole() async throws {
         let device = try SealedDevice()

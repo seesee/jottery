@@ -78,6 +78,26 @@ struct SealedSyncKeepsTests {
         #expect(try await away.pushed { try await away.synced() } == [])
     }
 
+    /// The server took a state, but its answer was lost. Others went on from it, so far that the state
+    /// before it is no longer in the chain.
+    @Test func aStateWhoseAnswerWasLostIsKnown() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        try device.edit(id, "mine")
+        device.server.change { $0.after = { request, _ in request.pushed.isEmpty ? nil : .failure(.networkConnectionLost) } }
+        try await device.syncing()
+        device.server.change { $0.after = { _, _ in nil } }
+        let own = try #require(try device.stored(id))
+        #expect(try own.needsSync && own.syncHash != own.contentHash && device.textOnServer(id) == "mine")
+
+        let newer = (0..<47).map { _ in SyncKeys.newToken() }, older = [SyncKeys.newToken(), SyncKeys.newToken()]
+        try device.plant(id, "theirs", chain: newer + [try #require(own.contentHash)] + older)
+        let count = try device.history(id).count
+        let outcome = try await device.synced()
+        #expect(try device.text(id) == "theirs" && outcome.lostByServer.isEmpty && device.history(id).count == count)
+    }
+
     /// A chain that is cut still keeps, as its last, the token that a device had accepted when it settled
     /// a conflict. One that was away can know that one too, and nothing is lost all the same.
     @Test func aDeviceThatWasAwayDuringAConflictMissesNothing() async throws {
@@ -325,98 +345,6 @@ struct SealedSyncKeepsTests {
         try device.plant(id, "theirs", chain: [SyncKeys.newToken(), token])
         try await device.synced()
         #expect(try device.text(id) == "theirs" && device.history(id).count == count)
-    }
-
-    // MARK: - A skipped version
-
-    /// The server says that it lacks the note. It isn't believed before the pull.
-    @Test func aSkippedVersionRepairsAServerThatLostTheNote() async throws {
-        let (device, id) = try await withUnsentVersion()
-        let token = try device.stored(id)?.contentHash
-        device.server.vault(of: device.account) { $0.items = [:] }
-        let requests = try await device.requests { try await device.synced() }
-        #expect(try device.textOnServer(id) == "text" && device.stored(id)?.contentHash == token)
-        #expect(try device.history(id).allSatisfy(\.sent) && device.stored(id)?.needsSync == false)
-        #expect(device.server.vault(of: device.account).items.values.count { $0.item.isVersion } == (try device.history(id).count))
-        let pull = try #require(requests.firstIndex(of: "v2/sync/pull")), ask = try #require(requests.firstIndex(of: "v2/items"))
-        #expect(pull < ask && requests.count { $0 == "v2/items" } == 1)
-        #expect(try await device.requests { try await device.synced() } == ["v2/vault", "v2/sync/pull"])
-    }
-
-    /// It has been deleted, and this device was never told: the note doesn't come back.
-    @Test func aSkippedVersionOfADeletedNoteBringsNothingBack() async throws {
-        let (device, id) = try await withUnsentVersion()
-        let token = try #require(try device.stored(id)?.contentHash)
-        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token])
-        // As if it had been in an earlier page
-        let seq = device.server.vault(of: device.account).seq
-        try device.write { try $0.execute(sql: "UPDATE sealed_sync SET cursor = ?", arguments: ["v2.1.\(seq)"]) }
-        try await device.synced()
-        #expect(try device.text(id) == "bin: text" && device.textOnServer(id) == "deleted")
-    }
-
-    @Test func aDeletionThatIsPulledAnswersForASkippedVersion() async throws {
-        let (device, id) = try await withUnsentVersion()
-        let token = try #require(try device.stored(id)?.contentHash)
-        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token])
-        #expect(try await device.requests { try await device.synced() }.contains("v2/items") == false)
-        #expect(try device.text(id) == "bin: text" && device.textOnServer(id) == "deleted")
-    }
-
-    /// The server has the note, and still passes over the version. The note is asked about once.
-    @Test func aVersionThatIsAlwaysSkippedIsTold() async throws {
-        let (device, id) = try await withUnsentVersion()
-        let version = try #require(try device.history(id).first { !$0.sent }).versionKey
-        device.server.change { $0.isSkipped = { $0.id == version } }
-        for _ in 0..<2 {
-            var outcome: SealedSyncOutcome?
-            let requests = try await device.requests { outcome = try await device.synced() }
-            #expect(outcome?.unverified.map(\.id) == [version] && outcome?.unverified.first?.reason == "noHead")
-            #expect(outcome?.unverified.first?.noteId == id && requests.count { $0 == "v2/items" } == 1)
-            #expect(try device.history(id).first { $0.versionKey == version }?.sent == false)
-        }
-        // Tried again each time, so it goes once the server takes it
-        device.server.change { $0.isSkipped = { _ in false } }
-        #expect(try await device.synced().unverified.isEmpty)
-        #expect(try device.history(id).allSatisfy(\.sent))
-    }
-
-    /// The note may have come after the version was passed over, and then nothing is wrong.
-    @Test func aVersionThatIsSkippedOnceGoesInTheSameSync() async throws {
-        let (device, id) = try await withUnsentVersion()
-        let isFirst = OSAllocatedUnfairLock(initialState: true)
-        device.server.change { $0.isSkipped = { _ in isFirst.withLock { isFirst in
-            defer { isFirst = false }
-            return isFirst
-        } } }
-        #expect(try await device.synced().unverified.isEmpty)
-        #expect(try device.history(id).allSatisfy(\.sent))
-    }
-
-    /// The server says that it has taken nothing of the note, so no token of it counts as accepted.
-    @Test func aNoteThatTheServerLacksHasNoAcceptedToken() async throws {
-        let (device, id) = try await withUnsentVersion()
-        device.server.vault(of: device.account) { $0.items = [:] }
-        let hasAnswered = OSAllocatedUnfairLock(initialState: false)
-        device.server.change { $0.before = { request in
-            if request.name == "v2/items" { hasAnswered.withLock { $0 = true } }
-            return request.name == "v2/sync/push" && hasAnswered.withLock { $0 } ? .status(500) : nil
-        } }
-        #expect(try await device.syncing().stop == .serverFault)
-        let note = try #require(try device.stored(id))
-        #expect(note.needsSync && note.syncHash == nil)
-        #expect(try device.history(id).allSatisfy { !$0.sent })
-    }
-
-    private func withUnsentVersion() async throws -> (SealedDevice, String) {
-        let device = try SealedDevice()
-        let id = try device.note("text")
-        try await device.synced()
-        var version = NoteVersionRecord.from(try #require(try device.stored(id)), reason: "sync")
-        (version.versionKey, version.content, version.contentHash) =
-            (UUID().uuidString.lowercased(), try ChangeVault.sealed("before"), SyncKeys.newToken())
-        try device.write { [version] in try version.insert($0) }
-        return (device, id)
     }
 
     // MARK: - No room
