@@ -234,6 +234,21 @@ function random(seed: number): () => number {
   };
 }
 
+it('a note keeps the chain that it went up with, when more was saved during the last push than a chain holds', async () => {
+  const note = await noteService.createNote('base');
+  await synced(vault);
+  await noteService.updateNote(note.id, { content: 'edit' });
+  vault.server.after = async ({ path }) => {
+    if (path !== '/api/v2/sync/push') return undefined;
+    vault.server.after = undefined;
+    for (let save = 0; save < 60; save++) await noteService.updateNote(note.id, { content: `save ${save}` });
+    return undefined;
+  };
+  await synced(vault);
+  await synced(vault);
+  expect((await noteOf(note.id))!.hashChain).toEqual((await serverBody(vault, 'note', note.id))!.hashChain);
+});
+
 const SEEDS = Number(process.env.SEEDS ?? 60);
 const FROM = Number(process.env.FROM ?? 1);
 

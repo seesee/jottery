@@ -10,7 +10,6 @@
 import { SYNC_PUSH_MAX_BYTES } from '../constants';
 import type { DeletionRecord, HeldBackItem, Note, NoteVersion, SavedSearch, SealedItem, SealedKind, UnverifiedItem } from '../types';
 import { flushBeforeSync } from '../utils/pendingSave';
-import { repairChain } from './chain';
 import { STORES } from './db';
 import { applyNote, deletionsToHold } from './sealedNotes';
 import { prepareChange } from './recordChange';
@@ -289,12 +288,12 @@ async function accepted(run: SealedRun, outgoing: Outgoing, isAnother = false): 
   run.outcome.pushed++;
   switch (outgoing.type) {
     case 'note':
-      return noteAccepted(run, id, outgoing.note, token);
+      return noteAccepted(run, id, outgoing.note, token, chain);
     case 'version':
       await versionAccepted(run, outgoing.version, isAnother);
       return storeIn(run, tx => clearRecordsIn(tx, 'version', id));
     case 'search':
-      return searchAccepted(run, id, token);
+      return searchAccepted(run, id, token, chain);
     case 'deletion':
       return deletionAccepted(run, outgoing.kind, id, token, chain);
   }
@@ -303,13 +302,13 @@ async function accepted(run: SealedRun, outgoing: Outgoing, isAnother = false): 
 /** Whether an item is the state that was pushed */
 const isStill = async (run: SealedRun, kind: 'note' | 'search', item: Note | SavedSearch, token: string) => await tokenOf(run.keys, kind, item) === token;
 
-function searchAccepted(run: SealedRun, id: string, token: string): Promise<void> {
+function searchAccepted(run: SealedRun, id: string, token: string, chain: string[]): Promise<void> {
   return change(run, searchIn(id), async ({ search, deletion }) => {
     const isSame = !!search && await isStill(run, 'search', search, token);
     return {
       write: async tx => {
         await clearRecordsIn(tx, 'search', id);
-        if (search && isSame) await putSearch(tx, { ...search, ...asServers(token, repairChain({ ...search, contentHash: token })) });
+        if (search && isSame) await putSearch(tx, { ...search, ...asServers(token, chain) });
         else if (search && needsPush(search)) await putSearch(tx, { ...search, serverHash: token, syncedAt: new Date().toISOString() });
         else if (!search && deletion && !deletion.synced) await tx.objectStore(STORES.DELETIONS).put({ ...deletion, acceptedToken: token });
       },
@@ -317,7 +316,7 @@ function searchAccepted(run: SealedRun, id: string, token: string): Promise<void
   });
 }
 
-function noteAccepted(run: SealedRun, id: string, pushed: Note, token: string): Promise<void> {
+function noteAccepted(run: SealedRun, id: string, pushed: Note, token: string, chain: string[]): Promise<void> {
   return change(run, noteIn(id), async ({ note, state, deletion }) => {
     const isSame = !!note && await isStill(run, 'note', note, token);
     // Changed since. A deletion made elsewhere may take it along only if binning it is all that was done to what the server took
@@ -336,7 +335,7 @@ function noteAccepted(run: SealedRun, id: string, pushed: Note, token: string): 
           const { serverAcceptedHash: _mark, ...theirs } = conflict;
           await updateNoteStateIn(tx, id, { conflictData: conflict.serverContentHash === token ? theirs : { ...theirs, serverAcceptedHash: token } });
         } else if (isSame) {
-          await putNote(tx, { ...note, ...noteAsServers(token, repairChain({ ...note, contentHash: token })) });
+          await putNote(tx, { ...note, ...noteAsServers(token, chain) });
           await updateNoteStateIn(tx, id, { ...SETTLED, lastSyncStatus: 'synced', syncedAt: new Date().toISOString() });
         } else if (needsPush(note)) {
           await putNote(tx, { ...note, serverHash: token, syncedAt: new Date().toISOString(), onlyBinned: isBinning });
