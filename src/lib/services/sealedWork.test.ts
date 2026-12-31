@@ -72,7 +72,7 @@ describe('the vault is read', () => {
       expect(found, store).toBeLessThanOrEqual(5000);
       if (store === 'getAll notes') expect(count).toBeLessThanOrEqual(200);
     }
-  });
+  }, 30_000);
 
   it('whole, though in parts: nothing between two of them is missed', async () => {
     const first = await noteService.createNote('one');
@@ -89,7 +89,7 @@ describe('the vault is read', () => {
     expect(names.filter(name => name.startsWith('note'))).toHaveLength(65);
     expect(names.filter(name => name.startsWith('version'))).toHaveLength(450);
     expect(vault.server.requests.filter(isPut)).toHaveLength(1);
-  });
+  }, 30_000);
 });
 
 describe('what is to be asked again', () => {

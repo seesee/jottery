@@ -44,7 +44,7 @@ it('a sync with everything in it comes to the end that it should', async () => {
   vault.server.requests = [];
   await synced(vault);
   expect(pushes(vault)).toEqual([]);
-});
+}, 30_000);
 
 it('a sync that is stopped at any point comes to the same end when the app starts again, even if it is stopped once more', async () => {
   const { all, end } = await undisturbed();

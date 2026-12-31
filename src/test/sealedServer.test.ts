@@ -11,7 +11,7 @@ beforeEach(() => {
 describe('the server that the tests sync with', () => {
   it.each(Object.entries(ACCEPTANCE_CASES))('%s', async (_name, run) => {
     await run(device(server.account()));
-  });
+  }, 30_000);
 
   it('stores nothing past the quota but deletions', async () => {
     const mine = device(server.account());

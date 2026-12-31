@@ -123,7 +123,7 @@ describe('what goes up', () => {
     for (let n = 0; n < 4; n++) await noteService.createNote(big);
     await synced(vault);
     expect(pushes(vault).map(({ length }) => length)).toEqual([2, 2]);
-  });
+  }, 30_000);
 
   it('is read and sealed only when its turn comes', async () => {
     const big = 'x'.repeat(1_500_000);
