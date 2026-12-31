@@ -100,7 +100,8 @@ mod tests {
         assert!(!has_input(app.as_fd(), Duration::ZERO).unwrap());
         terminal.write_all(b"q").unwrap();
         assert!(has_input(app.as_fd(), Duration::from_secs(60)).unwrap());
-        drop(terminal);
+        // Closing isn't enough: a program that another test starts can have a copy
+        terminal.shutdown(std::net::Shutdown::Both).unwrap();
         assert!(has_input(app.as_fd(), Duration::from_secs(60)).is_err());
     }
 }
