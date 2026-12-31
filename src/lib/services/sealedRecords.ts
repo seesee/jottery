@@ -10,7 +10,7 @@ import { STORES } from './db';
 import { putRecords, readIn, storeIn, SyncStopped, type ReadTransaction, type RunTransaction, type SealedRun } from './sealedRun';
 import { noteIn, searchIn, type HeldNote, type HeldSearch } from './sealedState';
 import { namedAmong } from './sealedWork';
-import { heldKey, isUnsent, lostUploadsKey, needsPush, sentKey, syncRepository, unverifiedKey } from './syncRepository';
+import { countUnverifiedIn, heldKey, isUnsent, keysUnder, lostUploadsKey, needsPush, sentKey, syncRepository, unverifiedKey } from './syncRepository';
 
 export const nameOf = ({ kind, id }: { kind: string; id: string }): string => `${kind} ${id}`;
 
@@ -47,11 +47,21 @@ export async function gotThrough(run: SealedRun): Promise<void> {
   }
 }
 
+/** A server can send bad items without end. Beyond these there is nothing more to learn from one than that it is there */
+const MAX_UNVERIFIED = 1000;
+
 /** An item from the server isn't what it says, or the server contradicts itself. Nothing of it is stored */
 export async function reportUnverified(run: SealedRun, item: UnverifiedItem): Promise<void> {
   await storeIn(run, async tx => {
+    const store = tx.objectStore(STORES.SEALED_SYNC);
     const key = unverifiedKey(item.kind, item.id);
-    const known = await tx.objectStore(STORES.SEALED_SYNC).get(key) as UnverifiedItem | undefined;
+    const known = await store.get(key) as UnverifiedItem | undefined;
+    if (!known && await store.count(keysUnder('unverified:')) >= MAX_UNVERIFIED) {
+      // What the server says of a push, it says again in every sync. Of the others, a pull only brings each once
+      if (isAboutPush(item)) run.outcome.unverifiedMore++;
+      else await countUnverifiedIn(tx);
+      return;
+    }
     // The person has chosen what to do about this very one, and it is still to go up
     const isReplaced = !!known?.isReplaced && known.rev === item.rev;
     await putRecords(tx, { [key]: { ...item, ...(isReplaced && { isReplaced }) } });
@@ -159,5 +169,6 @@ async function hasNothingToSend(tx: ReadTransaction, kind: SealedKind | 'file', 
 export async function readRecords(run: SealedRun): Promise<void> {
   await dropSettled(run);
   run.outcome.unverified = await syncRepository.getUnverified();
+  run.outcome.unverifiedMore += (await syncRepository.getSealedDevice())?.unverifiedMore ?? 0;
   run.outcome.heldBack = await syncRepository.getHeldBack();
 }

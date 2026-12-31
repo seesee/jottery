@@ -130,6 +130,8 @@ export interface SealedOutcome {
   lostByServer: string[];
   /** Everything that is known not to be in step, from earlier syncs too */
   unverified: UnverifiedItem[];
+  /** How many more couldn't be verified than there is room to list */
+  unverifiedMore: number;
   heldBack: HeldBackItem[];
   /** Entries of a page that were no items, and so have no name to be recorded under */
   nameless: number;
@@ -216,7 +218,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
 
 export const emptyOutcome = (): SealedOutcome => ({
   pushed: 0, pulled: 0, changedNoteIds: [], arrivedFiles: [], conflictNoteIds: [], heldDeletions: 0, lostByServer: [],
-  unverified: [], heldBack: [], nameless: 0,
+  unverified: [], unverifiedMore: 0, heldBack: [], nameless: 0,
 });
 
 /**

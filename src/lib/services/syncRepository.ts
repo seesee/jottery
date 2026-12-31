@@ -122,8 +122,15 @@ export async function joiningIn(tx: { objectStore(name: 'sealed_sync'): Pick<IDB
   return device?.wrappedSyncKey;
 }
 
+/** Count an item that couldn't be verified, and for which there is no room */
+export async function countUnverifiedIn(tx: SealedTransaction): Promise<void> {
+  const store = tx.objectStore(STORES.SEALED_SYNC);
+  const device = await store.get(DEVICE_KEY) as SealedDevice;
+  await store.put({ ...device, unverifiedMore: (device.unverifiedMore ?? 0) + 1 }, DEVICE_KEY);
+}
+
 /** Store how far a pull has got. For the caller to know that this device is still joined */
-export async function saveProgressIn(tx: SealedTransaction, progress: Pick<SealedDevice, 'cursor' | 'lastFullPull' | 'isPullingAll'>): Promise<void> {
+export async function saveProgressIn(tx: SealedTransaction, progress: Pick<SealedDevice, 'cursor' | 'lastFullPull' | 'isPullingAll' | 'unverifiedMore'>): Promise<void> {
   const store = tx.objectStore(STORES.SEALED_SYNC);
   await store.put({ ...await store.get(DEVICE_KEY) as SealedDevice, ...progress }, DEVICE_KEY);
 }

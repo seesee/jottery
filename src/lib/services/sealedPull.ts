@@ -39,7 +39,7 @@ async function begin(run: SealedRun): Promise<{ cursor: string; isWhole: boolean
   // Everything the server has comes again, so a copy that still can't be verified is found again. What it said of a push isn't
   const unverified = (await syncRepository.getUnverified()).filter(item => !item.isReplaced && !isAboutPush(item));
   await storeIn(run, async tx => {
-    await saveProgressIn(tx, { cursor: '', isPullingAll: true });
+    await saveProgressIn(tx, { cursor: '', isPullingAll: true, unverifiedMore: undefined });
     await putRecords(tx, Object.fromEntries(unverified.map(({ kind, id }) => [unverifiedKey(kind, id), undefined])));
   });
   return { cursor: '', isWhole: true };

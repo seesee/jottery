@@ -80,6 +80,8 @@ export interface SealedDevice {
   lastFullPull?: string;
   /** A later one has begun, and the cursor is its own */
   isPullingAll?: true;
+  /** Items that couldn't be verified since such a pull last began, beyond those that are recorded. One pulled twice counts twice */
+  unverifiedMore?: number;
 }
 
 export type SealedKind = 'note' | 'version' | 'search';

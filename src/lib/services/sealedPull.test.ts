@@ -710,6 +710,35 @@ describe('an item that can\'t be verified', () => {
     expect(await noteOf(note.id)).toEqual(note);
   });
 
+  it('is only counted once 1,000 are recorded, until everything is pulled again', async () => {
+    const bad = (await sealed(vault.keys, noteBody()));
+    for (let n = 0; n < 1003; n++) await plant({ ...bad, id: ID(1000 + n) });
+    for (let n = 0; n < 2; n++) {
+      const outcome = await synced(vault);
+      expect(outcome.unverified).toHaveLength(1000);
+      expect(outcome.unverifiedMore).toBe(3);
+    }
+    // One that is recorded is still kept up to date
+    await plant({ ...await sealed(vault.keys, noteBody({ hashChain: [token('later')] })), id: ID(1000) });
+    const outcome = await synced(vault);
+    expect(outcome.unverified).toHaveLength(1000);
+    expect(outcome.unverified.find(({ id }) => id === ID(1000))?.rev).not.toBe(bad.rev);
+    expect(outcome.unverifiedMore).toBe(3);
+
+    for (let n = 0; n < 1001; n++) await plantNote({ id: ID(1000 + n) });
+    vi.setSystemTime(new Date(Date.now() + 31 * DAY));
+    expect(await synced(vault)).toMatchObject({ unverified: [{ id: ID(2001) }, { id: ID(2002) }], unverifiedMore: 0 });
+  });
+
+  it('is only counted too if it is the answers to pushes that say so, anew in each sync', async () => {
+    for (let n = 0; n < 1000; n++) await plant({ ...await sealed(vault.keys, noteBody()), id: ID(1000 + n) });
+    await synced(vault);
+    await noteService.createNote('mine');
+    vault.server.before = async ({ path, body }) => path === '/api/v2/sync/push'
+      ? json({ accepted: [], rejected: (body as { items: WireItem[] }).items.map(({ kind, id }) => ({ kind, id })), skipped: [], missingBlobs: [] }) : undefined;
+    for (let n = 0; n < 2; n++) expect(await synced(vault)).toMatchObject({ unverifiedMore: 1 });
+  });
+
   it('is counted if it has no name', async () => {
     vault.server.after = async (request, response) => {
       if (!isPull(request)) return undefined;
