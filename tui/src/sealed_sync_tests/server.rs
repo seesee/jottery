@@ -354,6 +354,24 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             return;
         }
     }
+    leave_no_port_waiting(&stream);
+}
+
+/// The client has closed this connection. Closed as usual here too, it would keep a port of the
+/// client's for half a minute, and the random devices make so many that a Mac has none left.
+fn leave_no_port_waiting(stream: &TcpStream) {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd as _;
+        let reset = libc::linger { l_onoff: 1, l_linger: 0 };
+        // Safety: the socket is open, and the option is read from a value of its own size
+        unsafe {
+            let size = std::mem::size_of_val(&reset) as libc::socklen_t;
+            libc::setsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_LINGER, (&raw const reset).cast(), size);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = stream;
 }
 
 fn answer(store: &mut Store, request: &Seen) -> Answer {
