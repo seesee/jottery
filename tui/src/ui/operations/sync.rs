@@ -6957,15 +6957,48 @@ mod tests {
         }
     }
 
-    /// As both sides have the same, there is nothing to lose, whatever is in the history.
+    /// The version has the server's number and is sent, so that every device gets it, unless
+    /// another state has that number here.
     #[test]
-    fn keeping_mine_against_the_same_state_makes_no_version() {
-        let note = Note::new("The server's text".to_string());
-        let server = StubServer::start(vec![], vec![]);
-        let mut app = app_resolving_a_conflict(&server, &note);
-        resolve_keep_local(&mut app).unwrap();
-        let versions = NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap();
-        assert_eq!(versions.len(), 0);
+    fn keeping_mine_makes_a_version_only_where_one_is_needed() {
+        const THEIRS: &str = "The server's text";
+        // The text of mine and of a version with the server's number, whether only this device has
+        // that version, and whether the one that is made is sent, if any is
+        for (mine, in_history, is_only_here, made) in [
+            (THEIRS, None, false, None),
+            ("My edit", None, false, Some(true)),
+            ("My edit", Some(THEIRS), false, None),
+            ("My edit", Some(THEIRS), true, Some(true)),
+            ("My edit", Some("Another"), false, Some(false)),
+        ] {
+            let note = Note::new(mine.to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let connection = app.db.as_ref().unwrap().connection();
+            let versions = NoteVersionRepository::new(connection);
+            if let Some(text) = in_history {
+                let side = ServersSide { content: text.to_string(), ..shown_servers_side(&app, vec![]) };
+                let state = state_of_servers_side(app.conflict_data.as_ref().unwrap(), side);
+                versions.create_version(&state, Utc::now(), VersionReason::Sync, key()).unwrap().unwrap();
+                if is_only_here {
+                    connection.execute("UPDATE note_versions SET version_key = note_id || ':local:x'", []).unwrap();
+                }
+            }
+            // From a sealed account that this device has left. Today's sync brings none of these
+            let mut stored = stored_note(&app, &note.id);
+            stored.extra.fields.insert("later".to_string(), json!(1));
+            NoteRepository::new(connection).store_as_given(&stored, key()).unwrap();
+            let before = versions.get_versions_for_note(&note.id, key()).unwrap();
+
+            resolve_keep_local(&mut app).unwrap();
+
+            let versions = NoteVersionRepository::new(app.db.as_ref().unwrap().connection());
+            let sent: Vec<bool> = versions.get_versions_for_note(&note.id, key()).unwrap().iter()
+                .filter(|version| !before.iter().any(|old| old.version_key == version.version_key))
+                .map(|version| !version.is_device_only())
+                .collect();
+            assert_eq!(sent, made.into_iter().collect::<Vec<_>>(), "{mine}, {in_history:?}, {is_only_here}");
+        }
     }
 
     #[test]
