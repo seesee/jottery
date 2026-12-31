@@ -76,6 +76,8 @@ struct VersionRepository: Sendable {
         try version.insert(db)
     }
 
+    private static let replacedReason = "pre-overwrite"
+
     /// Put a note that a backup's copy replaces into its history, unless a version there shows
     /// the same. For a device that hasn't joined: `JoinedRestore` does it for one that has.
     ///
@@ -84,7 +86,7 @@ struct VersionRepository: Sendable {
     /// only stop `VaultReKeyService`: a note whose text can't be has nothing to keep.
     static func keepReplaced(_ record: NoteRecord, key: SymmetricKey?, in db: Database) throws {
         if let key, SyncService.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) == nil { return }
-        var version = NoteVersionRecord.from(record, reason: "pre-overwrite")
+        var version = NoteVersionRecord.from(record, reason: replacedReason)
         version.versionKey = NoteVersionRecord.deviceLocalKey(noteId: record.id)
         version.extra = record.extra
         if let key { try leaveOutUnreadable(of: &version, key: key) }
@@ -156,7 +158,8 @@ struct VersionRepository: Sendable {
     }
 
     /// The same for one from a backup. It takes the place of what `keepReplaced` stored of
-    /// the same state, or history would have that twice, unless it says less.
+    /// the same state, or history would have that twice, unless it says less. Not that of
+    /// other device-local ones, which can come from the same backup.
     func restore(_ record: NoteVersionRecord, key: SymmetricKey) throws {
         try db.dbPool.write { db in
             if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
@@ -164,6 +167,7 @@ struct VersionRepository: Sendable {
             if let hash = record.contentHash?.nonEmpty {
                 let kept = try NoteVersionRecord
                     .filter(Column("note_id") == record.noteId && Column("content_hash") == hash)
+                    .filter(Column("reason") == Self.replacedReason)
                     .filter(sql: NoteVersionRecord.isDeviceLocalSQL)
                     .fetchAll(db)
                 for version in kept where BodyComparison(key: key).isSame(record, as: version) { try version.delete(db) }
