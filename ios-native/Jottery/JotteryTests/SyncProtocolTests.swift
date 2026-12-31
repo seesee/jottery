@@ -2687,6 +2687,16 @@ struct SyncProtocolTests {
         return try #require(matching.first)
     }
 
+    /// A locked note takes no edit, so what was typed is in a new one, and the note as it was.
+    private func expectInNewNote(
+        _ text: String, insteadOf id: String, saying old: String, in repo: NoteRepository,
+        at location: SourceLocation = #_sourceLocation
+    ) throws {
+        let notes = try repo.listActive(key: key)
+        #expect(notes.filter { $0.id == id }.map(\.content) == [old], sourceLocation: location)
+        #expect(notes.filter { $0.content == text }.map(\.locked) == [false], sourceLocation: location)
+    }
+
     /// The note is the server's version and nothing else, with nothing to push
     /// unless it's `returning` from having been deleted for good.
     private func expectServerVersion(_ record: NoteRecord?, content: String, returning: Bool = false) throws {
@@ -2960,7 +2970,11 @@ struct SyncProtocolTests {
         #expect(state.pendingConflicts.isEmpty)
 
         #expect(state.flushPendingEditorNote())
-        #expect(try repo.get(id: note.id, key: key)?.content == "not saved yet")
+        if locked {
+            try expectInNewNote("not saved yet", insteadOf: note.id, saying: "as pushed", in: repo)
+        } else {
+            #expect(try repo.get(id: note.id, key: key)?.content == "not saved yet")
+        }
     }
 
     /// The lock saves whatever is still staged, so nothing may be by then.
@@ -3014,7 +3028,7 @@ struct SyncProtocolTests {
         try allowNoteUpdates(in: state)
         state.lock()
 
-        #expect(try repo.get(id: note.id, key: key)?.content == "not saved yet")
+        try expectInNewNote("not saved yet", insteadOf: note.id, saying: "as pushed", in: repo)
         #expect(try repo.get(id: other.id, key: key)?.content == "typed in another note")
     }
 
@@ -4105,11 +4119,9 @@ struct SyncProtocolTests {
         let (state, noteId, otherId) = try await failWhileTypingElsewhere(strategy, recovering: true)
         let repo = try #require(state.noteRepo)
 
-        let saved = try #require(try repo.get(id: noteId, key: key))
-        #expect(saved.content == "not saved yet")
-        #expect(saved.locked)
-        #expect(state.displayedNote(id: noteId)?.content == "not saved yet")
-        _ = try onlyVersion(saying: "as pushed", of: noteId, in: #require(state.versionRepo))
+        try expectInNewNote("not saved yet", insteadOf: noteId, saying: "as pushed", in: repo)
+        #expect(state.notes.contains { $0.content == "not saved yet" })
+        #expect(try repo.get(id: noteId, key: key)?.locked == true)
         state.lock()
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
     }
@@ -4125,11 +4137,11 @@ struct SyncProtocolTests {
 
         #expect(state.flushPendingEditorNote())
 
-        #expect(try repo.get(id: noteId, key: key)?.content == "not saved yet")
+        try expectInNewNote("not saved yet", insteadOf: noteId, saying: "as pushed", in: repo)
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
     }
 
-    @Test @MainActor func anEditStillWaitingIsPartOfTheNextResolution() async throws {
+    @Test @MainActor func anEditThatWentIntoANewNoteOutlivesTheNextResolution() async throws {
         let (state, noteId, otherId) = try await failWhileTypingElsewhere(.keepServer, recovering: false)
         let repo = try #require(state.noteRepo)
         try allowNoteUpdates(in: state)
@@ -4137,25 +4149,18 @@ struct SyncProtocolTests {
         try await state.resolveConflict(noteId: noteId, strategy: .keepServer)
         state.lock()
 
-        _ = try onlyVersion(saying: "not saved yet", of: noteId, in: #require(state.versionRepo))
-        #expect(try repo.get(id: noteId, key: key)?.content == "the server's copy")
+        try expectInNewNote("not saved yet", insteadOf: noteId, saying: "the server's copy", in: repo)
         #expect(try repo.get(id: otherId, key: key)?.content == "typed in another note")
     }
 
-    /// A conflict on a locked note whose resolution failed, as did saving the edit
-    /// handed to it, "not saved yet". The database works again.
+    /// A conflict, and an edit of its note that couldn't be saved, "not saved yet". The database works again.
     @MainActor private func stateWithAWaitingEdit() async throws -> (AppState, DecryptedNote) {
         let (state, note, _) = try await stateWithAConflict()
-        try #require(state.noteRepo).toggleLock(id: note.id)
         try await state.loadNotes()
-        var staged = note
-        staged.content = "not saved yet"
-        state.pendingEditorNote = staged
-        try await failNoteUpdates(in: state)
-        await #expect(throws: (any Error).self) {
-            try await state.resolveConflict(noteId: note.id, strategy: .keepLocal)
-        }
-        try allowNoteUpdates(in: state)
+        var edit = note
+        edit.content = "not saved yet"
+        let hash = try #require(state.noteRepo).getRaw(id: note.id)?.contentHash
+        state.waitingEdits = [AppState.WaitingEdit(note: edit, baseHash: hash, heldAt: "2026-11-05T09:00:00Z")]
         return (state, note)
     }
 
@@ -4165,8 +4170,6 @@ struct SyncProtocolTests {
         let (state, note) = try await stateWithAWaitingEdit()
         let repo = try #require(state.noteRepo)
         let versionRepo = try #require(state.versionRepo)
-        try repo.toggleLock(id: note.id)
-        try await state.loadNotes()
         var newer = try #require(state.displayedNote(id: note.id))
         newer.content = "typed after that"
         if saved {
