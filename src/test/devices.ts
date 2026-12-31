@@ -634,7 +634,14 @@ export class Household {
     Household.count(`sync ${isDone || isClosed || how === 'offline' ? how : 'well'}`);
     if (!isClosed) {
       if (outcome.stopped) await this.excuseStrays();
-      this.judge(outcome);
+      // A file whose upload had no answer in three syncs waits for a day, and the person is told
+      const waiting = how === 'offline' ? outcome.heldBack.filter(({ kind, reason }) => kind === 'file' && reason === 'offline') : [];
+      this.judge({ ...outcome, heldBack: outcome.heldBack.filter(held => !waiting.includes(held)) });
+      if (waiting.length > 0) {
+        this.say('has a file that waits for a day');
+        Household.count('a file that waits for a day');
+        this.pass(DAY + 1000);
+      }
       await this.follow();
       return;
     }
