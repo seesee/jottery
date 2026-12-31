@@ -85,6 +85,8 @@ impl NoteRepository<'_> {
             self.keep_in_history(&held, &note.id, KeptFor::All, now, key)?;
         }
         if is_later(&backups, &held.token) {
+            // The date is part of the state that the token stands for
+            note.created_at = backed_up.created_at;
             note.accepted_token = if note.needs_sync { held.accepted.clone() } else { None };
         } else {
             let standing = on_top_of(&held.token, &held.chain, held.accepted.as_ref(), &backups);
@@ -97,6 +99,7 @@ impl NoteRepository<'_> {
             self.send_versions_again(&note.id)?;
         }
         self.store_as_given(&note, key)?;
+        self.set_created_at(&note)?;
         self.date_in_bin(&note)
     }
 

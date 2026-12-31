@@ -7,6 +7,7 @@ use super::device::{id, long_ago, version_body, Account, Device};
 use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
 use crate::change_tests::vault::{token, Choice, Vault};
 use crate::crypto::CryptoService;
+use crate::models::Note;
 use crate::repository::note_version::VersionReason;
 use crate::repository::SavedSearchRepository;
 
@@ -429,4 +430,23 @@ fn a_restore_over_a_note_in_a_conflict_doesn_t_hide_what_the_server_has_next() {
     device.settle(&id(1), Choice::Servers);
     device.sync();
     assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (other.token(&id(1)), false));
+}
+
+/// The other device deleted the note for good and imported it again, with another date. What the
+/// backup has is later than the note here, and keeps its token, which stands for that date too.
+#[test]
+fn a_restored_state_that_keeps_its_token_keeps_its_date() {
+    let (account, device) = with_notes(1);
+    let other = account.device();
+    other.sync();
+    let note = other.note(&id(1));
+    other.purge(&id(1));
+    other.notes().create(&Note { created_at: long_ago(), content: "Imported".to_string(), ..note }, &other.key).unwrap();
+    restore(&device, &back_up(&other));
+    assert_eq!(device.token(&id(1)), other.token(&id(1)));
+    for each in [&other, &device, &other, &device] {
+        each.sync();
+    }
+    assert_eq!(device.note(&id(1)).created_at, other.note(&id(1)).created_at);
+    assert_eq!(device.text(&id(1)), "Imported");
 }
