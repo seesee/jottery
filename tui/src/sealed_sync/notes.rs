@@ -90,6 +90,12 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
         TheirNote::Live(_) => RemoteItem::Live { token: token.clone(), chain: chain.clone() },
         TheirNote::Gone(_) => RemoteItem::Gone { token: token.clone(), chain: chain.clone() },
     };
+    // Another device deleted this state, and the user is to say what comes of that. As with a note
+    // that is in the bin for such a deletion, a server that is behind it says nothing
+    let is_behind = matches!(theirs, TheirNote::Live(_)) && !held.is_unsent && held.waiting_deletion.contains(token);
+    if is_behind {
+        return Ok(());
+    }
     let action = decide_pull(&held.local(), &remote);
     let meeting = Meeting { run, id, held, token: token.clone(), chain };
 

@@ -421,6 +421,35 @@ fn many_deletions_at_once_wait_for_the_user_and_are_still_known_after_a_stop() {
     assert_eq!(account.note(&id(3)).unwrap().content, "Mine");
 }
 
+/// The deletion was built on it, so the server is behind what is known here. It must neither end
+/// the question nor have the note go up again.
+#[test]
+fn a_state_from_before_a_deletion_that_waits_for_the_user_changes_nothing() {
+    for is_first in [true, false] {
+        let (account, device) = many(12);
+        let first = account.head("note", &id(1)).unwrap();
+        device.edit(&id(1), "Newer");
+        device.sync();
+        let old = if is_first { first } else { account.head("note", &id(1)).unwrap() };
+        for number in 1..=12 {
+            account.delete_there(&id(number));
+        }
+        assert_eq!(device.sync().held_deletions, 12);
+        account.server.seen();
+
+        let deletion = account.head("note", &id(1)).unwrap();
+        account.plant(old);
+        assert_eq!(device.sync().held_deletions, 12);
+        assert_eq!(account.pushes().concat(), []);
+        assert!(!device.is_unsent(&id(1)));
+
+        account.plant(deletion);
+        device.act(|vault| crate::ui::operations::sync::apply_held_deletions(&mut vault.app).unwrap());
+        device.sync();
+        assert!(device.note(&id(1)).deleted_elsewhere && account.is_gone("note", &id(1)));
+    }
+}
+
 #[test]
 fn deletions_that_the_user_refuses_are_undone_there() {
     let (account, device) = many(12);

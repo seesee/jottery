@@ -44,6 +44,8 @@ pub struct HeldNote {
     pub accepted: Option<String>,
     pub is_unsent: bool,
     pub is_deleted_elsewhere: bool,
+    /// The chain of another device's deletion, about which the user is to be asked
+    pub waiting_deletion: Vec<String>,
     /// It waits for the user to settle a conflict
     pub is_in_conflict: bool,
     /// The conflict's other side, if it can be read
@@ -157,6 +159,7 @@ impl NoteRepository<'_> {
             accepted: standing.accepted_token,
             is_unsent: self.is_unsent(id)?,
             is_deleted_elsewhere: self.is_deleted_elsewhere(id)?,
+            waiting_deletion: self.waiting_deletion(id)?,
             is_in_conflict: conflict.is_some(),
             conflict: conflict.flatten().and_then(|json| serde_json::from_str(&json).ok()),
             row: Some(row),
@@ -319,6 +322,13 @@ impl NoteRepository<'_> {
             params![id, chain.first(), serde_json::to_string(chain)?],
         )?;
         Ok(())
+    }
+
+    fn waiting_deletion(&self, id: &str) -> Result<Vec<String>> {
+        let chain: Option<Option<String>> = self.conn
+            .query_row("SELECT hash_chain FROM held_deletions WHERE id = ?1", params![id], |row| row.get(0))
+            .optional()?;
+        Ok(read_chain(chain.flatten().as_deref()).unwrap_or_default())
     }
 
     /// The deletions held that came from a sealed account, each with its chain
