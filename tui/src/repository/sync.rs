@@ -204,6 +204,7 @@ impl<'a> SyncRepository<'a> {
     /// Store conflict data for a note
     pub fn set_conflict(&self, note_id: &str, conflict_data: &ConflictData) -> Result<()> {
         let conflict_json = serde_json::to_string(conflict_data)?;
+        SealedSyncRepository::new(self.conn).free_files_of_conflict(note_id)?;
 
         // First check if record exists
         let exists: bool = self.conn.query_row(
@@ -232,6 +233,7 @@ impl<'a> SyncRepository<'a> {
 
     /// Clear conflict status for a note
     pub fn clear_conflict(&self, note_id: &str) -> Result<()> {
+        SealedSyncRepository::new(self.conn).free_files_of_conflict(note_id)?;
         self.conn.execute(
             "UPDATE note_sync_metadata SET last_sync_status = 'pending', conflict_data = NULL WHERE note_id = ?1",
             params![note_id],

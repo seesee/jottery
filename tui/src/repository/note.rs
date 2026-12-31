@@ -4,7 +4,7 @@ use tracing::warn;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::atomically;
-use super::sealed::{decrypt_extra, encrypt_extra};
+use super::sealed::{decrypt_extra, encrypt_extra, SealedSyncRepository};
 use crate::crypto::{update_hash_chain, CryptoService, EncryptedData};
 use crate::models::{Attachment, Note, SyntaxLanguage};
 
@@ -868,8 +868,8 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Remove the notes matching `condition`, and everything that only they needed: their
-    /// versions, their sync state, and any file nothing else refers to. Nothing else does
-    /// this, as the database has no foreign keys.
+    /// versions, their sync state with the other side of a conflict, and any file nothing else
+    /// refers to. Nothing else does this, as the database has no foreign keys.
     pub(super) fn remove_for_good(&self, condition: &str, parameters: &[&dyn rusqlite::ToSql]) -> Result<usize> {
         let (count, attachment_ids) = self.remove_but_for_files(condition, parameters)?;
         for attachment_id in attachment_ids {
@@ -889,8 +889,13 @@ impl<'a> NoteRepository<'a> {
     ) -> Result<(usize, std::collections::HashSet<String>)> {
         let ids = self.matching(condition, parameters)?;
 
+        // Only a sealed sync fetches the files of the other side of a conflict
+        let is_joined = self.is_joined()?;
         let mut attachment_ids = std::collections::HashSet::new();
         for id in &ids {
+            if is_joined {
+                attachment_ids.extend(SealedSyncRepository::new(self.conn).files_of_conflict(id)?);
+            }
             let mut lists = self.conn.prepare(
                 "SELECT attachments FROM notes WHERE id = ?1
                  UNION ALL SELECT attachments FROM note_versions WHERE note_id = ?1",
@@ -909,12 +914,16 @@ impl<'a> NoteRepository<'a> {
     }
 
     /// Whether any note or version still refers to this attachment. Notes can share one,
-    /// and restoring a version needs what it had.
+    /// and restoring a version needs what it had. Once this device has joined, so does the
+    /// other side of a conflict, which the user may keep.
     pub fn attachment_in_use(&self, attachment_id: &str) -> Result<bool> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM notes WHERE instr(attachments, ?1) > 0)
-                 OR EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?1) > 0)",
-            params![attachment_id],
+                 OR EXISTS (SELECT 1 FROM note_versions WHERE instr(attachments, ?1) > 0)
+                 OR (?2 AND EXISTS (
+                    SELECT 1 FROM note_sync_metadata WHERE last_sync_status = 'conflict' AND instr(conflict_data, ?1) > 0
+                 ))",
+            params![attachment_id, self.is_joined()?],
             |row| row.get(0),
         )?)
     }

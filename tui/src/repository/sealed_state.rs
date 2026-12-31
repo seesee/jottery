@@ -167,7 +167,8 @@ impl NoteRepository<'_> {
     /// Store the server's copy of a note over what is here, with nothing unsent. `taken` is what
     /// `note_from` gives. Whatever has to stay of this device's own is in the history by now.
     pub fn take_from_server(&self, taken: &Note, held: &HeldNote, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
-        if held.row.is_some() {
+        if let Some(row) = &held.row {
+            SealedSyncRepository::new(self.conn).free_files_not_in(&taken.attachments, &row.attachments)?;
             self.store_as_given(taken, key)?;
             self.set_created_at(taken)?;
         } else {

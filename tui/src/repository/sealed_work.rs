@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 
 use anyhow::Result;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use super::note::IN_CONFLICT;
 use super::sealed::{ItemKind, SealedSyncRepository};
@@ -188,10 +188,53 @@ impl SealedSyncRepository<'_> {
         Ok(part)
     }
 
-    /// A note that named this file was removed.
+    /// A note that named this file was removed. The end of the next sync looks whether anything else
+    /// names it.
     pub(super) fn free_file(&self, id: &str) -> Result<()> {
         self.conn.execute("INSERT OR IGNORE INTO freed_files (id) VALUES (?1)", params![id])?;
         Ok(())
+    }
+
+    /// The same of what the server did, or of a side of a conflict that is over. If the server isn't
+    /// known to have the file it stays, as a version from another device can still name it.
+    fn free_file_of_server(&self, id: &str) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO freed_files (id) SELECT id FROM attachments WHERE id = ?1 AND pushed = 1", params![id])?;
+        Ok(())
+    }
+
+    /// A note gets the list `taken` from the server, in place of the one in its row.
+    pub(super) fn free_files_not_in(&self, taken: &[Attachment], stored: &str) -> Result<()> {
+        for file in attachments_in(stored) {
+            if !taken.iter().any(|other| other.id == file.id) {
+                self.free_file_of_server(&file.id)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The other side of a note's conflict is about to go, or to be replaced. Only a sealed sync
+    /// fetches its files, and looks for what nothing names.
+    pub(super) fn free_files_of_conflict(&self, note_id: &str) -> Result<()> {
+        if self.is_joined()? {
+            for file in self.files_of_conflict(note_id)? {
+                self.free_file_of_server(&file)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The files that the other side of a note's conflict names, if it waits in one
+    pub(super) fn files_of_conflict(&self, note_id: &str) -> Result<Vec<String>> {
+        let conflict = self.conn
+            .query_row(
+                "SELECT conflict_data FROM note_sync_metadata WHERE note_id = ?1 AND last_sync_status = 'conflict'",
+                params![note_id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+            .and_then(|json| serde_json::from_str::<ConflictData>(&json).ok());
+        Ok(conflict.map(|conflict| conflict.server_attachments.into_iter().map(|file| file.id).collect()).unwrap_or_default())
     }
 
     pub fn freed_files(&self) -> Result<HashSet<String>> {

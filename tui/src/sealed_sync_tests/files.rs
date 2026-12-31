@@ -39,6 +39,17 @@ fn in_conflict(theirs: impl FnOnce(&mut NoteBody)) -> (Account, Device) {
     (account, device)
 }
 
+/// The same, whose server's side names a file
+fn with_their_file(file: &mut String) -> (Account, Device) {
+    let (account, device) = in_conflict(|_| {});
+    let theirs = account.put_file("theirs");
+    file.clone_from(&theirs.id);
+    account.change_there(&id(1), |note| note.attachments.push(theirs));
+    device.sync();
+    assert!(device.conflict(&id(1)).is_some());
+    (account, device)
+}
+
 fn is_upload(seen: &Seen) -> bool {
     seen.is("PUT blobs/")
 }
@@ -574,4 +585,117 @@ fn what_was_wrong_with_files_is_forgotten_once_nothing_names_them() {
     device.purge(&id(1));
     let outcome = device.sync();
     assert_eq!(outcome.held_back.iter().map(|item| item.id.clone()).collect::<Vec<_>>(), [files[2].clone()]);
+}
+
+// ---------------------------------------------------------------- That nothing names any more
+
+/// It's in no version there either. Something else can name it here, or the server may not have it:
+/// then another device's version may still come that does.
+#[test]
+fn a_file_that_another_device_takes_out_of_a_note_goes() {
+    type Else = fn(&Device, &str);
+    let cases: [(&str, Else, bool); 4] = [
+        ("nothing else", |_, _| {}, false),
+        ("another note", |device, _| {
+            let file = device.note(&id(1)).attachments;
+            device.act(|vault| vault.change(&id(2), |note| note.attachments = file));
+        }, true),
+        ("the history", |device, _| {
+            device.versions().create_version(&device.note(&id(1)), super::device::long_ago(), VersionReason::Sync, &device.key).unwrap();
+        }, true),
+        ("the server hasn't got it", |device, file| {
+            device.conn().execute("UPDATE attachments SET pushed = 0 WHERE id = ?1", [file]).unwrap();
+        }, true),
+    ];
+    for (name, with_else, stays) in cases {
+        let (account, device, files) = with_files(2);
+        device.sync();
+        with_else(&device, &files[0]);
+        account.change_there(&id(1), |note| note.attachments.clear());
+        if name == "the server hasn't got it" {
+            account.server.before(|seen| is_upload(seen).then(|| Answer::refused(503)));
+        }
+        device.try_sync();
+        assert!(device.note(&id(1)).attachments.is_empty(), "{name}");
+        assert_eq!(device.files().is_held(&files[0]).unwrap(), stays, "{name}");
+        assert_eq!(device.count("freed_files"), 0, "{name}");
+        assert!(device.files().is_held(&files[1]).unwrap());
+    }
+}
+
+/// Until the pull is over, a page can still come that names it.
+#[test]
+fn a_file_taken_out_elsewhere_waits_for_the_end_of_the_pull() {
+    let (account, device, files) = with_files(1);
+    device.sync();
+    account.change_there(&id(1), |note| note.attachments.clear());
+    account.server.after(|seen, answer| {
+        if !seen.is("POST sync/pull") {
+            return answer;
+        }
+        // There is always more, but the next page doesn't come
+        if seen.json()["cursor"] == "last" {
+            return Answer::refused(503);
+        }
+        let mut reply = answer.value();
+        reply["hasMore"] = json!(true);
+        reply["cursor"] = json!("last");
+        reply["remaining"] = json!(1);
+        Answer::json(reply)
+    });
+    device.try_sync();
+    assert!(device.note(&id(1)).attachments.is_empty());
+    assert!(device.files().is_held(&files[0]).unwrap());
+    account.server.behave();
+    device.sync();
+    assert!(!device.files().is_held(&files[0]).unwrap());
+}
+
+#[test]
+fn the_files_of_a_conflict_s_other_side_go_unless_that_is_kept() {
+    for choice in [Choice::Mine, Choice::Servers, Choice::Both] {
+        let mut file = String::new();
+        let (account, device) = with_their_file(&mut file);
+        assert!(device.files().is_held(&file).unwrap());
+        device.settle(&id(1), choice);
+        device.sync();
+        assert_eq!(device.files().is_held(&file).unwrap(), choice != Choice::Mine, "{choice:?}");
+        drop(account);
+    }
+
+    // The server's side moves on, without the file
+    let mut file = String::new();
+    let (account, device) = with_their_file(&mut file);
+    account.change_there(&id(1), |note| note.attachments.clear());
+    device.sync();
+    assert!(device.conflict(&id(1)).is_some() && !device.files().is_held(&file).unwrap());
+
+    // The note is deleted for good here
+    let mut file = String::new();
+    let (_account, device) = with_their_file(&mut file);
+    device.purge(&id(1));
+    assert!(!device.files().is_held(&file).unwrap());
+}
+
+/// The user may choose that side yet, and nobody else may have the file.
+#[test]
+fn a_file_taken_out_of_one_side_of_a_conflict_stays_for_the_other() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    let file = device.attach(&id(1), "on both sides");
+    device.sync();
+    account.change_there(&id(1), |note| note.content = "Theirs".to_string());
+    device.edit(&id(1), "Mine");
+    device.sync();
+    assert!(device.conflict(&id(1)).is_some());
+    device.conn().execute("DELETE FROM note_versions", []).unwrap();
+    device.act(|vault| {
+        vault.select(&id(1));
+        crate::ui::operations::attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
+    });
+    assert!(device.files().is_held(&file).unwrap());
+    device.settle(&id(1), Choice::Mine);
+    device.sync();
+    assert!(!device.files().is_held(&file).unwrap());
 }

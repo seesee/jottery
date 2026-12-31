@@ -364,7 +364,7 @@ impl Unnamed {
     }
 }
 
-/// Remove the files that only removed notes had.
+/// Remove the files that only what is gone had: notes, states of them, sides of conflicts.
 pub fn remove_freed(run: &mut Run<'_>) -> Result<()> {
     let sealed = run.sealed();
     if run.read(|| sealed.freed_files())?.is_empty() {

@@ -131,6 +131,8 @@ fn a_change_stores_the_same_as_before_joining_but_for_the_tokens() {
             make(&mut vault, id);
             vault.rows().into_iter()
                 .filter(|((_, _, column), _)| !OF_TOKENS.contains(&column.as_str()))
+                // It goes with a conflict, whose other side only a sealed sync fetches files for
+                .filter(|((table, row, _), _)| (table.as_str(), row.as_str()) != ("attachments", SERVERS_PICTURE))
                 // A version's id is a random one once joined
                 .map(|((table, row, column), value)| match table.as_str() {
                     "note_versions" => format!("{table}.{column}: {value}"),
