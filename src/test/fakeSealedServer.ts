@@ -16,13 +16,18 @@ interface Account {
   state: 'ready' | 'empty' | 'legacy';
   generation: number;
   keyId: string;
+  wrappedKey: string;
+  keyUpdatedAt: string;
+  move: object | null;
   items: Map<string, Held>;
   blobs: Map<string, Uint8Array>;
   inbox: object[];
   seq: number;
 }
 
-export interface FakeRequest { method: string; path: string; query: URLSearchParams; body: unknown; apiKey: string }
+interface KeyRequest { generation?: number; keyId?: string; wrappedKey?: string; replace?: boolean }
+
+export interface FakeRequest { method: string; path: string; query: URLSearchParams; body: unknown; apiKey: string; ifMatch?: string }
 
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 const refuse = (status: number, code?: string) => json({ error: 'refused', ...(code && { code }) }, status);
@@ -61,16 +66,33 @@ export class FakeSealedServer {
   uploadLimit = 5 * MB;
   /** Items that it refuses with a 400, by themselves or with others */
   isBad: (item: WireItem) => boolean = () => false;
+  /** Its operator lets no account in */
+  isSealedSyncOff = false;
   private accounts = new Map<string, Account>();
+  private keysWritten = 0;
 
   /** A new account with a vault, or another device of one */
   account(like?: TestAccount): TestAccount {
     const apiKey = `${API_KEY}-${this.accounts.size + 1}`;
     this.accounts.set(apiKey, like ? this.vaultOf(like) : {
-      id: apiKey, state: 'ready', generation: 1, keyId: KEY_ID, items: new Map(), blobs: new Map(), inbox: [], seq: 0,
+      id: apiKey, state: 'ready', generation: 1, keyId: KEY_ID, wrappedKey: 'opaque', keyUpdatedAt: 'then', move: null,
+      items: new Map(), blobs: new Map(), inbox: [], seq: 0,
     });
     const { generation, keyId } = this.accounts.get(apiKey)!;
     return { endpoint: this.endpoint, apiKey, generation, keyId };
+  }
+
+  /** A new account that has nothing, not even a key */
+  newAccount(): TestAccount {
+    const made = this.account();
+    Object.assign(this.vaultOf(made), { state: 'empty', generation: 0 });
+    return made;
+  }
+
+  /** The person deletes the server's notes */
+  empty(account: TestAccount): void {
+    const vault = this.vaultOf(account);
+    Object.assign(vault, { state: 'empty', generation: vault.generation + 1, items: new Map(), blobs: new Map(), move: null, seq: 0 });
   }
 
   /** What the server holds, for a test to look at or to change behind the client's back */
@@ -96,13 +118,17 @@ export class FakeSealedServer {
     const { pathname, searchParams } = new URL(String(url));
     const method = init.method ?? 'GET';
     const bytes = typeof init.body === 'string' || !init.body ? init.body : new Uint8Array(init.body as Uint8Array);
-    const body = method === 'POST' && bytes instanceof Uint8Array ? new TextDecoder().decode(bytes) : bytes;
+    const headers = new Headers(init.headers);
+    const isJson = headers.get('Content-Type') === 'application/json';
+    const body = isJson && bytes instanceof Uint8Array ? new TextDecoder().decode(bytes) : bytes;
+    const ifMatch = headers.get('If-Match');
     const request: FakeRequest = {
       method,
       path: pathname,
       query: searchParams,
       body: parse(body),
-      apiKey: new Headers(init.headers).get('Authorization')?.replace('Bearer ', '') ?? '',
+      apiKey: headers.get('Authorization')?.replace('Bearer ', '') ?? '',
+      ...(ifMatch !== null && { ifMatch }),
     };
     this.requests.push(request);
     init.signal?.throwIfAborted();
@@ -112,7 +138,7 @@ export class FakeSealedServer {
     return seen;
   };
 
-  private answer({ method, path, query, body, apiKey }: FakeRequest): Response {
+  private answer({ method, path, query, body, apiKey, ifMatch }: FakeRequest): Response {
     const account = this.accounts.get(apiKey);
     if (!account) return refuse(401);
     if (path === '/api/v1/sync/status') return json({ clientId: apiKey, deviceName: 'test', serverLastModified: '', noteCount: 0 });
@@ -121,9 +147,11 @@ export class FakeSealedServer {
       const isReady = account.state === 'ready';
       return json({
         state: account.state, generation: account.generation, keyId: isReady ? account.keyId : null,
-        wrappedKey: isReady ? 'opaque' : null, keyUpdatedAt: isReady ? 'then' : null, move: null, sealedSync: true,
+        wrappedKey: isReady ? account.wrappedKey : null, keyUpdatedAt: isReady ? account.keyUpdatedAt : null,
+        move: account.move, sealedSync: !this.isSealedSyncOff,
       });
     }
+    if (path === '/api/v2/vault/key' && method === 'PUT') return this.putKey(account, body as KeyRequest | undefined, ifMatch);
 
     const named = (method === 'POST' ? body : Object.fromEntries(query)) as { generation?: unknown; keyId?: unknown } | undefined;
     const isTheVault = account.state === 'ready' && Number(named?.generation) === account.generation && named?.keyId === account.keyId;
@@ -138,6 +166,25 @@ export class FakeSealedServer {
     if (path === '/api/v2/sync/push') return this.push(account, (body as { items: WireItem[] }).items);
     if (path === '/api/v2/sync/pull') return pull(account, body as { cursor: string; limit?: number });
     return refuse(404);
+  }
+
+  private putKey(account: Account, sent: KeyRequest | undefined, ifMatch?: string): Response {
+    const { generation, keyId, wrappedKey, replace } = sent ?? {};
+    const isBad = !Number.isSafeInteger(generation) || generation! < 1 || !isRev(keyId) || typeof wrappedKey !== 'string' || wrappedKey === '';
+    if (isBad || (ifMatch === undefined && typeof replace !== 'boolean')) return refuse(400);
+    if (utf8(wrappedKey!) > 8192) return refuse(413);
+
+    if (ifMatch === undefined && !replace && account.state === 'empty' && generation! >= account.generation) {
+      if (this.isSealedSyncOff) return refuse(403, 'sealed_sync_off');
+      if (account.move) return refuse(409, 'move_in_progress');
+    } else {
+      if (account.state !== 'ready' || account.generation !== generation || account.keyId !== keyId) return refuse(409, 'vault_changed');
+      const isLost = ifMatch === undefined ? !replace : ifMatch.replace(/^"(.*)"$/, '$1') !== account.keyUpdatedAt;
+      if (isLost) return refuse(409, 'key_changed');
+    }
+    const keyUpdatedAt = `written ${++this.keysWritten}`;
+    Object.assign(account, { state: 'ready', generation, keyId, wrappedKey, keyUpdatedAt });
+    return json({ generation, keyUpdatedAt });
   }
 
   private push(account: Account, items: WireItem[]): Response {

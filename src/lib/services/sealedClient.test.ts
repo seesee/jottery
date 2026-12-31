@@ -13,8 +13,8 @@ import { base64ToUint8Array } from '../utils/base64';
 import { cryptoService } from './crypto';
 import { keyManager } from './keyManager';
 import {
-  countedSize, getBlob, getItem, getVault, MAX_FILE_BYTES, MAX_ITEMS_REPLY_BYTES, pullItems, pushItems, putBlob, SealedSyncError,
-  type PushOutcome,
+  countedSize, getBlob, getItem, getVault, MAX_FILE_BYTES, MAX_ITEMS_REPLY_BYTES, pullItems, pushItems, putBlob, putVaultKey, SealedSyncError,
+  type KeyCondition, type PushOutcome,
 } from './sealedClient';
 import { deriveSyncKeys, type SyncKeys } from './sealedFormat';
 import { bodyOfNote, fileFrom, noteFrom, openSealed, sealBody, sealFile } from './sealedItems';
@@ -120,6 +120,7 @@ const CALLS: Array<[string, () => Promise<unknown>]> = [
   ['getItem', () => getItem(SERVER, VAULT, 'note', ID(1))],
   ['putBlob', () => putBlob(SERVER, VAULT, ID(1), DATA)],
   ['getBlob', () => getBlob(SERVER, VAULT, ID(1))],
+  ['putVaultKey', () => putVaultKey(SERVER, { ...VAULT, wrappedKey: 'secret wrapped key' }, { replace: true })],
 ];
 
 describe('what is sent', () => {
@@ -230,6 +231,8 @@ describe('the vault', () => {
     ['a wrapped key that is no text', { ...readyVault, wrappedKey: {} }],
     ['a wrapped key that is too long', { ...readyVault, wrappedKey: 'é'.repeat(4097) }],
     ['no time of the key', { ...readyVault, keyUpdatedAt: null }],
+    ['a time of the key that no header can hold', { ...readyVault, keyUpdatedAt: '2026 ☃' }],
+    ['a time of the key that a header would change', { ...readyVault, keyUpdatedAt: '2026 ' }],
     ['a key though it is empty', { ...readyVault, state: 'empty' }],
     ['no word on a move', { ...readyVault, move: undefined }],
     ['a move that is text', { ...readyVault, move: 'secret' }],
@@ -240,6 +243,38 @@ describe('the vault', () => {
     script(json(vault));
     expect((await failure(getVault(SERVER))).reason).toBe('unreadable_reply');
   });
+});
+
+describe('the wrapped key', () => {
+  const KEY = { ...VAULT, wrappedKey: '{"v":2}' };
+  const stored = { generation: 3, keyUpdatedAt: '2026-12-30T10:00:00.123456+00:00' };
+  const body = `"generation":3,"keyId":"${fixture.keyId}","wrappedKey":"{\\"v\\":2}"`;
+
+  it.each<[string, KeyCondition, string, string | null]>([
+    ['the first', { replace: false }, `{${body},"replace":false}`, null],
+    ['one in place of any', { replace: true }, `{${body},"replace":true}`, null],
+    ['one in place of the one that was seen', { ifUpdatedAt: stored.keyUpdatedAt }, `{${body}}`, stored.keyUpdatedAt],
+  ])('is sent as %s', async (_what, condition, text, header) => {
+    script(json(stored));
+    expect(await putVaultKey(SERVER, KEY, condition)).toEqual(stored);
+    expect(received).toMatchObject([{ method: 'PUT', url: 'https://sync.example.com/api/v2/vault/key' }]);
+    expect(received[0].headers.get('content-type')).toBe('application/json');
+    expect(received[0].headers.get('authorization')).toBe(`Bearer ${API_KEY}`);
+    expect(received[0].headers.get('if-match')).toBe(header);
+    expect(new TextDecoder().decode(received[0].bytes)).toBe(text);
+  });
+
+  it('isn\'t sent with a time that no header can hold', async () => {
+    script();
+    expect((await failure(putVaultKey(SERVER, KEY, { ifUpdatedAt: 'a\nb' }))).reason).toBe('cannot_ask');
+    expect(received).toEqual([]);
+  });
+
+  it.each([null, [], {}, { ...stored, generation: 4 }, { ...stored, generation: '3' }, { ...stored, keyUpdatedAt: null }, { ...stored, keyUpdatedAt: 'a\nb' }].map(reply => ({ reply })))(
+    'may or may not be stored after the reply $reply', async ({ reply }) => {
+      script(json(reply));
+      expect((await failure(putVaultKey(SERVER, KEY, { replace: true }))).reason).toBe('unreadable_reply');
+    });
 });
 
 describe('a refusal', () => {

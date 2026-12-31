@@ -13,8 +13,9 @@ export const LOCAL_KEY = new Uint8Array(32).fill(7);
 
 export const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);
 export const OTHER_SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => 255 - index);
-export const KEY_ID = '9zKDgsQSvjsn5iAmQCwYcQ';
-export const OTHER_KEY_ID = 'A'.repeat(22);
+/** As they are derived from those two */
+export const KEY_ID = 'NiZAdFRLBbbwGUREteUuSA';
+export const OTHER_KEY_ID = '-wMi8KzpkKV_ZLVMh2Bvyw';
 
 /** A device's key for its server */
 export const API_KEY = 'made-up-api-key';

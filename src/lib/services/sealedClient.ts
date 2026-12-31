@@ -144,6 +144,7 @@ interface Call {
   path: string;
   body?: Uint8Array;
   bodyType?: string;
+  ifMatch?: string;
   /** For a reply with a 200 or a 201. Any other is a refusal */
   maxBytes: number;
   answerMs: number;
@@ -192,6 +193,7 @@ async function send({ endpoint, apiKey }: SealedServer, call: Call): Promise<Rep
   try {
     const headers = new Headers({ Authorization: `Bearer ${apiKey}` });
     if (call.bodyType) headers.set('Content-Type', call.bodyType);
+    if (call.ifMatch !== undefined) headers.set('If-Match', call.ifMatch);
     request = { url: `${normalizeEndpoint(endpoint)}${call.path}`, headers };
   } catch {
     throw new SealedSyncError('cannot_ask');
@@ -274,10 +276,10 @@ async function ask(server: SealedServer, call: Call, expected: number[]): Promis
   throw refusalOf(reply);
 }
 
-const postJson = (path: string, value: unknown): Call => {
+const jsonCall = (method: 'POST' | 'PUT', path: string, value: unknown): Call => {
   const body = new TextEncoder().encode(JSON.stringify(value));
   return {
-    method: 'POST', path, body, bodyType: 'application/json', maxBytes: MAX_ITEMS_REPLY_BYTES, answerMs: bulkAnswerMs(body.length),
+    method, path, body, bodyType: 'application/json', maxBytes: MAX_ITEMS_REPLY_BYTES, answerMs: bulkAnswerMs(body.length),
   };
 };
 
@@ -341,6 +343,8 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 /** Without control characters, and with nothing that UTF-8 can't hold. Its length comes first, as a reply can be one long text */
 const isPlainText = (value: unknown, maxLength = 200): value is string =>
   typeof value === 'string' && value.length <= maxLength && /^[^\p{Cc}\p{Cs}]+$/u.test(value);
+/** A time that is given back as it came, so it has to fit in a header */
+const isKeyTime = (value: unknown): value is string => isPlainText(value) && /^[!-~]([ -~]*[!-~])?$/.test(value);
 const isId = (value: unknown): value is string => isPlainText(value, MAX_ID_BYTES) && utf8Length(value) <= MAX_ID_BYTES;
 const isKind = (value: unknown): value is string => typeof value === 'string' && /^[a-z]{1,20}$/.test(value);
 /** The form of a rev, and of a key's id */
@@ -403,7 +407,7 @@ function readVault(value: unknown): Vault | undefined {
   const move = givenMove === null ? null : readMove(givenMove);
   if (!isCount(generation) || move === undefined || typeof sealedSync !== 'boolean') return undefined;
   if (state === 'ready') {
-    return generation > 0 && isTag(keyId) && isPlainText(keyUpdatedAt)
+    return generation > 0 && isTag(keyId) && isKeyTime(keyUpdatedAt)
       && typeof wrappedKey === 'string' && wrappedKey !== '' && utf8Length(wrappedKey) <= MAX_WRAPPED_KEY_BYTES
       ? { state, generation, keyId, wrappedKey, keyUpdatedAt, move, sealedSync }
       : undefined;
@@ -420,6 +424,26 @@ export async function getVault(server: SealedServer): Promise<Vault> {
   const vault = readVault(parse(bytesOf(reply)));
   if (!vault) throw unreadable();
   return vault;
+}
+
+/**
+ * What a write of the wrapped key may replace: nothing, as there is no key yet, any wrapping of
+ * this very key, or only the one that had this time.
+ */
+export type KeyCondition = { replace: boolean } | { ifUpdatedAt: string };
+
+/** Store the account's first key, or another wrapping of the key that it has. A reply that is lost can be told from the vault */
+export async function putVaultKey(
+  server: SealedServer, { generation, keyId, wrappedKey }: VaultRef & { wrappedKey: string }, condition: KeyCondition
+): Promise<{ generation: number; keyUpdatedAt: string }> {
+  const ifMatch = 'ifUpdatedAt' in condition ? condition.ifUpdatedAt : undefined;
+  const reply = await ask(server, {
+    ...jsonCall('PUT', '/api/v2/vault/key', { generation, keyId, wrappedKey, ...('replace' in condition && { replace: condition.replace }) }),
+    ifMatch, maxBytes: MAX_SMALL_REPLY_BYTES, answerMs: SMALL_ANSWER_MS,
+  }, [200]);
+  const { generation: stored, keyUpdatedAt } = asObject(parse(bytesOf(reply))) ?? {};
+  if (stored !== generation || !isKeyTime(keyUpdatedAt)) throw unreadable();
+  return { generation, keyUpdatedAt };
 }
 
 // ---------------------------------------------------------------- Push
@@ -580,7 +604,7 @@ export async function* pushItems(server: SealedServer, vault: VaultRef, items: S
       const sent = batch.map(({ kind, id, noteId, rev, ancestors, blobs, gone, data }) => ({
         kind, id, noteId, rev, ancestors, blobs, gone, data: arrayBufferToBase64(data),
       }));
-      const reply = await ask(server, postJson('/api/v2/sync/push', { generation, keyId, items: sent }), [200]);
+      const reply = await ask(server, jsonCall('POST', '/api/v2/sync/push',{ generation, keyId, items: sent }), [200]);
       const outcome = readPushReply(parse(bytesOf(reply)), batch);
       if (!outcome) throw unreadable();
       yield outcome;
@@ -643,7 +667,7 @@ export async function pullItems(
   cursor: string,
   limit = SYNC_PULL_BATCH_SIZE
 ): Promise<SealedPage> {
-  const reply = await ask(server, postJson('/api/v2/sync/pull', { generation, keyId, cursor, limit }), [200]);
+  const reply = await ask(server, jsonCall('POST', '/api/v2/sync/pull',{ generation, keyId, cursor, limit }), [200]);
   const page = readPage(parse(bytesOf(reply)), cursor, limit);
   if (!page) throw unreadable();
   return page;

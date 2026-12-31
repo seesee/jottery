@@ -34,6 +34,7 @@ interface PushReply {
   skipped: { kind: string; id: string }[];
   missingBlobs: string[];
 }
+interface VaultReply { state: string; generation: number; keyId: string | null; wrappedKey: string | null; keyUpdatedAt: string | null; move: object | null; sealedSync: boolean }
 interface PageReply { items: WireItem[]; nextCursor: string; hasMore: boolean; remaining: number; inboxCount: number }
 
 const rev = newToken;
@@ -49,11 +50,11 @@ const next = (item: WireItem, over: Partial<WireItem> = {}): WireItem => ({ ...i
 
 /** Requests as they are, with nothing of the client in between */
 export function device({ endpoint, apiKey, generation, keyId }: TestAccount) {
-  const ask = async (method: string, path: string, body?: unknown) => {
+  const ask = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const isFile = body instanceof Uint8Array;
     const response = await fetch(`${endpoint}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': isFile ? 'application/octet-stream' : 'application/json' },
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': isFile ? 'application/octet-stream' : 'application/json', ...headers },
       body: (isFile || body === undefined ? body : JSON.stringify(body)) as BodyInit | undefined,
     });
     return { status: response.status, bytes: new Uint8Array(await response.arrayBuffer()) };
@@ -87,6 +88,15 @@ export function device({ endpoint, apiKey, generation, keyId }: TestAccount) {
     },
     put: async (id: string, data = new Uint8Array(29)) => (await ask('PUT', `/api/v2/blobs/${encodeURIComponent(id)}${query}`, data)).status,
     get: (id: string) => ask('GET', `/api/v2/blobs/${encodeURIComponent(id)}${query}`),
+    vault: async () => json<VaultReply>(await ask('GET', '/api/v2/vault')),
+    /** The wrapped key of generation 1, unless the test says otherwise */
+    puttingKey: (over: object, ifMatch?: string) =>
+      ask('PUT', '/api/v2/vault/key', { generation: 1, keyId, wrappedKey: 'opaque', ...over }, ifMatch === undefined ? {} : { 'If-Match': ifMatch }),
+    async putKey(over: object, ifMatch?: string): Promise<{ generation: number; keyUpdatedAt: string }> {
+      const reply = await self.puttingKey(over, ifMatch);
+      expect(reply.status).toBe(200);
+      return json(reply);
+    },
     code: async (reply: Promise<{ status: number; bytes: Uint8Array }>) => {
       const { status, bytes } = await reply;
       return [status, json<{ code?: string }>({ bytes }).code];
@@ -298,5 +308,100 @@ export const ACCEPTANCE_CASES: Record<string, (server: TestDevice) => Promise<vo
       expect(await server.code(server.ask('GET', `/api/v2/items/note/x?${query}`))).toEqual([409, 'vault_changed']);
       expect(await server.code(server.ask('PUT', `/api/v2/blobs/x?${query}`, new Uint8Array(29)))).toEqual([409, 'vault_changed']);
     }
+  },
+};
+
+/** What the cases of the wrapped key need: accounts that aren't ready yet, or not any more */
+export interface KeyLab {
+  /** A new account, with no key */
+  account(): Promise<TestDevice>;
+  /** The same, of a server that lets no account in */
+  accountWhereOff(): Promise<TestDevice>;
+  /** Give it something of version 1 */
+  makeLegacy(device: TestDevice): Promise<void>;
+  /** Delete the server's notes, as the person can */
+  empty(device: TestDevice): Promise<void>;
+}
+
+const EMPTY = { state: 'empty', keyId: null, wrappedKey: null, keyUpdatedAt: null, move: null, sealedSync: true };
+const OTHER_ID = 'AAAAAAAAAAAAAAAAAAAAAA';
+
+export const KEY_CASES: Record<string, (lab: KeyLab) => Promise<void>> = {
+  'takes the first key of an empty account, and gives it back as it was sent': async lab => {
+    const mine = await lab.account();
+    expect(await mine.vault()).toEqual({ ...EMPTY, generation: 0 });
+    const wrappedKey = '{ "any":  "text é" }';
+    const { generation, keyUpdatedAt } = await mine.putKey({ wrappedKey, replace: false });
+    expect(generation).toBe(1);
+    expect(await mine.vault()).toMatchObject({ state: 'ready', generation: 1, wrappedKey, keyUpdatedAt });
+    expect(await mine.page()).toMatchObject({ items: [] });
+  },
+
+  'takes a first key only once, and says whether it was this one': async lab => {
+    const mine = await lab.account();
+    await mine.putKey({ replace: false });
+    const before = await mine.vault();
+    expect(await mine.code(mine.puttingKey({ replace: false }))).toEqual([409, 'key_changed']);
+    expect(await mine.code(mine.puttingKey({ replace: false, keyId: OTHER_ID }))).toEqual([409, 'vault_changed']);
+    expect(await mine.code(mine.puttingKey({ replace: false, generation: 2, keyId: OTHER_ID }))).toEqual([409, 'vault_changed']);
+    expect(await mine.vault()).toEqual(before);
+  },
+
+  'lets the device choose the first generation, but none below the account\'s': async lab => {
+    const mine = await lab.account();
+    await mine.putKey({ replace: false, generation: 7 });
+    await lab.empty(mine);
+    expect(await mine.vault()).toEqual({ ...EMPTY, generation: 8 });
+    expect(await mine.code(mine.puttingKey({ replace: false, generation: 7 }))).toEqual([409, 'vault_changed']);
+    expect((await mine.putKey({ replace: false, generation: 8, keyId: OTHER_ID })).generation).toBe(8);
+    expect(await mine.vault()).toMatchObject({ state: 'ready', generation: 8, keyId: OTHER_ID });
+  },
+
+  'takes none for an account of version 1': async lab => {
+    const mine = await lab.account();
+    await lab.makeLegacy(mine);
+    expect(await mine.vault()).toEqual({ ...EMPTY, state: 'legacy', generation: 0 });
+    expect(await mine.code(mine.puttingKey({ replace: false }))).toEqual([409, 'vault_changed']);
+    expect(await mine.code(mine.puttingKey({ replace: true }))).toEqual([409, 'vault_changed']);
+  },
+
+  'takes none where sealed sync is off, but says what the account is': async lab => {
+    const mine = await lab.accountWhereOff();
+    expect(await mine.code(mine.puttingKey({ replace: false }))).toEqual([403, 'sealed_sync_off']);
+    expect(await mine.vault()).toEqual({ ...EMPTY, generation: 0, sealedSync: false });
+  },
+
+  'replaces a wrapped key by the time that it was read, and no later one': async lab => {
+    const mine = await lab.account();
+    const first = await mine.putKey({ replace: false });
+    const second = await mine.putKey({ wrappedKey: 'second' }, first.keyUpdatedAt);
+    expect(second.keyUpdatedAt).not.toBe(first.keyUpdatedAt);
+    expect(await mine.vault()).toMatchObject({ wrappedKey: 'second', keyUpdatedAt: second.keyUpdatedAt });
+    // Whatever else is asked
+    expect(await mine.code(mine.puttingKey({ wrappedKey: 'third', replace: true }, first.keyUpdatedAt))).toEqual([409, 'key_changed']);
+    await mine.putKey({ wrappedKey: 'third' }, `"${second.keyUpdatedAt}"`);
+    expect(await mine.vault()).toMatchObject({ wrappedKey: 'third' });
+  },
+
+  'replaces it whatever it was, but only under the same key and generation': async lab => {
+    const mine = await lab.account();
+    await mine.putKey({ replace: false });
+    const { keyUpdatedAt } = await mine.putKey({ wrappedKey: 'second', replace: true });
+    for (const over of [{ generation: 2 }, { keyId: OTHER_ID }]) {
+      expect(await mine.code(mine.puttingKey({ ...over, replace: true }))).toEqual([409, 'vault_changed']);
+      expect(await mine.code(mine.puttingKey(over, keyUpdatedAt))).toEqual([409, 'vault_changed']);
+    }
+    expect(await mine.vault()).toMatchObject({ generation: 1, wrappedKey: 'second', keyUpdatedAt });
+  },
+
+  'refuses what breaks a rule of the key': async lab => {
+    const mine = await lab.account();
+    for (const over of [{}, { generation: 0 }, { generation: 1.5 }, { keyId: 'short' }, { keyId: `${OTHER_ID.slice(1)}!` }, { wrappedKey: '' }]) {
+      const condition = Object.keys(over).length > 0 && { replace: false };
+      expect((await mine.puttingKey({ ...over, ...condition })).status, JSON.stringify(over)).toBe(400);
+    }
+    expect((await mine.puttingKey({ wrappedKey: 'x'.repeat(8193), replace: false })).status).toBe(413);
+    expect((await mine.vault()).state).toBe('empty');
+    await mine.putKey({ wrappedKey: 'x'.repeat(8192), replace: false });
   },
 };
