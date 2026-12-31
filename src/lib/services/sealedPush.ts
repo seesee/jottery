@@ -43,12 +43,13 @@ type Outgoing = { item: SealedItem; token: string; chain: string[]; storedToken?
 
 /** What the server refused before, by `kind id` */
 type Held = Map<string, HeldBackItem>;
+const readHeld = async (): Promise<Held> => new Map((await syncRepository.getHeldBack()).map(record => [nameOf(record), record]));
 
 const itemOf = ({ item, token }: Outgoing): ItemName => ({ kind: item.kind as SealedKind, id: item.id, token });
 
 export async function push(run: SealedRun): Promise<void> {
   const { deletions, noteIds, searchIds, named } = await readWork(run);
-  const held: Held = new Map((await syncRepository.getHeldBack()).map(record => [nameOf(record), record]));
+  const held = await readHeld();
   // Bad ones may be all that is there to go first. Whether the server makes sense is asked once others have an answer
   await send(run, sealDeletions(run, held, deletions), false);
   await sendFiles(run, await filesToSend(run, named));
@@ -99,17 +100,18 @@ async function* sealDeletions(run: SealedRun, held: Held, deletions: DeletionRec
   }
 }
 
+const unsentVersionsIn = (noteId: string) => async (tx: ReadTransaction): Promise<NoteVersion[]> => {
+  const unsent: NoteVersion[] = [];
+  for (const version of await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(noteId)) {
+    const isSent = (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey('version', version.versionKey))) !== undefined;
+    if (!isSent && !isOnlyHere(version)) unsent.push(version);
+  }
+  return unsent;
+};
+
 async function* sealNotes(run: SealedRun, held: Held, ids: string[]): AsyncGenerator<Outgoing> {
   for (const id of ids) {
-    const { note, state, versions } = await readIn(run, async tx => {
-      const all = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
-      const unsent: NoteVersion[] = [];
-      for (const version of all) {
-        const isSent = (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey('version', version.versionKey))) !== undefined;
-        if (!isSent && !isOnlyHere(version)) unsent.push(version);
-      }
-      return { ...await noteIn(id)(tx), versions: unsent };
-    });
+    const { note, state, versions } = await readIn(run, async tx => ({ ...await noteIn(id)(tx), versions: await unsentVersionsIn(id)(tx) }));
     if (!note) continue;
 
     // One that waits for the person, or for another device's deletion, isn't sent
@@ -169,9 +171,23 @@ async function* sealNow(run: SealedRun, held: Held, { kind, id }: Omit<ItemName,
   }
 }
 
-/** The same of several that went up before in this sync, and so aren't held back */
+/**
+ * The same of several that went up before in this sync, and so aren't held back. A note that was
+ * saved since takes its new versions along: what it was in between is nowhere else.
+ */
 async function* sealAgain(run: SealedRun, names: ItemName[]): AsyncGenerator<Outgoing> {
-  for (const name of names) yield* sealNow(run, new Map(), name);
+  const isNamed = new Set(names.map(nameOf));
+  for (const name of names) {
+    let isChanged = false;
+    for await (const outgoing of sealNow(run, new Map(), name)) {
+      isChanged = outgoing.type === 'note' && outgoing.token !== name.token;
+      yield outgoing;
+    }
+    if (!isChanged) continue;
+    const versions = await readIn(run, unsentVersionsIn(name.id));
+    const held = await readHeld();
+    for (const version of versions) if (!isNamed.has(`version ${version.versionKey}`)) yield* sealVersion(run, held, version);
+  }
 }
 
 // ---------------------------------------------------------------- Sending
@@ -264,8 +280,7 @@ export async function sendMissing(run: SealedRun): Promise<void> {
     if (names.length === 0) return;
     // At first in any case, as files that went up before the push may have been among them
     if (sent > 0 || isFirst) {
-      await send(run, sealAgain(run, names));
-      continue;
+      await send(run, sealAgain(run, names));      continue;
     }
     const tokens = new Map(names.map(name => [nameOf(name), name.token]));
     for await (const outgoing of sealAgain(run, names)) {

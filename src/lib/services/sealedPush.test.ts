@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import type { WireItem } from '../../test/sealedAcceptance';
 import {
-  closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, searchBody, sealed, sealedDeletion, serverBody, synced, token, versionBody,
-  type JoinedVault,
+  closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, saveTwice, searchBody, sealed, sealedDeletion, serverBody, synced, textsOnServer,
+  token, versionBody, type JoinedVault,
 } from '../../test/sealedVault';
 import { getSent } from '../../test/sealedRecords';
 import type { DeletionRecord, Note, NoteVersion, SavedSearch } from '../types';
@@ -481,6 +481,21 @@ describe('a push that is refused for what the server has', () => {
     await synced(vault);
     expect(pushes(vault)[1]).toEqual([`note ${note.id}`]);
     expect(isInConflict(await stateOf(note.id))).toBe(true);
+  });
+
+  it('takes what was saved meanwhile along when it goes again', async () => {
+    const note = await sharedNote();
+    await noteService.updateNote(note.id, { content: 'mine' });
+    let isFirst = true;
+    vault.server.before = async request => {
+      if (!hasNote(request) || !isFirst) return undefined;
+      isFirst = false;
+      await saveTwice(note.id);
+      return refusing(request);
+    };
+    await synced(vault);
+    expect((await serverBody(vault, 'note', note.id))!.content).toBe('newer');
+    expect(await textsOnServer(vault, note.id)).toContain('older');
   });
 
   it('without ever saying for what is left unsent and told, and doesn\'t go round and round', async () => {

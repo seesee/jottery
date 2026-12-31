@@ -3,7 +3,8 @@ import { vi } from 'vitest';
 import { cryptoService } from '../lib/services/crypto';
 import { closeDB, initDB } from '../lib/services/db';
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
-import type { Body, NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
+import { noteService } from '../lib/services/noteService';
+import type { Body,NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
 import { openSealed, sealBody, sealDeletion } from '../lib/services/sealedItems';
 import { startRun, type SealedOutcome } from '../lib/services/sealedRun';
 import { syncSealed } from '../lib/services/sealedSync';
@@ -75,7 +76,20 @@ export async function serverBody<Kind extends Body['type'] = 'note'>(
   return opened.body as Extract<Body, { type: Kind }>;
 }
 
-/** The pushes that arrived, each as the names of its items */
+/** What the versions of a note say that the server has */
+export async function textsOnServer(vault: JoinedVault, noteId: string): Promise<string[]> {
+  const versions = [...vault.server.vaultOf(vault.account).items.values()].filter(({ item }) => item.kind === 'version' && item.noteId === noteId);
+  return Promise.all(versions.map(async ({ item }) => (await serverBody<'version'>(vault, 'version', item.id))!.content));
+}
+
+/** Save a note twice, with a version between that has the older text */
+export async function saveTwice(id: string): Promise<void> {
+  await noteService.updateNote(id, { content: 'older' });
+  await noteService.keepClosingVersion(id);
+  await noteService.updateNote(id, { content: 'newer' });
+}
+
+/** The pushes that arrived,each as the names of its items */
 export const pushes = ({ server }: Pick<JoinedVault, 'server'>): string[][] => server.requests
   .filter(({ path }) => path === '/api/v2/sync/push')
   .map(({ body }) => (body as { items: WireItem[] }).items.map(({ kind, id, gone }) => `${gone ? '-' : ''}${kind} ${id}`));

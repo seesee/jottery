@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import type { WireItem } from '../../test/sealedAcceptance';
-import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, sealed, sealedDeletion, synced, token, type JoinedVault } from '../../test/sealedVault';
+import {
+  closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, saveTwice, sealed, sealedDeletion, serverBody, synced, textsOnServer, token,
+  type JoinedVault,
+} from '../../test/sealedVault';
 import { getSent } from '../../test/sealedRecords';
 import { arrivedAttachments, settings } from '../stores/appStore';
 import type { Attachment, ExportData, Note, NoteVersion } from '../types';
@@ -399,6 +402,22 @@ describe('files that the server says it lacks', () => {
     expect(pushes(vault).filter(names => names.includes(`note ${note.id}`)).length).toBeGreaterThan(0);
     expect([...blobs().keys()].sort()).toEqual(files.map(({ id }) => id).sort());
     expect(await getDB().get(STORES.NOTES, note.id)).toMatchObject({ needsSync: false });
+  });
+
+  it('and what was saved meanwhile goes up in the same sync', async () => {
+    const { note, files } = await noteWith('one', 'two');
+    await synced(vault);
+    blobs().clear();
+    await noteService.updateNote(note.id, { content: 'more' });
+    let answers = 0;
+    vault.server.after = async (request, response) => {
+      if (isPut(request) && answers === 1) await saveTwice(note.id);
+      if (!isPush(request) || ++answers > 1) return undefined;
+      return json({ ...await response.json() as object, missingBlobs: [files[0].id, ...Array.from({ length: 999 }, (_, n) => ID(1000 + n))] });
+    };
+    await synced(vault);
+    expect((await serverBody(vault, 'note', note.id))!.content).toBe('newer');
+    expect(await textsOnServer(vault, note.id)).toContain('older');
   });
 });
 
