@@ -392,8 +392,10 @@ final class Household: @unchecked Sendable {
 
     private func importNote(_ member: Member) throws {
         guard try leave(member) else { return }
-        let strategy = pick(ImportService.Strategy.allCases)
-        let over = chance(0.7) ? try one(member) { !$0.locked } : nil
+        let strategy = pick(ImportService.Strategy.allCases + [.replace, .replace])
+        // Best over what nobody else has
+        let unsent = chance(0.6) ? try one(member) { !$0.locked && $0.needsSync } : nil
+        let over = try unsent ?? (chance(0.7) ? one(member) { !$0.locked } : nil)
         let text = text(member, isImported: true)
         number += 1
         let file = ExportService.ExportAttachment(filename: "\(number).txt", mimeType: "text/plain", data: Data("file \(number)".utf8).base64EncodedString())
