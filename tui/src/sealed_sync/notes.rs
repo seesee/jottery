@@ -106,6 +106,7 @@ pub fn apply_note(run: &mut Run<'_>, id: &str, theirs: TheirNote<'_>, arrival: &
         (PullAction::Report, _) => Ok(()), // Only for what didn't open
         (PullAction::Ignore, theirs) => meeting.ignore(theirs, arrival),
         (PullAction::Take, TheirNote::Live(body)) => meeting.take(body, arrival),
+        (PullAction::Push, TheirNote::Live(body)) if meeting.has_side_moved_on() => meeting.conflict(body, arrival),
         (PullAction::Push, _) => meeting.push(arrival),
         (PullAction::Conflict, TheirNote::Live(body)) => meeting.conflict(body, arrival),
         (PullAction::Rebase, TheirNote::Gone(body)) => meeting.rebase(body),
@@ -262,6 +263,14 @@ impl Meeting<'_, '_> {
         self.run.outcome.pulled += 1;
         self.run.outcome.pulled_notes += 1;
         Ok(())
+    }
+
+    /// Whether the server's copy was built on the side that the user is to choose about. This
+    /// device can know that copy already, from a backup of another, but the user hasn't seen it.
+    fn has_side_moved_on(&self) -> bool {
+        self.held.is_in_conflict && self.held.conflict.as_ref().is_some_and(|conflict| {
+            is_from_here(conflict, self.run) && conflict.server_content_hash.as_ref().is_some_and(|side| *side != self.token && self.chain.contains(side))
+        })
     }
 
     /// The server is behind this device.

@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::device::{id, long_ago, version_body, Account, Device};
 use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
-use crate::change_tests::vault::{token, Vault};
+use crate::change_tests::vault::{token, Choice, Vault};
 use crate::crypto::CryptoService;
 use crate::repository::note_version::VersionReason;
 use crate::repository::SavedSearchRepository;
@@ -406,4 +406,27 @@ fn a_restored_state_that_no_server_is_known_to_have_had_isn_t_called_lost() {
         assert!(other.history_texts(&id(1)).contains("As backed up"), "the server never had these");
         assert_eq!(account.version_texts().contains("Never sent"), !is_deleted);
     }
+}
+
+/// The backup has a state that another device sends only later. The note here has it in its chain
+/// by then, but the user is still to choose, and not about what the server had before.
+#[test]
+fn a_restore_over_a_note_in_a_conflict_doesn_t_hide_what_the_server_has_next() {
+    let (account, device) = with_notes(1);
+    let other = account.device();
+    other.sync();
+    account.change_there(&id(1), |note| note.content = "Theirs".to_string());
+    device.edit(&id(1), "Mine");
+    device.sync();
+    other.sync();
+    other.edit(&id(1), "Theirs, later");
+    restore(&device, &back_up(&other));
+    device.sync();
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs"));
+    other.sync();
+    device.sync();
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("Theirs, later"));
+    device.settle(&id(1), Choice::Servers);
+    device.sync();
+    assert_eq!((device.token(&id(1)), device.is_unsent(&id(1))), (other.token(&id(1)), false));
 }
