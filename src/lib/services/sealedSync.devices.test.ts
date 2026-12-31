@@ -81,7 +81,12 @@ async function run(seed: number): Promise<void> {
     expect([...inNotes].filter(id => !stored.has(id)), `files that ${device.name} lacks`).toEqual([]);
     // Those of old versions are fetched when somebody asks for the version
     const { blobs } = home.server.vaultOf(device.account);
-    expect([...named].filter(id => !stored.has(id) && !blobs.has(id)), `files of ${device.name} that nobody has`).toEqual([]);
+    const nowhere = [...named].filter(id => !stored.has(id) && !blobs.has(id));
+    // A version goes up before its file if the sync ends there or its note waits in a conflict,
+    // and then somebody can delete the note for good, and the only copy of the file with it
+    const { deletedFiles } = home;
+    expect(nowhere.filter(id => !deletedFiles.has(id)), `files of ${device.name} that nobody has`).toEqual([]);
+    if (nowhere.length) Household.count('a file deleted with its note before it went up, which old versions elsewhere name', nowhere.length);
     expect([...stored].filter(id => !named.has(id) && !device.strays.has(id)), `files that ${device.name} keeps for nothing`).toEqual([]);
 
     const before = await home.dump();

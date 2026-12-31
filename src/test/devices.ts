@@ -17,7 +17,6 @@ import { importNotes, type ImportStrategy } from '../lib/services/exportService'
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
 import { noteService } from '../lib/services/noteService';
 import * as savedSearches from '../lib/services/savedSearchRepository';
-import { NoteReadOnlyError } from '../lib/errors';
 import { asRead, type Body } from '../lib/services/sealedBody';
 import { deriveSyncKeys, type SyncKeys } from '../lib/services/sealedFormat';
 import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/services/sealedItems';
@@ -66,8 +65,6 @@ interface Typed {
   isTaken: boolean;
   /** Its note was deleted for good, or imported over, by somebody who had it in front of them */
   isDeleted: boolean;
-  /** It was never saved, as the note is locked or archived, which the editor says */
-  isRefused: boolean;
   /** It was only on a device that then got an old backup */
   isLeft: boolean;
 }
@@ -111,6 +108,8 @@ export class Household {
   readonly leaks: string[] = [];
   /** Notes that somebody deleted for good. One that others had changed meanwhile can be back */
   readonly deleted = new Set<string>();
+  /** The files that went with them from a device that had them */
+  readonly deletedFiles = new Set<string>();
   /** How often each thing was done, over all runs of a test */
   static done = new Map<string, number>();
   private keys!: SyncKeys;
@@ -215,7 +214,7 @@ export class Household {
 
   /** Text that is like no other */
   private text(): Typed {
-    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isImported: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, isRefused: false, isLeft: false };
+    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isImported: false, inHistoryOf: new Set(), isTaken: false, isTypedOver: false, isDeleted: false, isLeft: false };
     this.typed.push(typed);
     return typed;
   }
@@ -472,7 +471,10 @@ export class Household {
   /** Delete notes for good, with every text that this device has of them */
   private async purge(ids: string[], act: () => Promise<unknown>): Promise<void> {
     const seen = (await this.textsHere()).filter(({ noteId }) => ids.includes(noteId)).map(({ text }) => text).join('\n');
+    const { stored } = await this.files();
     await act();
+    const left = (await this.files()).stored;
+    for (const id of stored) if (!left.has(id)) this.deletedFiles.add(id);
     const gone = [];
     for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
     if (gone.length < ids.length) throw new Error('a note is still there after it was deleted for good');
@@ -502,16 +504,13 @@ export class Household {
   private save = (editor: Editor) => editor.queue(async () => {
     editor.isSaving = true;
     try {
+      const { noteId } = editor.session;
       const saved = await editor.session.save();
       if (saved?.isNew) {
         this.say(`goes on in a new note ${this.name(saved.note)}`);
-        Household.count('typed on in a new note');
+        const old = await getDB().get(STORES.NOTES, noteId) as Note | undefined;
+        Household.count(`typed on in a new note, as the other was ${old ? 'locked or archived' : 'deleted'}`);
       }
-    } catch (error) {
-      if (!(error instanceof NoteReadOnlyError)) throw error;
-      this.say('can\'t save, as the note is locked or archived');
-      const kept = (await this.textsHere()).map(({ text }) => text).join('\n');
-      for (const typed of editor.fresh) if (!kept.includes(typed.mark)) typed.isRefused = true;
     } finally {
       editor.isSaving = false;
     }
@@ -693,8 +692,42 @@ export class Household {
       await this.use(device);
       if (this.chance(0.35)) await this.syncSomehow();
       else if (this.chance(0.03)) await this.restoreBackup();
+      else if (this.chance(0.04)) await this.closeWhileTyping(this.devices.filter(each => each !== device && each !== away));
       else await this.act();
     }
+  }
+
+  /** Another device locks or archives the note that is open here, and that comes down as somebody types */
+  private async closeWhileTyping(others: Device[]): Promise<void> {
+    const { device } = this;
+    if (others.length === 0) return;
+    if (!device.editor) await this.openEditor();
+    await this.syncInPeace();
+    const id = device.editor?.session.noteId;
+    if (!id) return;
+    await this.use(this.pick(others));
+    await this.syncInPeace();
+    const there = await getDB().get(STORES.NOTES, id) as Note | undefined;
+    if (!there || there.deleted || there.locked || there.archived || (await this.conflicts()).includes(id)) return this.use(device);
+    const isLocking = this.chance(0.5);
+    await this.to(() => Promise.resolve(there), isLocking ? 'locks' : 'archives', () => isLocking ? noteService.lockNote(id) : noteService.archiveNote(id));
+    await this.syncInPeace();
+
+    await this.use(device);
+    let left = 1 + this.below(30);
+    let isTyped = false;
+    const type = async () => {
+      points.pass = undefined;
+      isTyped = true;
+      if (device.editor) await this.type(device.editor, 1);
+    };
+    points.pass = async () => { if (--left <= 0 && !device.editor?.isSaving) await type(); };
+    this.say('syncs as somebody types');
+    Household.count('a lock or an archive elsewhere while a page is open');
+    await this.syncInPeace();
+    if (!isTyped) await type();
+    await this.follow();
+    await this.lookAtTexts();
   }
 
   /** Everybody syncs until there is nothing left, and settles what was left open */
@@ -773,7 +806,7 @@ export class Household {
     const there = await this.onServer();
     const lost: string[] = [];
     for (const typed of this.typed) {
-      if (typed.isDeleted || typed.isRefused || typed.isLeft || texts.includes(typed.mark)) continue;
+      if (typed.isDeleted || typed.isLeft || texts.includes(typed.mark)) continue;
       if (typed.inHistoryOf.size > 0) {
         // A note's history goes with it, whether or not all of it had come to the device that deleted it
         const isGone = [...typed.inHistoryOf].every(id => this.deleted.has(id) && there.get(`note ${id}`)?.type === 'deletion');
