@@ -1,0 +1,802 @@
+/**
+ * Several devices of one sealed account, each a whole client with a vault of its own, that do at
+ * random what people do with their notes. Only one can be in use at a time, as there is one of
+ * each service: `use` puts another one's database and key in their place.
+ */
+import { IDBFactory } from 'fake-indexeddb';
+import { get } from 'svelte/store';
+import { vi } from 'vitest';
+import { attachmentService } from '../lib/services/attachmentService';
+import { createBatchedBackup, restoreFromBackup } from '../lib/services/backupService';
+import { addTagsToNotes, archiveNotes, combineNotes, deleteNotes, removeTagsFromNotes, setColorForNotes } from '../lib/services/bulkOperationsService';
+import { getConflictInfo, resolveKeepBoth, resolveKeepBothDrawings, resolveKeepMine, resolveKeepServer } from '../lib/services/conflictService';
+import { cryptoService } from '../lib/services/crypto';
+import { closeDB, getDB, initDB, STORES } from '../lib/services/db';
+import { encryptionRepository } from '../lib/services/encryptionRepository';
+import { importNotes, type ImportStrategy } from '../lib/services/exportService';
+import { keyManager, requireMasterKey } from '../lib/services/keyManager';
+import { noteService } from '../lib/services/noteService';
+import * as savedSearches from '../lib/services/savedSearchRepository';
+import { NoteReadOnlyError } from '../lib/errors';
+import { asRead, type Body } from '../lib/services/sealedBody';
+import { deriveSyncKeys, type SyncKeys } from '../lib/services/sealedFormat';
+import { bodyOfNote, bodyOfSearch, bodyOfVersion, openSealed } from '../lib/services/sealedItems';
+import type { SealedOutcome } from '../lib/services/sealedRun';
+import { syncSealed } from '../lib/services/sealedSync';
+import { isInConflict, syncRepository } from '../lib/services/syncRepository';
+import { isLocked, notes, settings } from '../lib/stores/appStore';
+import type { Attachment, ExportData, Note, NoteSyncMetadata, NoteVersion, SavedSearch, SealedItem } from '../lib/types';
+import { base64ToArrayBuffer } from '../lib/utils/base64';
+import { DRAWING_LANGUAGE, withPageAppended, withPageRemoved } from '../lib/utils/drawingNote';
+import { createSaveQueue, EditorSession, stateOf, type EditorState, type SaveQueue } from '../lib/utils/editorSession';
+import { registerPendingSave } from '../lib/utils/pendingSave';
+import { FakeSealedServer } from './fakeSealedServer';
+import { closeAt, points, reset } from './points';
+import type { TestAccount } from './sealedAcceptance';
+import { DAY, ID, NOW, SYNC_KEY } from './sealedVault';
+
+/** Numbers from 0 to 1, the same for the same seed */
+function random(seed: number): () => number {
+  let state = seed;
+  return () => {
+    state = state + 0x6D2B79F5 | 0;
+    let mixed = Math.imul(state ^ state >>> 15, 1 | state);
+    mixed = mixed + Math.imul(mixed ^ mixed >>> 7, 61 | mixed) ^ mixed;
+    return ((mixed ^ mixed >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/** A text that somebody typed, which has to be somewhere for ever, unless one of these is true */
+interface Typed {
+  mark: string;
+  /** Where it was typed, and whether that was in the editor */
+  by: string;
+  isImported: boolean;
+  /** The same person typed over it, in the same sitting at the same device */
+  isTypedOver: boolean;
+  /**
+   * Somebody typed over it later who had it in front of them, when no history had it. A note gets
+   * a version as its editor closes, so there is none of an import, of a sitting that ended
+   * with the app, or of one that still goes on at another device.
+   */
+  overLater?: 'an import' | 'a sitting that the app ended' | 'another device\'s sitting';
+  /** Some device had it in its history, which nothing may take out again but the note's deletion */
+  isInHistory: boolean;
+  /** Its note was deleted for good, or imported over, by somebody who had it in front of them */
+  isDeleted: boolean;
+  /** It was never saved, as the note is locked or archived, which the editor says */
+  isRefused: boolean;
+  /** It was only on a device that then got an old backup */
+  isLeft: boolean;
+}
+
+/** No picture loads in these tests, so none gets a thumbnail */
+class NoImage {
+  onerror?: () => void;
+  set src(_: string) { queueMicrotask(() => this.onerror?.()); }
+}
+
+interface Editor {
+  session: EditorSession;
+  queue: SaveQueue;
+  held: EditorState;
+  /** Typed since it was opened, and not typed over */
+  fresh: Typed[];
+  isSaving: boolean;
+  stop: () => void;
+}
+
+export interface Device {
+  name: string;
+  factory: IDBFactory;
+  keyBytes: Uint8Array;
+  account: TestAccount;
+  editor?: Editor;
+  backup?: Awaited<ReturnType<typeof createBatchedBackup>>;
+  /** Files that nothing named any more after something other than a sync. The app has a tidy-up for them */
+  strays: Set<string>;
+}
+
+export class Household {
+  readonly server = new FakeSealedServer();
+  readonly devices: Device[] = [];
+  readonly log: string[] = [];
+  readonly typed: Typed[] = [];
+  /** Files that a sync left behind */
+  readonly leaks: string[] = [];
+  /** Notes that somebody deleted for good. One that others had changed meanwhile can be back */
+  readonly deleted = new Set<string>();
+  /** How often each thing was done, over all runs of a test */
+  static done = new Map<string, number>();
+  private keys!: SyncKeys;
+  private readonly roll: () => number;
+  private readonly rollKey: () => number;
+  private count = 0;
+  private isSyncing = false;
+  private clock = Date.parse(NOW);
+  private current?: Device;
+
+  static count(what: string, more = 1): void {
+    Household.done.set(what, (Household.done.get(what) ?? 0) + more);
+  }
+
+  constructor(seed: number) {
+    this.roll = random(seed);
+    this.rollKey = random(~seed);
+  }
+
+  // -------------------------------------------------------------- Devices
+
+  async open(count: number): Promise<void> {
+    vi.useFakeTimers({ toFake: ['Date'], now: this.clock });
+    vi.stubGlobal('fetch', this.server.fetch);
+    vi.stubGlobal('Image', NoImage);
+    // Stores are read in the order of their keys, so a seed has to make the same ones again
+    const bytes = <T extends ArrayBufferView>(into: T): T => {
+      const all = new Uint8Array(into.buffer, into.byteOffset, into.byteLength);
+      for (let index = 0; index < all.length; index += 4) {
+        const four = this.rollKey() * 4294967296;
+        for (let n = 0; n < 4 && index + n < all.length; n++) all[index + n] = four >>> 8 * n;
+      }
+      return into;
+    };
+    vi.spyOn(crypto, 'getRandomValues').mockImplementation(bytes as typeof crypto.getRandomValues);
+    vi.spyOn(crypto, 'randomUUID').mockImplementation(() => {
+      const hex = [...bytes(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`;
+    });
+    isLocked.set(false);
+    settings.update(all => ({ ...all, syncEnabled: true }));
+    this.keys = await deriveSyncKeys(SYNC_KEY);
+    for (let n = 0; n < count; n++) {
+      const account = this.server.account(this.devices[0]?.account);
+      this.devices.push({ name: 'ABC'[n], factory: new IDBFactory(), keyBytes: new Uint8Array(32).fill(n + 1), account, strays: new Set() });
+      await this.use(this.devices[n]);
+      await this.setUp();
+    }
+  }
+
+  close(): void {
+    reset();
+    for (const { editor } of this.devices) editor?.stop();
+    closeDB();
+    keyManager.clearMasterKey();
+    notes.set([]);
+    isLocked.set(true);
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+
+  async use(device: Device): Promise<void> {
+    if (this.current === device) return;
+    this.current?.editor?.stop();
+    this.current = device;
+    closeDB();
+    globalThis.indexedDB = device.factory;
+    const key = await crypto.subtle.importKey('raw', device.keyBytes as BufferSource, 'AES-GCM', true, ['encrypt', 'decrypt']);
+    keyManager.setMasterKey({ key, keyBytes: device.keyBytes, derivedAt: Date.now() });
+    await initDB();
+    if (device.editor) this.listenTo(device.editor);
+  }
+
+  private get device(): Device { return this.current!; }
+
+  /** A vault that is new, or was just restored, joins the account */
+  private async setUp(): Promise<void> {
+    const { account, keyBytes } = this.device;
+    if (!await encryptionRepository.getMetadata()) {
+      await encryptionRepository.setMetadata({ createdAt: NOW, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: btoa('salt'), localWrappedMaster: btoa(String(keyBytes[0])) });
+    }
+    const apiKey = JSON.stringify(await cryptoService.encryptText(account.apiKey, requireMasterKey()));
+    await syncRepository.updateMetadata({ syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey });
+    await syncRepository.join(SYNC_KEY, account.generation, account.keyId);
+  }
+
+  // -------------------------------------------------------------- Chance
+
+  private chance = (of: number) => this.roll() < of;
+  private below = (count: number) => Math.floor(this.roll() * count);
+  private pick = <T>(all: readonly T[]): T => all[this.below(all.length)];
+  private some = <T>(all: readonly T[]): T[] => all.filter(() => this.chance(0.4));
+
+  private pass(ms: number): void {
+    this.clock += ms;
+    vi.setSystemTime(this.clock);
+  }
+
+  private say(what: string): void {
+    this.log.push(`${this.current?.name ?? '-'} ${what}`);
+  }
+
+  /** Text that is like no other */
+  private text(): Typed {
+    const typed: Typed = { mark: `<${++this.count}>`, by: this.device.name, isImported: false, isInHistory: false, isTypedOver: false, isDeleted: false, isRefused: false, isLeft: false };
+    this.typed.push(typed);
+    return typed;
+  }
+
+  private tag = () => this.pick(['Work', 'work', 'home', 't:Titled', `tag ${this.below(4)}`]);
+
+  // -------------------------------------------------------------- What people do
+
+  private allNotes = (): Promise<Note[]> => getDB().getAll(STORES.NOTES);
+
+  private async one(which: (note: Note) => boolean): Promise<Note | undefined> {
+    const all = (await this.allNotes()).filter(which);
+    return all.length ? this.pick(all) : undefined;
+  }
+  private live = () => this.one(({ deleted }) => !deleted);
+  private editable = () => this.one(({ deleted, locked, archived }) => !deleted && !locked && !archived);
+  private name = ({ id }: { id: string }) => id.slice(0, 4);
+
+  private file = (kind = 'txt') => attachmentService.addAttachment(new File([`file ${++this.count}`], `${this.count}.${kind}`, { type: kind === 'txt' ? 'text/plain' : 'image/png' }));
+
+  private readonly acts: Record<string, () => Promise<unknown>> = {
+    write: async () => {
+      const text = this.text();
+      const attachments = this.chance(0.3) ? [await this.file()] : [];
+      const note = await noteService.createNote(text.mark, this.chance(0.5) ? [this.tag()] : [], { attachments, ...(this.chance(0.2) && { color: 'red', pinned: true }) });
+      this.say(`writes ${this.name(note)} ${text.mark}`);
+    },
+    draw: async () => {
+      const text = this.text();
+      const attachments = [await this.file('ink.png'), await this.file('ink.png')];
+      const content = attachments.reduce((all, { id }, index) => withPageAppended(all, `Page ${index}`, id), text.mark);
+      const note = await noteService.createNote(content, [], { attachments, syntaxLanguage: DRAWING_LANGUAGE });
+      this.say(`draws ${this.name(note)} ${text.mark}`);
+    },
+    type: async () => {
+      if (!this.device.editor) await this.openEditor();
+      if (this.device.editor) await this.type(this.device.editor, this.chance(0.12) ? 20 + this.below(45) : 1 + this.below(3));
+    },
+    addFile: async () => this.editing(async editor => {
+      const isDrawing = editor.held.syntaxLanguage === DRAWING_LANGUAGE;
+      const file = await this.file(isDrawing ? 'ink.png' : 'txt');
+      editor.held = { ...editor.held, attachments: [...editor.held.attachments, file] };
+      if (isDrawing) editor.held.content = withPageAppended(editor.held.content, 'More', file.id);
+      return `adds ${this.name(file)}`;
+    }),
+    removeFile: async () => this.editing(async editor => {
+      const [file] = editor.held.attachments;
+      if (!file) return undefined;
+      editor.held = { ...editor.held, attachments: editor.held.attachments.slice(1), content: withPageRemoved(editor.held.content, file.id) };
+      return `removes ${this.name(file)}`;
+    }),
+    retag: async () => this.editing(async editor => {
+      const tag = this.tag();
+      editor.held = { ...editor.held, tags: editor.held.tags.includes(tag) ? editor.held.tags.filter(each => each !== tag) : [...editor.held.tags, tag] };
+      return 'changes the tags of';
+    }),
+    wrap: async () => this.editing(async editor => {
+      editor.held = { ...editor.held, wordWrap: !editor.held.wordWrap, showPreview: this.chance(0.5) };
+      return 'changes the view of';
+    }),
+    leave: () => this.leaveEditor(),
+    redraw: async () => {
+      const note = await this.one(({ syntaxLanguage, deleted, locked, archived, attachments }) => syntaxLanguage === DRAWING_LANGUAGE && !deleted && !locked && !archived && attachments.length > 0);
+      if (!note) return;
+      await this.leaveEditor();
+      const { id } = this.pick(note.attachments);
+      this.say(`redraws ${this.name({ id })} of ${this.name(note)}`);
+      await noteService.replaceAttachment(note.id, id, new File([`file ${++this.count}`], 'redrawn.ink.png', { type: 'image/png' }));
+    },
+    pin: () => this.to(this.live, 'pins', id => noteService.togglePin(id)),
+    archive: () => this.to(this.live, 'archives', id => noteService.archiveNote(id)),
+    unarchive: () => this.to(() => this.one(({ archived }) => archived), 'unarchives', id => noteService.unarchiveNote(id)),
+    lock: () => this.to(this.live, 'locks', id => noteService.lockNote(id)),
+    unlock: () => this.to(() => this.one(({ locked }) => locked), 'unlocks', id => noteService.unlockNote(id)),
+    bin: () => this.to(() => this.one(({ deleted, locked }) => !deleted && !locked), 'bins', id => noteService.deleteNote(id)),
+    restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', id => noteService.restoreNote(id)),
+    purge: () => this.to(() => this.one(({ deleted }) => deleted), 'deletes for good', id => this.purge([id], () => noteService.permanentlyDeleteNote(id))),
+    duplicate: () => this.to(this.live, 'duplicates', id => noteService.duplicateNote(id)),
+    goBack: async () => {
+      const note = await this.editable();
+      const versions: NoteVersion[] = note ? await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', note.id) : [];
+      if (!note || versions.length === 0) return;
+      await this.leaveEditor();
+      this.say(`goes back to a version of ${this.name(note)}`);
+      await noteService.restoreNoteVersion(note.id, this.pick(versions).versionKey);
+    },
+    combine: async () => {
+      const chosen = await this.chosen(({ locked, archived }) => !locked && !archived);
+      if (chosen.length < 2) return;
+      this.say(`combines ${chosen.map(id => id.slice(0, 4))}`);
+      await combineNotes(chosen, undefined, { mergeTags: this.chance(0.5) });
+    },
+    tagMany: async () => {
+      const chosen = await this.chosen();
+      this.say(`tags ${chosen.length}`);
+      await (this.chance(0.7) ? addTagsToNotes : removeTagsFromNotes)(chosen, [this.tag()]);
+    },
+    colourMany: async () => {
+      const chosen = await this.chosen();
+      this.say(`colours ${chosen.length}`);
+      await setColorForNotes(chosen, this.pick(['red', 'blue', '']) as 'red');
+    },
+    archiveMany: async () => {
+      const chosen = await this.chosen();
+      this.say(`archives ${chosen.length}`);
+      await archiveNotes(chosen);
+    },
+    binMany: async () => {
+      const chosen = await this.chosen();
+      this.say(`bins ${chosen.length}`);
+      await deleteNotes(chosen);
+    },
+    import: async () => {
+      const strategy = this.pick<ImportStrategy>(['skip', 'replace', 'merge']);
+      await this.leaveEditor();
+      const note = this.chance(0.7) ? await this.editable() : undefined;
+      const text = this.text();
+      text.isImported = true;
+      const at = new Date(this.clock - this.below(60) * DAY).toISOString();
+      const data = {
+        version: '1.0', exportDate: at,
+        notes: [{ ...(note && { id: note.id }), createdAt: at, modifiedAt: at, content: text.mark, tags: [this.tag()], pinned: false,
+          attachments: this.chance(0.5) ? [{ filename: 'imported.txt', mimeType: 'text/plain', data: btoa(`file ${++this.count}`) }] : [] }],
+      } as unknown as ExportData;
+      this.say(`imports ${text.mark} over ${note ? this.name(note) : 'nothing'}, ${strategy}`);
+      // It replaces all of the note but its history, which is what the person chose
+      const seen = note && strategy === 'replace' ? await this.openText(note.content) : '';
+      const { imported } = await importNotes(data, strategy);
+      for (const typed of this.typed) if (seen.includes(typed.mark)) typed.isDeleted = true;
+      if (!imported) this.typed.splice(this.typed.indexOf(text), 1);
+    },
+    search: async () => {
+      const [first, ...rest] = await savedSearches.getAll();
+      const act = this.pick(['make', 'make', 'change', 'delete', 'sort']);
+      this.say(`searches: ${act}`);
+      if (act === 'make' || !first) await savedSearches.create(`search ${++this.count}`, '#work');
+      else if (act === 'change') await savedSearches.update(first.id, { name: `search ${++this.count}` });
+      else if (act === 'delete') await savedSearches.permanentDelete(first.id);
+      else await savedSearches.reorder([...rest.map(({ id }) => id), first.id]);
+    },
+    settle: async () => {
+      const [id] = await this.conflicts();
+      if (id) await this.settle(id, true);
+    },
+    tidy: async () => {
+      // What the app does as it starts, a month later for the bin
+      this.pass(this.pick([1, 31]) * DAY);
+      const bin = (await this.allNotes()).filter(({ deleted, binnedAt }) => deleted && binnedAt && Date.parse(binnedAt) < this.clock - 30 * DAY).map(({ id }) => id);
+      this.say(`empties the bin of ${bin.length}`);
+      await this.purge(bin, () => noteService.purgeOldDeletedNotes());
+    },
+    backUp: async () => {
+      await this.leaveEditor();
+      this.say('backs up');
+      this.device.backup = await createBatchedBackup();
+    },
+  };
+
+  /** How much more often some of it is done */
+  private readonly often: Record<string, number> = { type: 9, write: 3, draw: 2, leave: 3, settle: 5, bin: 2, redraw: 2, addFile: 2, restore: 2, purge: 2 };
+
+  private async act(name?: string): Promise<void> {
+    const all = Object.keys(this.acts).flatMap(each => Array<string>(this.often[each] ?? 1).fill(each));
+    const chosen = name ?? this.pick(all);
+    Household.count(chosen);
+    this.pass(1000 + this.below(100_000));
+    await this.acts[chosen]();
+    await this.lookAtHistory();
+    const strays = await this.countStrays();
+    if (strays) Household.count(`strays after ${chosen}`, strays);
+  }
+
+  /** A sync that got to its end leaves no file that nothing names any more */
+  private async lookForLeaks(): Promise<void> {
+    const { named, stored } = await this.files();
+    const left = [...stored].filter(id => !named.has(id) && !this.device.strays.has(id));
+    if (left.length === 0) return;
+    this.say(`has files that nothing names: ${left.map(id => id.slice(0, 4))}`);
+    this.leaks.push(...left.map(id => `${this.device.name} ${id}`));
+  }
+
+  private async lookAtHistory(): Promise<void> {
+    const texts = (await Promise.all((await getDB().getAll(STORES.NOTE_VERSIONS) as NoteVersion[]).map(({ content }) => this.openText(content)))).join('\n');
+    for (const typed of this.typed) if (texts.includes(typed.mark)) typed.isInHistory = true;
+  }
+
+  /** @returns How many there are more */
+  private async countStrays(): Promise<number> {
+    const { named, stored } = await this.files();
+    const { strays } = this.device;
+    const before = strays.size;
+    for (const id of stored) if (!named.has(id)) strays.add(id);
+    return strays.size - before;
+  }
+
+  private async to(find: () => Promise<Note | undefined>, what: string, act: (id: string) => Promise<unknown>): Promise<void> {
+    const note = await find();
+    if (!note) return;
+    this.say(`${what} ${this.name(note)}`);
+    await act(note.id);
+    await this.follow();
+  }
+
+  /** Several of the notes in the list */
+  private async chosen(which: (note: Note) => boolean = () => true): Promise<string[]> {
+    await this.leaveEditor();
+    notes.set(await noteService.getAllNotes());
+    return this.some(get(notes).filter(note => !note.deleted && which(note))).map(({ id }) => id);
+  }
+
+  async conflicts(): Promise<string[]> {
+    const states = await getDB().getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[];
+    return states.filter(state => state.noteId && isInConflict(state)).map(({ noteId }) => noteId);
+  }
+
+  async settle(id: string, isDuring = false): Promise<void> {
+    const info = await getConflictInfo(id);
+    if (!info) return;
+    const ways = { mine: resolveKeepMine, theirs: resolveKeepServer, both: resolveKeepBoth, ...(info.offersBothDrawings && { drawings: resolveKeepBothDrawings }) };
+    const way = this.pick(Object.keys(ways) as (keyof typeof ways)[]);
+    Household.count(`settle ${way}`);
+    if (this.isSyncing) Household.count('settled during a sync');
+    this.say(`settles ${id.slice(0, 4)}: ${way}`);
+    try {
+      await ways[way]!(id, info.side);
+    } catch (error) {
+      // The app says so, and the conflict stays. At the end every file is there
+      if (!isDuring || !(error instanceof Error) || !error.message.includes('could not be fetched')) throw error;
+      this.say('can\'t yet, as a file of it is still to come');
+      Household.count('settled too early');
+    }
+    await this.follow();
+  }
+
+  /** Delete notes for good, with every text that this device has of them */
+  private async purge(ids: string[], act: () => Promise<unknown>): Promise<void> {
+    const seen = (await this.textsHere()).filter(({ noteId }) => ids.includes(noteId)).map(({ text }) => text).join('\n');
+    await act();
+    const gone = [];
+    for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
+    if (gone.length < ids.length) throw new Error('a note is still there after it was deleted for good');
+    for (const typed of this.typed) if (seen.includes(typed.mark)) typed.isDeleted = true;
+    ids.forEach(id => this.deleted.add(id));
+  }
+
+  // -------------------------------------------------------------- The editor
+
+  private listenTo(editor: Editor): void {
+    editor.stop = registerPendingSave(async () => { await this.save(editor); });
+  }
+
+  private async openEditor(): Promise<void> {
+    const note = await this.editable();
+    if (!note) return;
+    const shown = (await noteService.getNote(note.id))!;
+    const editor: Editor = {
+      session: new EditorSession(shown, { read: () => editor.held, write: state => { editor.held = state; } }),
+      queue: createSaveQueue(), held: stateOf(shown), fresh: [], isSaving: false, stop: () => {},
+    };
+    this.device.editor = editor;
+    this.listenTo(editor);
+    this.say(`opens ${this.name(note)}`);
+  }
+
+  private save = (editor: Editor) => editor.queue(async () => {
+    editor.isSaving = true;
+    try {
+      const saved = await editor.session.save();
+      if (saved?.isNew) {
+        this.say(`goes on in a new note ${this.name(saved.note)}`);
+        Household.count('typed on in a new note');
+      }
+    } catch (error) {
+      if (!(error instanceof NoteReadOnlyError)) throw error;
+      this.say('can\'t save, as the note is locked or archived');
+      const kept = (await this.textsHere()).map(({ text }) => text).join('\n');
+      for (const typed of editor.fresh) if (!kept.includes(typed.mark)) typed.isRefused = true;
+    } finally {
+      editor.isSaving = false;
+    }
+  });
+
+  /** The lines of its pages stay, and the text is another */
+  private async type(editor: Editor, saves: number): Promise<void> {
+    if (saves > 50) Household.count('a sitting longer than a chain');
+    for (let n = 0; n < saves; n++) {
+      const text = this.text();
+      const pages = editor.held.content.split('\n').filter(line => line.startsWith('![')).join('\n');
+      const isKeeping = this.chance(0.3);
+      const before = editor.held.content;
+      editor.held = { ...editor.held, content: isKeeping ? `${editor.held.content}\n${text.mark}` : [text.mark, pages].filter(Boolean).join('\n') };
+      if (n === 0) this.say(`types ${text.mark}${saves > 1 ? ` and ${saves - 1} more` : ''} in ${editor.session.noteId.slice(0, 4)}`);
+      // The last may be still to be saved when something else happens
+      if (n < saves - 1 || this.chance(0.7)) await this.save(editor);
+      if (!isKeeping) {
+        editor.fresh.splice(0).forEach(typed => { typed.isTypedOver = true; });
+        for (const typed of this.typed) {
+          if (!before.includes(typed.mark) || typed.isTypedOver || typed.isInHistory) continue;
+          typed.overLater ??= typed.isImported ? 'an import' : typed.by === this.device.name ? 'a sitting that the app ended' : 'another device\'s sitting';
+        }
+      }
+      editor.fresh.push(text);
+    }
+  }
+
+  private async editing(change: (editor: Editor) => Promise<string | undefined>): Promise<void> {
+    if (!this.device.editor) await this.openEditor();
+    const { editor } = this.device;
+    if (!editor) return;
+    const what = await change(editor);
+    if (!what) return;
+    this.say(`${what} ${editor.session.noteId.slice(0, 4)}`);
+    await this.save(editor);
+  }
+
+  /** Something else changed the note that is open */
+  private async follow(): Promise<void> {
+    const { editor } = this.device;
+    if (!editor) return;
+    const isThere = await noteService.getNote(editor.session.noteId);
+    if (isThere && !isThere.deleted && !isThere.locked && !isThere.archived) await editor.queue(() => editor.session.refresh());
+    else await this.leaveEditor();
+  }
+
+  async leaveEditor(): Promise<void> {
+    const { editor } = this.device;
+    if (!editor) return;
+    this.say(`leaves ${editor.session.noteId.slice(0, 4)}`);
+    await this.save(editor);
+    editor.stop();
+    this.device.editor = undefined;
+    await noteService.keepClosingVersion(editor.session.noteId);
+  }
+
+  // -------------------------------------------------------------- Syncing
+
+  /** @returns What came of it, for the caller to judge */
+  async sync(): Promise<SealedOutcome> {
+    const outcome = await syncSealed(this.device.account);
+    if (!points.isClosed && !outcome.stopped) await this.lookForLeaks();
+    if (outcome.error && !points.isClosed) throw outcome.error;
+    return outcome;
+  }
+
+  /** One that nothing gets in the way of */
+  async syncInPeace(): Promise<SealedOutcome> {
+    this.server.before = this.server.after = undefined;
+    const outcome = await this.sync();
+    this.judge(outcome);
+    if (outcome.stopped) throw new Error(`it stopped: ${outcome.stopped}`);
+    await this.follow();
+    return outcome;
+  }
+
+  /** An honest server is never accused of anything */
+  private judge({ lostByServer, unverified, heldBack, nameless }: SealedOutcome): void {
+    const trouble = Object.entries({ lostByServer, unverified, heldBack }).filter(([, list]) => list.length > 0);
+    if (trouble.length || nameless) throw new Error(`an honest server is accused: ${JSON.stringify(Object.fromEntries(trouble))}`);
+  }
+
+  private async syncSomehow(): Promise<void> {
+    const how = this.pick(['well', 'well', 'offline', 'closed', 'meanwhile', 'meanwhile']);
+    this.pass(1000);
+    const at = 1 + this.below(40);
+    if (how === 'well') {
+      this.say('syncs');
+      await this.syncInPeace();
+      return;
+    }
+    let isDone = false;
+    if (how === 'offline') {
+      const lost = () => { if (this.chance(0.25)) throw new TypeError('lost'); return Promise.resolve(undefined); };
+      this.server.before = lost;
+      this.server.after = lost;
+    } else if (how === 'closed') {
+      closeAt(at);
+    } else {
+      this.server.after = async () => { await points.pass?.('request'); return undefined; };
+      let left = at;
+      points.pass = async () => {
+        // In the middle of a save of the editor's, the next would wait for that, and it for this
+        if (--left > 0 || this.device.editor?.isSaving) return;
+        points.pass = undefined;
+        isDone = true;
+        this.say('(meanwhile)');
+        this.isSyncing = true;
+        await this.act();
+        this.isSyncing = false;
+      };
+    }
+    this.say(`syncs ${how}${how === 'offline' ? '' : ` at ${at}`}`);
+    const outcome = await this.sync();
+    this.server.before = this.server.after = undefined;
+    const isClosed = points.isClosed;
+    reset();
+    Household.count(`sync ${isDone || isClosed || how === 'offline' ? how : 'well'}`);
+    if (!isClosed) {
+      if (outcome.stopped) await this.countStrays();
+      this.judge(outcome);
+      await this.follow();
+      return;
+    }
+    // The app starts again. What was typed had been saved, or it is lost with the page
+    await this.countStrays();
+    const { editor } = this.device;
+    if (!editor) return;
+    editor.stop();
+    this.device.editor = undefined;
+    const kept = (await this.textsHere()).map(({ text }) => text).join('\n');
+    for (const typed of editor.fresh) if (!kept.includes(typed.mark)) typed.isTypedOver = true;
+  }
+
+  /** The device is lost, or its browser's data was cleared, and an old backup is put in a new vault */
+  private async restoreBackup(): Promise<void> {
+    const { device } = this;
+    if (!device.backup) return;
+    this.say('gets its backup back');
+    Household.count('backup restored');
+    const here = (await this.textsHere()).map(({ text }) => text).join('\n');
+    device.editor?.stop();
+    device.editor = undefined;
+    closeDB();
+    device.factory = new IDBFactory();
+    this.current = undefined;
+    await this.use(device);
+    await restoreFromBackup(device.backup, device.keyBytes);
+    await this.setUp();
+    const elsewhere = await this.everyText();
+    await this.use(device);
+    for (const typed of this.typed) if (here.includes(typed.mark) && !elsewhere.includes(typed.mark)) typed.isLeft = true;
+  }
+
+  // -------------------------------------------------------------- A run
+
+  /** Everybody goes about their day. One of them may be switched off for most of it */
+  async liveOn(steps: number): Promise<void> {
+    const away = this.chance(0.4) ? this.pick(this.devices) : undefined;
+    const isBack = 2 + this.below(steps);
+    // There is something to start with, and all have it
+    await this.use(this.devices[0]);
+    for (const name of ['write', 'write', 'write', 'draw', 'search']) await this.act(name);
+    for (const each of this.devices) {
+      await this.use(each);
+      await this.syncInPeace();
+    }
+    let device = this.devices[0];
+    for (let step = 0; step < steps; step++) {
+      // People stay at a device for a while
+      if (step === 0 || this.chance(0.35)) device = this.pick(this.devices);
+      if (device === away && step > 2 && step < isBack) device = this.devices.find(each => each !== away)!;
+      await this.use(device);
+      if (this.chance(0.35)) await this.syncSomehow();
+      else if (this.chance(0.03)) await this.restoreBackup();
+      else await this.act();
+    }
+  }
+
+  /** Everybody syncs until there is nothing left, and settles what was left open */
+  async settleDown(): Promise<void> {
+    for (const device of this.devices) {
+      await this.use(device);
+      await this.leaveEditor();
+    }
+    for (let left = 8; ; left--) {
+      await this.syncAll();
+      let isSettled = true;
+      for (const device of this.devices) {
+        await this.use(device);
+        for (const id of await this.conflicts()) {
+          isSettled = false;
+          await this.settle(id);
+          await this.syncInPeace();
+        }
+        for (const { id, deletionHeld } of await this.allNotes()) {
+          if (!deletionHeld) continue;
+          isSettled = false;
+          this.say(`decides about ${id.slice(0, 4)}, which is held`);
+          Household.count('a note held in the bin');
+          await noteService.restoreNote(id);
+          await this.syncInPeace();
+        }
+      }
+      if (isSettled) return;
+      if (left === 0) throw new Error('the conflicts never end');
+    }
+  }
+
+  /** Long enough for everybody to pull the whole account again */
+  async aMonthLater(): Promise<void> {
+    this.pass(31 * DAY);
+    await this.syncAll();
+  }
+
+  private async syncAll(): Promise<void> {
+    for (let left = 8; ; left--) {
+      let isQuiet = true;
+      for (const device of this.devices) {
+        await this.use(device);
+        const { pushed, pulled } = await this.syncInPeace();
+        this.say(`syncs at the end: ${pushed} up, ${pulled} down`);
+        isQuiet &&= pushed + pulled === 0;
+      }
+      if (isQuiet) return;
+      if (left === 0) throw new Error('the syncing never ends');
+    }
+  }
+
+  // -------------------------------------------------------------- What is where
+
+  private readonly opened = new Map<string, string>();
+  private async openText(text: string): Promise<string> {
+    const known = this.opened.get(text) ?? await cryptoService.decryptText(JSON.parse(text), requireMasterKey());
+    this.opened.set(text, known);
+    return known;
+  }
+
+  /** Every text on this device, by its note: in it, in its history, or on the other side of its conflict */
+  private async textsHere(): Promise<{ noteId: string; text: string }[]> {
+    const db = getDB();
+    const states = (await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[]).filter(({ conflictData }) => conflictData?.serverContent);
+    return Promise.all([
+      ...(await this.allNotes()).map(async ({ id, content }) => ({ noteId: id, text: await this.openText(content) })),
+      ...(await db.getAll(STORES.NOTE_VERSIONS) as NoteVersion[]).map(async ({ noteId, content }) => ({ noteId, text: await this.openText(content) })),
+      ...states.map(async ({ noteId, conflictData }) => ({ noteId, text: await this.openText(conflictData!.serverContent) })),
+    ]);
+  }
+
+  /** Those that are nowhere, and should be somewhere */
+  async lostTexts(): Promise<string[]> {
+    const texts = await this.everyText();
+    const gone = this.typed.filter(({ mark, isDeleted, isRefused, isLeft }) => !isDeleted && !isRefused && !isLeft && !texts.includes(mark));
+    for (const { overLater, isInHistory, isTypedOver } of gone) {
+      if (isInHistory || isTypedOver || !overLater) continue;
+      Household.count(`typed over: ${overLater}`);
+    }
+    return gone.filter(({ isInHistory, isTypedOver, overLater }) => isInHistory || !isTypedOver && !overLater)
+      .map(({ mark, isInHistory }) => isInHistory ? `${mark}, which was in a history` : mark);
+  }
+
+  private async everyText(): Promise<string> {
+    const all: string[] = [];
+    for (const device of this.devices) {
+      await this.use(device);
+      all.push(...(await this.textsHere()).map(({ text }) => text));
+    }
+    for (const body of (await this.onServer()).values()) if ('content' in body) all.push(body.content);
+    return all.join('\n');
+  }
+
+  /** What the server holds, opened, by `kind id` */
+  async onServer(): Promise<Map<string, Body>> {
+    const all = new Map<string, Body>();
+    for (const [name, { item }] of this.server.vaultOf(this.devices[0].account).items) {
+      const opened = await openSealed({ ...item, data: new Uint8Array(base64ToArrayBuffer(item.data)) } as SealedItem as Parameters<typeof openSealed>[0], this.keys);
+      if (!opened.ok) throw new Error(`the server's ${name} doesn't open: ${opened.refusal.reason}`);
+      all.set(name, opened.body);
+    }
+    return all;
+  }
+
+  /** The same of this device, but for what it never sends */
+  async bodies(): Promise<Map<string, Body>> {
+    const db = getDB();
+    const all = new Map<string, Body>();
+    for (const note of await this.allNotes()) all.set(`note ${note.id}`, asRead(await bodyOfNote(note, this.keys)));
+    for (const version of await db.getAll(STORES.NOTE_VERSIONS) as NoteVersion[]) {
+      if (!version.versionKey.includes(':local:')) all.set(`version ${version.versionKey}`, asRead(await bodyOfVersion(version, this.keys)));
+    }
+    for (const search of await db.getAll(STORES.SAVED_SEARCHES) as SavedSearch[]) all.set(`search ${search.id}`, asRead(await bodyOfSearch(search, this.keys)));
+    return all;
+  }
+
+  /** The files that something names here, those of them that a note does, and those that are stored */
+  async files(): Promise<{ named: Set<string>; inNotes: Set<string>; stored: Set<string> }> {
+    const db = getDB();
+    const states = await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[];
+    const keysOf = (all: { attachments?: Attachment[] }[]) => all.flatMap(({ attachments }) => (attachments ?? []).map(({ data }) => data));
+    const inNotes = keysOf([...await this.allNotes(), ...states.map(({ conflictData }) => ({ attachments: conflictData?.serverAttachments as Attachment[] | undefined }))]);
+    return { named: new Set([...inNotes, ...keysOf(await db.getAll(STORES.NOTE_VERSIONS))]), inNotes: new Set(inNotes), stored: new Set((await db.getAllKeys(STORES.ATTACHMENTS)).map(String)) };
+  }
+
+  /** Every record of the vault, as it is stored */
+  async dump(): Promise<string> {
+    const db = getDB();
+    const all: unknown[] = [];
+    for (const name of db.objectStoreNames) if (name !== STORES.ATTACHMENTS) all.push(name, await db.getAllKeys(name), await db.getAll(name));
+    return JSON.stringify(all);
+  }
+}
