@@ -292,7 +292,7 @@ To go into SECURITY.md in place of today's list:
 
 1. The fixtures, and the format in each client, unused.
 2. The server's new routes. Old ones keep working, so `main` stays releasable.
-3. Sync in web, iOS and the TUI, behind a build-time switch that is off.
+3. Sync in web, iOS and the TUI. (Decided during this stage: there is no build-time switch in the clients. A device syncs this way once it has joined, and nothing joins one before the next stage. The server's `SEALED_SYNC` is the only setting.)
 4. Moving, joining and the interface.
 5. One final change turns it on everywhere, the server's `SEALED_SYNC` setting included, which until then refuses a move and a first key, and refuses the old routes. Documentation goes with it: `sync-protocol.md`, `SYNC-SPEC.md`, `SECURITY.md`, `ARCHITECTURE.md`, the READMEs.
 

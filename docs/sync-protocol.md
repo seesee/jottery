@@ -299,7 +299,7 @@ A deletion for a note the server doesn't have is ignored. No tombstone is record
 
 A note this device sends although nothing in it is unsent, as in a full sync or the first sync with an account, doesn't count. The first sync of iOS and the TUI sends the whole vault without marking any of it as unsent. The TUI doesn't send the notes in its bin that were deleted elsewhere.
 
-**A restored note isn't an unsent edit.** On iOS and the TUI, restoring a backup on a device that has never synced marks nothing as edited. When the device is then linked, a note deleted for good since the backup goes to the bin, one the server never had is uploaded, and one edited after the restore outlasts its deletion. The table below has the other cases.
+**A restored note isn't an unsent edit.** On iOS and the TUI, restoring a backup on a device that has never synced marks nothing as edited, but for what was unsent when the backup was made and had synced before. When the device is then linked, a note deleted for good since the backup goes to the bin, one the server never had is uploaded, and one edited after the restore outlasts its deletion. The table below has the other cases.
 
 On iOS every note still becomes unsent when the vault is encrypted again under another key: when the user agrees to merge it into an account whose key differs, and when the password is changed on an old vault that has no wrapped key. Notes deleted for good on another device, if this one hasn't heard of it yet, then come back on every device.
 
@@ -307,7 +307,11 @@ It keeps the note with its versions and attachments, and pushes it, so that it r
 
 The server takes the note back only if its `modifiedAt` is later than the deletion. If it isn't, the client sets `modifiedAt` to the time it keeps the note, or to just after the deletion if its own clock is behind that, but never to more than 24 hours ahead of its own clock, and **that becomes the note's modified time everywhere**. A `deletedAt` more than 24 hours ahead of the server's clock (`syncedAt` in the pull) is the exception: any edit beats it, and the server refuses a note dated that far ahead, so the client goes by the server's time instead. Nothing else changes: no version is stored, and the hashes stay as they are, because the server has no copy to compare them with. The note goes with the next push and is then an ordinary note. If it's deleted again, later still, the same happens again. `skippedDeleted` doesn't say when the note was deleted, only that it wasn't before the `modifiedAt` that was sent. So if that is all a client hears, and its clock is behind the deletion, the note is refused until the clock passes it. A note in conflict is kept as it is, for the user to resolve. The client remembers the deletion with the conflict, and whichever side the user keeps is dated and pushed in the same way. The exception is keeping the server's side of a note that is in the bin here, which isn't pushed. Keeping this device's side pushes a note in the bin too. If the server accepts the note while its conflict still waits, because the note here is later than the deletion, iOS ends the conflict and puts the server's side into the note's history.
 
-The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause. If the note has gone all the same by the time the editor saves, the text and tags go into a new note, and the user is told. The same if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. If the stored copy can't be read any more, as when a device with another master key had sent it, the text goes into a new note too, and that copy stays as it is. A save that changes nothing doesn't write the note, or mark it as unsent.
+The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause.
+
+**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. The same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual. On web and in the TUI the text also goes into a new note if the stored copy can't be read any more, as when a device with another master key had sent it, and that copy stays as it is. In the TUI so does text that a lock of the vault couldn't save, if the note was changed by the time the vault is unlocked.
+
+A save that changes nothing doesn't write the note, or mark it as unsent.
 
 A note with nothing unsent is removed. Putting a note in the bin isn't a change that outranks a deletion, so a binned note is removed too if that is all that's unsent. One with another unsent change is kept as above, in the bin.
 
@@ -318,8 +322,8 @@ The clients also differ in these:
 | | Web | iOS | TUI |
 |---|---|---|---|
 | Many deletions at once | Past 10 live notes or a quarter of the vault, whichever is more, holds them in the bin and says so | Moves them to the bin. If one sync moved 10 or more, it says so and offers to put them back | Asks first if 10 or more notes would go, counting the last 24 hours. If the user says no, they are dated and pushed like a note with an unsent change |
-| History sent with a note that comes back (the server drops it with the note) | All of it, as with every push | All of it, as with every push, except versions that only exist on that device | All of it, if the device heard of the deletion. If its edit was already later, the push brings the note back without the device hearing, and only versions not sent before go |
-| What counts as unsent after restoring a backup | What was unsent when the backup was made | Nothing if the device has never synced, otherwise every restored note, so one deleted for good since the backup comes back on every device | Nothing if the device has never synced, otherwise the notes modified since its last sync. An older one deleted for good since the backup stays on this device only |
+| History sent with a note that comes back (the server drops it with the note) | All of it, as with every push | All of it, as with every push, except versions that only exist on that device | All of it, except versions that only exist on that device, if the device heard of the deletion. If its edit was already later, the push brings the note back without the device hearing, and only versions not sent before go |
+| What counts as unsent after restoring a backup | What was unsent when the backup was made | If the device has never synced, what was unsent when the backup was made and had synced before. Otherwise every restored note, so one deleted for good since the backup comes back on every device | What was unsent when the backup was made and had synced before, and, if the device has synced, the notes modified since its last sync. An older one deleted for good since the backup stays on this device only |
 
 ## Other endpoints
 
@@ -490,6 +494,8 @@ The inbox token routes, `POST`, `DELETE` and `GET /status` under `/api/v1/user/i
 
 `versionKey` (`<noteId>:<version>`), `noteId`, `version`, `createdAt`, `syncedAt`, `content`, `tags`, `attachments` and `reason` are required. `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash` and `parentHash` are optional. A version is only stored if its note was accepted in the same push.
 
+A client sends only versions whose key is made from their number. Any other stays on the device, as here a version is known by its number: one with a UUID, from a sealed account, a backup or, on web, a JSON import that replaced the note, which waits until the device joins such an account, and [those that are never sent](#versions-that-are-never-sent).
+
 ### Saved search
 
 `id`, `name`, `query`, `order`, `createdAt`, `modifiedAt`, `deleted` and `version` are required, and `deletedAt` is optional. Conflicts are last-write-wins on `modifiedAt`. Ids are unique per user.
@@ -509,7 +515,7 @@ To adopt these additions, a client needs to:
 
 ## Version 2, not yet in use
 
-The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
+The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. Web, iOS and the TUI have the code to sync with it, but nothing in them can join a sealed account yet. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
 
 **A server lets no account in unless its operator has turned that on** (`SEALED_SYNC`, off by default). Until then the state of every account can be read, but a [first key](#the-wrapped-key) and a [move](#moving-an-account) get 403 with `code: "sealed_sync_off"`. An account that already has a sealed vault goes on as before, except that it can't replace its key.
 
@@ -520,6 +526,8 @@ This section is what the server does: routes, fields, limits and refusals. For t
 - [sync-rules-fixture.json](sync-rules-fixture.json): what a client does with each pulled item.
 - [sealed-body-fixture.json](sealed-body-fixture.json): the fields inside a sealed item, and which bodies a client refuses.
 - [sealed-chain-fixture.json](sealed-chain-fixture.json): what a change does to a chain of revisions, and what a client does with a pulled version.
+- [sealed-convert-fixture.json](sealed-convert-fixture.json): what each item of version 1 becomes when its account moves, to the byte.
+- [sealed-join-fixture.json](sealed-join-fixture.json): what a device that joins does with what it has from before, and how it finds out what the account is.
 
 ### Conventions of version 2
 
@@ -705,6 +713,18 @@ The copies in one reply take at most 16 MiB of counted size, except that the fir
 
 **`missingBlobs`** covers the accepted items only, including those held already. The list is complete only if it has **fewer than 1,000** ids. Otherwise upload what you hold of those, and if you uploaded any, push the same items again, which changes nothing and gives the next ones. If you hold none of them, the same push would only give the same ids: push fewer of the items at a time to see the others. Always act on the list: it is how a server that has lost a file gets it back.
 
+#### Versions that are never sent
+
+A version whose key is `<noteId>:local:<UUID>` stays on the device that made it. No client sends it, by either version of the protocol. Otherwise it is in the note's history like any other. Which versions these are differs:
+
+| Client | Made before joining a sealed account | Made once joined |
+|---|---|---|
+| Web | None | This device's copy of a note, if the one that replaces it is so much newer that its full chain of 50 has nothing of this one's. Nobody can tell then whether the others had it |
+| iOS | Any state that the server hasn't had, or whose number is taken, and what a restored backup replaces. If the server later takes that very state, the version gets its number and is sent | As web |
+| TUI | A state whose number another version of the note has, and what a restored backup replaces | As web |
+
+One made before joining isn't sent afterwards either. iOS and the TUI leave these versions out of a backup; web puts them in.
+
 #### What counts towards the quota
 
 Only on a server that enforces quotas (`ENFORCE_STORAGE_QUOTA`). A push may not take the account's storage past its quota:
@@ -785,6 +805,7 @@ Returns one [item](#items), for a client whose copy didn't open. Refusals: 400, 
 ```
 PUT /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>            (bulk)
 GET /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>            (bulk)
+HEAD /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>           (bulk)
 ```
 
 The body, each way, is the sealed file as raw bytes, `application/octet-stream`. The id has the limits of an item's `id`. A file is at least 29 bytes, and at most the account's upload limit, up to the server's largest request.
@@ -799,6 +820,8 @@ The body, each way, is the sealed file as raw bytes, `application/octet-stream`.
 | 507 `storage_quota_exceeded` | |
 
 `GET` answers 200 with the file, 400, 404 if the server hasn't got it, or 409 `vault_changed`. A 404 isn't a removed attachment: another device may still be uploading it.
+
+`HEAD` answers as `GET` does, without the body: 200 if the server has the file, with its length in `Content-Length`, and 404 if not. It says whether a file is there without fetching it, which iOS uses in vault health. A proxy may refuse it with 405; `GET` then says the same.
 
 - A file may be sent before or after the items that name it.
 - **A late file.** When a new file arrives that live items already name, versions included, the server moves those items to the end of the sequence, so every device gets them again on its next pull and can fetch the file. They are otherwise unchanged. It also sends a [live event](#live-events), and the commit of a move notices.
@@ -922,6 +945,8 @@ For each page:
 If the record is lost, or may not match the cursor, begin again from `""` with an empty one and send everything again. That does no harm.
 
 **What can't be converted.** An item that doesn't open, that has an id which isn't allowed here, or that is over a limit by itself even with its [ancestors cut](#items), is recorded as such, and the move goes on. So is a file that doesn't open or is too large. At the end the device says how many there are, and leaves them behind only if the user agrees. The versions of such a note are sent all the same.
+
+**A note whose `modifiedAt` can't be read** gets its `createdAt` instead, and that is accepted to have one effect: a deletion of that note from before, still waiting on a device that joins, is then compared with the earlier date and can win over a later edit, where version 1 would have kept the note.
 
 **A kind you don't know** can't be converted, because its body may hold what only a newer client knows how to seal again. Stop: [give the move up](#giving-up) and tell the user to update Jottery on this device.
 

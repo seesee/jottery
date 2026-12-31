@@ -409,10 +409,10 @@ The TUI's export also includes notes in its recycle bin, marked `deleted: true` 
 When a note in the file has the same id as one you already have, you choose what happens:
 
 - **skip** (the default on web and iOS): keep yours
-- **replace**: take the file's copy. In the web and iOS apps, what the note held before goes into its version history. In the web app, what the file brought goes there too. The web app leaves a note alone whose stored text can't be read, and says so
+- **replace**: take the file's copy. What the note held before goes into its version history. In the web app, what the file brought goes there too. The web app and the TUI leave a note alone whose stored text can't be read, and say so
 - **merge**: keep yours, and add the file's copy as a new note
 
-The TUI also offers **newer**, its default: take the file's copy if it is newer (`jottery import --strategy`).
+The TUI also offers **newer**, its default: take the file's copy if it is newer, as with replace (`jottery import --strategy`).
 
 Imported attachments can get new ids. When the file gives an attachment's `id`, `attachment:<id>` references in the note's text are changed to match. Files from older versions have no `id`, and import as before.
 

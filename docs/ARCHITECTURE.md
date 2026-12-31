@@ -87,6 +87,22 @@ A blob the server refuses as too large by itself is named to the user and held b
 
 Settings (themes, colour names, shortcuts) are not synced.
 
+### Two ways to sync
+
+What is described above is how every device syncs. The clients also contain a second way, **sealed sync**, in which a note goes to the server with all its fields as one encrypted item, which the server can't alter, swap or forge. [SECURITY.md](../SECURITY.md#sealed-sync-not-switched-on) says what that protects and what it doesn't. **It isn't switched on.** A server lets no account in unless its operator sets `SEALED_SYNC`, and nothing in any client's interface can join an account yet, or move one over. Until that is built, sealed sync runs only in the tests.
+
+| | Today's sync | Sealed sync |
+|---|---|---|
+| Routes | `/api/v1` | `/api/v2`; sign-in, devices, the inbox and live events stay under `/api/v1` |
+| Used by | Every device | A device that has **joined** a sealed account, which means that it holds the account's sync key, encrypted under its vault's master key |
+| Key | The vault's master key | A sync key for each account, separate from the key of the device's own vault |
+| Unit | Encrypted fields beside plaintext ones | A note, version, saved search or deletion, sealed whole. A file is sealed by itself |
+| Revisions | `contentHash`, worked out from what the note holds | `contentHash`, a random token made at every change |
+
+A client chooses once, as a sync starts, by whether the device has joined: `syncNow` in `src/lib/services/syncService.ts` on web, `Services/SyncService.swift` on iOS and `sync_vault` in `tui/src/ui/operations/sync.rs` in the TUI. The sealed sync itself is in `sealed*.ts`, `Sealed*.swift` and `tui/src/sealed_sync/`. It never goes back to today's sync for a device that has joined. Each device's own vault is stored as before, whichever way it syncs.
+
+[The design](superpowers/specs/2026-12-30-sealed-sync-design.md) has the reasons and the format, and ["Version 2" in sync-protocol.md](sync-protocol.md#version-2-not-yet-in-use) the server's side.
+
 ## Shared contracts
 
 The contracts in `docs/` define behaviour clients must share. Each client's suite reads them from `docs/`, not from a copy, so a new case reaches every client:
@@ -99,13 +115,15 @@ The contracts in `docs/` define behaviour clients must share. Each client's suit
 | [drawing-merge-fixture.json](drawing-merge-fixture.json) | "Keep both drawings" in a conflict: the merged text, its attachments, and when the choice is offered | web `drawingMerge.fixture.test.ts`, iOS `DrawingMergeFixtureTests.swift` |
 | [drawing-version-fixture.json](drawing-version-fixture.json) | The changed pages of a version of a Drawing note: which are marked, and how many were changed and removed | web `versionPages.test.ts`, iOS `VersionPagesFixtureTests.swift` |
 | [sealed-item-fixture.json](sealed-item-fixture.json) | The sealed sync format: keys, items, files, revision ids, wrapped sync keys and what must be refused. Written by `node scripts/sealed-item-fixture.mjs`, never edited by hand | web `sealedFormat.test.ts`, TUI `src/crypto/sealed.rs`, iOS `SealedItemFixtureTests.swift` |
-| [sync-rules-fixture.json](sync-rules-fixture.json) | What a client does with one pulled item, given what the device holds. Edited by hand | web `pullRules.test.ts`, TUI `src/pull_rules.rs`, iOS `PullRulesFixtureTests.swift` |
+| [sync-rules-fixture.json](sync-rules-fixture.json) | What a client does with one pulled item, given what the device holds. Edited by hand | web `pullRules.test.ts`, TUI `src/pull_rules.rs`, iOS `PullRulesFixtureTests.swift`. Again through the real store: web `sealedRules.test.ts`, TUI `src/sealed_sync_tests/rules.rs`, iOS `SealedSyncPullTests.swift` |
 | [sealed-body-fixture.json](sealed-body-fixture.json) | The JSON inside a sealed item: every field with its default, what each body is read as, and what is refused. Edited by hand | web `sealedClientFixtures.test.ts`, TUI `src/sealed_fixtures.rs`, iOS `SealedClientFixtureTests.swift` |
 | [sealed-chain-fixture.json](sealed-chain-fixture.json) | What a change, a settled conflict or a repair does to a revision chain, and what becomes of a pulled version. Edited by hand | the same three |
+| [sealed-convert-fixture.json](sealed-convert-fixture.json) | What each item of version 1 becomes when its account moves to sealed sync, to the byte. Edited by hand | web `sealedConvert.test.ts`, TUI `src/sealed_convert.rs`, iOS `SealedConvertFixtureTests.swift` |
+| [sealed-join-fixture.json](sealed-join-fixture.json) | Joining a sealed account: the tokens of old items, what goes up after the first pull, old deletions, and what a device finds the account to be. Edited by hand | web `sealedJoinRules.test.ts`, TUI `src/sealed_join_rules.rs`, iOS `SealedJoinFixtureTests.swift` |
 | [backup-format.md](backup-format.md) | The encrypted `.jottery-backup` file | web `backupService.crossclient.test.ts` restores real iOS, TUI and Android backups; iOS restores the TUI's and Android's |
 | [ink-format.md](ink-format.md), [ink-fixture/](ink-fixture/cases.json) | The drawing file: a PNG with its pen strokes in a chunk | web `ink/src/fixture.test.ts` and `inkCodec.test.ts`, iOS `InkFixtureTests.swift` through its drawing page |
 
-No released client uses the sealed sync format or its rules yet. They are set out in [the design](superpowers/specs/2026-12-30-sealed-sync-design.md).
+The five `sealed-…` fixtures and `sync-rules-fixture.json` are the contract of [sealed sync](#two-ways-to-sync), which isn't switched on. No released client uses the format or its rules yet.
 
 Change behaviour in one client and you change the contract: update the fixture, and make every client pass it.
 
@@ -116,13 +134,32 @@ Decided in December 2026 so that the clients agree:
 - **Tags** keep the case they were typed in. Two tags that differ only in case are the same tag: adding one when the other is there does nothing, for a single add and a bulk add.
 - **Titles.** A `t:` or `title:` tag gives the title. Otherwise it is the first non-empty line, with leading `#`s and every `**`, `__`, `*`, `_` and backtick removed, trimmed. If that line is nothing but one image, `![label](…)`, or one attachment link, `[label](attachment:…)`, the title is its label, trimmed, with nothing else removed but the escapes of brackets and backslashes. A bracket in the label must be escaped, or the line is an ordinary one; an empty label counts as an empty line, so the next one is tried. This is what names a Drawing note after its first page. The same title is used for `[[wiki links]]` (matched ignoring case), alphabetical sort and display. iOS may cut it to 80 characters for display only.
 - **Search modifiers.** `category:` takes one word, or a quoted name (`category:"Work Stuff"`). Two `color:` terms are ORed. Only the whole tokens `archived`, `archived:true` and `archived:false`, outside quotes, are the archive modifier; `archive`, `#archive`, `-archive` and quoted text are ordinary search terms. Modifiers never join a `|` group.
-- **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`). Before a note is replaced, web and iOS put what it holds into its history, unless a version there has it; the TUI doesn't. Web puts the imported contents there at the same time, so that the next edit, here or on another device, can't take them away. Until the device joins a sealed account, the version of what is replaced has a UUID as its key and stays on that device, where its number is in no other version's way. The version of the imported contents is sent like any other if the note's history there has no version with a number for its key. If another device then gives the same number to a version of its own at the same time, each device keeps only its own, as with any edit in today's sync. Otherwise that version has a UUID and stays too: if somebody types over the import on another device first, only the device that imported has the imported text in its history. Web and the TUI don't replace a note that is here but can't be read, and report it. An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
+- **Import** skips any entry with `deleted: true` (the TUI's export includes binned notes; the web, iOS and TUI importers don't bring them back). Every client offers skip, replace and merge; the default is skip on web and iOS and `newer` in the TUI (`jottery import --strategy`). Before a note is replaced, every client puts what it holds into its history, unless a version there has it. Only web puts the imported contents there at the same time, so that the next edit, here or on another device, can't take them away. Until the device joins a sealed account, what becomes of the version of what is replaced differs. On web it has a UUID as its key and stays on that device, where its number is in no other version's way. On iOS it is sent if the server has had that state, and in the TUI like the version that an edit makes; on both it stays on the device if another version has its number. On web, the version of the imported contents is sent like any other if the note's history there has no version with a number for its key. If another device then gives the same number to a version of its own at the same time, each device keeps only its own, as with any edit in today's sync. Otherwise that version has a UUID and stays too: if somebody types over the import on another device first, only the device that imported has the imported text in its history. Web and the TUI don't replace a note that is here but can't be read, and report it. An importer that stores an attachment under a new id rewrites the note's `attachment:<id>` references; an `id` that isn't a UUID counts as absent.
 - **Duplicating** a note never pins the copy.
 - **A permanent deletion from another device** never removes a note with unsent changes: the unsent change wins, and the note stays and is pushed back to the other devices, given a date after the deletion if it hasn't one. Putting a note in the bin doesn't count as such a change ([sync-protocol.md](sync-protocol.md#what-a-client-does-with-a-deletion)).
+- **Text typed into a note that goes meanwhile** isn't lost. If another device deletes the note while somebody types in it, what was typed goes into a new note with its tags and files, and the user is told. The same happens if another device locks or archives it: the old note stays as it arrived, and the new one is neither locked, archived nor pinned ([sync-protocol.md](sync-protocol.md#what-a-client-does-with-a-deletion)).
 - **Drawing conflicts.** "Keep both drawings" keeps the local text and order of pages, and applies to it what the server's side did to the drawings since the common ancestor: a page redrawn, added, renamed or deleted on one side only takes that change, a page redrawn on both sides is there twice, the local one first, and a redrawn page is kept even if the other side deleted it. Without an ancestor, the result is the local text followed by the drawings that only the server's side has. Web and iOS offer it on the conflict screen when both sides can be read and don't name the same drawings; the TUI doesn't. The rules in [drawing-merge-fixture.json](drawing-merge-fixture.json) are the full statement.
 - **Drawings in version history.** Web and iOS show an old version of a Drawing note as its pages, with the changed ones marked by the rules in [drawing-version-fixture.json](drawing-version-fixture.json), and an old version of a Markdown note as its preview. Each compares a version with the entry shown next below it in its own list. The two lists are ordered differently (web by version number; iOS by time, and it also lists versions that exist only on the device), so the clients agree on how two versions are compared, not on which two. Only the pictures that a preview draws are fetched. A fetched file is stored on the device and old versions aren't pruned, so browsing them adds to local storage. A page opens read-only, in the canvas on web and in Quick Look on iOS. Web makes every link in a version's preview inert; on iOS an external link still opens when tapped, as in a locked note's preview. Restore is unchanged and takes the whole note. History made on web carries the reason `manual-sync` whatever the cause, so it reads "Saved"; the more exact labels appear on versions made by iOS.
 - **Colour names and tag colours** travel in JSON exports (`settings.colorPalette` and `settings.tagColors`, in the web's shape) and in backups' `settings` batch, between all three clients. They are not synced through the server.
 - **Restoring a backup**: web replaces the vault, and only when there isn't one yet; iOS and the TUI merge into the vault they open. This difference is intended.
+
+### Rules of sealed sync
+
+These hold for a device that has joined a sealed account, which none can yet. Where a fixture is named, it has the cases; the rest is tested in each client.
+
+- **What a pulled item does** goes by [sync-rules-fixture.json](sync-rules-fixture.json). An item that doesn't open, or isn't what it says, is never applied: the copy here stays, the item is recorded, and the sync goes on. Only what is sealed counts, whatever the server says beside it.
+- **Every change makes a new token**, the bin and flags included, but not the preview, which is each device's own. A save that changes nothing makes none. A chain has at most 50 ([sealed-chain-fixture.json](sealed-chain-fixture.json)).
+- **Fields that a client doesn't know** are kept, and sent back when it changes the item ([sealed-body-fixture.json](sealed-body-fixture.json)).
+- **New versions** have a UUID as their id. If another version already has the id, on the server or here, this device's gets a new one, so neither is lost. One whose key starts with `<note id>:local:` stays on its device ([which these are](sync-protocol.md#versions-that-are-never-sent)).
+- **One token with two contents**: the server's copy is taken if nothing is unsent here. If that changes a note's text, the old text goes into its history under a new token.
+- **A note that waits in a conflict**, or is only held for another device's deletion, isn't pushed.
+- **Saved searches** conflict without a question: the later `modifiedAt` wins.
+- **A full pull** is made every 30 days, whatever the cursor says, to find what a server left out. A note that the server has in an older state is then sent again, if that state is among the note's last 50 changes. A device can't tell that anything older is old, and [takes it](../SECURITY.md#what-a-server-can-do-that-no-client-can-see). One that it had said it took, and now lacks altogether, isn't.
+- **An item or file that the server refuses** for itself, for its size say, is held back while everything else syncs, and tried again when it changes or after a day.
+- **A device can't join while today's sync runs**, and a sync that ends after its account was left stores nothing about it, neither its time nor its cursor.
+- **Restoring a backup into a joined vault** (iOS and the TUI). Which notes it replaces is each client's own rule, as in [backup-format.md](backup-format.md#restoring). A note the vault lacks keeps the backup's token. One that replaces a different state here is a change on top of it: what was here goes into the history, and if the server has moved on it is a conflict. But if the backup's state was itself built on the one here, it keeps its token, and only the TUI puts what was here into the history. The same state under the same token changes nothing.
+
+### Undecided
 
 Still different, waiting for a decision: web can't select pinned or locked notes for bulk actions, while iOS and the TUI can.
 
@@ -139,7 +176,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | Archive, unarchive | ✓ | ✓ | ✓ | iOS pin, lock and archive don't advance the content hash, so an edit elsewhere can undo them |
 | Duplicate | ✓ | ✓ | ✓ | The copy is never pinned |
 | Recycle bin, 30-day purge | ✓ | ✓ | ✓ | Purged at unlock, by the device's clock |
-| Version history, restore | ✓ | ✓ | ✓ | On iOS, history of states that were never synced stays on the device and is not in backups |
+| Version history, restore | ✓ | ✓ | ✓ | Some versions stay on the device: on iOS those of states that were never synced, in the TUI those whose number another version has, on both what a restored backup replaced, and on web, until it joins a sealed account, what an import replaced ([which](sync-protocol.md#versions-that-are-never-sent)) |
 | Drawings and Markdown previews in version history | ✓ | ✓ | ✗ shows the text | Changed pages follow `drawing-version-fixture.json` |
 | Note info | ✓ | ✓ | ✓ | |
 | Copy content | ✓ | ✓ | ✓ `o`, OSC 52 | TUI refuses notes over 100,000 bytes |
@@ -187,7 +224,7 @@ Web, iOS and TUI, as of December 2026. Android is parked and not covered. `✓` 
 | **Data** | | | | |
 | Export all (JSON 1.0) | ✓ | ✓ | ✓ CLI | TUI includes binned notes; importers skip them |
 | Import with a strategy | ✓ skip, replace, merge | ✓ skip, replace, merge | ✓ newer, skip, replace, merge | Default skip, skip, newer |
-| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | iOS leaves out history that was never synced |
+| Backup (format 3.0) | ✓ | ✓ | ✓ CLI | iOS and the TUI leave out the [versions that are never sent](sync-protocol.md#versions-that-are-never-sent); web has the whole history |
 | Restore at first run | ✓ | ✓ | ✓ CLI | |
 | Restore into an existing vault | ✗ | ✓ merges | ✓ CLI, merges | |
 | Colour settings in a backup | ✓ all settings | ✓ names and tag colours | ✓ | |

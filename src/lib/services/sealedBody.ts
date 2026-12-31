@@ -275,6 +275,8 @@ const FIELDS = { note: NOTE, version: VERSION, search: SEARCH, deletion: DELETIO
 
 // ---------------------------------------------------------------- Reading
 
+const byName = ([a]: [string, unknown], [b]: [string, unknown]): number => (a < b ? -1 : 1);
+
 function isObject(value: JsonValue): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -289,7 +291,14 @@ function readFields<F extends Fields>(fields: F, { ...rest }: JsonObject): Value
     }
     delete rest[field];
   }
-  return { ...(read as Values<F>), extra: rest };
+  return { ...(read as Values<F>), extra: sorted(rest) as JsonObject };
+}
+
+/** With the fields sorted by name, at every depth: they are compared and stored as text, and each client writes its own order */
+function sorted(value: JsonValue): JsonValue {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (!isObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).sort(byName).map(([field, inner]) => [field, sorted(inner)]));
 }
 
 const badField = (field: string) => new RefusedBody({ reason: 'field', field });
@@ -385,15 +394,16 @@ export async function readBody(
 /** A body of this device's as every client reads it. Throws as writeBody does */
 export const asRead = <Own extends NoteBody | VersionBody | SearchBody>(body: Own): Own => decode(body.type, writeBody(body)) as Own;
 
-/** Fields not known here, written back. They can't stand in for a known one that is absent */
+/**
+ * Sorted by name, as the TUI and iOS write them: docs/sealed-convert-fixture.json has the bytes.
+ * Fields not known here are written back. They can't stand in for a known one that is absent.
+ */
 function writeFields(fields: Fields, { extra, ...values }: Extra): Record<string, unknown> {
   const known = values as Record<string, unknown>;
   const unknown = Object.entries(extra).filter(([field]) => !Object.hasOwn(fields, field));
-  return {
-    // stringify leaves out what is undefined
-    ...Object.fromEntries(Object.keys(fields).map(field => [field, known[field]])),
-    ...Object.fromEntries(unknown),
-  };
+  // stringify leaves out what is undefined
+  const written = [...Object.keys(fields).map((field): [string, unknown] => [field, known[field]]), ...unknown];
+  return Object.fromEntries(written.sort(byName));
 }
 
 /** Half a surrogate pair, which no client would read back, becomes U+FFFD */

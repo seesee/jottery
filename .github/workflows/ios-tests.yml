@@ -8,7 +8,9 @@ on:
       - 'webview-bundles/**'  # The app ships webview-bundles/dist, and tests load it
       - 'ink/**'  # The drawing format, which the app reaches through webview-bundles
       - 'docs/ink-fixture/**'  # Drawing files, shared with web
-      - 'docs/*-fixture.json'  # Shared with the other clients: search-query, note-title, drawing-note, drawing-merge, drawing-version, sealed-item, sync-rules, sealed-body and sealed-chain
+      - 'tui/tests/fixtures/**'  # Backups by other clients, which the tests restore
+      - 'android-native/app/src/test/resources/backup/**'
+      - 'docs/*-fixture.json'  # Shared with the other clients: search-query, note-title, drawing-note, drawing-merge, drawing-version, sealed-item, sync-rules, sealed-body, sealed-chain, sealed-convert and sealed-join
       - '.github/workflows/ios-tests.yml'
   workflow_call:  # Run before publishing, from build-multiarch.yml
   workflow_dispatch:  # Manual trigger

@@ -1,0 +1,647 @@
+{
+  "description": [
+    "Joining a sealed account: what a device does with what it holds from before, and what it finds the account to be. Run by the web client (src/lib/services/sealedJoinRules.test.ts), the TUI (tui/src/sealed_join_rules.rs) and iOS (JotteryTests/SealedJoinFixtureTests.swift). The expected tokens were worked out apart from the clients' code. No released client uses these rules yet.",
+    "WORDS. As in docs/sync-rules-fixture.json: unsent is that the device has something of the item that no server has accepted, and includes an item that none ever accepted and the local side of a conflict that isn't settled. onlyBinned is that putting the note in the bin is its only unsent change. deletedElsewhere is that this device carried out another's deletion and still holds the note in the bin. A search is never onlyBinned or deletedElsewhere. acceptedToken is the hash that a server accepted last, or that was taken from one.",
+    "TOKENS (tokenBeforeJoining). The token that an item from before gets if it has no hash of its own, or null: it keeps the one it has. It is the token that moving the account gave the server's copy (docs/sealed-convert-fixture.json, 'TOKENS', which has the dates too), so that two devices with the same old item agree. 'date' is the modifiedAt of a note or a search, the createdAt of a version, whose id is its key, and the deletedAt of a deletion, whose kind is that of what was deleted, as this device has it stored. null as well if none can be made, as from a date with a line feed: nothing may stop joining, and the item goes on without.",
+    "ITEMS, BEFORE THE PULL (prepareToJoin). 'prepared' is what the item gets before the first pull, or null: nothing. Every unsent item gets a new token, newToken here and a random one in a client, on top of its chain, because a change from before may not have moved its hash. A parentHash, an acceptedToken and entries of the chain that are no tokens are left out. One without a hash first gets its tokenBeforeJoining. Then it is 'extend' of docs/sealed-chain-fixture.json. An item with nothing unsent keeps what it has, a hash or none, and is then taken from the server if that has it.",
+    "ITEMS, AFTER THE PULL (afterFullPull). Once the pull from the beginning got to its end: 'upload', the item becomes unsent, or 'leave'. What the pull brought is left alone, whatever the item is: that was decided as it came. Brought means that the server has something under that kind and id: the item, a deletion of it, or one that couldn't be verified, which is reported and not written over. 'notBrought' is what happens to one that the pull didn't bring: it is uploaded, as the server may have lost it or the move left it behind, unless it is held only because another device deleted it. An item that is unsent already stays so, and in a conflict it waits for its user as before. One to upload that has no hash first gets its tokenBeforeJoining. These are rows 8 and 9 of docs/sync-rules-fixture.json. Versions and files aren't asked about: joining makes them all unsent.",
+    "OLD DELETIONS (settleOldDeletion). A deletion that waited to be sent when the device joined, and so has no token. One with a token goes by docs/sync-rules-fixture.json. It is settled when the pull brings something for its kind and id, or once the pull has got to its end without: 'absent'. 'send' it, with 'chain' as its own: the first entry is its token, which is its tokenBeforeJoining, and then comes the chain of the server's item, without that token and cut to 50 in all. Or 'drop' it, forgetting it, and then the server's item is treated like any that is new here. It is sent if the item's modifiedAt isn't later, as instants and to the nanosecond, with the dates read as in docs/sealed-convert-fixture.json. If either can't be read, the item stays: a deletion can be made again, and a note can't. 'gone': the server has a deletion already. 'unverified': the server's item didn't open. chain starts with the item's own token.",
+    "SITUATIONS (situation). What the account is to this device. vault is the answer to GET /api/v2/vault, or null for a server that has no version 2 and still accepts the device's key. device is what is known here: hasSynced, whether this device has ever synced this account, in either way; generation and keyId, of the sealed copy that it has joined, or null; highestGeneration, the highest ever seen for this account, 0 for none; pendingKeyId, of the key that a move of this device saved, or null. Tested in this order: 'oldServer', no version 2. 'lowerGeneration', the vault's generation is below the highest seen or the one joined, whatever the state. 'committed', the vault has the pending key. 'current', it is ready with this device's generation and key. 'needsKey', ready otherwise. 'needsUpgrade', legacy. 'serverEmpty', empty, and this device has synced it. 'newAccount', empty, and it hasn't. Neither a move nor sealedSync changes the name; they decide what is offered. While sealedSync is false, a serverEmpty at generation 0 and a newAccount sync as before."
+  ],
+  "syncKey": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+  "newToken": "mKRywDiFmdicb8klJZEdug",
+  "tokens": [
+    {
+      "name": "a note with a hash keeps it",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY="},
+      "token": null
+    },
+    {
+      "name": "one with a token does too",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "EVB6Di9eadXfpApiob17bg"},
+      "token": null
+    },
+    {
+      "name": "a note without a hash, by its modifiedAt",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null},
+      "token": "V48L4F37LtINeF4mNw9SWQ"
+    },
+    {
+      "name": "the same, in the bin or not, on a device that writes the date otherwise",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250000+00:00", "contentHash": null},
+      "token": "V48L4F37LtINeF4mNw9SWQ"
+    },
+    {
+      "name": "the microseconds that only the TUI keeps change nothing",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250999Z", "contentHash": null},
+      "token": "V48L4F37LtINeF4mNw9SWQ"
+    },
+    {
+      "name": "an empty hash is none",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": ""},
+      "token": "V48L4F37LtINeF4mNw9SWQ"
+    },
+    {
+      "name": "a hash that is no token is none",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "abc"},
+      "token": "V48L4F37LtINeF4mNw9SWQ"
+    },
+    {
+      "name": "an id in capitals is another id",
+      "item": {"kind": "note", "id": "3F2B8C1A-9D4E-4F6A-8B2C-1A5E7D9F0B34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null},
+      "token": "BRANxwk520shXL6pGy0uvg"
+    },
+    {
+      "name": "a search, by its modifiedAt",
+      "item": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "date": "2025-01-04T11:00:00.000Z", "contentHash": null},
+      "token": "H5bq6fWq_F-LZkeYIwhpow"
+    },
+    {
+      "name": "a version, by its key and its createdAt",
+      "item": {"kind": "version", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34:1", "date": "2025-01-01T18:00:00Z", "contentHash": null},
+      "token": "bstp7hM99ulppQeYw3o0hA"
+    },
+    {
+      "name": "a deletion has the kind of what was deleted, and its deletedAt",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-05T12:00:00.000Z", "contentHash": null},
+      "token": "3GNBOGAns5Zz7DMiSUWkKQ"
+    },
+    {
+      "name": "a date without a timezone goes in as it is",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02 09:15:00", "contentHash": null},
+      "token": "HMI6Lhj7XEPjCSA8UKS0qQ"
+    },
+    {
+      "name": "so does one with an offset without a colon, though it is read",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250+0000", "contentHash": null},
+      "token": "NCZSuQ8qPOV8Vz1oRUUznw"
+    },
+    {
+      "name": "a small t and z",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02t09:15:00.250z", "contentHash": null},
+      "token": "VoZN3stMcuaxc2uI5iLXFA"
+    },
+    {
+      "name": "so does one that nobody can read",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "yesterday", "contentHash": null},
+      "token": "YCNedanIX8T18gVETMorew"
+    },
+    {
+      "name": "none can be made from a text with a line feed",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00Z\n", "contentHash": null},
+      "token": null
+    }
+  ],
+  "items": [
+    {
+      "name": "a note with nothing unsent",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "unsent": false, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": null,
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note with nothing unsent that is in the bin: the same, and it goes up in the bin",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "unsent": false, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": null,
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note with an unsent edit",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note whose only unsent change is that it went to the bin",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": true, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note that no server ever took",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note in a conflict: it counts as unsent, and it goes up once the conflict is settled",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note held only because another device deleted it",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "unsent": false, "onlyBinned": false, "deletedElsewhere": true},
+      "prepared": null,
+      "notBrought": "leave"
+    },
+    {
+      "name": "a note that another device deleted, edited or restored here since",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": false, "deletedElsewhere": true},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note that another device deleted, and that was only put into the bin here since",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": true, "deletedElsewhere": true},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "leave"
+    },
+    {
+      "name": "a search with nothing unsent",
+      "item": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "date": "2025-01-04T11:00:00.000Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "unsent": false, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": null,
+      "notBrought": "upload"
+    },
+    {
+      "name": "a search with an unsent change, deleted or not",
+      "item": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "date": "2025-01-04T11:00:00.000Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note with nothing unsent, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": false, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": null,
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note with nothing unsent that is in the bin, without a hash: the same, and it goes up in the bin",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": false, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": null,
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note with an unsent edit, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note whose only unsent change is that it went to the bin, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": true, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note that no server ever took, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note in a conflict, without a hash: it counts as unsent, and it goes up once the conflict is settled",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note held only because another device deleted it, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": false, "onlyBinned": false, "deletedElsewhere": true},
+      "prepared": null,
+      "notBrought": "leave"
+    },
+    {
+      "name": "a note that another device deleted, edited or restored here since, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": true},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "a note that another device deleted, and that was only put into the bin here since, without a hash",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": true, "deletedElsewhere": true},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "leave"
+    },
+    {
+      "name": "a search with nothing unsent, without a hash",
+      "item": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "date": "2025-01-04T11:00:00.000Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": false, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": null,
+      "notBrought": "upload"
+    },
+    {
+      "name": "a search with an unsent change, deleted or not, without a hash",
+      "item": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "date": "2025-01-04T11:00:00.000Z", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "H5bq6fWq_F-LZkeYIwhpow", "hashChain": ["mKRywDiFmdicb8klJZEdug", "H5bq6fWq_F-LZkeYIwhpow"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "an unsent note whose chain has lost what the server accepted last, and its parent: both are put back",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "EEZ7ct6s+h0IJORLWgKMtFzlqDN3hjHmsY5usLqJmU8="], "acceptedToken": "ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "ipgoux+h07QPE/OvQJH1eZHlKMY8mZKhyic3dd4+7c4=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "EEZ7ct6s+h0IJORLWgKMtFzlqDN3hjHmsY5usLqJmU8="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "an unsent note without a chain",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": null, "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "an unsent note with a full chain, in which the accepted hash is the oldest: it takes the last place",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=", "hv8vmCoO4W0aDVcvKf3t9fynHi5N6pXsS+qDITR+O+I=", "ygXy0CZyLbjGQMGIVY2gWdJopfyumvUvxsZvgVQ6qg0=", "XlymJbK4GGun7Jzf+1yi10ZbuPlpAeltbzMD8WreEI8=", "5z2n6KK3pFyb0oNHWbxDYAUlsaZ0CnRIAMw+1pVKsVE=", "hpNh0qBw4hC2LCnkGD6SB6sd7VlHhlS3cq2GH6DsZQE=", "uZjRjjofI09dld7L2uC66juAeL+k/Bzps5zofTWq3kM=", "1lKxTP7DMqcibbwNmgww+yrpsyik2pajgS5p3eoLIGI=", "VCzbLYH3rNHWYEy6stIYNgiAv6Sl/Cxg0DJSc/wl27E=", "RFd1MZqzi9F3LQ4fjB9IhP/98RSS55CNponUvPpeFhY=", "VYedoBirmpukENdbS2DmLfe/AoyohNCQ9Jl09dYgyjc=", "SylIJPL7gC76rpKxrQj6sn1BmtxqMsnc1fMa4LshW44=", "aTkODWPMtcCfCNqANROjhuIm0p/eVPIa65B9ncMWvcs=", "GETsSFydIrUY/UDbc1OuNI+UMw6rT2XMPNK72PEAeQE=", "wN1AWMDyRxJ69ZbG5jVr1h35geJ/5FMAsCSiG+E/d58=", "C7fgWgPfNYA0mmEdo7Ong1/sH3RyKakHxHcJLo9mdnQ=", "L0MqRWR3aAuhjKM1YzKBJ0FZ7JRJ4V3Pft5eR1SGOs4=", "46Dy1gXNCPAqPc4p4SbkuCTAH7eRiIc6hoglt7IZqk4=", "Uzgjg+6VI9WfxoyTyzgWnMFIOJ6JQK75GDtD9DgJtFw=", "my4ZheCvHb3WMlkP2dbHnPlN71FkTlc1yzKnnBFEwGM=", "rYs2Ktc3gIv9A5w2GdENxSinT6avEPoYp7ZByRyM624=", "crYrseubl4hFGMrxI15oyY/kR6Kt5cFCiBs6nC9eDLg=", "TAR98s5cGfF2WwdHhXlyU6Awr/1seo6QLFmI8GdCc5s=", "1qk8tHJW89Yn08339s+nkpfm2XDb/1m/9uoIYL+dfCk=", "jBK6HEhQDz6FaCnItz9DyxByObNcuRdgLVWRioLHKS8=", "tw5RyDoY8InQ8Pj/20Cj1mzQXHwmWsnLavrwr9mNEvQ=", "IAY9uhyiHmyRStaoBTx8bSzw4uo6Sdg7k33S+PZkKCI=", "hMUKQkFJlu8NGgwreBwz+oci4LJTu9Jgxp53/LR/2gQ=", "um4FmU+oPkUs6zSk1rVHajR7OkJv1kyK4cLvaP3fAeg=", "3piCaPHTUr+pZIKc8WREUbIdBOOkNnDkY9OBZp2zA4A=", "x3QdzRfdBaPb/q8e9JHDt8l7UUBollclVvNRhN7qsTE=", "Z+3z0NyR5XVLk4XvL0PfcIy4O+BB/nG1tZhTQqJ39Zw=", "m/KodDMJRVlVR/RV5OSSYanyucAoByQ6KSX2Ae98N7I=", "bkOiEejYQ8h2FuFWwgNohh2TNCdQiGpBI04SWxxOpkg=", "xmsgObs7kJuW6zpCKusiCsbZG8lvXV5a9sTjby8l1yc=", "BpeJt501ZVm2ZYqKOfPZr54o+XBXmBMpdIYcNIwLv9I=", "VMcVLnu8L+kZELmxy0uQiBhnt26/RCFsNfMZ50YVqz0=", "DohqStbTsW8pAcOPzXVl8ziJRT+n1WRFUnCZGaHwC7U=", "jA7/A6u4+tV4x5LF7QaXVuua3kSB0FEULmJ//PA0bR8=", "H/dIdxyUh5RkKe8vqAEJ6q/nqvrQ4bDCL2lFAilKNzo=", "eaFuHQPIMWQTV+JQGD4OEaA8UHN2efow6Bj0h4/bcgY=", "rX5boQNuB564ruPyBwNLSyjSwz8YwvCnJvxMjXESalg=", "25COGvh/qgrm875IhuL2SMhlkWikIAm8drxIyvT5z1M=", "3dWh/WcD8aws32GZ91uZGBQxf0llAgeNVgVNNPvhzMo=", "3PRqt5PP1S+U7SU7VTjHDOofDBnOsNBFp1GCNVni0Bs=", "eRFeVn9+db5QWP/z7kMaX1MSCzxaAASbldANFD15e0Q=", "JvNMUajhS5h0EdZaJSnf96JkFGb95W8fdkbIIauWqqc=", "DUa5K6X5m16b0hC53XYQvU84aL810jxPBiGvVwrukiA=", "CYWz+owdG1q5ntTCApT4QqQDYMFE1kCzmA6dFMGPVaM="], "acceptedToken": "CYWz+owdG1q5ntTCApT4QqQDYMFE1kCzmA6dFMGPVaM=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=", "hv8vmCoO4W0aDVcvKf3t9fynHi5N6pXsS+qDITR+O+I=", "ygXy0CZyLbjGQMGIVY2gWdJopfyumvUvxsZvgVQ6qg0=", "XlymJbK4GGun7Jzf+1yi10ZbuPlpAeltbzMD8WreEI8=", "5z2n6KK3pFyb0oNHWbxDYAUlsaZ0CnRIAMw+1pVKsVE=", "hpNh0qBw4hC2LCnkGD6SB6sd7VlHhlS3cq2GH6DsZQE=", "uZjRjjofI09dld7L2uC66juAeL+k/Bzps5zofTWq3kM=", "1lKxTP7DMqcibbwNmgww+yrpsyik2pajgS5p3eoLIGI=", "VCzbLYH3rNHWYEy6stIYNgiAv6Sl/Cxg0DJSc/wl27E=", "RFd1MZqzi9F3LQ4fjB9IhP/98RSS55CNponUvPpeFhY=", "VYedoBirmpukENdbS2DmLfe/AoyohNCQ9Jl09dYgyjc=", "SylIJPL7gC76rpKxrQj6sn1BmtxqMsnc1fMa4LshW44=", "aTkODWPMtcCfCNqANROjhuIm0p/eVPIa65B9ncMWvcs=", "GETsSFydIrUY/UDbc1OuNI+UMw6rT2XMPNK72PEAeQE=", "wN1AWMDyRxJ69ZbG5jVr1h35geJ/5FMAsCSiG+E/d58=", "C7fgWgPfNYA0mmEdo7Ong1/sH3RyKakHxHcJLo9mdnQ=", "L0MqRWR3aAuhjKM1YzKBJ0FZ7JRJ4V3Pft5eR1SGOs4=", "46Dy1gXNCPAqPc4p4SbkuCTAH7eRiIc6hoglt7IZqk4=", "Uzgjg+6VI9WfxoyTyzgWnMFIOJ6JQK75GDtD9DgJtFw=", "my4ZheCvHb3WMlkP2dbHnPlN71FkTlc1yzKnnBFEwGM=", "rYs2Ktc3gIv9A5w2GdENxSinT6avEPoYp7ZByRyM624=", "crYrseubl4hFGMrxI15oyY/kR6Kt5cFCiBs6nC9eDLg=", "TAR98s5cGfF2WwdHhXlyU6Awr/1seo6QLFmI8GdCc5s=", "1qk8tHJW89Yn08339s+nkpfm2XDb/1m/9uoIYL+dfCk=", "jBK6HEhQDz6FaCnItz9DyxByObNcuRdgLVWRioLHKS8=", "tw5RyDoY8InQ8Pj/20Cj1mzQXHwmWsnLavrwr9mNEvQ=", "IAY9uhyiHmyRStaoBTx8bSzw4uo6Sdg7k33S+PZkKCI=", "hMUKQkFJlu8NGgwreBwz+oci4LJTu9Jgxp53/LR/2gQ=", "um4FmU+oPkUs6zSk1rVHajR7OkJv1kyK4cLvaP3fAeg=", "3piCaPHTUr+pZIKc8WREUbIdBOOkNnDkY9OBZp2zA4A=", "x3QdzRfdBaPb/q8e9JHDt8l7UUBollclVvNRhN7qsTE=", "Z+3z0NyR5XVLk4XvL0PfcIy4O+BB/nG1tZhTQqJ39Zw=", "m/KodDMJRVlVR/RV5OSSYanyucAoByQ6KSX2Ae98N7I=", "bkOiEejYQ8h2FuFWwgNohh2TNCdQiGpBI04SWxxOpkg=", "xmsgObs7kJuW6zpCKusiCsbZG8lvXV5a9sTjby8l1yc=", "BpeJt501ZVm2ZYqKOfPZr54o+XBXmBMpdIYcNIwLv9I=", "VMcVLnu8L+kZELmxy0uQiBhnt26/RCFsNfMZ50YVqz0=", "DohqStbTsW8pAcOPzXVl8ziJRT+n1WRFUnCZGaHwC7U=", "jA7/A6u4+tV4x5LF7QaXVuua3kSB0FEULmJ//PA0bR8=", "H/dIdxyUh5RkKe8vqAEJ6q/nqvrQ4bDCL2lFAilKNzo=", "eaFuHQPIMWQTV+JQGD4OEaA8UHN2efow6Bj0h4/bcgY=", "rX5boQNuB564ruPyBwNLSyjSwz8YwvCnJvxMjXESalg=", "25COGvh/qgrm875IhuL2SMhlkWikIAm8drxIyvT5z1M=", "3dWh/WcD8aws32GZ91uZGBQxf0llAgeNVgVNNPvhzMo=", "3PRqt5PP1S+U7SU7VTjHDOofDBnOsNBFp1GCNVni0Bs=", "eRFeVn9+db5QWP/z7kMaX1MSCzxaAASbldANFD15e0Q=", "JvNMUajhS5h0EdZaJSnf96JkFGb95W8fdkbIIauWqqc=", "CYWz+owdG1q5ntTCApT4QqQDYMFE1kCzmA6dFMGPVaM="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "an unsent note whose hash is no token: nothing of it is kept",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "abc", "parentHash": "", "hashChain": ["abc", ""], "acceptedToken": "abc", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "V48L4F37LtINeF4mNw9SWQ", "hashChain": ["mKRywDiFmdicb8klJZEdug", "V48L4F37LtINeF4mNw9SWQ"]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "an unsent note with entries in its chain, and a parent, that are no tokens",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00.250Z", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "abc", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "not a token at all", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="], "acceptedToken": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "hashChain": ["mKRywDiFmdicb8klJZEdug", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "notBrought": "upload"
+    },
+    {
+      "name": "an unsent note without a hash, and with a date that no token can be made from: the new token stands alone",
+      "item": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "date": "2025-01-02T09:15:00Z\n", "contentHash": null, "parentHash": null, "hashChain": null, "acceptedToken": null, "unsent": true, "onlyBinned": false, "deletedElsewhere": false},
+      "prepared": {"contentHash": "mKRywDiFmdicb8klJZEdug", "parentHash": null, "hashChain": ["mKRywDiFmdicb8klJZEdug"]},
+      "notBrought": "upload"
+    }
+  ],
+  "deletions": [
+    {
+      "name": "the note is older: the deletion goes on top of it",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-02T09:15:00Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "the note was changed at that very instant, which is not later",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:00:00Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "the same instant with an offset",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T13:00:00+01:00", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "the note was changed later",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:00:00.001Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "later by a microsecond",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:00:00.000001Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "earlier by a microsecond",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.123457Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:00:00.123456Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["tx4MqU9eQQyusMr4VL_81Q", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "later as text, but earlier as an instant",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:30:00+01:00", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "earlier as text, but later as an instant",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T11:30:00-01:00", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "a deletion without a timezone is in UTC",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05 12:00:00"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:00:00Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["EVlhK7tT8IL_kJnx-WloCg", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "and loses to a later note",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05 12:00:00"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T12:00:01Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "a deletion whose date nobody can read loses",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "yesterday"},
+      "server": {"state": "live", "modifiedAt": "2025-01-02T09:15:00Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "a note whose date nobody can read stays",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "yesterday", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "an offset without a colon in both dates: the note was changed later",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-06-01T12:00:00+0000"},
+      "server": {"state": "live", "modifiedAt": "2026-01-02T09:15:00+0000", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "drop"
+    },
+    {
+      "name": "an offset without a colon in both dates: the same instant",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00+0000"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T13:00:00+0100", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["u2QiG_H1z0Zg5BbbAyTVEg", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "the note is in the bin, and older",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-05T11:59:59Z", "chain": ["Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "Q3JIr9aax00zvNDfNSAX8He5vz55RDkV8TNrkxomjtM="]
+    },
+    {
+      "name": "the note's chain is full: the oldest goes",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-02T09:15:00Z", "chain": ["Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=", "hv8vmCoO4W0aDVcvKf3t9fynHi5N6pXsS+qDITR+O+I=", "ygXy0CZyLbjGQMGIVY2gWdJopfyumvUvxsZvgVQ6qg0=", "XlymJbK4GGun7Jzf+1yi10ZbuPlpAeltbzMD8WreEI8=", "5z2n6KK3pFyb0oNHWbxDYAUlsaZ0CnRIAMw+1pVKsVE=", "hpNh0qBw4hC2LCnkGD6SB6sd7VlHhlS3cq2GH6DsZQE=", "uZjRjjofI09dld7L2uC66juAeL+k/Bzps5zofTWq3kM=", "1lKxTP7DMqcibbwNmgww+yrpsyik2pajgS5p3eoLIGI=", "VCzbLYH3rNHWYEy6stIYNgiAv6Sl/Cxg0DJSc/wl27E=", "RFd1MZqzi9F3LQ4fjB9IhP/98RSS55CNponUvPpeFhY=", "VYedoBirmpukENdbS2DmLfe/AoyohNCQ9Jl09dYgyjc=", "SylIJPL7gC76rpKxrQj6sn1BmtxqMsnc1fMa4LshW44=", "aTkODWPMtcCfCNqANROjhuIm0p/eVPIa65B9ncMWvcs=", "GETsSFydIrUY/UDbc1OuNI+UMw6rT2XMPNK72PEAeQE=", "wN1AWMDyRxJ69ZbG5jVr1h35geJ/5FMAsCSiG+E/d58=", "C7fgWgPfNYA0mmEdo7Ong1/sH3RyKakHxHcJLo9mdnQ=", "L0MqRWR3aAuhjKM1YzKBJ0FZ7JRJ4V3Pft5eR1SGOs4=", "46Dy1gXNCPAqPc4p4SbkuCTAH7eRiIc6hoglt7IZqk4=", "Uzgjg+6VI9WfxoyTyzgWnMFIOJ6JQK75GDtD9DgJtFw=", "my4ZheCvHb3WMlkP2dbHnPlN71FkTlc1yzKnnBFEwGM=", "rYs2Ktc3gIv9A5w2GdENxSinT6avEPoYp7ZByRyM624=", "crYrseubl4hFGMrxI15oyY/kR6Kt5cFCiBs6nC9eDLg=", "TAR98s5cGfF2WwdHhXlyU6Awr/1seo6QLFmI8GdCc5s=", "1qk8tHJW89Yn08339s+nkpfm2XDb/1m/9uoIYL+dfCk=", "jBK6HEhQDz6FaCnItz9DyxByObNcuRdgLVWRioLHKS8=", "tw5RyDoY8InQ8Pj/20Cj1mzQXHwmWsnLavrwr9mNEvQ=", "IAY9uhyiHmyRStaoBTx8bSzw4uo6Sdg7k33S+PZkKCI=", "hMUKQkFJlu8NGgwreBwz+oci4LJTu9Jgxp53/LR/2gQ=", "um4FmU+oPkUs6zSk1rVHajR7OkJv1kyK4cLvaP3fAeg=", "3piCaPHTUr+pZIKc8WREUbIdBOOkNnDkY9OBZp2zA4A=", "x3QdzRfdBaPb/q8e9JHDt8l7UUBollclVvNRhN7qsTE=", "Z+3z0NyR5XVLk4XvL0PfcIy4O+BB/nG1tZhTQqJ39Zw=", "m/KodDMJRVlVR/RV5OSSYanyucAoByQ6KSX2Ae98N7I=", "bkOiEejYQ8h2FuFWwgNohh2TNCdQiGpBI04SWxxOpkg=", "xmsgObs7kJuW6zpCKusiCsbZG8lvXV5a9sTjby8l1yc=", "BpeJt501ZVm2ZYqKOfPZr54o+XBXmBMpdIYcNIwLv9I=", "VMcVLnu8L+kZELmxy0uQiBhnt26/RCFsNfMZ50YVqz0=", "DohqStbTsW8pAcOPzXVl8ziJRT+n1WRFUnCZGaHwC7U=", "jA7/A6u4+tV4x5LF7QaXVuua3kSB0FEULmJ//PA0bR8=", "H/dIdxyUh5RkKe8vqAEJ6q/nqvrQ4bDCL2lFAilKNzo=", "eaFuHQPIMWQTV+JQGD4OEaA8UHN2efow6Bj0h4/bcgY=", "rX5boQNuB564ruPyBwNLSyjSwz8YwvCnJvxMjXESalg=", "25COGvh/qgrm875IhuL2SMhlkWikIAm8drxIyvT5z1M=", "3dWh/WcD8aws32GZ91uZGBQxf0llAgeNVgVNNPvhzMo=", "3PRqt5PP1S+U7SU7VTjHDOofDBnOsNBFp1GCNVni0Bs=", "eRFeVn9+db5QWP/z7kMaX1MSCzxaAASbldANFD15e0Q=", "JvNMUajhS5h0EdZaJSnf96JkFGb95W8fdkbIIauWqqc=", "DUa5K6X5m16b0hC53XYQvU84aL810jxPBiGvVwrukiA=", "dbFqnV9I0I/zDURJq3rEm3nO5Cyhi0fTompp8yzZHmA=", "CYWz+owdG1q5ntTCApT4QqQDYMFE1kCzmA6dFMGPVaM="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "Q+QatdDS9rg3OHXZhZSV9iPncbC/rsd/789Rnn9T0l8=", "hv8vmCoO4W0aDVcvKf3t9fynHi5N6pXsS+qDITR+O+I=", "ygXy0CZyLbjGQMGIVY2gWdJopfyumvUvxsZvgVQ6qg0=", "XlymJbK4GGun7Jzf+1yi10ZbuPlpAeltbzMD8WreEI8=", "5z2n6KK3pFyb0oNHWbxDYAUlsaZ0CnRIAMw+1pVKsVE=", "hpNh0qBw4hC2LCnkGD6SB6sd7VlHhlS3cq2GH6DsZQE=", "uZjRjjofI09dld7L2uC66juAeL+k/Bzps5zofTWq3kM=", "1lKxTP7DMqcibbwNmgww+yrpsyik2pajgS5p3eoLIGI=", "VCzbLYH3rNHWYEy6stIYNgiAv6Sl/Cxg0DJSc/wl27E=", "RFd1MZqzi9F3LQ4fjB9IhP/98RSS55CNponUvPpeFhY=", "VYedoBirmpukENdbS2DmLfe/AoyohNCQ9Jl09dYgyjc=", "SylIJPL7gC76rpKxrQj6sn1BmtxqMsnc1fMa4LshW44=", "aTkODWPMtcCfCNqANROjhuIm0p/eVPIa65B9ncMWvcs=", "GETsSFydIrUY/UDbc1OuNI+UMw6rT2XMPNK72PEAeQE=", "wN1AWMDyRxJ69ZbG5jVr1h35geJ/5FMAsCSiG+E/d58=", "C7fgWgPfNYA0mmEdo7Ong1/sH3RyKakHxHcJLo9mdnQ=", "L0MqRWR3aAuhjKM1YzKBJ0FZ7JRJ4V3Pft5eR1SGOs4=", "46Dy1gXNCPAqPc4p4SbkuCTAH7eRiIc6hoglt7IZqk4=", "Uzgjg+6VI9WfxoyTyzgWnMFIOJ6JQK75GDtD9DgJtFw=", "my4ZheCvHb3WMlkP2dbHnPlN71FkTlc1yzKnnBFEwGM=", "rYs2Ktc3gIv9A5w2GdENxSinT6avEPoYp7ZByRyM624=", "crYrseubl4hFGMrxI15oyY/kR6Kt5cFCiBs6nC9eDLg=", "TAR98s5cGfF2WwdHhXlyU6Awr/1seo6QLFmI8GdCc5s=", "1qk8tHJW89Yn08339s+nkpfm2XDb/1m/9uoIYL+dfCk=", "jBK6HEhQDz6FaCnItz9DyxByObNcuRdgLVWRioLHKS8=", "tw5RyDoY8InQ8Pj/20Cj1mzQXHwmWsnLavrwr9mNEvQ=", "IAY9uhyiHmyRStaoBTx8bSzw4uo6Sdg7k33S+PZkKCI=", "hMUKQkFJlu8NGgwreBwz+oci4LJTu9Jgxp53/LR/2gQ=", "um4FmU+oPkUs6zSk1rVHajR7OkJv1kyK4cLvaP3fAeg=", "3piCaPHTUr+pZIKc8WREUbIdBOOkNnDkY9OBZp2zA4A=", "x3QdzRfdBaPb/q8e9JHDt8l7UUBollclVvNRhN7qsTE=", "Z+3z0NyR5XVLk4XvL0PfcIy4O+BB/nG1tZhTQqJ39Zw=", "m/KodDMJRVlVR/RV5OSSYanyucAoByQ6KSX2Ae98N7I=", "bkOiEejYQ8h2FuFWwgNohh2TNCdQiGpBI04SWxxOpkg=", "xmsgObs7kJuW6zpCKusiCsbZG8lvXV5a9sTjby8l1yc=", "BpeJt501ZVm2ZYqKOfPZr54o+XBXmBMpdIYcNIwLv9I=", "VMcVLnu8L+kZELmxy0uQiBhnt26/RCFsNfMZ50YVqz0=", "DohqStbTsW8pAcOPzXVl8ziJRT+n1WRFUnCZGaHwC7U=", "jA7/A6u4+tV4x5LF7QaXVuua3kSB0FEULmJ//PA0bR8=", "H/dIdxyUh5RkKe8vqAEJ6q/nqvrQ4bDCL2lFAilKNzo=", "eaFuHQPIMWQTV+JQGD4OEaA8UHN2efow6Bj0h4/bcgY=", "rX5boQNuB564ruPyBwNLSyjSwz8YwvCnJvxMjXESalg=", "25COGvh/qgrm875IhuL2SMhlkWikIAm8drxIyvT5z1M=", "3dWh/WcD8aws32GZ91uZGBQxf0llAgeNVgVNNPvhzMo=", "3PRqt5PP1S+U7SU7VTjHDOofDBnOsNBFp1GCNVni0Bs=", "eRFeVn9+db5QWP/z7kMaX1MSCzxaAASbldANFD15e0Q=", "JvNMUajhS5h0EdZaJSnf96JkFGb95W8fdkbIIauWqqc=", "DUa5K6X5m16b0hC53XYQvU84aL810jxPBiGvVwrukiA=", "dbFqnV9I0I/zDURJq3rEm3nO5Cyhi0fTompp8yzZHmA="]
+    },
+    {
+      "name": "the note was brought back from this very deletion, and not changed later: its token goes first, and is in the chain once",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-02T09:15:00Z", "chain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "3GNBOGAns5Zz7DMiSUWkKQ", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ", "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]
+    },
+    {
+      "name": "the server has a deletion of it already",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "gone"},
+      "outcome": "drop"
+    },
+    {
+      "name": "the server has nothing of it: the deletion goes with a chain of its own",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "absent"},
+      "outcome": "send",
+      "chain": ["3GNBOGAns5Zz7DMiSUWkKQ"]
+    },
+    {
+      "name": "the server has nothing of it, and nobody can read the date: it could not be sent",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "yesterday"},
+      "server": {"state": "absent"},
+      "outcome": "drop"
+    },
+    {
+      "name": "the server's item could not be verified, so nothing says which is later",
+      "deletion": {"kind": "note", "id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "unverified"},
+      "outcome": "drop"
+    },
+    {
+      "name": "a search, which goes by the same rules",
+      "deletion": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-04T11:00:00Z", "chain": ["H5bq6fWq_F-LZkeYIwhpow"]},
+      "outcome": "send",
+      "chain": ["RQRYEESO1mmQ4oj172l6xw", "H5bq6fWq_F-LZkeYIwhpow"]
+    },
+    {
+      "name": "a search that was changed later",
+      "deletion": {"kind": "search", "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "deletedAt": "2025-01-05T12:00:00.000Z"},
+      "server": {"state": "live", "modifiedAt": "2025-01-06T00:00:00Z", "chain": ["H5bq6fWq_F-LZkeYIwhpow"]},
+      "outcome": "drop"
+    }
+  ],
+  "situations": [
+    {
+      "name": "an older server, and a device that never saw the account sealed",
+      "vault": null,
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "oldServer"
+    },
+    {
+      "name": "an older server, and a device that did",
+      "vault": null,
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "oldServer"
+    },
+    {
+      "name": "an older server, and a device with everything",
+      "vault": null,
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 5, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "oldServer"
+    },
+    {
+      "name": "an older server, and a new device",
+      "vault": null,
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "oldServer"
+    },
+    {
+      "name": "ready, but behind what this device has seen",
+      "vault": {"state": "ready", "generation": 1, "keyId": "qLr0mYc3Tn2sVd8xWk1b5g", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "behind, but with the key this device has: before current",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 3, "pendingKeyId": null},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "behind, and with the pending key: before committed",
+      "vault": {"state": "ready", "generation": 2, "keyId": "qLr0mYc3Tn2sVd8xWk1b5g", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 1, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 3, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "legacy again: before needsUpgrade",
+      "vault": {"state": "legacy", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "empty, and behind: before serverEmpty",
+      "vault": {"state": "empty", "generation": 1, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "empty, and behind, on a device that left the account and kept only the number: before newAccount",
+      "vault": {"state": "empty", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "behind the generation this device is in, though a higher one was never noted",
+      "vault": {"state": "ready", "generation": 1, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "lowerGeneration"
+    },
+    {
+      "name": "the pending key is the vault's: before needsKey",
+      "vault": {"state": "ready", "generation": 3, "keyId": "qLr0mYc3Tn2sVd8xWk1b5g", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "committed"
+    },
+    {
+      "name": "the same after an upgrade: this device had no key yet",
+      "vault": {"state": "ready", "generation": 1, "keyId": "qLr0mYc3Tn2sVd8xWk1b5g", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "committed"
+    },
+    {
+      "name": "the pending key and this device's are both the vault's: before current",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": "RWexNqVI_FLKfqPW3pXGwg"},
+      "situation": "committed"
+    },
+    {
+      "name": "a pending key, and the vault is still as it was",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": {"device": "Laptop", "startedAt": "2026-12-30T17:00:00.000000+00:00", "lastActivity": "2026-12-30T17:24:05.693633+00:00", "mine": true}, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "current"
+    },
+    {
+      "name": "a pending key, but another device's move was quicker",
+      "vault": {"state": "ready", "generation": 4, "keyId": "Uu9sT3xQ1vZ7bN5mK0pLwA", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "needsKey"
+    },
+    {
+      "name": "ready as this device has it",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "current"
+    },
+    {
+      "name": "the same while the server lets nobody move",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": false},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "current"
+    },
+    {
+      "name": "another device's move doesn't stop a sync",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": {"device": "Laptop", "startedAt": "2026-12-30T17:00:00.000000+00:00", "lastActivity": "2026-12-30T17:24:05.693633+00:00", "mine": false}, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "current"
+    },
+    {
+      "name": "ready with another key and generation",
+      "vault": {"state": "ready", "generation": 3, "keyId": "qLr0mYc3Tn2sVd8xWk1b5g", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "needsKey"
+    },
+    {
+      "name": "ready with another key under the same generation",
+      "vault": {"state": "ready", "generation": 2, "keyId": "qLr0mYc3Tn2sVd8xWk1b5g", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "needsKey"
+    },
+    {
+      "name": "ready with the same key under another generation",
+      "vault": {"state": "ready", "generation": 3, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "needsKey"
+    },
+    {
+      "name": "ready, and this device has only synced the old way",
+      "vault": {"state": "ready", "generation": 1, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "needsKey"
+    },
+    {
+      "name": "ready, and this device is new",
+      "vault": {"state": "ready", "generation": 1, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "needsKey"
+    },
+    {
+      "name": "ready at the highest generation seen, by a device that left it",
+      "vault": {"state": "ready", "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "wrappedKey": "{\"v\":2}", "keyUpdatedAt": "2026-12-30T17:24:05.693633+00:00", "move": null, "sealedSync": true},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "needsKey"
+    },
+    {
+      "name": "legacy, and this device has synced",
+      "vault": {"state": "legacy", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "needsUpgrade"
+    },
+    {
+      "name": "legacy, and this device is new",
+      "vault": {"state": "legacy", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "needsUpgrade"
+    },
+    {
+      "name": "legacy, while the server lets nobody move",
+      "vault": {"state": "legacy", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": false},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "needsUpgrade"
+    },
+    {
+      "name": "legacy, with this device's own move under way: no key is not the pending key",
+      "vault": {"state": "legacy", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": {"device": "Laptop", "startedAt": "2026-12-30T17:00:00.000000+00:00", "lastActivity": "2026-12-30T17:24:05.693633+00:00", "mine": true}, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "needsUpgrade"
+    },
+    {
+      "name": "legacy, with another device's move under way",
+      "vault": {"state": "legacy", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": {"device": "Laptop", "startedAt": "2026-12-30T17:00:00.000000+00:00", "lastActivity": "2026-12-30T17:24:05.693633+00:00", "mine": false}, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "needsUpgrade"
+    },
+    {
+      "name": "emptied after this device joined",
+      "vault": {"state": "empty", "generation": 3, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "serverEmpty"
+    },
+    {
+      "name": "emptied at the generation seen last",
+      "vault": {"state": "empty", "generation": 2, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": null},
+      "situation": "serverEmpty"
+    },
+    {
+      "name": "emptied while this device was moving it",
+      "vault": {"state": "empty", "generation": 3, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": 2, "keyId": "RWexNqVI_FLKfqPW3pXGwg", "highestGeneration": 2, "pendingKeyId": "qLr0mYc3Tn2sVd8xWk1b5g"},
+      "situation": "serverEmpty"
+    },
+    {
+      "name": "emptied before anything was sealed",
+      "vault": {"state": "empty", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "serverEmpty"
+    },
+    {
+      "name": "the same while the server lets nobody move",
+      "vault": {"state": "empty", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": false},
+      "device": {"hasSynced": true, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "serverEmpty"
+    },
+    {
+      "name": "empty, and this device never synced it",
+      "vault": {"state": "empty", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "newAccount"
+    },
+    {
+      "name": "the same while the server lets nobody move",
+      "vault": {"state": "empty", "generation": 0, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": false},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "newAccount"
+    },
+    {
+      "name": "emptied before this device came to it",
+      "vault": {"state": "empty", "generation": 3, "keyId": null, "wrappedKey": null, "keyUpdatedAt": null, "move": null, "sealedSync": true},
+      "device": {"hasSynced": false, "generation": null, "keyId": null, "highestGeneration": 0, "pendingKeyId": null},
+      "situation": "newAccount"
+    }
+  ]
+}

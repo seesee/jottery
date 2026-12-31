@@ -386,6 +386,43 @@ async fn an_id_is_any_short_text() {
     }
 }
 
+// Whether a file is held
+
+#[tokio::test]
+async fn a_file_can_be_asked_after_without_fetching_it() {
+    let f = setup().await;
+    let data = sealed_file(1, 40);
+    assert_eq!(f.put("f", data.clone()).await.0, StatusCode::CREATED);
+    let (_, _, other_key) = account(&f.db).await;
+    let other_vault = ready_vault(&f.app, &other_key).await;
+    let (generation, key_id) = f.vault.clone();
+
+    let (status, headers, body) =
+        send(&f.app, "HEAD", &uri("f", &f.vault), &f.key, Body::empty()).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CONTENT_LENGTH], data.len().to_string().as_str());
+    assert!(body.is_empty(), "{body:?}");
+
+    // The refusals are those of a GET, which says why
+    for (path, vault, key, expected) in [
+        ("g", &f.vault, &f.key, StatusCode::NOT_FOUND),
+        ("f", &other_vault, &other_key, StatusCode::NOT_FOUND),
+        ("%00", &f.vault, &f.key, StatusCode::BAD_REQUEST),
+        ("f", &f.vault, &new_id(), StatusCode::UNAUTHORIZED),
+        ("f", &(generation + 1, key_id), &f.key, StatusCode::CONFLICT),
+        ("f", &(generation, new_key_id()), &f.key, StatusCode::CONFLICT),
+    ] {
+        let uri = uri(path, vault);
+        let (head, _, body) = send(&f.app, "HEAD", &uri, key, Body::empty()).await;
+        let (get, _, reason) = send(&f.app, "GET", &uri, key, Body::empty()).await;
+
+        assert_eq!((head, get), (expected, expected), "{uri}");
+        assert!(body.is_empty(), "{uri}: {body:?}");
+        assert!(as_json(&reason)["error"].is_string(), "{uri}: {reason:?}");
+    }
+}
+
 // What the transaction checks again
 
 /// A body of 40 bytes that runs `sql`, with the account's id, between the first
