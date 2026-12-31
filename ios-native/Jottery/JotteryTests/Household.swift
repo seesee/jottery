@@ -83,6 +83,11 @@ final class Household: @unchecked Sendable {
     private(set) var typed: [Typed] = []
     /// Notes that somebody deleted for good. One that others had changed meanwhile can be back.
     private(set) var deleted: Set<String> = []
+    /// Files that were only on a device that was lost: a note can go up before its file has.
+    private(set) var lostFiles: Set<String> = []
+    /// Files that somebody deleted with their note before they had gone up. If a version that names one
+    /// had, and another device's change brings the note back, nobody has the file.
+    private(set) var deletedFiles: Set<String> = []
     private var random: SealedSyncRandomTests.Seeded
     private var number = 0
     private var opened: [String: [Int]] = [:]
@@ -423,7 +428,9 @@ final class Household: @unchecked Sendable {
         let seen = try textsHere(member).filter { ids.contains($0.noteId) }
         var elsewhere = try members.filter { $0 !== member }.flatMap(textsHere).filter(\.isVersion).map { ($0.noteId, $0.texts) }
         for case .version(let version) in try onServer().values { elsewhere.append((version.noteId, marks(version.content))) }
+        let had = try storedFiles(member)
         try change()
+        deletedFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(server.vault(of: member.device.account).blobs.keys))
         let left = Set(try notes(member).map(\.id))
         for (id, _, texts) in seen where !left.contains(id) { for text in texts { typed[text].isDeleted = true } }
         let gone = Set(ids).subtracting(left)
@@ -462,7 +469,7 @@ final class Household: @unchecked Sendable {
         Self.count("a device lost")
         let isJoinedFirst = chance(0.5)
         say("starts again with its backup, joined \(isJoinedFirst ? "before" : "after")", member)
-        let here = try textsHere(member).flatMap(\.texts)
+        let (here, had) = (try textsHere(member), try storedFiles(member))
         cutOff(member)
         let old = member.device
         member.editor = nil
@@ -470,8 +477,15 @@ final class Household: @unchecked Sendable {
         Self.discard(old)
         try restore(backup, to: member.device)
         if !isJoinedFirst { try member.device.join() }
+        lostFiles.formUnion(try had.subtracting(members.flatMap(storedFiles)).subtracting(server.vault(of: old.account).blobs.keys))
         let elsewhere = try everyText()
-        for text in here where !elsewhere.contains(text) { typed[text].isLeft = true }
+        for text in here.flatMap(\.texts) where !elsewhere.contains(text) { typed[text].isLeft = true }
+        // The history may have been nowhere else, and the backup have the text all the same
+        var inHistory = Set(try members.flatMap(textsHere).filter(\.isVersion).flatMap(\.texts))
+        for case .version(let version) in try onServer().values { inHistory.formUnion(marks(version.content)) }
+        for text in here.filter(\.isVersion).flatMap(\.texts) where !inHistory.contains(text) {
+            (typed[text].inHistoryOf, typed[text].isSent) = ([], false)
+        }
     }
 
     // MARK: - The editor
@@ -949,6 +963,12 @@ final class Household: @unchecked Sendable {
                 Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
             )
         }
+    }
+
+    /// By the ids that notes and versions name them by.
+    private func storedFiles(_ member: Member) throws -> Set<String> {
+        let files = try files(member)
+        return Set(files.inNotes.merging(files.inVersions) { $1 }.filter { files.stored.contains($1) }.keys)
     }
 
     /// Every row of the vault but its files, to compare.
