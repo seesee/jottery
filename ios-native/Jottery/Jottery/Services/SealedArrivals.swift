@@ -92,12 +92,11 @@ struct SealedArrivals {
         let held = try SavedSearchRepository.SavedSearchRecord.fetchOne(db, key: id)
         let deletion = try DeletionRecord.fetchOne(db, key: ["kind": SavedSearchRepository.SavedSearchRecord.kind, "id": id])
         let local = try items.local(held, isUnsent: held?.isMarkedUnsent ?? false, isWaiting: false, deletion: deletion)
-        if held != nil, local.token == remote.token { return }
 
         switch PullRules.decide(local: local, remote: remote) {
         case .report: return
         case .ignore: try settleDeletion(kind: SavedSearchRepository.SavedSearchRecord.kind, id: id, held: held == nil, body)
-        case .take: try takeSearch(body)
+        case .take: try takeSearch(body, over: local.token == remote.token ? held : nil)
         case .push: try push(held, local, over: remote)
         case .conflict:
             guard let held, case .search(let theirs) = body else { return }
@@ -118,9 +117,12 @@ struct SealedArrivals {
         }
     }
 
-    private mutating func takeSearch(_ body: SealedBody) throws {
+    /// `same`: the search here has the same token, so it needn't be stored again if it's the same.
+    private mutating func takeSearch(_ body: SealedBody, over same: SavedSearchRepository.SavedSearchRecord? = nil) throws {
         guard case .search(let theirs) = body else { return }
-        try items.search(from: theirs, at: now).save(db)
+        let arrived = try items.search(from: theirs, at: now)
+        if let same, BodyComparison(key: key).difference(from: same, to: arrived) == .none { return }
+        try arrived.save(db)
         try DeletionRecord.deleteOne(db, key: ["kind": SavedSearchRepository.SavedSearchRecord.kind, "id": theirs.id])
         effects.pulled += 1
     }

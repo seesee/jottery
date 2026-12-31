@@ -86,9 +86,6 @@ struct SealedSyncPullTests {
 
         switch item.action {
         case .report: Issue.record("only for what doesn't open")
-        case .take where before.note?.contentHash == remote:
-            // When joining it may differ; from then on it changes nothing
-            #expect(note?.content == before.note?.content && effects.pulled == 0)
         case .ignore:
             #expect(try note.map(row) == before.note.map(row))
             #expect(deletion == before.deletion && !effects.hasMoreToPush && effects.changes.isEmpty)

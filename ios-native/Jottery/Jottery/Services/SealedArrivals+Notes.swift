@@ -16,11 +16,9 @@ extension SealedArrivals {
             note, isUnsent: note != nil && NoteRepository.isUnsent(id: id, in: db), isWaiting: isWaiting, deletion: deletion
         )
 
-        // What is held already changes nothing. But if the server has taken this side of a
-        // conflict, the other one is over
-        if let note, local.token == remote.token {
-            if isWaiting, case .live = remote { try end(conflict, over: note, local, remote) }
-            return
+        // The server has taken this side of a conflict, so the other one is over
+        if isWaiting, let note, local.token == remote.token, case .live = remote {
+            return try end(conflict, over: note, local, remote)
         }
 
         switch PullRules.decide(local: local, remote: remote) {
@@ -34,6 +32,9 @@ extension SealedArrivals {
             guard case .note(let theirs) = body else { return }
             let arrived = try items.note(from: theirs, held: note, at: now)
             if let note {
+                // Every push comes back like this. Anything else under the token that is held is
+                // taken, or two devices could differ for ever
+                if local.token == remote.token, isAsHeld(note, arrived) { return }
                 try keepOtherSide(of: conflict, over: note, remote)
                 try keepUnlessKnown(note, local, over: arrived, remote)
             }
@@ -151,12 +152,13 @@ extension SealedArrivals {
     /// back goes there for this device alone, as nobody can tell whether the others had it. (A
     /// deletion leaves the note in the bin, so that needs none.)
     ///
-    /// So does the text of a note that is in the bin for another device's deletion. It has the
-    /// deletion's token, which the other side knows, but nothing says that it knew the text.
+    /// So does text under a token that another device used for something else: that of a note in the
+    /// bin for a deletion, which has the deletion's token, or where one token has two contents.
+    /// The other side knows the token, but nothing says that it knew the text, which gets a new one.
     private mutating func keepUnlessKnown(
         _ note: NoteRecord, _ local: LocalItem, over arrived: NoteRecord, _ remote: RemoteItem
     ) throws {
-        let hasOthersToken = note.deletedElsewhere && !note.isMarkedUnsent
+        let hasOthersToken = local.token == remote.token || note.deletedElsewhere && !note.isMarkedUnsent
         let fate = fate(of: note, local, remote)
         guard hasOthersToken || fate != .known else { return }
         let own = readBack(note)
@@ -171,6 +173,13 @@ extension SealedArrivals {
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
         if fate == .lost { effects.lostByServer.insert(note.id) }
+    }
+
+    /// Whether nothing would change by storing what arrived, flags and all.
+    private func isAsHeld(_ note: NoteRecord, _ arrived: NoteRecord) -> Bool {
+        let comparison = BodyComparison(key: key)
+        return comparison.difference(from: note, to: arrived) == .none
+            || comparison.difference(from: readBack(note), to: arrived) == .none
     }
 
     /// As another device would have it: a body leaves out what no client could show. As it is, if it

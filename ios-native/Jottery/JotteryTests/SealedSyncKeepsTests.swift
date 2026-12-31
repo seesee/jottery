@@ -185,15 +185,112 @@ struct SealedSyncKeepsTests {
         #expect(try device.history(id).allSatisfy(\.sent))
     }
 
-    /// A pin that was lost is no text.
-    /// The token that is held changes nothing, whatever comes with it.
-    @Test func theSameTokenWithOtherContentsReplacesNothing() async throws {
+    /// Put this device's state of a note on the server again, changed, under the token that it has.
+    private func plantSameToken(
+        _ id: String, from device: SealedDevice, _ change: (inout NoteRecord) throws -> Void
+    ) throws {
+        var note = try #require(try device.stored(id))
+        try change(&note)
+        device.server.plant(WireItem(try device.items.outgoing(note).item), in: device.account)
+    }
+
+    /// Two devices that have other contents under one token would differ for ever, if both left it at that.
+    /// The history has the other contents under the token as well, which mustn't hide these.
+    @Test func otherContentsUnderTheSameTokenAreTaken() async throws {
         let device = try SealedDevice()
         let id = try device.note("mine")
         try await device.synced()
-        try device.plant(id, "other", chain: [try #require(try device.stored(id)?.contentHash)])
+        let (token, count) = (try #require(try device.stored(id)?.contentHash), try device.history(id).count)
+        let theirs = try ChangeVault.sealed("theirs")
+        try device.write { try $0.execute(sql: "UPDATE note_versions SET content = ?", arguments: [theirs]) }
+        #expect(try device.history(id).map(\.contentHash) == [token])
+        try plantSameToken(id, from: device) { $0.content = try ChangeVault.sealed("theirs") }
+
+        let outcome = try await device.synced()
+        #expect(try device.text(id) == "theirs" && outcome.changes.updatedIds == [id] && outcome.lostByServer.isEmpty)
+        #expect(try device.stored(id)?.contentHash == token && device.stored(id)?.needsSync == false)
+        // Under a token of its own, as a version under the same one would hide it
+        let kept = try #require(try device.history(id).first { try ChangeVault.opened($0.content) == "mine" && $0.contentHash != token })
+        #expect(try device.history(id).count == count + 1 && !kept.isDeviceLocal && kept.sent)
+
+        let other = try device.another()
+        try await other.synced()
+        #expect(try other.text(id) == "theirs" && other.historyTexts(id).contains("mine"))
+        // And that's the end of it
+        #expect(try await device.synced().pulled == 0)
+        #expect(try device.history(id).count == count + 1)
+    }
+
+    @Test func whatHistoryHasIsNotKeptAgain() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("mine")
         try await device.synced()
-        #expect(try device.text(id) == "mine" && device.stored(id)?.needsSync == false)
+        try plantSameToken(id, from: device) { $0.content = try ChangeVault.sealed("theirs") }
+        try await device.synced()
+        #expect(try device.text(id) == "theirs" && device.historyTexts(id) == ["mine"])
+    }
+
+    /// History shows no flags.
+    @Test func otherFlagsUnderTheSameTokenAreTakenWithoutACopy() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("mine")
+        try await device.synced()
+        let count = try device.history(id).count
+        try plantSameToken(id, from: device) { $0.pinned = true }
+        try await device.synced()
+        #expect(try device.stored(id)?.pinned == true && device.history(id).count == count)
+    }
+
+    /// Every push comes back with the next pull.
+    @Test func theSameUnderTheSameTokenStoresNothing() async throws {
+        let device = try SealedDevice()
+        let file = try device.file("a file")
+        let id = try device.note("mine", tags: ["One"], files: [file])
+        let extra = try ExtraFields.seal(["later": .string("field")], key: key)
+        try device.write { try $0.execute(sql: "UPDATE notes SET extra = ?, color = 'red' WHERE id = ?", arguments: [extra, id]) }
+        let search = try device.search("mine")
+        try await device.synced()
+        let (note, held) = (try device.row(id), try device.storedSearch(search)?.name)
+        for name in [("note", id), ("search", search)] {
+            device.server.plant(try #require(device.server.held(name.0, name.1, in: device.account)), in: device.account)
+        }
+        let outcome = try await device.synced()
+        #expect(outcome.pulled == 0 && outcome.changes.isEmpty)
+        #expect(try device.row(id) == note && device.storedSearch(search)?.name == held)
+    }
+
+    /// An edit that hasn't gone up yet is no copy of anything.
+    @Test func anUnsentItemKeepsWhatItHasUnderTheSameToken() async throws {
+        let device = try SealedDevice()
+        let (id, search) = (try device.note("mine"), try device.search("mine"))
+        try plantSameToken(id, from: device) { $0.content = try ChangeVault.sealed("theirs") }
+        var theirs = try #require(try device.storedSearch(search))
+        theirs.name = try ChangeVault.sealed("theirs")
+        device.server.plant(WireItem(try device.items.outgoing(theirs).item), in: device.account)
+        // Only the pull, as a push would settle it
+        for (kind, name) in [("note", id), ("search", search)] {
+            let body = try #require(try device.onServer(kind, name))
+            try device.write { db in
+                var arrivals = SealedArrivals(
+                    items: device.items, joining: try #require(try SyncRepository.joining(in: db)),
+                    now: "2026-06-01T12:00:00.000Z", db: db
+                )
+                try arrivals.apply(kind: kind, id: name, body)
+            }
+        }
+        #expect(try device.text(id) == "mine" && device.searchName(search) == "mine")
+    }
+
+    @Test func aSearchWithOtherContentsUnderTheSameTokenIsTaken() async throws {
+        let device = try SealedDevice()
+        let id = try device.search("mine")
+        try await device.synced()
+        var theirs = try #require(try device.storedSearch(id))
+        theirs.name = try ChangeVault.sealed("theirs")
+        device.server.plant(WireItem(try device.items.outgoing(theirs).item), in: device.account)
+        try await device.synced()
+        #expect(try device.searchName(id) == "theirs" && device.storedSearch(id)?.needsSync == false)
+        #expect(try await device.synced().pulled == 0)
     }
 
     /// Compared as a body gives it: one drops what no client could show.

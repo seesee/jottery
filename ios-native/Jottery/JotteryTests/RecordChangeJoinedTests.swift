@@ -1030,8 +1030,8 @@ struct ChangeSitesTests {
         ],
         // Joined: what a sync stores of a note or a search, with the tokens that a server has
         "SealedArrivals.swift": [
-            ".delete(db", "DeletionRecord.deleteOne(db", "deletion.save(db", "id).save(db", "id).save(db",
-            "nil).insert(db", "now).save(db", "pushed.update(db", "rebased.update(db",
+            ".delete(db", "arrived.save(db", "DeletionRecord.deleteOne(db", "deletion.save(db", "id).save(db", "id).save(db",
+            "nil).insert(db", "pushed.update(db", "rebased.update(db",
         ],
         "SealedArrivals+Notes.swift": [
             ".cancelDeletion(", "arrived.save(db", "held.update(db", "note.update(db", "settled.update(db", "waiting.update(db",
