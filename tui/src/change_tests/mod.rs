@@ -5,4 +5,5 @@ mod guard;
 mod joined;
 mod leaving;
 mod pinned;
+mod replaced;
 pub mod vault;

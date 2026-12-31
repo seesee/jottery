@@ -5,7 +5,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use tracing::{debug, warn};
 
-use super::change::{has_same_files, Standing};
+use super::change::{has_same_contents, has_same_files, Standing};
 use super::sealed::{decrypt_extra, encrypt_extra};
 use super::NoteRepository;
 use crate::crypto::{CryptoService, EncryptedData};
@@ -273,6 +273,46 @@ impl<'a> NoteVersionRepository<'a> {
         let unjoined = Note { extra: UnknownFields::default(), ..note.clone() };
         self.insert_snapshot(&version_key, &unjoined, &Standing::default(), synced_at, reason, key)?;
         Ok(Some(version_key))
+    }
+
+    /// Before joining: put a note that a backup's copy replaces into its history, unless that copy
+    /// or a version there keeps the same. `NoteRepository::restore_joined` does it once joined.
+    ///
+    /// The version stays on this device. Under the note's number, it could keep out one that the
+    /// backup has.
+    pub fn keep_replaced(&self, note: &Note, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+        if has_same_contents(note, by) || self.is_in_history(note, key)? {
+            return Ok(());
+        }
+        self.insert_snapshot(&NoteVersion::device_only_key(&note.id), note, &Standing::default(), now, VersionReason::Sync, key)
+    }
+
+    /// Whether any version at all of a note keeps this state of it
+    fn is_in_history(&self, note: &Note, key: &[u8; 32]) -> Result<bool> {
+        let type_names = self.type_names(&note.id)?;
+        Ok(self.get_versions_for_note(&note.id, key)?.iter().any(|version| {
+            let type_name = type_names.get(&version.version_key).and_then(|name| name.as_deref());
+            version.holds(type_name, note, None)
+        }))
+    }
+
+    /// A backup's version is stored now, so one that `keep_replaced` made of the same state would
+    /// be there twice.
+    pub fn drop_replaced_like(&self, version: &NoteVersion, key: &[u8; 32]) -> Result<()> {
+        let is_kept_here: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM note_versions WHERE note_id = ?1 AND version_key LIKE ?1 || ':local:%')",
+            params![version.note_id],
+            |row| row.get(0),
+        )?;
+        if !is_kept_here {
+            return Ok(());
+        }
+        for kept in self.get_versions_for_note(&version.note_id, key)? {
+            if kept.is_device_only() && kept.says_the_same(version) {
+                self.conn.execute("DELETE FROM note_versions WHERE version_key = ?1", params![kept.version_key])?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether one of a note's versions holds this state of it, whose token is given. One that

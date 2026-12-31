@@ -27,6 +27,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/note.rs", "store_as_given", 1),
     ("repository/note.rs", "remove_but_for_files", 2),
     ("repository/note_version.rs", "insert_version_from_sync", 1),
+    ("repository/note_version.rs", "drop_replaced_like", 1),
     ("repository/saved_search.rs", "apply_stored", 1),
     ("repository/saved_search.rs", "set_sync_state", 1),
     ("repository/sealed.rs", "record_deletion", 1),

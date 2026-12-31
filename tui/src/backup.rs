@@ -1299,8 +1299,15 @@ pub fn restore_backup(
                 let stored = if is_joined {
                     note_repo.restore_joined(&note, Utc::now(), &keys.vault_key)
                 } else {
-                    note_repo.create_as_given(&note, &keys.vault_key)
-                        .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key))
+                    note_repo.get_if_readable(&note.id, &keys.vault_key)
+                        .and_then(|here| match here {
+                            Some(here) => version_repo.keep_replaced(&here, &note, Utc::now(), &keys.vault_key),
+                            None => Ok(()),
+                        })
+                        .and_then(|()| {
+                            note_repo.create_as_given(&note, &keys.vault_key)
+                                .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key))
+                        })
                         // A backup can be old, and a note in its bin shouldn't vanish at the next
                         // unlock, with a tombstone behind it, because of a date from back then
                         .and_then(|()| match note.deleted {
@@ -1343,13 +1350,19 @@ pub fn restore_backup(
                     if history.0 != version.note_id {
                         history = (version.note_id.clone(), version_repo.get_versions_for_note(&version.note_id, &keys.vault_key)?);
                     }
-                    if history.1.iter().any(|held| held.says_the_same(&version)) {
+                    // One that `keep_replaced` made goes for the backup's
+                    let counts = |held: &&NoteVersion| is_joined || !held.is_device_only();
+                    if history.1.iter().filter(counts).any(|held| held.says_the_same(&version)) {
                         continue;
                     }
                     version.rename();
                     history.1.push(version.clone());
                 }
-                match version_repo.insert_version_from_sync(&version, &keys.vault_key) {
+                let stored = version_repo.insert_version_from_sync(&version, &keys.vault_key).and_then(|()| match is_joined {
+                    true => Ok(()),
+                    false => version_repo.drop_replaced_like(&version, &keys.vault_key),
+                });
+                match stored {
                     Ok(()) => {
                         summary.versions += 1;
                         restored_versions.push(version.version_key);
