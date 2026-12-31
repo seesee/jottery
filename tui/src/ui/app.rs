@@ -730,7 +730,7 @@ impl App {
 
     /// Say which note is open, and keep it as it is now if it was opened just now. Until the gate
     /// is let go of, no sync can take it off the list.
-    fn remember_open_note(&mut self) {
+    pub(crate) fn remember_open_note(&mut self) {
         if self.opened_note.as_ref().map(|note| &note.id) != self.editing_note_id.as_ref() {
             self.wipe_opened_note();
             self.opened_note = self.notes.iter().find(|note| Some(&note.id) == self.editing_note_id.as_ref()).cloned();

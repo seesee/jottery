@@ -15,6 +15,8 @@ use std::io::{self, Stdout, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::app::App;
+use super::operations::sync::absorb_sync_changes;
+use crate::repository::sealed::SealedSyncRepository;
 
 /// Whether the TUI has the terminal: raw mode, the alternate screen and the mouse.
 /// Set by `Tui::enter` and cleared when the terminal is given back.
@@ -83,10 +85,29 @@ impl Drop for SuspendedTerminal {
 }
 
 /// Run `task` with the TUI out of the way, for an editor, pager or viewer.
+///
+/// That can take a day. On a device of a sealed account the key press that asked for it lets go of
+/// the gate meanwhile, or a sync would wait for it with the lock that keeps every other copy of the
+/// program from syncing. The sync knows the open note as it does one in the note view, and what it
+/// brought is on the list when this returns.
 pub fn with_terminal_suspended<T>(app: &mut App, task: impl FnOnce() -> Result<T>) -> Result<T> {
-    crate::secure_temp::set_child_has_terminal(true);
-    let result = SuspendedTerminal::new().and_then(|_suspended| task());
-    crate::secure_temp::set_child_has_terminal(false);
+    let has_joined = app.db.as_ref()
+        .is_some_and(|db| SealedSyncRepository::new(db.connection()).is_joined().unwrap_or(false));
+    let task = || {
+        crate::secure_temp::set_child_has_terminal(true);
+        let result = SuspendedTerminal::new().and_then(|_suspended| task());
+        crate::secure_temp::set_child_has_terminal(false);
+        result
+    };
+    let result = if has_joined {
+        app.remember_open_note();
+        let gate = app.sync_gate.clone();
+        let result = gate.let_go_during(task);
+        absorb_sync_changes(app);
+        result
+    } else {
+        task()
+    };
     app.need_redraw = true;
     // Time in another program counts as use, or finishing a long edit would lock
     app.register_activity();

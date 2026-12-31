@@ -12,9 +12,11 @@ use rusqlite::Connection;
 use rust_i18n::t;
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
@@ -234,10 +236,53 @@ pub struct SyncCancelled;
 /// across a request to the server, so the wait is short.
 #[derive(Clone, Default)]
 pub struct VaultGate {
-    gate: Arc<Mutex<()>>,
+    gate: Arc<Gate>,
     /// A sync has changed the vault since the UI last looked
     changed: Arc<AtomicBool>,
     open_note: Arc<Mutex<Option<NoteAsOpened>>>,
+}
+
+/// A lock that whoever has it can let go of in the middle of what they do with it.
+#[derive(Default)]
+struct Gate {
+    holder: Mutex<Option<ThreadId>>,
+    let_go: Condvar,
+}
+
+impl Gate {
+    fn holder(&self) -> MutexGuard<'_, Option<ThreadId>> {
+        self.holder.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn take(&self) {
+        let mut holder = self.let_go.wait_while(self.holder(), |holder| holder.is_some())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *holder = Some(thread::current().id());
+    }
+
+    /// Whether this thread had it to let go of
+    fn give(&self) -> bool {
+        let mut holder = self.holder();
+        let is_ours = *holder == Some(thread::current().id());
+        if is_ours {
+            *holder = None;
+            self.let_go.notify_one();
+        }
+        is_ours
+    }
+}
+
+/// The gate is held while this is kept, on the thread that took it.
+pub struct HeldGate<'a> {
+    gate: &'a Gate,
+    /// Not to be sent to another thread
+    _of_this_thread: PhantomData<*const ()>,
+}
+
+impl Drop for HeldGate<'_> {
+    fn drop(&mut self) {
+        self.gate.give();
+    }
 }
 
 /// The note the user has open. Its text is in an input buffer, so a pull that replaced the note
@@ -266,17 +311,30 @@ impl NoteAsOpened {
 impl VaultGate {
     /// Wait for the gate. A panic while it was held can't have left anything to protect
     /// but the database, whose transactions look after themselves.
-    pub fn hold(&self) -> MutexGuard<'_, ()> {
-        self.gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    pub fn hold(&self) -> HeldGate<'_> {
+        self.gate.take();
+        HeldGate { gate: &self.gate, _of_this_thread: PhantomData }
     }
 
     /// Take the gate if it's free.
-    pub fn try_hold(&self) -> Option<MutexGuard<'_, ()>> {
-        match self.gate.try_lock() {
-            Ok(held) => Some(held),
-            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
-            Err(TryLockError::WouldBlock) => None,
+    pub fn try_hold(&self) -> Option<HeldGate<'_>> {
+        let mut holder = self.gate.holder();
+        if holder.is_some() {
+            return None;
         }
+        *holder = Some(thread::current().id());
+        Some(HeldGate { gate: &self.gate, _of_this_thread: PhantomData })
+    }
+
+    /// Let go of the gate, if this thread has it, for as long as `task` takes. What was read before
+    /// can be out of date after it.
+    pub fn let_go_during<T>(&self, task: impl FnOnce() -> T) -> T {
+        let had_it = self.gate.give();
+        let done = task();
+        if had_it {
+            self.gate.take();
+        }
+        done
     }
 
     /// Say which note is open. Only call this holding the gate.

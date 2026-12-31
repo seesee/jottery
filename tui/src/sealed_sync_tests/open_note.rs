@@ -9,10 +9,13 @@ use zeroize::Zeroizing;
 use super::device::{id, Account, Device};
 use super::entries::connect;
 use crate::change_tests::vault::PASSWORD;
+use crate::db::Database;
 use crate::sealed_body::NoteBody;
+use crate::sealed_sync::lock;
 use crate::ui::app::App;
-use crate::ui::operations::sync::{poll_background_sync, trigger_sync, NoteAsOpened};
+use crate::ui::operations::sync::{poll_background_sync, trigger_sync, NoteAsOpened, VaultGate};
 use crate::ui::state::AppState;
+use crate::ui::terminal::with_terminal_suspended;
 
 fn press(app: &mut App, key: KeyCode) {
     app.handle_key(KeyEvent::from(key)).unwrap();
@@ -219,4 +222,74 @@ fn an_edit_from_before_a_lock_elsewhere_is_a_conflict_still() {
     device.sync();
     assert_eq!(device.text(&id(1)), "Saved here");
     assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("One"));
+}
+
+/// Open a note the way the list does: `$EDITOR` runs within the key press, which has the gate.
+fn edit_from_the_list(app: &mut App, note_id: &str, while_open: impl FnOnce() + Send) {
+    let gate = app.sync_gate.clone();
+    let _held = gate.hold();
+    let note = app.notes.iter().find(|note| note.id == note_id).unwrap().clone();
+    app.note_input = note.content;
+    app.current_tags = note.tags;
+    app.editing_note_id = Some(note.id);
+    with_terminal_suspended(app, || {
+        while_open();
+        Ok(())
+    }).unwrap();
+    assert!(!is_free(&gate), "the rest of the key press has the gate again");
+}
+
+/// As another thread finds it
+fn is_free(gate: &VaultGate) -> bool {
+    std::thread::scope(|scope| scope.spawn(|| gate.try_hold().is_some()).join().unwrap())
+}
+
+/// An editor can be open for a day. A sync that waited for it all that time would keep the lock,
+/// and with it every other copy of the program from syncing.
+#[test]
+fn a_sync_goes_on_while_the_editor_is_open() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.write(&id(2), "Two");
+    device.sync();
+    connect(&device);
+    account.change_there(&id(1), |body| body.content = "One, there".to_string());
+    account.change_there(&id(2), |body| body.content = "Two, there".to_string());
+
+    device.act(|vault| {
+        let path = vault.path();
+        let app = &mut vault.app;
+        app.unlock_password = Some(Zeroizing::new(PASSWORD.to_string()));
+        app.enable_background_sync();
+        let held = app.sync_gate.clone();
+        let held = held.hold();
+        trigger_sync(app);
+        let thread = app.sync_job.as_mut().unwrap().thread();
+        drop(held);
+
+        edit_from_the_list(app, &id(1), move || {
+            let (ended, end) = std::sync::mpsc::channel();
+            std::thread::spawn(move || ended.send(thread.join().is_ok()));
+            assert_eq!(end.recv_timeout(std::time::Duration::from_secs(20)), Ok(true), "the sync waits for the editor");
+            let another = Database::open_another(&path, PASSWORD).unwrap();
+            assert!(lock::alone(another.connection()).is_some());
+        });
+        assert!(app.notes.iter().any(|note| note.content == "Two, there"), "the list has what came meanwhile");
+    });
+    assert_eq!(device.text(&id(1)), "One", "a change to the open note is for the user to settle");
+    assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("One, there"));
+}
+
+/// Its sync has no lock that keeps another out, so it goes on as it did.
+#[test]
+fn a_device_that_has_not_joined_keeps_the_gate_while_the_editor_is_open() {
+    let account = Account::new();
+    let device = account.device();
+    device.write(&id(1), "One");
+    device.sealed().leave().unwrap();
+    device.act(|vault| {
+        let gate = vault.app.sync_gate.clone();
+        edit_from_the_list(&mut vault.app, &id(1), || assert!(!is_free(&gate)));
+    });
 }
