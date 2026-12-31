@@ -92,6 +92,8 @@ pub struct SyncOutcome {
     pub quota_exceeded: bool,
     /// Notes the server says to delete, waiting for the user to confirm
     pub deletions_held: usize,
+    /// Something is still to go up that a sync right after this one takes
+    pub has_work_left: bool,
     /// Changes dated too far ahead of the server's clock for it to take. They stay here,
     /// and go once this device's clock is right.
     pub clock_ahead: bool,
@@ -2120,6 +2122,13 @@ pub(crate) fn report_finished_sync(
     report_problems(app, outcome, server_key_notice, failure, reload_failure);
     if let Some(seconds) = outcome.wait {
         app.sync_paused_until = Some(Instant::now() + Duration::from_secs(seconds));
+    }
+
+    // Only once, or a server that always leaves something would be asked without end. After that
+    // it waits for the next change or timer
+    app.sync_follows_up = outcome.has_work_left && !app.sync_follows_up;
+    if app.sync_follows_up {
+        app.sync_requested = Some(app.sync_requested.unwrap_or(false));
     }
 
     // A disabled account gets its stream back when it's turned on again

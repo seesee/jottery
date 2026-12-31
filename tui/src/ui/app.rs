@@ -157,6 +157,8 @@ pub struct App {
     pub(crate) sync_job: Option<crate::ui::operations::sync::BackgroundSync>,
     /// A sync was asked for that has to wait, and whether it's a forced one
     pub(crate) sync_requested: Option<bool>,
+    /// The last sync left something to do, and another was asked for because of that
+    pub(crate) sync_follows_up: bool,
     /// When the list last caught up with a running sync
     pub(crate) last_sync_absorb: Option<Instant>,
     /// Keeps a background sync and this thread from changing the vault at the same time
@@ -397,6 +399,7 @@ impl App {
             sync_in_background: false,
             sync_job: None,
             sync_requested: None,
+            sync_follows_up: false,
             last_sync_absorb: None,
             sync_gate: Default::default(),
             refused_uploads: Default::default(),

@@ -247,6 +247,36 @@ fn a_record_of_a_bad_version_stays_when_the_pull_didn_t_get_to_its_end() {
     assert!(outcome.unverified.iter().any(|item| item.id == id(9)), "{outcome:?}");
 }
 
+/// Another device deletes the note again each time that this one brings it back.
+#[test]
+fn a_sync_that_ends_with_work_left_says_so() {
+    for last in [1, 100] {
+        let (account, device) = new();
+        device.sync();
+        let account = std::rc::Rc::new(account);
+        account.delete_there(&id(1));
+        device.edit(&id(1), "Mine");
+        let (there, vault, mut deletions) = (account.clone(), device.vault.clone(), 1);
+        Device::at_points(move |_| {
+            let vault = vault.borrow();
+            let note = vault.note(&id(1));
+            let Some(crate::sealed_body::Body::Deletion(gone)) = there.body("note", &id(1)) else { return };
+            // As soon as it has built on that deletion
+            if deletions < last && note.parent_hash == Some(gone.content_hash.clone()) {
+                deletions += 1;
+                let chain: Vec<String> = std::iter::once(crate::crypto::sealed::new_token()).chain(gone.hash_chain).collect();
+                there.put_deletion(ItemKind::Note, &id(1), &chain.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+        });
+        let outcome = device.sync();
+        Device::at_no_points();
+        assert_eq!(device.is_unsent(&id(1)), last > 1, "deleted up to {last} times");
+        assert_eq!(outcome.has_work_left, last > 1);
+        assert!(!device.sync().has_work_left);
+        assert_eq!(account.note(&id(1)).unwrap().content, "Mine");
+    }
+}
+
 #[test]
 fn two_syncs_of_one_vault_at_once_are_impossible_and_one_that_ended_leaves_nothing_behind() {
     let (account, device) = new();

@@ -109,9 +109,11 @@ fn rounds(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> 
         got(run, pull::ask_for_skipped)?;
         files::fetch_files(run)?;
         if !is_pushed || !got(run, push::send_missing)? || !run.has_more_to_push {
+            run.has_more_to_push = false; // What is left then has a reason, which is told
             break;
         }
     }
+    run.outcome.has_work_left = run.has_more_to_push;
     files::remove_freed(run)
 }
 

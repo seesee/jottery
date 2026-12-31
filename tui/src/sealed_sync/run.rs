@@ -141,6 +141,8 @@ pub struct SealedOutcome {
     pub stopped: Option<SyncStopped>,
     /// Everything that the server had was pulled, whatever became of the rest
     pub has_pulled: bool,
+    /// It came to its end with something still to go up, which the next sync takes
+    pub has_work_left: bool,
     /// Notes, searches, versions and deletions that the server took
     pub pushed: usize,
     /// And how many of those are notes

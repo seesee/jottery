@@ -75,6 +75,7 @@ fn in_known_terms(conn: &Connection, key: &[u8; 32], found: &SealedOutcome, link
         synced: found.pushed_notes + found.pulled_notes,
         rejected: found.conflicts.len(),
         deletions_held: found.held_deletions,
+        has_work_left: found.has_work_left,
         ..Default::default()
     };
     match found.stopped {

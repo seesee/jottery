@@ -244,6 +244,23 @@ fn a_sync_on_its_own_thread_is_the_same_one_and_waits_for_another_copy_of_the_pr
     assert!(device.is_unsent(&id(1)));
 }
 
+/// The rest goes as after any change. A server that always leaves something to do doesn't get one
+/// sync after the other without end.
+#[test]
+fn what_a_sync_left_to_do_goes_with_a_next_one_at_once() {
+    let (_account, device) = new();
+    device.act(|vault| {
+        let left = sync::SyncOutcome { has_work_left: true, ..Default::default() };
+        sync::report_finished_sync(&mut vault.app, &left, false, None);
+        assert_eq!(vault.app.sync_requested.take(), Some(false));
+        sync::report_finished_sync(&mut vault.app, &left, false, None);
+        assert_eq!(vault.app.sync_requested, None, "not again and again");
+        sync::report_finished_sync(&mut vault.app, &sync::SyncOutcome::default(), false, None);
+        sync::report_finished_sync(&mut vault.app, &left, false, None);
+        assert_eq!(vault.app.sync_requested.take(), Some(false));
+    });
+}
+
 #[test]
 fn the_wrapped_key_of_version_1_is_left_alone() {
     let (account, device) = new();
