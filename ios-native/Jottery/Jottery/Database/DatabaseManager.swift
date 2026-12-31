@@ -358,8 +358,60 @@ final class DatabaseManager: Sendable {
         }
 
         migrator.registerMigration("ios_010_sealed_sync", migrate: addSealedSyncState)
+        migrator.registerMigration("ios_011_sealed_vault", migrate: addSealedVaultState)
 
         return migrator
+    }
+
+    /// Room for the vault's key, for joining and for a move
+    /// (docs/superpowers/plans/2026-12-30-sealed-sync-4-moving.md).
+    private static func addSealedVaultState(_ db: Database) throws {
+        // `unrecorded`: how many items a pull found that can't be verified and have no row of their own.
+        // `key_updated_at`: when the server last had the wrapped key written, as it said itself.
+        // `owed_*`: the wrapped key that the server is still to get, the time it is to go over, and the
+        // digests of those before it, which may have arrived.
+        // `joining`: how far a joining has got: 'prepare', 'pull' or 'compare', and null once it's done.
+        // `is_brought`: whether the pull of that joining has brought the item.
+        try db.execute(sql: """
+            ALTER TABLE sealed_sync ADD COLUMN unrecorded INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE sealed_sync ADD COLUMN key_updated_at TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN owed_key TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN owed_over TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN owed_before TEXT;
+            ALTER TABLE sealed_sync ADD COLUMN joining TEXT;
+            ALTER TABLE notes ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE saved_searches ADD COLUMN is_brought INTEGER NOT NULL DEFAULT 0;
+            """)
+
+        // `sealed_accounts` outlives the connection to an account: it's what gives away a server that was
+        // put back. `sealed_move` is a key that was made here, encrypted like the notes, and what became
+        // of it isn't known yet: an account's first key, or that of a move, with how far it has got.
+        try db.execute(sql: """
+            CREATE TABLE sealed_accounts (
+                user_id TEXT PRIMARY KEY,
+                generation INTEGER NOT NULL DEFAULT 0,
+                has_joined INTEGER NOT NULL DEFAULT 0
+            );
+            INSERT INTO sealed_accounts (user_id, generation, has_joined)
+                SELECT user_id, generation, 1 FROM sync_metadata, sealed_sync WHERE user_id IS NOT NULL AND user_id != '';
+            CREATE TABLE sealed_move (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                purpose TEXT NOT NULL,
+                pending_key TEXT NOT NULL,
+                key_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                move_id TEXT,
+                cursor TEXT,
+                key_updated_at TEXT
+            );
+            CREATE TABLE sealed_move_items (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                reason TEXT,
+                PRIMARY KEY (kind, id)
+            );
+            """)
     }
 
     /// Room for what sealed sync keeps (docs/superpowers/plans/2026-12-30-sealed-sync-3-clients.md).

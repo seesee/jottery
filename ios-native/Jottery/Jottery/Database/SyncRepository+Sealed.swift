@@ -232,6 +232,18 @@ extension SyncRepository {
             """)
     }
 
+    // MARK: - Generations
+
+    /// The highest that a server has named for this account, or 0. A lower one means that the server was
+    /// put back to an earlier day, or makes it up. It stays when this device leaves the account.
+    func seenGeneration(userId: String) throws -> Int {
+        try db.dbPool.read { try Self.seenGeneration(userId: userId, in: $0) }
+    }
+
+    static func seenGeneration(userId: String, in db: Database) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT generation FROM sealed_accounts WHERE user_id = ?", arguments: [userId]) ?? 0
+    }
+
     // MARK: - Deletions
 
     /// Every deletion of any kind, sent or not.
