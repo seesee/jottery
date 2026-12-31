@@ -69,6 +69,22 @@ struct SealedSyncConflictTests {
         }
     }
 
+    /// Another device can have saved more often during a push than a chain holds: then the state before
+    /// isn't the next in its chain. Under one token there is one state, on every device.
+    @Test func theServersSideIsKeptAsItIsThere() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        try device.edit(id, "mine")
+        let (accepted, parent) = (SyncKeys.newToken(), SyncKeys.newToken())
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken(), accepted, parent]) { ($0.parentHash, $0.syncHash) = (parent, accepted) }
+        try await device.synced()
+        try await settle(id, .keepServer, on: device)
+        guard case .note(let theirs)? = try device.onServer("note", id) else { return #expect(Bool(false)) }
+        #expect(theirs.parentHash == parent)
+        #expect(try device.stored(id)?.contentHash == theirs.contentHash && device.stored(id)?.parentHash == parent)
+    }
+
     /// The copy that keeps this side has files of its own, and no server had this one.
     @Test func keepingBothLeavesNoFileBehind() async throws {
         let (device, _, id) = try await inConflict()

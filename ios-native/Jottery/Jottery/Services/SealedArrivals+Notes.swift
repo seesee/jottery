@@ -223,7 +223,7 @@ extension SealedArrivals {
         waiting.syncHash = try note.isMarkedUnsent ? note.syncHash : note.ownToken(keys: items.keys)
         (waiting.contentHash, waiting.needsSync, waiting.onlyBinned) = (local.token, true, false)
         try waiting.update(db)
-        try save(asked, from: remote)
+        try save(asked, from: remote, parent: body.parentHash)
     }
 
     /// Another device has deleted a note that waits for the user, who is still to choose, now
@@ -243,14 +243,15 @@ extension SealedArrivals {
         asked.serverDeleted = asked.serverDeleted ?? false
         // There's no text on that side any more, to be read or merged
         (asked.serverUnreadable, asked.offersBothDrawings) = (false, false)
-        try save(asked, from: remote)
+        try save(asked, from: remote, parent: remote.chain.dropFirst().first)
         try markVersionsUnsent(of: note.id)
     }
 
-    private mutating func save(_ conflict: ConflictInfo, from remote: RemoteItem) throws {
+    /// `parent`: as the item says, which needn't be the next one in its chain.
+    private mutating func save(_ conflict: ConflictInfo, from remote: RemoteItem, parent: String?) throws {
         var conflict = conflict
         conflict.serverContentHash = remote.token
-        conflict.serverParentHash = remote.chain.dropFirst().first
+        conflict.serverParentHash = parent
         conflict.serverHashChain = remote.chain
         (conflict.serverKeyId, conflict.serverGeneration) = (joining.keyId, joining.generation)
         try ConflictRepository.save(conflict, sealed: ConflictRepository.sealed(conflict, key: key), in: db)
