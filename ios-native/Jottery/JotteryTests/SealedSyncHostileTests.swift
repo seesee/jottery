@@ -644,14 +644,27 @@ struct SealedSyncHostileTests {
                 FakeSealedServer.json(["state": "ready", "generation": 1, "keyId": .string(ChangeVault.syncKeys.keyId),
                                        "wrappedKey": "opaque", "keyUpdatedAt": "then", "sealedSync": true] as JSON)
             }),
+            ("a file", .getFile, { vault in
+                .parts(200, [vault.server.vault(of: vault.mine.account).blobs[vault.awaited.id]!])
+            }),
             ("null", nil, { _ in FakeSealedServer.json(JSONValue.null) }),
             ("no JSON", nil, { _ in .status(200, "<html>zq</html>") }),
         ]
         return replies.flatMap { reply in
             [Route.vault, .push, .pull].filter { $0 != reply.of }.map { route in
                 Case("\(reply.name) to a \(route)", answering(route) { vault, _ in reply.reply(vault) }).stops(.unreadableReply)
-            } + [Case("\(reply.name) for a file", answering(.getFile) { vault, _ in reply.reply(vault) })
-                .unverified { ["file \($0.awaited.id) sealed"] }]
+            } + [
+                // Of another note, if it's an item
+                Case("\(reply.name) for a note", { vault in
+                    answering(.item) { vault, _ in reply.reply(vault) }(vault)
+                    vault.server.change { $0.isSkipped = { $0.noteId == Name.history.id } }
+                }).stops(.unreadableReply),
+                // Whatever it says, that is a yes, though it has stored nothing
+                Case("\(reply.name) to a file that is sent", answering(.putFile) { vault, _ in reply.reply(vault) }),
+            ] + (reply.of == .getFile ? [] : [
+                Case("\(reply.name) for a file", answering(.getFile) { vault, _ in reply.reply(vault) })
+                    .unverified { ["file \($0.awaited.id) sealed"] },
+            ])
         }
     }()
 
