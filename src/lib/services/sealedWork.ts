@@ -8,7 +8,7 @@ import type { Attachment, DeletionRecord, Note, NoteSyncMetadata, NoteVersion } 
 import { STORES } from './db';
 import { readIn, type ReadTransaction, type SealedRun } from './sealedRun';
 import { isOnlyHere } from './sealedVersions';
-import { isInConflict, isUnsent, keysUnder, needsPush, sentKey } from './syncRepository';
+import { acceptedTokenOf, isInConflict, isUnsent, keysUnder, needsPush, sentKey } from './syncRepository';
 
 /** Records at a time. They come with their text, which the browser copies in one go */
 const PART = 100;
@@ -73,19 +73,28 @@ const addTo = (files: Files, attachments: Attachment[] | undefined) => {
   for (const { id, data } of attachments ?? []) files.set(id, data ?? id);
 };
 
-/** The files of notes that the server has or is to have */
+/** The files of notes that the server has or is to have, and all the notes whose versions go up */
 export interface Named {
   files: Files;
   noteIds: Set<string>;
+}
+
+/** Whether the server has a note as one that isn't deleted. It only skips a version of any other */
+export function isThere({ note, state }: NoteWithState): boolean {
+  const theirs = isInConflict(state) ? state?.conflictData : undefined;
+  if (note.deletionHeld || theirs?.serverDeletedAt !== undefined) return false;
+  const isServers = theirs?.serverCreatedAt !== undefined && theirs.serverAcceptedHash === undefined;
+  return isServers || acceptedTokenOf(note, state) !== null;
 }
 
 /** Whether the server has a note, or is to have it, so that its files belong there */
 const belongsThere = ({ note, state }: NoteWithState) => !isInConflict(state) && !(note.deletionHeld && !isUnsent(note, state));
 
 function addNote(named: Named, held: NoteWithState): void {
-  if (!belongsThere(held)) return;
-  named.noteIds.add(held.note.id);
-  addTo(named.files, held.note.attachments);
+  const belongs = belongsThere(held);
+  // One that waits in a conflict doesn't go up, but its versions do, and their files with them
+  if (belongs || (isInConflict(held.state) && isThere(held))) named.noteIds.add(held.note.id);
+  if (belongs) addTo(named.files, held.note.attachments);
 }
 
 export interface Work {

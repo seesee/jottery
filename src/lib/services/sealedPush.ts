@@ -26,8 +26,8 @@ import { applySearch } from './sealedSearches';
 import { asServers, change, noteAsServers, noteIn, putNote, putSearch, searchIn, SETTLED, tokenOf, type HeldNote, type HeldSearch } from './sealedState';
 import { isUuid } from './syncValidation';
 import { isOnlyHere, versionAccepted, versionIn, withToken } from './sealedVersions';
-import { filesToSend, readWork } from './sealedWork';
-import { acceptedTokenOf, isInConflict, isUnsent, needsPush, sentKey, syncRepository, unverifiedKey, updateNoteStateIn } from './syncRepository';
+import { filesToSend, isThere, readWork } from './sealedWork';
+import { isInConflict, isUnsent, needsPush, sentKey, syncRepository, unverifiedKey, updateNoteStateIn } from './syncRepository';
 import { deleteVersionsIn } from './versionRepository';
 
 /** So that a crowd of small items isn't sealed all at once */
@@ -113,20 +113,14 @@ async function* sealNotes(run: SealedRun, held: Held, ids: string[]): AsyncGener
     if (!note) continue;
 
     // One that waits for the person, or for another device's deletion, isn't sent
-    const isWaiting = isInConflict(state);
     let goes = false;
-    if (isUnsent(note, state) && !isWaiting) {
+    if (isUnsent(note, state) && !isInConflict(state)) {
       for await (const outgoing of sealNote(run, held, note)) {
         goes = true;
         yield outgoing;
       }
     }
-    // A version whose note the server doesn't have is only skipped there
-    const theirs = isWaiting ? state?.conflictData : undefined;
-    const isServers = theirs?.serverCreatedAt !== undefined && theirs.serverAcceptedHash === undefined;
-    const isGone = !!note.deletionHeld || theirs?.serverDeletedAt !== undefined;
-    const isThere = !isGone && (isServers || acceptedTokenOf(note, state) !== null);
-    if (!goes && !isThere) continue;
+    if (!goes && !isThere({ note, state })) continue;
     for (const version of versions) yield* sealVersion(run, held, version);
   }
 }

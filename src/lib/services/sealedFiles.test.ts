@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import type { WireItem } from '../../test/sealedAcceptance';
-import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, sealed, sealedDeletion, synced, token, type JoinedVault } from '../../test/sealedVault';
+import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, runOf, sealed, sealedDeletion, synced, token, type JoinedVault } from '../../test/sealedVault';
 import { getSent } from '../../test/sealedRecords';
 import { arrivedAttachments, settings } from '../stores/appStore';
 import type { Attachment, Note, NoteVersion } from '../types';
@@ -13,8 +13,9 @@ import { resolveKeepBoth, resolveKeepMine, resolveKeepServer } from './conflictS
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import { sealFile } from './sealedItems';
+import { push } from './sealedPush';
 import { syncSealed } from './sealedSync';
-import { lostUploadsKey } from './syncRepository';
+import { lostUploadsKey, syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 import { repairAttachment, resetVaultHealth, serverMissingAttachments } from './vaultHealthService';
 
@@ -68,10 +69,43 @@ describe('files that go up', () => {
     expect(await Promise.all(files.map(contents))).toEqual(['one', 'two']);
   });
 
+  /** A note with a file, in a conflict with what the server is said to have, and with a version that has another file */
+  async function inConflict(theirs: object): Promise<Attachment> {
+    const { note } = await noteWith('the note\'s');
+    const attachment = await file('the version\'s');
+    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [attachment], reason: 'sync', contentHash: token('v') } as NoteVersion);
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id })));
+    await getDB().put(STORES.SYNC_METADATA, { noteId: note.id, lastSyncStatus: 'conflict', conflictData: { noteId: note.id, serverContentHash: token('theirs'), detectedAt: NOW, ...theirs } } as never, `note:${note.id}`);
+    return attachment;
+  }
+
+  it('go before a version of a note that waits in a conflict, whose own don\'t', async () => {
+    const attachment = await inConflict({ serverCreatedAt: EARLIER });
+    const run = await runOf(vault);
+    await push(run);
+    expect(paths(isPut)).toEqual([attachment.id]);
+    expect(vault.server.requests.filter(request => isPut(request) || isPush(request)).map(({ method }) => method)).toEqual(['PUT', 'POST']);
+    expect(vault.server.held(vault.account, 'version', ID(4))).toBeDefined();
+  });
+
+  it('are not sent for a version that isn\'t, as the other side of the conflict is a deletion', async () => {
+    await inConflict({ serverCreatedAt: EARLIER, serverDeletedAt: NOW });
+    await push(await runOf(vault));
+    expect(paths(isPut)).toEqual([]);
+    expect(vault.server.held(vault.account, 'version', ID(4))).toBeUndefined();
+  });
+
+  it('and that the server doesn\'t take don\'t stop such a version', async () => {
+    const attachment = await inConflict({ serverCreatedAt: EARLIER });
+    vault.server.before = async request => isPut(request) ? json({}, 413) : undefined;
+    await push(await runOf(vault));
+    expect(vault.server.held(vault.account, 'version', ID(4))).toBeDefined();
+    expect(await syncRepository.getHeldBack()).toMatchObject([{ kind: 'file', id: attachment.id, reason: 'too_large' }]);
+  });
+
   it('are not sent for a note that waits in a conflict, nor for versions that stay here', async () => {
     const { note } = await noteWith('one');
     const old = await file('two');
-    await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [await file('three')], reason: 'sync' } as NoteVersion);
     await getDB().put(STORES.SYNC_METADATA, { noteId: note.id, lastSyncStatus: 'conflict', conflictData: { noteId: note.id, serverContentHash: token('x'), serverCreatedAt: EARLIER, detectedAt: NOW } } as never, `note:${note.id}`);
     const other = await noteService.createNote('other');
     await getDB().put(STORES.NOTE_VERSIONS, { versionKey: `${other.id}:local:${ID(3)}`, noteId: other.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync' } as NoteVersion);
