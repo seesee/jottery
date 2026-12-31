@@ -39,6 +39,7 @@ export interface Note {
   needsSync?: boolean; // Local-only flag indicating note needs to be synced (never sent to server)
   deletionHeld?: boolean; // Local-only: in the bin only because another device deleted it for good
   onlyBinned?: boolean; // Local-only: putting it in the bin is its only unsent change
+  importedAs?: number; // Local-only: its version when an import replaced what it held. While it has that, its history lacks what was imported
   binnedAt?: string; // Local-only: when this device found it in the bin, which starts its 30 days
   extra?: string; // Encrypted JSON: fields of its sealed body that this client doesn't know (encryptExtra)
 }

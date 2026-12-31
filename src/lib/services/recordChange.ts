@@ -189,6 +189,8 @@ interface Replacing {
   isReplaced: boolean;
   /** Whether history has what is replaced already, or nobody could read it there either */
   isHeld: boolean;
+  /** Whether history has what takes its place */
+  isUpdatedHeld: boolean;
 }
 
 /** @param updated - What takes the note's place */
@@ -196,21 +198,29 @@ export async function prepareReplacing(read: Note, updated: Note): Promise<Repla
   const versions = await versionRepository.getVersionsForNote(read.id);
   const isReplaced = !(await holdsSame(read, updated));
   let isHeld = isReplaced && !(await decrypted(read.content).then(() => true, () => false));
+  let isUpdatedHeld = false;
   for (const version of isReplaced ? versions : []) {
     isHeld ||= await holdsSame(read, version);
+    isUpdatedHeld ||= await holdsSame(updated, version);
   }
   // Locked meanwhile, nothing could be read, which says nothing about the note
   if (!keyManager.getMasterKey()) throw new ApplicationLockedError();
-  return { versionKeys: versions.map(({ versionKey }) => versionKey), isReplaced, isHeld };
+  return { versionKeys: versions.map(({ versionKey }) => versionKey), isReplaced, isHeld, isUpdatedHeld };
 }
 
 /**
  * Put a note into its history before something takes its place, unless history has it. Moves
- * `updated` on to a number of its own then.
+ * `updated` on to a number of its own then, and marks it if its first edit is to keep it.
  * @param current - What `readAgain` gave, as it goes into history
  * @returns Whether that could be told: false if there are other versions now
  */
-export async function keepReplaced(tx: ChangeTransaction, current: Note, updated: Note, { versionKeys, isReplaced, isHeld }: Replacing, joined: boolean): Promise<boolean> {
+export async function keepReplaced(
+  tx: ChangeTransaction,
+  current: Note,
+  updated: Note,
+  { versionKeys, isReplaced, isHeld, isUpdatedHeld }: Replacing,
+  joined: boolean
+): Promise<boolean> {
   const versions = tx.objectStore(STORES.NOTE_VERSIONS);
   const existing = await versions.index('noteId').getAll(current.id);
   if (existing.length !== versionKeys.length || !existing.every(({ versionKey }) => versionKeys.includes(versionKey))) return false;
@@ -221,6 +231,7 @@ export async function keepReplaced(tx: ChangeTransaction, current: Note, updated
   );
   if (version) await versions.add(version);
   updated.version = noteVersion;
+  updated.importedAs = isUpdatedHeld ? undefined : noteVersion;
   return true;
 }
 
@@ -479,7 +490,7 @@ export async function recordNew(note: Note): Promise<Note> {
  *   when its chain has to go on
  */
 export async function recordNewOver(read: Note, note: Note): Promise<Note | null> {
-  const made: Note = { ...note, version: read.version };
+  const made: Note = { ...note, version: read.version, ...(read.importedAs !== undefined && { importedAs: read.importedAs }) };
   const replacing = await prepareReplacing(read, made);
   const prepared = await prepareNew(made, false);
   return writeTogether([...NOTE_CHANGE_STORES, STORES.DELETIONS], async tx => {

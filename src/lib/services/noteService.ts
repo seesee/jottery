@@ -481,14 +481,15 @@ class NoteService {
         // From the note as it is now: a sync may have recorded something since it was read
         const updated: Note = { ...current, ...changes };
 
-        // Before the first edit, keep the note as it was created, so it can be restored
-        if (current.version === 0 && prepared.isChange) {
-          updated.version = 1;
+        // Before the first edit, keep the note as it was created or imported, so it can be restored
+        const isAsCreated = current.version === 0;
+        if ((isAsCreated || current.version === current.importedAs) && prepared.isChange) {
+          updated.version = current.version + 1;
           const versions = tx.objectStore(STORES.NOTE_VERSIONS);
           const existing = await versions.index('noteId').getAll(id);
           const source = forHistory(current, prepared);
           // Another device's can have the number 0 too
-          const isKept = existing.some(version =>
+          const isKept = isAsCreated && existing.some(version =>
             isKeyedByNumber(version) ? version.version === 0 : version.contentHash === source.contentHash);
           if (!isKept) {
             const original = versionRepository.buildVersion(

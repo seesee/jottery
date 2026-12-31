@@ -1626,6 +1626,7 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
+  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -1677,6 +1678,7 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
+  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "parentHash": "(none)",
   "pinned": true,
@@ -1725,6 +1727,7 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
+  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -1788,6 +1791,7 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
   ],
+  "importedAs": 2,
   "locked": true,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
@@ -1853,6 +1857,7 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
   ],
+  "importedAs": 2,
   "locked": true,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "parentHash": "(none)",
@@ -1915,6 +1920,7 @@ exports[`not joined, what is stored is what it always was: > 'import and replace
   "hashChain": [
    "JlPZKLBe/fj7ucXq6n0AW2o3p0KfQ+1kyo1qhQnZaj8="
   ],
+  "importedAs": 2,
   "locked": true,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
@@ -2045,6 +2051,7 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
+  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -2088,6 +2095,7 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
+  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",
@@ -2131,6 +2139,7 @@ exports[`not joined, what is stored is what it always was: > 'import over a note
   "hashChain": [
    "77N9uBdEMiRX7QxHBv/5bSchfbdebF2gCZRPWR4lloM="
   ],
+  "importedAs": 2,
   "modifiedAt": "2026-11-15T10:00:00.000Z",
   "needsSync": true,
   "parentHash": "(none)",

@@ -13,7 +13,8 @@ import { getDB, STORES } from './db';
 import { attachmentService } from './attachmentService';
 import { getConflicts, resolveKeepMine, storeConflict } from './conflictService';
 import { storageToSync } from './tagConversionService';
-import { versionRepository } from './versionRepository';
+import { syncRepository } from './syncRepository';
+import { isKeyedByNumber, versionRepository } from './versionRepository';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
 import type { ExportData, Note, NoteVersion } from '../types';
 
@@ -196,6 +197,77 @@ describe('importing notes', () => {
         await replaceWith(withFile('a'));
         await replaceWith(other);
         expect(await versions()).toHaveLength(2);
+      });
+
+      describe.each([
+        ['not joined', false],
+        ['joined', true],
+      ])('once the note is typed in, %s', (_name, isJoined) => {
+        beforeEach(async () => {
+          if (isJoined) await syncRepository.join(new Uint8Array(32).fill(3), 1, 'key-id');
+        });
+
+        /** As the editor does it: autosaves, then closing */
+        async function typeAndClose() {
+          for (const content of ['typing', 'typed']) await noteService.updateNote(GOOD_ID, { content });
+          await noteService.keepClosingVersion(GOOD_ID);
+        }
+        const numbers = async () => (await versions()).map(({ version }) => version);
+
+        it('has the old text, the imported and the typed one', async () => {
+          await replaceWith();
+          await typeAndClose();
+          expect(await texts()).toEqual(['the original', 'the replacement', 'typed']);
+          expect(new Set(await numbers()).size).toBe(3);
+        });
+
+        it('has them of a note that was edited before', async () => {
+          await noteService.updateNote(GOOD_ID, { content: 'edited' });
+          await noteService.keepClosingVersion(GOOD_ID);
+          await replaceWith();
+          await typeAndClose();
+          expect(await texts()).toEqual(['edited', 'the original', 'the replacement', 'typed']);
+          expect(new Set(await numbers()).size).toBe(4);
+        });
+
+        it('has them once if the same file was imported again, or the note closed as it was', async () => {
+          await replaceWith();
+          await replaceWith();
+          await noteService.keepClosingVersion(GOOD_ID);
+          await typeAndClose();
+          expect(await texts()).toEqual(['the original', 'the replacement', 'typed']);
+        });
+
+        it('has nothing twice if it had what was imported last', async () => {
+          await replaceWith();
+          await replaceWith({ content: 'the original' });
+          await typeAndClose();
+          expect(await texts()).toEqual(['the original', 'the replacement', 'typed']);
+        });
+
+        it('has them after the note was pinned meanwhile', async () => {
+          await replaceWith();
+          await noteService.togglePin(GOOD_ID);
+          await typeAndClose();
+          expect(await texts()).toEqual(['the original', 'the replacement', 'typed']);
+        });
+      });
+
+      it('loses no version to another device\'s of the same number, nor the other way round', async () => {
+        await replaceWith();
+        for (const content of ['typing', 'typed']) await noteService.updateNote(GOOD_ID, { content });
+        await noteService.keepClosingVersion(GOOD_ID);
+        const own = await versions();
+        const numbered = own.filter(isKeyedByNumber);
+        expect(await Promise.all(numbered.map(plain))).toEqual(['typed', 'the replacement']);
+
+        // A server keeps the first version it gets under a key, and so does this device
+        for (let version = 0; version < 6; version++) {
+          await versionRepository.storeRemoteVersion({ ...own[0], version, contentHash: `another ${version}` });
+        }
+        const after = await versions();
+        expect(own.every(version => after.some(held => JSON.stringify(held) === JSON.stringify(version)))).toBe(true);
+        expect(after).toHaveLength(own.length + 6 - numbered.length);
       });
 
       it('has the files of what was replaced, which stay', async () => {
