@@ -16,6 +16,18 @@ struct VersionRepository: Sendable {
         }
     }
 
+    /// The same for a state that today's sync has sent and the server has taken, under the number
+    /// that it has there. The note itself can have been edited meanwhile, or be gone, and then its
+    /// history is too.
+    func createVersion(ofTaken sent: NoteRecord, key: SymmetricKey) throws {
+        var taken = sent
+        taken.needsSync = false
+        try db.dbPool.write { [taken] db in
+            guard try NoteRecord.exists(db, key: taken.id) else { return }
+            try Self.createVersion(from: taken, reason: "sync", key: key, in: db)
+        }
+    }
+
     /// Put a note's state into its history, unless it's there already. Never
     /// overwrites another version.
     ///

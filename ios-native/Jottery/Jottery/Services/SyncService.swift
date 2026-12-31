@@ -663,9 +663,9 @@ actor SyncService {
                     pushedHash: sent?.contentHash
                 )
                 changes.updatedIds.insert(accepted.id)
-                // Create a version snapshot of the accepted state
-                if let record = try noteRepo.getRaw(id: accepted.id) {
-                    try versionRepo.createVersion(from: record, reason: "sync", key: key)
+                if var taken = sent {
+                    taken.version = accepted.serverVersion ?? taken.version
+                    try versionRepo.createVersion(ofTaken: taken, key: key)
                 }
             } catch {
                 Log.debug("[Sync] push: failed to mark accepted note \(accepted.id): \(error)")
