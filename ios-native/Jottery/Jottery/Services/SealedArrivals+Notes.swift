@@ -44,6 +44,14 @@ extension SealedArrivals {
             effects.pulled += 1
             changed(id, endsConflict: isWaiting)
         case .push:
+            if let note, let conflict, hasMovedOn(from: conflict, remote) {
+                switch body {
+                case .note(let theirs):
+                    return try ask(about: note, local, theirs, remote, instead: conflict, ancestor: ancestor)
+                case .deletion(let theirs): return try ask(about: note, theirs, remote, instead: conflict)
+                case .version, .search: return
+                }
+            }
             // What is chosen in a conflict goes up on top of the side that it was with
             guard !isWaiting, var note else { return }
             guard try push(note, local, over: remote) else { return }
@@ -118,6 +126,14 @@ extension SealedArrivals {
         try settled.update(db)
         try ConflictRepository.remove(noteId: note.id, in: db)
         changed(note.id, endsConflict: true)
+    }
+
+    /// Whether the server's copy was built on the side that the user is to choose about. This device
+    /// can know that copy already, from another's backup, but the user hasn't seen it.
+    private func hasMovedOn(from conflict: ConflictInfo, _ remote: RemoteItem) -> Bool {
+        guard conflict.serverKeyId == joining.keyId, conflict.serverGeneration == joining.generation,
+              let side = conflict.serverContentHash else { return false }
+        return side != remote.token && remote.chain.contains(side)
     }
 
     /// The other side of a conflict that ends, or gets another, without anybody being asked. It

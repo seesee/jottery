@@ -86,6 +86,37 @@ struct JoinedRestoreTests {
         #expect(try await device.pushed { try await device.synced() } == [])
     }
 
+    /// Another device's backup can hold what that device only sends later. This one knows the state
+    /// then, but the user chooses between two sides, and hasn't seen that one.
+    @Test(arguments: [false, true])
+    func aRestoreOverAConflictDoesNotHideWhatTheServerHasNext(isDeletion: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let (first, second, third) = (try token(id, device), SyncKeys.newToken(), SyncKeys.newToken())
+        try device.edit(id, "mine")
+        try device.plant(id, "theirs", chain: [second, first])
+        try await device.synced()
+        #expect(try device.conflict(id)?.serverContent == "theirs")
+
+        let chain = isDeletion ? [SyncKeys.newToken(), third, second, first] : [third, second, first]
+        #expect(try device.notes.restore([backup(id, "theirs next", chain: chain, on: device)], key: key).restored == 1)
+        if isDeletion {
+            try device.plantDeletion(id, chain: [third, second, first])
+        } else {
+            try device.plant(id, "theirs next", chain: [third, second, first])
+        }
+        #expect(try await device.synced().conflictNoteIds == [id])
+        let shown = try #require(try device.conflict(id))
+        #expect(shown.serverContentHash == third && (shown.serverDeletedForGoodAt != nil) == isDeletion)
+        if !isDeletion { #expect(shown.serverContent == "theirs next") }
+
+        #expect(try await device.service.resolveConflict(noteId: id, strategy: .keepServer, shown: shown))
+        #expect(try token(id, device) == third && device.stored(id)?.needsSync == false && device.conflict(id) == nil)
+        #expect(try device.historyTexts(id).contains("mine"))
+        #expect(try await device.pushed { try await device.synced() }.allSatisfy { $0.hasPrefix("version") })
+    }
+
     /// The backup is of a state after the one here: nobody's work is replaced.
     @Test func aLaterStateOfTheSameNoteKeepsItsToken() async throws {
         let device = try SealedDevice()
