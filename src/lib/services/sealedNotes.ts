@@ -137,7 +137,10 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       }
       // A flag from before there were tokens can differ under the same one
       const own = action === 'take' ? await ownBody(run, note) : undefined;
-      if (action !== 'take' || body.type !== 'note' || (own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body))) return undefined;
+      if (action !== 'take' || body.type !== 'note' || (own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body))) {
+        // Restored from a backup, it has no sync state. From here on the server is known to have had it
+        return state || local.unsent ? undefined : { write: tx => updateNoteStateIn(tx, id, synced()) };
+      }
     }
 
     // What the server had taken last. If the other side doesn't know it though it should, the server lost it since: it lied, or was put back to a backup.
@@ -146,6 +149,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
     const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned)
       && ![accepted, local.token].some(token => token && remote.chain.includes(token));
     const isLost = isUnknown && !isCut(remote.chain, local.chain);
+    // A note from a backup counts as clean, but comes without a sync state: this account may never have had it
+    const isToTell = isLost && !!state;
 
     switch (action) {
       case 'report':
@@ -195,7 +200,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             keeps(replaced);
             shown();
             run.outcome.pulled++;
-            if (isLost && isKept) lostByServer.push(id);
+            if (isToTell && isKept) lostByServer.push(id);
           },
         };
       }
@@ -283,7 +288,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             after: () => {
               shown();
               if (wasHeld) return;
-              if (isLost) lostByServer.push(id);
+              if (isToTell) lostByServer.push(id);
               else if (arrival.isHeld) run.outcome.heldDeletions++;
             },
           };

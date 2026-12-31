@@ -1,7 +1,9 @@
 /** A vault that has joined an account of the fake server, and another device of it that sends whatever a test wants */
 import { vi } from 'vitest';
+import { createBatchedBackup, restoreFromBackup } from '../lib/services/backupService';
 import { cryptoService } from '../lib/services/crypto';
-import { closeDB, initDB } from '../lib/services/db';
+import { clearAllStores, closeDB, initDB } from '../lib/services/db';
+import { encryptionRepository } from '../lib/services/encryptionRepository';
 import { keyManager, requireMasterKey } from '../lib/services/keyManager';
 import { noteService } from '../lib/services/noteService';
 import type { Body,NoteBody, SearchBody, VersionBody } from '../lib/services/sealedBody';
@@ -40,12 +42,26 @@ export async function joinedVault(): Promise<JoinedVault> {
   await initDB();
   const server = new FakeSealedServer();
   const account = server.account();
+  await joinAccount(account);
+  vi.stubGlobal('fetch', server.fetch);
+  return { server, account, keys: await deriveSyncKeys(SYNC_KEY) };
+}
+
+export async function joinAccount(account: TestAccount): Promise<void> {
   await syncRepository.updateMetadata({
     syncEnabled: true, syncEndpoint: account.endpoint, userId: ID(900), clientId: ID(901), apiKey: await encrypt(account.apiKey),
   });
   await syncRepository.join(SYNC_KEY, account.generation, account.keyId);
-  vi.stubGlobal('fetch', server.fetch);
-  return { server, account, keys: await deriveSyncKeys(SYNC_KEY) };
+}
+
+/** Put a backup of the vault in the place of the vault, and join this account with it */
+export async function restoredInto(account: TestAccount): Promise<void> {
+  await encryptionRepository.setMetadata({ createdAt: EARLIER, algorithm: 'AES-256-GCM', envelopeVersion: 1, deviceSalt: btoa('salt'), localWrappedMaster: btoa('7') });
+  const backup = await createBatchedBackup();
+  const { keyBytes } = keyManager.getMasterKey()!;
+  await clearAllStores();
+  await restoreFromBackup(backup, keyBytes);
+  await joinAccount(account);
 }
 
 export async function closeVault(): Promise<void> {

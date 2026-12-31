@@ -600,14 +600,14 @@ describe('a pulled version', () => {
     expect(pushes(vault)).toEqual([]);
   });
 
-  it('that is here already is only marked', async () => {
+  it('that is here already is only marked, and gets the account\'s number', async () => {
     const [note] = await shared('mine');
     await plant(sealed(vault.keys, versionBody({ noteId: note.id })));
     const own = { versionKey: ID(30), noteId: note.id, version: 4, createdAt: NOW, syncedAt: NOW, content: await encrypt('own'), tags: [], attachments: [], reason: 'sync', contentHash: token('was') };
     vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? json({}, 507) : undefined;
     await getDB().put(STORES.NOTE_VERSIONS, own as NoteVersion);
     await syncSealed(vault.account);
-    expect(await versionsOf(note.id)).toMatchObject([{ version: 4 }]);
+    expect(await versionsOf(note.id)).toEqual([{ ...own, version: 1 }]);
     expect(await getSent('version')).toContain(ID(30));
   });
 
