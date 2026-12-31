@@ -299,7 +299,7 @@ A deletion for a note the server doesn't have is ignored. No tombstone is record
 
 A note this device sends although nothing in it is unsent, as in a full sync or the first sync with an account, doesn't count. The first sync of iOS and the TUI sends the whole vault without marking any of it as unsent. The TUI doesn't send the notes in its bin that were deleted elsewhere.
 
-**A restored note isn't an unsent edit.** On iOS and the TUI, restoring a backup on a device that has never synced marks nothing as edited. When the device is then linked, a note deleted for good since the backup goes to the bin, one the server never had is uploaded, and one edited after the restore outlasts its deletion. The table below has the other cases.
+**A restored note isn't an unsent edit.** On iOS and the TUI, restoring a backup on a device that has never synced marks nothing as edited, but for what was unsent when the backup was made and had synced before. When the device is then linked, a note deleted for good since the backup goes to the bin, one the server never had is uploaded, and one edited after the restore outlasts its deletion. The table below has the other cases.
 
 On iOS every note still becomes unsent when the vault is encrypted again under another key: when the user agrees to merge it into an account whose key differs, and when the password is changed on an old vault that has no wrapped key. Notes deleted for good on another device, if this one hasn't heard of it yet, then come back on every device.
 
@@ -309,8 +309,7 @@ The server takes the note back only if its `modifiedAt` is later than the deleti
 
 The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause.
 
-**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. On web and iOS the same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual. If the stored copy can't be read any more on web, as when a device with another master key had sent it, the text goes into a new note too, and that copy stays as it is.
-<!-- TUI: fill in once merged -->
+**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. The same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual. On web and in the TUI the text also goes into a new note if the stored copy can't be read any more, as when a device with another master key had sent it, and that copy stays as it is. In the TUI so does text that a lock of the vault couldn't save, if the note was changed by the time the vault is unlocked.
 
 A save that changes nothing doesn't write the note, or mark it as unsent.
 
@@ -323,8 +322,8 @@ The clients also differ in these:
 | | Web | iOS | TUI |
 |---|---|---|---|
 | Many deletions at once | Past 10 live notes or a quarter of the vault, whichever is more, holds them in the bin and says so | Moves them to the bin. If one sync moved 10 or more, it says so and offers to put them back | Asks first if 10 or more notes would go, counting the last 24 hours. If the user says no, they are dated and pushed like a note with an unsent change |
-| History sent with a note that comes back (the server drops it with the note) | All of it, as with every push | All of it, as with every push, except versions that only exist on that device | All of it, if the device heard of the deletion. If its edit was already later, the push brings the note back without the device hearing, and only versions not sent before go |
-| What counts as unsent after restoring a backup | What was unsent when the backup was made | Nothing if the device has never synced, otherwise every restored note, so one deleted for good since the backup comes back on every device | Nothing if the device has never synced, otherwise the notes modified since its last sync. An older one deleted for good since the backup stays on this device only |
+| History sent with a note that comes back (the server drops it with the note) | All of it, as with every push | All of it, as with every push, except versions that only exist on that device | All of it, except versions that only exist on that device, if the device heard of the deletion. If its edit was already later, the push brings the note back without the device hearing, and only versions not sent before go |
+| What counts as unsent after restoring a backup | What was unsent when the backup was made | If the device has never synced, what was unsent when the backup was made and had synced before. Otherwise every restored note, so one deleted for good since the backup comes back on every device | What was unsent when the backup was made and had synced before, and, if the device has synced, the notes modified since its last sync. An older one deleted for good since the backup stays on this device only |
 
 ## Other endpoints
 
@@ -495,7 +494,7 @@ The inbox token routes, `POST`, `DELETE` and `GET /status` under `/api/v1/user/i
 
 `versionKey` (`<noteId>:<version>`), `noteId`, `version`, `createdAt`, `syncedAt`, `content`, `tags`, `attachments` and `reason` are required. `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash` and `parentHash` are optional. A version is only stored if its note was accepted in the same push.
 
-A client sends only versions whose key is made from their number. Any other stays on the device, as here a version is known by its number: one from a sealed account, or from a backup of a vault that was in one, which waits until the device joins such an account, and [those that are never sent](#versions-that-are-never-sent).
+A client sends only versions whose key is made from their number. Any other stays on the device, as here a version is known by its number: one with a UUID, from a sealed account, a backup or, on web, a JSON import that replaced the note, which waits until the device joins such an account, and [those that are never sent](#versions-that-are-never-sent).
 
 ### Saved search
 
@@ -719,8 +718,8 @@ A version whose key is `<noteId>:local:<UUID>` stays on the device that made it.
 | Client | Made before joining a sealed account | Made once joined |
 |---|---|---|
 | Web | None | This device's copy of a note, if the one that replaces it is so much newer that its full chain of 50 has nothing of this one's. Nobody can tell then whether the others had it |
-| iOS | Any state that the server hasn't had, or whose number is taken. If the server later takes that very state, the version gets its number and is sent | As web |
-| TUI | A state whose number another version of the note has | As web |
+| iOS | Any state that the server hasn't had, or whose number is taken, and what a restored backup replaces. If the server later takes that very state, the version gets its number and is sent | As web |
+| TUI | A state whose number another version of the note has, and what a restored backup replaces | As web |
 
 One made before joining isn't sent afterwards either. iOS and the TUI leave these versions out of a backup; web puts them in.
 
