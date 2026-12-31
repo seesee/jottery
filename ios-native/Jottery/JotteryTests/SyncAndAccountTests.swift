@@ -6,7 +6,7 @@ import Testing
 
 /// A sync of version 1 that is still waiting for an answer while its device joins a sealed account,
 /// or leaves the account that it is for.
-struct SyncAndAccountTests {
+@Suite(.lettingGo, .serialized) struct SyncAndAccountTests {
     typealias Reply = FakeSealedServer.Reply
 
     enum Entry: CaseIterable, Sendable {
@@ -113,12 +113,14 @@ struct SyncAndAccountTests {
 
     enum Leaving: CaseIterable, Sendable {
         case forGood, forAnother, toComeBack
+        /// Registered again without disconnecting first.
+        case atOnce
 
         func act(_ sync: SyncRepository) throws {
-            try sync.clearAccount()
+            if self != .atOnce { try sync.clearAccount() }
             switch self {
             case .forGood: break
-            case .forAnother: try sync.beginAccount(userId: "another")
+            case .forAnother, .atOnce: try sync.beginAccount(userId: "another")
             case .toComeBack: try sync.beginAccount(userId: "me")
             }
         }

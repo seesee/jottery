@@ -11,7 +11,7 @@ import Testing
 /// another step, and compare what comes of it with a sync that nothing disturbed. The steps are
 /// counted, not listed: every request, before it arrives and after its answer has left, and every
 /// transaction, before and after.
-struct SealedSyncStopTests {
+@Suite(.lettingGo) struct SealedSyncStopTests {
     private static let key = SealedDevice.key
 
     // MARK: - Two devices with something of every kind

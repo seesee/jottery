@@ -7,7 +7,7 @@ import Testing
 
 /// A server passes over a version if it doesn't have the note, or has deleted it. The note is here
 /// and in step, so it is asked which.
-struct SealedSyncSkippedTests {
+@Suite(.lettingGo) struct SealedSyncSkippedTests {
     /// It isn't named for a note that another device deletes meanwhile: versions of a held note aren't
     /// sent, so nobody waits for them.
     @Test func aSkippedVersionOfAHeldNoteIsNotTold() async throws {

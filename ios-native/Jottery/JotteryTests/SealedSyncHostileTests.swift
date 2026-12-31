@@ -10,7 +10,8 @@ import Testing
 /// each nothing is lost, nothing goes up that nobody wrote, the sync has ended by itself and says
 /// what it couldn't verify, and only that. Then the server turns honest, and both sides come to
 /// where they would have been.
-struct SealedSyncHostileTests {
+/// Its cases run one after another: together, their vaults are more files than a process may open.
+@Suite(.lettingGo, .serialized) struct SealedSyncHostileTests {
     typealias Request = FakeSealedServer.Request
     typealias Reply = FakeSealedServer.Reply
     typealias Name = HostileVault.Name

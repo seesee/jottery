@@ -8,7 +8,7 @@ import Testing
 
 /// What a sync keeps, whatever the server says: a state that a server accepted and then lost, the
 /// notes beside a file that doesn't fit, and no record of what is settled.
-struct SealedSyncKeepsTests {
+@Suite(.lettingGo) struct SealedSyncKeepsTests {
     private let key = SealedDevice.key
     private typealias Reply = FakeSealedServer.Reply
 

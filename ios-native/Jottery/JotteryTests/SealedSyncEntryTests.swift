@@ -5,7 +5,7 @@ import Testing
 @testable import Jottery
 
 /// Which sync a device runs, and why one of a sealed account ends before it has begun.
-struct SealedSyncEntryTests {
+@Suite(.lettingGo) struct SealedSyncEntryTests {
 
     struct Refusal: Sendable, CustomTestStringConvertible {
         let testDescription: String

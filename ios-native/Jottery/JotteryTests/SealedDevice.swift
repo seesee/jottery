@@ -38,6 +38,8 @@ struct SealedDevice: Sendable {
             var told: [SyncChanges] = []
         }
         let state = OSAllocatedUnfairLock(initialState: State())
+
+        init() { LettingGo.hooks?.atEnd { [state] in state.withLock { $0 = State() } } }
     }
 
     static let key = ChangeVault.key

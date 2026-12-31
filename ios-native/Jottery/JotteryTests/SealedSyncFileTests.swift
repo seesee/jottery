@@ -6,7 +6,7 @@ import Testing
 @testable import Jottery
 
 /// The files of a sealed account, which go and come by themselves.
-struct SealedSyncFileTests {
+@Suite(.lettingGo) struct SealedSyncFileTests {
     private let key = SealedDevice.key
 
     private func refs(_ id: String, on device: SealedDevice) throws -> [AttachmentRef] {

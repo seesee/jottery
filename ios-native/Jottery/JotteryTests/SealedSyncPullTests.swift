@@ -7,7 +7,7 @@ import Testing
 @testable import Jottery
 
 /// What a device makes of the items that a server has.
-struct SealedSyncPullTests {
+@Suite(.lettingGo) struct SealedSyncPullTests {
     private let key = SealedDevice.key
 
     private func row(_ note: NoteRecord) throws -> Data {

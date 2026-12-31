@@ -7,7 +7,7 @@ import Testing
 
 /// The files that the app itself asks for, outside a sync: for the vault's health, to restore a
 /// version and to look at one. Once joined, version 1 of the protocol has none of them.
-@MainActor
+@Suite(.lettingGo) @MainActor
 struct JoinedFileTests {
     private let key = SealedDevice.key
 

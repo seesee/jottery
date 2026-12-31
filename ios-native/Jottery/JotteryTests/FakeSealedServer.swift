@@ -89,6 +89,12 @@ final class FakeSealedServer: Sendable {
             let reply = before(request) ?? state.withLock { $0.answer(request) }
             return after(request, reply) ?? reply
         }
+        LettingGo.hooks?.atEnd {
+            state.withLock { state in
+                (state.before, state.after) = ({ _ in nil }, { _, _ in nil })
+                (state.isBad, state.isSkipped) = ({ _ in false }, { _ in false })
+            }
+        }
     }
 
     var endpoint: String { "https://\(transport.host)" }
