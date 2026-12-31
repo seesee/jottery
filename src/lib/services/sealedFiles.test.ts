@@ -539,6 +539,66 @@ describe('files that come down', () => {
     await synced(vault);
     expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([files[1].id]);
   });
+
+  describe('and that another device takes out of its note', () => {
+    const isHere = async (...files: Attachment[]) => Promise.all(files.map(async ({ id }) => await getDB().getKey(STORES.ATTACHMENTS, id) !== undefined));
+    /** The note as another device leaves it, with only these files */
+    const leftWith = async (note: Note, files: Attachment[]) =>
+      vault.server.plant(vault.account, await sealed(vault.keys, noteBody({
+        id: note.id, content: 'with files', attachments: files.map(each => inBody(each)), hashChain: [token('theirs'), (await getDB().get(STORES.NOTES, note.id))!.contentHash!],
+      })));
+
+    it('go here too, unless something else names them', async () => {
+      const { note, files: [taken, kept, shared, old] } = await noteWith('taken', 'kept', 'shared', 'old');
+      await noteService.createNote('another', [], { attachments: [shared] });
+      await getDB().put(STORES.NOTE_VERSIONS, { versionKey: ID(4), noteId: note.id, version: 1, createdAt: NOW, syncedAt: NOW, content: await encrypt('x'), tags: [], attachments: [old], reason: 'sync' } as NoteVersion);
+      await synced(vault);
+      await leftWith(note, [kept]);
+      await synced(vault);
+      expect(await isHere(taken, kept, shared, old)).toEqual([false, true, true, true]);
+    });
+
+    it('stay if the server never took them, as this can be the only copy', async () => {
+      vault.server.uploadLimit = 10;
+      const { note, files: [taken] } = await noteWith('taken');
+      await synced(vault);
+      expect(blobs().has(taken.id)).toBe(false);
+      await leftWith(note, []);
+      await synced(vault);
+      expect(await isHere(taken)).toEqual([true]);
+    });
+
+    it('stay if the sync ends before it has everything', async () => {
+      const { note, files: [taken] } = await noteWith('taken');
+      await synced(vault);
+      await leftWith(note, []);
+      let pulls = 0;
+      vault.server.after = async ({ path }, response) => {
+        if (path !== '/api/v2/sync/pull') return undefined;
+        if (++pulls > 1) throw new TypeError('Failed to fetch');
+        return json({ ...await response.json(), hasMore: true, remaining: 1 });
+      };
+      const outcome = await syncSealed(vault.account);
+      expect(outcome.changedNoteIds).toEqual([note.id]);
+      expect(outcome.hasPulled).toBeFalsy();
+      expect(await isHere(taken)).toEqual([true]);
+    });
+  });
+
+  it('for the server\'s side of a conflict go when both are kept, as the copy has files of its own', async () => {
+    const { note, files: [taken] } = await noteWith('both');
+    await synced(vault);
+    const attachment = await file('theirs');
+    await onlyThere(attachment);
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({
+      id: note.id, attachments: [inBody(attachment), inBody(taken)], hashChain: [token('theirs'), note.contentHash!],
+    })));
+    await noteService.updateNote(note.id, { content: 'mine' });
+    await synced(vault);
+    const copy = (await noteService.getNote(await resolveKeepBoth(note.id)))!;
+    expect(await Promise.all(copy.attachments.map(contents))).toEqual(['theirs', 'both']);
+    expect((await getDB().getAllKeys(STORES.ATTACHMENTS)).sort()).toEqual([taken.id, ...copy.attachments.map(({ id }) => id)].sort());
+  });
 });
 
 describe('the repair of a file in vault health', () => {

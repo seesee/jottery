@@ -651,8 +651,8 @@ describe('joined, settling a conflict', () => {
     expect(await textOf(copy)).toBe('newer');
     expect((await stored(MAIN)).parentHash).toBe('server 2');
     expect(await noteRepository.getAll()).toHaveLength(notes + 1);
-    // One for the copy, and none for the attempt that came to nothing
-    expect(await getDB().count(STORES.ATTACHMENTS)).toBe(files + 1);
+    // One more for the copy, none for the attempt that came to nothing, and the server's own is nobody's now
+    expect(await getDB().count(STORES.ATTACHMENTS)).toBe(files);
   });
 
   it('has nothing to do if it is settled already', async () => {

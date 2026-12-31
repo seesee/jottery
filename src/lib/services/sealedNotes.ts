@@ -20,7 +20,7 @@ import {
   asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
   type Change, type HeldNote,
 } from './sealedState';
-import { countLive } from './sealedWork';
+import { countLive, filesOf } from './sealedWork';
 import { acceptedTokenOf, isInConflict, updateNoteStateIn } from './syncRepository';
 import { storageToSync } from './tagConversionService';
 import { deleteVersionsIn, keepReplacedIn } from './versionRepository';
@@ -99,6 +99,7 @@ const isSameSide = (conflict: ConflictData | undefined, { state, token }: { stat
 export async function applyNote(run: SealedRun, id: string, body: NoteBody | DeletionBody, arrival: NoteArrival = {}): Promise<void> {
   const remote = asRemote(body);
   const { changedNoteIds, conflictNoteIds, lostByServer } = run.outcome;
+  let dropped: string[] = [];
 
   await change(run, noteIn(id), async (held): Promise<Change | undefined> => {
     const local = await noteAsLocal(run.keys, held);
@@ -116,6 +117,8 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       await keepReplacedIn(tx, stored, onlyHere, { ...metadata, isOnlyHere: true });
       await putNote(tx, stored);
       await updateNoteStateIn(tx, id, syncState);
+      const kept = new Set(filesOf(await noteIn(id)(tx)).map(file => file.id));
+      dropped = filesOf(held).map(file => file.id).filter(file => !kept.has(file));
     };
     const keeps = (replaced: Note[]) => { run.hasMoreToPush ||= replaced.length > 0; };
 
@@ -313,6 +316,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       }
     }
   });
+  dropped.forEach(file => run.dropped.add(file));
 }
 
 /**

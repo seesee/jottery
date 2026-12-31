@@ -670,6 +670,9 @@ async function keepBothInOne(noteId: string, side: string | undefined, key: Cryp
 
   if (!made) return noteId;
 
+  // The copy has files of its own, so those that came with the server's side may be nobody's now
+  await deleteUnreferencedAttachments((made.from.serverAttachments as Attachment[]).map(({ id }) => id));
+
   // Notify backup scheduler of note creation (fire and forget)
   backupSchedulerService.onNoteUpdated().catch(() => {});
 

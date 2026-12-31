@@ -161,6 +161,8 @@ export interface SealedRun {
   hasMoreToPush: boolean;
   /** Files of notes that were deleted by another device, to be removed at the end if nothing else names them */
   freed: Set<string>;
+  /** Files that a note named before this sync stored another state of it. Removed like those, but only if the server has them */
+  dropped: Set<string>;
   /** Whether the last pull has got to its end, so that what isn't here isn't still to come */
   hasAll: boolean;
   /** Files the server says it lacks, though items that it has name them */
@@ -198,6 +200,7 @@ export async function startRun(server: SealedServer): Promise<SealedRun> {
     givenUp: new Set(),
     hasMoreToPush: false,
     freed: new Set(),
+    dropped: new Set(),
     hasAll: false,
     missing: new Set(),
     sentFiles: new Set(),

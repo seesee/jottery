@@ -10,7 +10,7 @@ import { getBlob, putBlob, SealedSyncError } from './sealedClient';
 import { SealedDataError } from './sealedFormat';
 import { fileFrom, sealFile, UnwritableItem } from './sealedItems';
 import { accuse, clearRecordsIn, gotThrough, holdAccused, holdBack, isHeldNow, nameOf, reportUnverified } from './sealedRecords';
-import { goOnWithout, isPassing, putRecords, stopFor, storeIn, type SealedRun, type SyncStopped } from './sealedRun';
+import { goOnWithout, isPassing, putRecords, readIn, stopFor, storeIn, type SealedRun, type SyncStopped } from './sealedRun';
 import { noteIn } from './sealedState';
 import { filesOf, filesToSend, lackingFiles, namedAmong, noteIdsOf, type Files } from './sealedWork';
 import { heldKey, lostUploadsKey, sentKey } from './syncRepository';
@@ -199,13 +199,30 @@ export async function fetchFile(run: SealedRun, id: string, key: string, noteIds
 // ---------------------------------------------------------------- Removing
 
 /**
- * Remove the files of notes that another device deleted, unless something still names them. That
- * takes a look at the whole vault, so it is done once, and in parts. What the person has done
- * meanwhile is looked at again as the files go: a change is dated as it is stored, but a new note
- * before it is made ready, so those are told by not having been there.
+ * Those that other devices took out of their notes. The server has to have them, and this device
+ * everything of the server's: a version that is still to come may name one, and this could be
+ * the only copy. If not, they stay, as after a save that was interrupted.
+ */
+async function droppedForGood(run: SealedRun): Promise<string[]> {
+  const dropped = [...run.dropped];
+  run.dropped.clear();
+  if (!run.hasAll || dropped.length === 0) return [];
+  return readIn(run, async tx => {
+    const all = [];
+    for (const id of dropped) if (await tx.objectStore(STORES.SEALED_SYNC).getKey(sentKey('file', id)) !== undefined) all.push(id);
+    return all;
+  });
+}
+
+/**
+ * Remove the files of notes that another device deleted, and those that it took out of one,
+ * unless something still names them. That takes a look at the whole vault, so it is done once,
+ * and in parts. What the person has done meanwhile is looked at again as the files go: a change is
+ * dated as it is stored, but a new note before it is made ready, so those are told by not
+ * having been there.
  */
 export async function removeFreed(run: SealedRun): Promise<void> {
-  const freed = [...run.freed];
+  const freed = [...new Set([...run.freed, ...await droppedForGood(run)])];
   run.freed.clear();
   if (freed.length === 0) return;
   // An editor that still shows a note that went saves what was typed in a new one, with the files that are there
@@ -216,9 +233,8 @@ export async function removeFreed(run: SealedRun): Promise<void> {
   const free = freed.filter(id => !named.has(id));
   if (free.length === 0) return;
   await storeIn(run, async tx => {
-    const notes = tx.objectStore(STORES.NOTES);
-    const changed = (await notes.index('modifiedAt').getAll(IDBKeyRange.lowerBound(since))).map(({ id }) => id);
-    const added = (await notes.getAllKeys()).map(String).filter(id => !known.has(id));
+    const changed = (await tx.objectStore(STORES.NOTES).index('modifiedAt').getAll(IDBKeyRange.lowerBound(since))).map(({ id }) => id);
+    const added = (await tx.objectStore(STORES.NOTES).getAllKeys()).map(String).filter(id => !known.has(id));
     const inUse = new Set<string>();
     for (const id of new Set([...changed, ...added])) {
       const versions = await tx.objectStore(STORES.NOTE_VERSIONS).index('noteId').getAll(id);
