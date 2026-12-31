@@ -383,3 +383,27 @@ fn a_restored_version_has_the_number_that_the_account_has_for_it() {
     other.sync();
     assert!(account.pushes().concat().is_empty() && other.keep().is_same_but_for(&before, &["sync_metadata"]));
 }
+
+/// It had never gone up, and the device that made it settled for something else since.
+#[test]
+fn a_restored_state_that_no_server_is_known_to_have_had_isn_t_called_lost() {
+    for is_deleted in [false, true] {
+        let (account, device) = with_notes(1);
+        device.edit(&id(1), "Never sent");
+        device.act(|vault| vault.conn().execute("UPDATE notes SET needs_sync = 0", []).unwrap());
+        let saved = back_up(&device);
+        let there = account.change_there(&id(1), |note| note.content = "Theirs".to_string());
+        if is_deleted {
+            account.delete_there(&id(1));
+        }
+        let other = account.device();
+        restore(&other, &saved);
+        let outcome = other.sync();
+        assert!(outcome.lost_by_server.is_empty(), "deleted: {is_deleted}");
+        assert!(other.all_texts().contains("Never sent"));
+        assert_eq!(other.text(&id(1)), if is_deleted { "Never sent" } else { &there.content });
+        other.sync();
+        assert!(other.history_texts(&id(1)).contains("As backed up"), "the server never had these");
+        assert_eq!(account.version_texts().contains("Never sent"), !is_deleted);
+    }
+}

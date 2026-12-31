@@ -173,6 +173,14 @@ impl Meeting<'_, '_> {
         }
     }
 
+    /// Only what a server is known to have accepted. That isn't known of a state from a backup,
+    /// though it counts as accepted for as long as nothing is unsent.
+    fn name_as_lost(&mut self) {
+        if self.held.row.as_ref().is_some_and(|row| row.accepted_token.is_some()) {
+            self.run.outcome.lost_by_server.insert(self.id.to_string());
+        }
+    }
+
     /// The other side of a conflict that is about to be replaced, or to end without anybody being
     /// asked, goes into the note's history. It needn't if the server's copy was built on it:
     /// another device then knew it.
@@ -240,7 +248,7 @@ impl Meeting<'_, '_> {
             let is_made = self.run.notes().keep_in_history(&self.held, self.id, kept_for, now, self.run.key)?;
             self.run.has_more_to_push |= is_made && kept_for != KeptFor::ThisDevice;
             if is_lost {
-                self.run.outcome.lost_by_server.insert(self.id.to_string());
+                self.name_as_lost();
             }
         }
         let taken = Note { hash_chain: Some(self.chain.clone()), ..note_from(body, self.held.note.as_ref(), now) };
@@ -429,7 +437,7 @@ impl Meeting<'_, '_> {
     /// the bin stays there for its 30 days.
     fn delete(mut self) -> Result<()> {
         if self.trace() == Trace::Lost {
-            self.run.outcome.lost_by_server.insert(self.id.to_string());
+            self.name_as_lost();
         }
         self.keep_lost_side()?;
         self.run.sealed().take_waiting_versions(self.id)?;
