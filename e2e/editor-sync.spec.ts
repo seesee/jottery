@@ -186,6 +186,28 @@ test.describe('The open editor and a pull', () => {
     expect((await storedNote(page, local.noteId)).text).toBe('Original text of the note');
   });
 
+  test('the new note is shown also if the old one can\'t be read then', async ({ page }) => {
+    await app.editorContent.click();
+    await page.keyboard.press('ControlOrMeta+End');
+    await page.keyboard.type(TYPED);
+    await page.evaluate(async id => {
+      const { noteService } = await import('/src/lib/services/noteService.ts' as string);
+      const { createNote, getNote } = noteService;
+      let isMade = false;
+      noteService.createNote = async (...args: unknown[]) => { const made = await createNote.apply(noteService, args); isMade = true; return made; };
+      noteService.getNote = async (wanted: string) => {
+        if (isMade && wanted === id) throw new Error('storage');
+        return getNote.call(noteService, wanted);
+      };
+      await noteService.lockNote(id);
+    }, local.noteId);
+
+    await expect(page.getByText('saved as a new note')).toBeVisible({ timeout: 5000 });
+    await expect(app.noteListItems).toHaveCount(2);
+    await expect(page.getByText('couldn\'t be saved')).toHaveCount(0);
+    await expect(app.editorContent).toContainText(`Original text of the note${TYPED}`);
+  });
+
   test.describe('of a deletion', () => {
     const type = async (page: Page, text: string) => {
       await app.editorContent.click();
