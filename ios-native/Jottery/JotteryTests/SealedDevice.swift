@@ -14,6 +14,18 @@ final class TestClock: Sendable {
     func pass(days: Double) { time.withLock { $0 += days * 24 * 60 * 60 } }
 }
 
+/// The folder of a vault, which is deleted once nothing holds its database any more. So many are made
+/// that they would fill the disk.
+private final class Folder: Sendable {
+    nonisolated(unsafe) private static let key = UnsafeRawPointer(UnsafeMutablePointer<UInt8>.allocate(capacity: 1))
+    private let url: URL
+
+    init(url: URL) { self.url = url }
+    deinit { try? FileManager.default.removeItem(at: url) }
+
+    func goes(with db: DatabaseManager) { objc_setAssociatedObject(db, Self.key, self, .OBJC_ASSOCIATION_RETAIN) }
+}
+
 /// A device in a sealed account on a server: a vault of its own, and the sync that the app runs.
 /// Another device of the same account is made from it, and that's how the tests have a server
 /// hold something: by a sync, unless it's about something that no client would do.
@@ -53,10 +65,9 @@ struct SealedDevice: Sendable {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-sealed-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try self.init(
-            on: server, as: account ?? server.account(), over: DatabaseManager(path: dir.appendingPathComponent("test.db").path),
-            clock: TestClock(), live: live
-        )
+        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        Folder(url: dir).goes(with: db)
+        self.init(on: server, as: account ?? server.account(), over: db, clock: TestClock(), live: live)
         if joined { try join() }
     }
 
