@@ -134,6 +134,8 @@ pub struct App {
     pub preview_scroll_offset: usize,
     /// Currently editing note ID (None = creating new note)
     pub(crate) editing_note_id: Option<String>,
+    /// That note as it was when it was opened, for when it goes from the list meanwhile
+    pub(crate) opened_note: Option<Note>,
     /// Settings
     pub settings: UserSettings,
     /// Sync credentials input buffer (for manual paste)
@@ -384,6 +386,7 @@ impl App {
             last_selected_index: None,
             preview_scroll_offset: 0,
             editing_note_id: None,
+            opened_note: None,
             settings: UserSettings::default(),
             credential_input: String::new(),
             debug_log,
@@ -525,11 +528,17 @@ impl App {
     /// Anything held as a plain String is wiped, since dropping it would leave the
     /// bytes behind. Unlocking starts over from the database.
     pub fn lock(&mut self) {
+        let mut told = None;
         if matches!(self.state, AppState::NoteView) {
-            if let Err(e) = crate::ui::operations::notes::save_note(self) {
-                self.debug_log(&format!("Lock - Could not save the open note: {}", e));
+            let open = self.editing_note_id.clone();
+            match crate::ui::operations::notes::save_note(self) {
+                // It went into a new note, which the user is to know after the lock as well
+                Ok(()) if open.is_some() && self.editing_note_id != open => told = self.error.take(),
+                Ok(()) => {}
+                Err(e) => self.debug_log(&format!("Lock - Could not save the open note: {}", e)),
             }
         }
+        self.wipe_opened_note();
 
         crate::ui::operations::sync::cancel_background_sync(self);
         self.stop_sse();
@@ -610,7 +619,7 @@ impl App {
         self.settings = UserSettings { theme, ..UserSettings::default() };
         self.sync_status = None;
         self.sync_status_set_at = None;
-        self.error = None;
+        self.error = told;
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).forget_told();
         self.save_failed = false;
         self.editing_note_id = None;
@@ -653,8 +662,25 @@ impl App {
 
         let result = self.dispatch_key(key);
 
-        self.sync_gate.set_open_note(self.editing_note_id.as_deref());
+        self.remember_open_note();
         result
+    }
+
+    /// Say which note is open, and keep it as it is now if it was opened just now. Until the gate
+    /// is let go of, no sync can take it off the list.
+    fn remember_open_note(&mut self) {
+        self.sync_gate.set_open_note(self.editing_note_id.as_deref());
+        if self.opened_note.as_ref().map(|note| &note.id) != self.editing_note_id.as_ref() {
+            self.wipe_opened_note();
+            self.opened_note = self.notes.iter().find(|note| Some(&note.id) == self.editing_note_id.as_ref()).cloned();
+        }
+    }
+
+    fn wipe_opened_note(&mut self) {
+        if let Some(mut note) = self.opened_note.take() {
+            note.content.zeroize();
+            note.tags.zeroize();
+        }
     }
 
     /// Handle a mouse event, on the same terms as a key press.
@@ -665,7 +691,7 @@ impl App {
 
         input::mouse::handle_mouse(self, mouse);
 
-        self.sync_gate.set_open_note(self.editing_note_id.as_deref());
+        self.remember_open_note();
     }
 
     /// Handle key events

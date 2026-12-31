@@ -12,7 +12,7 @@ use crate::repository::VersionReason;
 use crate::ui::operations::{envelope, sync};
 
 /// Set the app up for the server of its account, as connecting it does.
-fn connect(device: &Device) {
+pub fn connect(device: &Device) {
     let api_key = CryptoService::new().encrypt_text(&device.account.api_key, &device.key).unwrap();
     let repo = SyncRepository::new(device.conn());
     let mut metadata = repo.get_metadata().unwrap().unwrap_or_default();

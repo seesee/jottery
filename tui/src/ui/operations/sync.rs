@@ -4502,6 +4502,37 @@ mod tests {
         assert_eq!(stored.content, "Edited while the pull was out");
     }
 
+    #[test]
+    fn a_text_whose_note_was_deleted_meanwhile_is_saved_by_closing_the_note_or_locking() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        for locks in [false, true] {
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_syncing_in_background(&server.endpoint);
+            let note = synced_note(&app, "In agreement");
+            let mut page = cursor_page(vec![], "c1", false);
+            page["deletions"] = json!([{ "id": note.id, "deletedAt": "2031-01-01T00:00:00Z" }]);
+            server.script(vec![page]);
+
+            super::super::notes::load_notes(&mut app).unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Char('t'))).unwrap();
+            app.handle_key(KeyEvent::from(KeyCode::Esc)).unwrap();
+            app.note_input = "Typed for an hour".to_string();
+            trigger_sync(&mut app);
+            finish_background_sync_now(&mut app);
+            assert!(app.notes.is_empty(), "the list doesn't have it any more");
+
+            app.settings.sync_enabled = false;
+            let (path, password) = (app.db_path.clone(), app.unlock_password.clone().unwrap());
+            if locks { app.lock() } else { app.handle_key(KeyEvent::from(KeyCode::Char('q'))).unwrap() }
+            let db = Database::open(&path, &password).unwrap();
+            let texts: Vec<String> = NoteRepository::new(db.connection()).list(false, key()).unwrap().into_iter().map(|note| note.content).collect();
+            assert_eq!(texts, ["Typed for an hour"], "locks: {locks}");
+            assert_eq!(app.error.as_deref(), Some(t!("note.deleted_saved_as_new").as_ref()));
+            drop((app, db));
+            std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+        }
+    }
+
     /// The bin is where a deletion would put it, so it stays there and stops being sent.
     #[test]
     fn a_binned_note_deleted_for_good_elsewhere_stays_in_the_bin_and_stops_being_sent() {

@@ -82,8 +82,12 @@ fn write_open_note(app: &mut App) -> Result<()> {
         let repo = NoteRepository::new(db.connection());
 
         if let Some(note_id) = &app.editing_note_id {
-            // Update existing note
-            let note = app.notes.iter().find(|n| &n.id == note_id).context("Note not found in memory")?;
+            // Update existing note. A sync that deleted it has taken it off the list, but what
+            // it was when it was opened is still known
+            let listed = app.notes.iter().find(|n| &n.id == note_id);
+            let is_listed = listed.is_some();
+            let opened = || app.opened_note.as_ref().filter(|n| &n.id == note_id);
+            let note = &listed.or_else(opened).cloned().unwrap_or_else(|| Note::new(String::new()));
 
             // Opening a note and closing it again isn't an edit. Saving it anyway
             // would date it now, and let it beat a newer edit from elsewhere.
@@ -97,7 +101,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
             let (note, typed) = (note.clone(), app.note_input.clone());
             let files = AttachmentRepository::new(db.connection());
             let moved = atomically(db.connection(), || {
-                if !repo.has_gone_since(&note)? {
+                if is_listed && !repo.has_gone_since(&note)? {
                     return Ok(None);
                 }
                 if typed.trim().is_empty() {
