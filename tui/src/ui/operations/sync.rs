@@ -2475,6 +2475,16 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
     let settled = atomically(db.connection(), || {
         if note_repo.is_joined()? {
             return note_repo.settle_conflict(&note_id, &conflict_data, key, |note, conflict| {
+                // The server keeps no version of what it has, so once this side replaces it there,
+                // nobody has the other. One that can't be read couldn't be read in the history either
+                match servers_side(&app.crypto, key, &conflict) {
+                    Ok(Some(side)) => {
+                        let theirs = state_of_servers_side(&conflict, side);
+                        NoteVersionRepository::new(db.connection()).keep_state(&theirs, Utc::now(), key)?;
+                    }
+                    Ok(None) => {} // A deletion says nothing
+                    Err(e) => tracing::warn!("The other side of the conflict of note {note_id} can't be read: {e}"),
+                }
                 note_repo.settle_for_mine(note, &conflict, key)
             });
         }
@@ -2679,6 +2689,17 @@ pub(crate) fn copy_of_servers_side(conflict: &ConflictData, side: ServersSide) -
     copy.show_preview = conflict.server_show_preview;
     copy.color = conflict.server_color.clone();
     copy
+}
+
+/// The server's side of a conflict as a state of the note, for its history
+pub(crate) fn state_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
+    Note {
+        id: conflict.note_id.clone(),
+        version: conflict.server_version,
+        content_hash: conflict.server_content_hash.clone(),
+        parent_hash: conflict.server_parent_hash.clone(),
+        ..copy_of_servers_side(conflict, side)
+    }
 }
 
 /// Clear conflict resolution state in app

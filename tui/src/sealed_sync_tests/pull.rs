@@ -421,6 +421,33 @@ fn many_deletions_at_once_wait_for_the_user_and_are_still_known_after_a_stop() {
     assert_eq!(account.note(&id(3)).unwrap().content, "Mine");
 }
 
+/// The server keeps no version of what it has, so once the note is replaced there, nobody has the
+/// text that the user chose against.
+#[test]
+fn what_a_conflict_is_settled_against_is_in_the_history_of_every_device() {
+    for choice in [Choice::Mine, Choice::Servers] {
+        let account = Account::new();
+        let (device, other) = (account.device(), account.device());
+        device.write(&id(1), "First");
+        device.sync();
+        other.sync();
+        other.retype(&id(1), "Theirs");
+        other.sync();
+        device.retype(&id(1), "Mine");
+        device.sync();
+        assert!(!device.history_texts(&id(1)).contains("Theirs"));
+        device.settle(&id(1), choice);
+        for each in [&device, &other, &device] {
+            each.sync();
+        }
+        let against = if choice == Choice::Mine { "Theirs" } else { "Mine" };
+        for each in [&device, &other] {
+            assert!(each.history_texts(&id(1)).contains(against), "{choice:?}: {against} in {:?}", each.all_texts());
+            assert_eq!(each.history(&id(1)).len(), 1, "{choice:?}");
+        }
+    }
+}
+
 /// The deletion was built on it, so the server is behind what is known here. It must neither end
 /// the question nor have the note go up again.
 #[test]

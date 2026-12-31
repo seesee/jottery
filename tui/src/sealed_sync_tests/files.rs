@@ -652,14 +652,15 @@ fn a_file_taken_out_elsewhere_waits_for_the_end_of_the_pull() {
 }
 
 #[test]
-fn the_files_of_a_conflict_s_other_side_go_unless_that_is_kept() {
+fn the_files_of_a_conflict_s_other_side_go_once_nothing_names_them() {
+    // Whatever is chosen, that side is in a note or in the history
     for choice in [Choice::Mine, Choice::Servers, Choice::Both] {
         let mut file = String::new();
         let (account, device) = with_their_file(&mut file);
         assert!(device.files().is_held(&file).unwrap());
         device.settle(&id(1), choice);
         device.sync();
-        assert_eq!(device.files().is_held(&file).unwrap(), choice != Choice::Mine, "{choice:?}");
+        assert!(device.files().is_held(&file).unwrap(), "{choice:?}");
         drop(account);
     }
 
@@ -695,7 +696,7 @@ fn a_file_taken_out_of_one_side_of_a_conflict_stays_for_the_other() {
         crate::ui::operations::attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
     });
     assert!(device.files().is_held(&file).unwrap());
-    device.settle(&id(1), Choice::Mine);
+    account.change_there(&id(1), |note| note.attachments.clear());
     device.sync();
     assert!(!device.files().is_held(&file).unwrap());
 }

@@ -17,7 +17,7 @@ use crate::repository::StoredNote;
 use crate::sealed_body::{as_read_back, Body, DeletionBody, NoteBody, VersionBody};
 use crate::sealed_items::{deletion_from, note_from, stored_chain, SealedItems};
 use crate::ui::operations::notes::closes;
-use crate::ui::operations::sync::{copy_of_servers_side, encrypt_tags, servers_side};
+use crate::ui::operations::sync::{encrypt_tags, servers_side, state_of_servers_side};
 
 /// The server's copy of a note, once it has opened
 #[derive(Clone, Copy)]
@@ -191,14 +191,7 @@ impl Meeting<'_, '_> {
                 return Ok(());
             }
         };
-        let theirs = Note {
-            id: self.id.to_string(),
-            version: conflict.server_version,
-            content_hash: conflict.server_content_hash.clone(),
-            parent_hash: conflict.server_parent_hash.clone(),
-            ..copy_of_servers_side(conflict, side)
-        };
-        let is_kept = self.run.versions().keep_state(&theirs, self.run.now(), self.run.key)?;
+        let is_kept = self.run.versions().keep_state(&state_of_servers_side(conflict, side), self.run.now(), self.run.key)?;
         self.run.has_more_to_push |= is_kept;
         Ok(())
     }
