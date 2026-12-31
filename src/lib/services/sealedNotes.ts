@@ -67,9 +67,12 @@ async function ownBody(run: SealedRun, note: Note): Promise<NoteBody | undefined
 
 /**
  * Whether the server may have had a state of which nothing is left in a chain: only so many are
- * kept, and every save makes one, so a device that was away can find none of its own.
+ * kept, and every save makes one, so a device that was away can find none of its own. The last
+ * place says nothing: a device that changed or settled the note keeps there what it had from the
+ * server, however old that is and whatever was cut before it (`cut` and `placeOn` in chain.ts).
  */
-const isCut = (chain: string[], ours: string[]): boolean => chain.length >= MAX_HASH_CHAIN_LENGTH && !chain.some(token => ours.includes(token));
+const isCut = (chain: string[], ours: string[]): boolean =>
+  chain.length >= MAX_HASH_CHAIN_LENGTH && !chain.slice(0, MAX_HASH_CHAIN_LENGTH - 1).some(token => ours.includes(token));
 
 /** Whether both have the other side's data of the very same state, a deletion or not */
 const isSameSide = (conflict: ConflictData | undefined, { state, token }: { state: 'live' | 'gone'; token: string }): boolean =>

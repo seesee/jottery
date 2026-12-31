@@ -157,6 +157,27 @@ it.each([[3, 'its chain is short'], [48, 'it knows older states of this device\'
   expect((await synced(vault)).lostByServer).toEqual([note.id]);
 });
 
+it('a conflict that was settled elsewhere keeps an old token at the end of a chain that was cut, and nothing is lost', async () => {
+  const { id } = await noteService.createNote('first');
+  await synced(vault);
+  const [sleeper, busy] = [await Device.of(id), await Device.of(id)];
+  // The sleeper has the first state only. This device and the busy one go on
+  await noteService.updateNote(id, { content: 'as it was here' });
+  await synced(vault);
+  await busy.sync();
+  for (let n = 0; n < 3; n++) {
+    busy.save(20);
+    await busy.sync();
+  }
+  const first = sleeper.item.contentHash!;
+  sleeper.save();
+  await sleeper.sync('mine');
+  expect(sleeper.item.hashChain!.indexOf(first)).toBe(49);
+  expect((await noteOf(id))!.hashChain).toContain(first);
+  expect((await synced(vault)).lostByServer).toEqual([]);
+  expect(await textsOf(id)).toContain('as it was here');
+});
+
 /** The same numbers for the same seed */
 function random(seed: number): () => number {
   let state = seed;
@@ -168,7 +189,7 @@ function random(seed: number): () => number {
   };
 }
 
-const SEEDS = Number(process.env.SEEDS ?? 40);
+const SEEDS = Number(process.env.SEEDS ?? 60);
 const FROM = Number(process.env.FROM ?? 1);
 
 it('three devices that save, settle and sync at random are never told that something was lost', async () => {
