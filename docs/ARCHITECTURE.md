@@ -147,7 +147,7 @@ Decided in December 2026 so that the clients agree:
 These hold for a device that has joined a sealed account, which none can yet. Where a fixture is named, it has the cases; the rest is tested in each client.
 
 - **What a pulled item does** goes by [sync-rules-fixture.json](sync-rules-fixture.json). An item that doesn't open, or isn't what it says, is never applied: the copy here stays, the item is recorded, and the sync goes on. Only what is sealed counts, whatever the server says beside it.
-- **Every change makes a new token**, the bin and flags included. A save that changes nothing makes none. A chain has at most 50 ([sealed-chain-fixture.json](sealed-chain-fixture.json)).
+- **Every change makes a new token**, the bin and flags included, but not the preview, which is each device's own. A save that changes nothing makes none. A chain has at most 50 ([sealed-chain-fixture.json](sealed-chain-fixture.json)).
 - **Fields that a client doesn't know** are kept, and sent back when it changes the item ([sealed-body-fixture.json](sealed-body-fixture.json)).
 - **New versions** have a UUID as their id. If another version already has the id, on the server or here, this device's gets a new one, so neither is lost. One whose key starts with `<note id>:local:` stays on its device ([which these are](sync-protocol.md#versions-that-are-never-sent)).
 - **One token with two contents**: the server's copy is taken if nothing is unsent here. If that changes a note's text, the old text goes into its history under a new token.
