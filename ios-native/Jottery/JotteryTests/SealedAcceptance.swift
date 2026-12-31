@@ -376,16 +376,126 @@ struct FakeSealedServerTests {
     }
 }
 
-/// The same cases against a real server, which task-I5-live-run.py starts. Each has an account
-/// of its own, by its place in the list.
+/// The same cases against a real server, which task-I5-live-run.py starts, and two devices that
+/// sync by it. Each test has an account of its own, by its place in the list.
 @Suite(.enabled(if: ProcessInfo.processInfo.environment["SEALED_SERVER"] != nil), .serialized)
 struct RealSealedServerTests {
-    @Test(arguments: acceptanceCases.indices) func answersAsTheFakeOneDoes(_ index: Int) async throws {
+    private func account(_ name: String) -> TestAccount {
         let environment = ProcessInfo.processInfo.environment
-        let account = TestAccount(
-            endpoint: environment["SEALED_SERVER"] ?? "", apiKey: "\(environment["SEALED_KEY"] ?? "")-\(index)",
+        return TestAccount(
+            endpoint: environment["SEALED_SERVER"] ?? "", apiKey: "\(environment["SEALED_KEY"] ?? "")-\(name)",
             generation: 1, keyId: ChangeVault.syncKeys.keyId
         )
-        try await acceptanceCases[index].run(TestDevice(account))
+    }
+
+    @Test(arguments: acceptanceCases.indices) func answersAsTheFakeOneDoes(_ index: Int) async throws {
+        try await acceptanceCases[index].run(TestDevice(account("\(index)")))
+    }
+
+    /// The account's second device has the same name with `-b`.
+    private func pair(_ place: Int) throws -> (SealedDevice, SealedDevice) {
+        let name = "\(acceptanceCases.count + place)"
+        return (
+            try SealedDevice(as: account(name), live: SealedClient.defaultConfiguration),
+            try SealedDevice(as: account("\(name)-b"), live: SealedClient.defaultConfiguration)
+        )
+    }
+
+    @Test func twoDevicesExchangeEveryKindOfItem() async throws {
+        let (device, other) = try pair(0)
+        let file = try device.file("a file")
+        let id = try device.note("first", tags: ["One"], files: [file])
+        let search = try device.search("mine")
+        let gone = try device.note("to go")
+        try await device.synced()
+        try device.edit(id, "second")
+        try await device.synced()
+
+        try await other.synced()
+        #expect(try other.text(id) == "second" && other.historyTexts(id).contains("first") && other.searchName(search) == "mine")
+        let arrived = try #require(try other.stored(id))
+        let ref = try #require(SyncService.decodeAttachments(arrived.attachments).first)
+        #expect(try other.fileText(ref) == "a file")
+        #expect(try device.stored(id)?.contentHash == arrived.contentHash && arrived.contentHash != nil)
+        // By a HEAD, which the document doesn't have
+        let files = try await other.service.sealedFiles()
+        #expect(try await files.hasFile(id: ref.id))
+        #expect(try await !files.hasFile(id: UUID().uuidString.lowercased()))
+        guard case .fetched = await files.fetchBlob(id: ref.id, key: SealedDevice.key) else {
+            Issue.record("the file didn't come")
+            return
+        }
+
+        // A deletion of each kind, and a note that is brought back from one
+        try device.notes.softDelete(id: gone, key: SealedDevice.key)
+        try device.notes.permanentlyDelete(id: gone, key: SealedDevice.key)
+        try device.searches.delete(id: search, key: SealedDevice.key)
+        try await device.synced()
+        try await other.synced()
+        #expect(try other.text(gone) == "bin: to go" && other.stored(gone)?.deletedElsewhere == true)
+        #expect(try other.storedSearch(search)?.deleted == true)
+        try other.notes.restore(id: gone, key: SealedDevice.key)
+        try await other.synced()
+        try await device.synced()
+        #expect(try device.text(gone) == "to go" && device.deletion(gone) == nil)
+
+        // Nothing is left to say
+        for each in [device, other] {
+            let outcome = try await each.synced()
+            #expect(outcome.pushed == 0 && outcome.pulled == 0 && outcome.unverified.isEmpty && outcome.heldBack.isEmpty)
+        }
+        // And from the beginning, nothing changes
+        try other.write(SyncRepository.beginFullPull)
+        let outcome = try await other.synced()
+        #expect(outcome.pushed == 0 && outcome.changes.updatedIds.isEmpty && outcome.conflictNoteIds.isEmpty)
+    }
+
+    @Test(arguments: [ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth])
+    func twoDevicesSettleAConflict(_ strategy: ConflictResolutionStrategy) async throws {
+        let place = switch strategy { case .keepLocal: 1; case .keepServer: 2; default: 3 }
+        let (device, other) = try pair(place)
+        let id = try device.note("first")
+        try await device.synced()
+        try await other.synced()
+        try device.edit(id, "mine")
+        try other.edit(id, "theirs")
+        try await other.synced()
+        #expect(try await device.synced().conflictNoteIds == [id])
+        #expect(try device.text(id) == "mine" && device.conflict(id)?.serverContent == "theirs")
+        #expect(try device.conflict(id)?.ancestor?.content == "first")
+
+        #expect(try await device.service.resolveConflict(noteId: id, strategy: strategy))
+        for each in [device, other, device, other] { try await each.synced() }
+        #expect(try device.text(id) == (strategy == .keepLocal ? "mine" : "theirs"))
+        func texts(on device: SealedDevice) throws -> [String] { try device.notes.listActive(key: SealedDevice.key).map(\.content).sorted() }
+        #expect(try texts(on: device) == texts(on: other))
+        #expect(try texts(on: device).count == (strategy == .keepBoth ? 2 : 1))
+        // Whatever wasn't kept is in the history of both
+        for each in [device, other] {
+            #expect(try each.conflict(id) == nil && Set(["mine", "theirs"]).isSubset(of: each.historyTexts(id) + texts(on: each)))
+        }
+        #expect(try await device.synced().pushed == 0)
+    }
+
+    /// The account takes files of 5 MB, and no note above 11 MiB.
+    @Test func whatIsTooLargeIsHeldBackAndTheRestGoesUp() async throws {
+        let (device, other) = try pair(4)
+        let file = try device.file(String(repeating: "x", count: 5 * 1024 * 1024))
+        let (small, large) = (try device.note("small", files: [file]), try device.note(String(repeating: "y", count: 12 * 1024 * 1024)))
+        let last = try device.note("last")
+        let outcome = try await device.synced()
+        // The large note's state is in its history too
+        let version = try #require(try device.history(large).first).versionKey
+        #expect(Set(outcome.heldBack.map { "\($0.kind) \($0.id)" }) == ["file \(file.id)", "note \(large)", "version \(version)"])
+        #expect(outcome.heldBack.allSatisfy { $0.reason == "tooLarge" })
+        try await other.synced()
+        #expect(try other.text(small) == "small" && other.text(last) == "last" && other.stored(large) == nil)
+        #expect(await other.service.sealedOutcome?.lackingFiles == [small: [file.id]])
+
+        // It goes up once it's smaller
+        try device.edit(large, "shorter")
+        try await device.synced()
+        try await other.synced()
+        #expect(try other.text(large) == "shorter")
     }
 }

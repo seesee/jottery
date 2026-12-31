@@ -40,23 +40,32 @@ struct SealedDevice: Sendable {
     let clock: TestClock
     let around = Around()
     let service: SyncService
+    /// To a real server, if there is one, and then `server` has nothing.
+    private let live: URLSessionConfiguration?
 
     private var key: SymmetricKey { Self.key }
     var items: SealedItems { SealedItems(key: Self.key, keys: ChangeVault.syncKeys) }
 
-    init(on server: FakeSealedServer = FakeSealedServer(), as account: TestAccount? = nil, joined: Bool = true) throws {
+    init(
+        on server: FakeSealedServer = FakeSealedServer(), as account: TestAccount? = nil, joined: Bool = true,
+        live: URLSessionConfiguration? = nil
+    ) throws {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-sealed-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try self.init(
             on: server, as: account ?? server.account(), over: DatabaseManager(path: dir.appendingPathComponent("test.db").path),
-            clock: TestClock()
+            clock: TestClock(), live: live
         )
         if joined { try join() }
     }
 
-    private init(on server: FakeSealedServer, as account: TestAccount, over db: DatabaseManager, clock: TestClock) {
-        (self.server, self.account, self.db, self.clock) = (server, account, db, clock)
+    private init(
+        on server: FakeSealedServer, as account: TestAccount, over db: DatabaseManager, clock: TestClock,
+        live: URLSessionConfiguration?
+    ) {
+        (self.server, self.account, self.db, self.clock, self.live) = (server, account, db, clock, live)
+        let configuration = live ?? server.configuration
         versions = VersionRepository(db: db)
         notes = NoteRepository(db: db, versionRepo: versions)
         files = AttachmentRepository(db: db)
@@ -65,12 +74,12 @@ struct SealedDevice: Sendable {
         let around = around
         service = SyncService(
             syncClient: SyncClient(
-                endpoint: account.endpoint, apiKey: account.apiKey, configuration: server.configuration
+                endpoint: account.endpoint, apiKey: account.apiKey, configuration: configuration
             ),
             noteRepo: notes, syncRepo: sync, versionRepo: versions, attachmentRepo: files, savedSearchRepo: searches,
             key: Self.key,
             surroundings: SealedSurroundings(
-                configuration: server.configuration, now: { clock.now },
+                configuration: configuration, now: { clock.now },
                 passes: { moment in try around.state.withLock { $0.passes }(moment) },
                 saveUnsavedText: { await around.state.withLock { $0.typing }() }
             )
@@ -81,7 +90,7 @@ struct SealedDevice: Sendable {
     func another() throws -> SealedDevice { try SealedDevice(on: server, as: server.account(like: account)) }
 
     /// The same device after the app was closed and opened again.
-    func reopened() -> SealedDevice { SealedDevice(on: server, as: account, over: db, clock: clock) }
+    func reopened() -> SealedDevice { SealedDevice(on: server, as: account, over: db, clock: clock, live: live) }
 
     func join(generation: Int? = nil) throws {
         try sync.join(
