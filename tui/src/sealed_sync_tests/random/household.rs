@@ -245,11 +245,6 @@ impl Household {
         self.there.borrow().iter().flat_map(|(note, there)| there.in_history.iter().map(|text| (note.clone(), *text))).collect()
     }
 
-    /// The texts that are in a history somewhere, which nothing but a deletion takes away
-    fn texts_in_histories(&self) -> BTreeSet<u32> {
-        self.homes().iter().flat_map(|home| home.histories().into_values().flatten()).collect()
-    }
-
     pub fn files_there(&self) -> BTreeSet<String> {
         self.account.server.vault(&self.account.on_server, |vault| vault.blobs.keys().cloned().collect())
     }
@@ -262,31 +257,18 @@ impl Household {
 
     // ------------------------------------------------------------ What goes with a reason
 
-    /// Do something that may be the end of texts and files, and see which only this device had.
-    pub fn may_lose(self: &Rc<Self>, home: &Rc<Home>, gone: Gone, file_gone: Option<FileGone>, act: impl FnOnce(&mut Vault)) {
-        let (before, histories, files) = (home.texts_by_note(), home.in_histories(), home.files());
+    /// Delete for good, and see which texts and files only this device had.
+    pub fn see_what_goes(self: &Rc<Self>, home: &Rc<Home>, act: impl FnOnce(&mut Vault)) {
+        let (texts, histories, files) = (home.texts(), home.in_histories(), home.files());
         home.device.act(act);
-        let (after, files_after) = (home.texts(), home.files());
-        let lost: BTreeSet<u32> = before.into_values().flatten().filter(|text| !after.contains(text)).collect();
-        match gone {
-            // They are to go everywhere, sooner or later
-            Gone::DeletedForGood => {
-                self.texts.borrow_mut().allow(lost, gone);
-                self.texts.borrow_mut().allow_in_history(histories.difference(&home.in_histories()).cloned(), gone);
-            }
-            // What another device has it takes from the server as well, but for what is in a history
-            _ => {
-                let kept = self.texts_in_histories();
-                let mut texts = self.texts.borrow_mut();
-                texts.allow(lost.difference(&kept).copied(), gone);
-                texts.is_only_in_histories(lost.intersection(&kept).copied());
-            }
-        }
-        if let Some(file_gone) = file_gone {
-            let elsewhere = self.elsewhere(home, self.files_there(), Home::files);
-            let lost = files.into_iter().filter(|file| !files_after.contains(file) && !elsewhere.contains(file));
-            self.texts.borrow_mut().allow_files(lost, file_gone);
-        }
+        let files_elsewhere = self.elsewhere(home, self.files_there(), Home::files);
+        let files_here = home.files();
+        // The texts are to go everywhere, sooner or later
+        let mut gone = self.texts.borrow_mut();
+        gone.allow(texts.difference(&home.texts()).copied(), Gone::DeletedForGood);
+        gone.allow_in_history(histories.difference(&home.in_histories()).cloned(), Gone::DeletedForGood);
+        let lost = files.into_iter().filter(|file| !files_here.contains(file) && !files_elsewhere.contains(file));
+        gone.allow_files(lost, FileGone::DeletedForGood);
     }
 
     /// A device is lost, with what only it had. Another takes its place: with a backup of it, or
@@ -298,10 +280,6 @@ impl Household {
         {
             let mut texts = self.texts.borrow_mut();
             texts.allow(home.texts().difference(&elsewhere).copied(), Gone::OnlyOnLostDevice);
-            // The server's copy, or another's, is about to go as well
-            let in_histories = home.in_histories().into_iter().filter(|text| !histories_elsewhere.contains(text)).map(|(_, text)| text);
-            let replaced = in_histories.filter(|text| texts.was_replaced(*text)).collect::<Vec<_>>();
-            texts.allow(replaced, Gone::OnlyOnLostDevice);
             texts.allow(home.on_screen.take(), Gone::KilledUnsaved);
             texts.allow_in_history(home.in_histories().difference(&histories_elsewhere).cloned(), Gone::OnlyOnLostDevice);
             texts.allow_files(home.files().difference(&files_elsewhere).cloned(), FileGone::OnlyOnLostDevice);

@@ -279,7 +279,7 @@ impl Household {
         let binned: Vec<String> = self.listed(home, |note| note.deleted).into_iter().map(|note| note.id).collect();
         let is_emptied = self.throw(4) > 0;
         self.say(format!("{} {} {binned:?}", home.name, if is_emptied { "empties the bin of" } else { "has had for 30 days" }));
-        self.may_lose(home, Gone::DeletedForGood, Some(FileGone::DeletedForGood), |vault| {
+        self.see_what_goes(home, |vault| {
             if is_emptied {
                 return notes::empty_trash(&mut vault.app).unwrap();
             }
@@ -310,7 +310,8 @@ impl Household {
         self.say(format!("{} imports {text} of {modified} as {id}{}, {strategy:?}", home.name, if has_drawing { " with a drawing" } else { "" }));
         self.count("imports");
         let before = home.texts();
-        self.may_lose(home, Gone::ImportedOver, None, |vault| vault.import(Vault::in_file(&id, file), strategy));
+        home.device.act(|vault| vault.import(Vault::in_file(&id, file), strategy));
+        assert!(home.texts().is_superset(&before), "what the file replaced is in the history");
         if !home.texts().is_superset(&numbers_in(&text)) {
             assert!(is_newer_here && strategy == ImportStrategy::Newer);
             self.texts.borrow_mut().allow(numbers_in(&text), Gone::NeverStored);

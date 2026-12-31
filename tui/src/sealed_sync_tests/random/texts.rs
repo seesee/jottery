@@ -15,9 +15,6 @@ pub enum Gone {
     KilledUnsaved,
     /// It was in a file, and the import left it out for what is newer here
     NeverStored,
-    /// An import replaced a note that whoever imported had, and whose text was in no history, on
-    /// no device: 15(c)
-    ImportedOver,
     /// It was in a note, or its history, that this person deleted for good, or whose days in the
     /// bin were over
     DeletedForGood,
@@ -45,8 +42,6 @@ pub type InHistory = (String, u32);
 pub struct Texts {
     typed: BTreeSet<u32>,
     gone: BTreeMap<u32, Gone>,
-    /// Those that an import replaced where they were, and that a history still had
-    replaced: BTreeSet<u32>,
     files_gone: BTreeMap<String, FileGone>,
     /// Every text that was in a note's history once
     in_history: BTreeSet<InHistory>,
@@ -71,15 +66,6 @@ impl Texts {
         for number in texts {
             self.gone.entry(number).or_insert(gone);
         }
-    }
-
-    /// An import replaced these, but there is a history somewhere that has them.
-    pub fn is_only_in_histories(&mut self, texts: impl IntoIterator<Item = u32>) {
-        self.replaced.extend(texts);
-    }
-
-    pub fn was_replaced(&self, number: u32) -> bool {
-        self.replaced.contains(&number)
     }
 
     /// The history of a note went, where the texts themselves can be elsewhere still.
