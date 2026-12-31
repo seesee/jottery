@@ -137,9 +137,11 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
       if (action !== 'take' || body.type !== 'note' || (own && contentsOf(own) === contentsOf(body) && flagsOf(own) === flagsOf(body))) return undefined;
     }
 
-    // What the server had taken last. If the other side doesn't know it though it should, the server lost it since: it lied, or was put back to a backup
+    // What the server had taken last. If the other side doesn't know it though it should, the server lost it since: it lied, or was put back to a backup.
+    // One that knows this very state is built on it. The server took that then, and its answer was lost
     const accepted = note && local.state === 'live' ? acceptedTokenOf({ ...note, contentHash: local.token ?? undefined }, state) : null;
-    const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned) && !(accepted && remote.chain.includes(accepted));
+    const isUnknown = local.state === 'live' && (!local.unsent || local.onlyBinned)
+      && ![accepted, local.token].some(token => token && remote.chain.includes(token));
     const isLost = isUnknown && !isCut(remote.chain, local.chain);
 
     switch (action) {

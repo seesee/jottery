@@ -16,6 +16,7 @@ import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
 import { noteService } from './noteService';
 import type { NoteBody } from './sealedBody';
+import { syncSealed } from './sealedSync';
 import { isInConflict, syncRepository } from './syncRepository';
 
 let vault: JoinedVault;
@@ -176,6 +177,50 @@ it('a conflict that was settled elsewhere keeps an old token at the end of a cha
   expect((await noteOf(id))!.hashChain).toContain(first);
   expect((await synced(vault)).lostByServer).toEqual([]);
   expect(await textsOf(id)).toContain('as it was here');
+});
+
+describe('a save that went up without an answer is in the chain that comes back, though the state before it is cut off', () => {
+  /** The note was put in the bin here, others went on from that, and a third device settled a conflict on top of it */
+  async function binnedUnanswered(saves: number): Promise<{ note: Note; sleeper: Device }> {
+    const { id } = await noteService.createNote('first');
+    await synced(vault);
+    const sleeper = await Device.of(id);
+    for (const content of ['second', 'as it was here']) await noteService.updateNote(id, { content });
+    await synced(vault);
+    const accepted = (await noteOf(id))!.contentHash!;
+    await noteService.deleteNote(id);
+    vault.server.after = async ({ path }) => { if (path === '/api/v2/sync/push') throw new TypeError('lost'); return undefined; };
+    vault.server.before = async ({ path }) => path === '/api/v2/sync/pull' ? new Response('{}', { status: 500 }) : undefined;
+    await syncSealed(vault.account);
+    vault.server.before = vault.server.after = undefined;
+    const note = (await noteOf(id))!;
+    expect(note).toMatchObject({ needsSync: true, onlyBinned: true, serverHash: accepted });
+
+    const other = await Device.of(id);
+    expect(other.item.contentHash).toBe(note.contentHash);
+    other.save(saves);
+    await other.sync();
+    sleeper.save();
+    await sleeper.sync('mine');
+    return { note, sleeper };
+  }
+
+  it('so nothing was lost if that is taken', async () => {
+    const { note, sleeper } = await binnedUnanswered(47);
+    expect(sleeper.item.hashChain!.indexOf(note.contentHash!)).toBe(48);
+    expect(sleeper.item.hashChain).not.toContain(note.serverHash);
+    expect((await synced(vault)).lostByServer).toEqual([]);
+    expect(await textOf(note.id)).toBe(sleeper.text);
+  });
+
+  it('nor if it was then deleted for good, which goes ahead', async () => {
+    const { note, sleeper } = await binnedUnanswered(47);
+    await sleeper.deleteForGood();
+    const { hashChain } = (await serverBody<'deletion'>(vault, 'note', note.id))!;
+    expect(hashChain.indexOf(note.contentHash!)).toBe(49);
+    expect(await synced(vault)).toMatchObject({ lostByServer: [], heldDeletions: 0 });
+    expect(await noteOf(note.id)).toBeUndefined();
+  });
 });
 
 /** The same numbers for the same seed */
