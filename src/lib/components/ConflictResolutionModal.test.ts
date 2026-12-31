@@ -9,6 +9,7 @@ vi.mock('../utils/toast.svelte', () => ({ toast: { success: vi.fn(), error: vi.f
 import enGB from '../../locales/en-GB.json';
 import { BEFORE, fillVault, fixRandomness, MAIN, openVault, sealedFields } from '../../test/changedVault';
 import { cleanupTestDB } from '../../test/db-utils';
+import { KEY_ID, SYNC_KEY } from '../../test/secrets';
 import type { ConflictData } from '../types';
 import { backupSchedulerService } from '../services/backupSchedulerService';
 import { conflictService, resolveKeepMine, storeConflict } from '../services/conflictService';
@@ -36,7 +37,7 @@ beforeEach(async () => {
   vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
   await openVault();
   await fillVault('in conflict', { sealed: await sealedFields() });
-  await syncRepository.join(new Uint8Array(32).fill(9), 1, 'key-id');
+  await syncRepository.join(SYNC_KEY, 1, KEY_ID);
 });
 
 afterEach(async () => {

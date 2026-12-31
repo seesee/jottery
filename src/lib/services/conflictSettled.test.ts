@@ -8,6 +8,7 @@ vi.mock('uuid', () => ({ v4: () => crypto.randomUUID() }));
 
 import { cleanupTestDB } from '../../test/db-utils';
 import { BEFORE, fillVault, fixRandomness, MAIN, NOW, openVault, readRows, sealedFields } from '../../test/changedVault';
+import { KEY_ID, SYNC_KEY } from '../../test/secrets';
 import { ConflictChangedError } from '../errors';
 import type { ConflictData, Note } from '../types';
 import { backupSchedulerService } from './backupSchedulerService';
@@ -55,7 +56,7 @@ afterEach(async () => {
 
 async function joinedInConflict() {
   await fillVault('in conflict', { drawing: true, sealed: await sealedFields() });
-  await syncRepository.join(new Uint8Array(32).fill(9), 1, 'key-id');
+  await syncRepository.join(SYNC_KEY, 1, KEY_ID);
   vi.setSystemTime(new Date(NOW));
   return stored();
 }

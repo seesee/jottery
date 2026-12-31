@@ -17,8 +17,9 @@ import { arrayBufferToBase64, base64ToArrayBuffer } from '../lib/utils/base64';
 import { cleanupTestDB } from './db-utils';
 import { FakeSealedServer } from './fakeSealedServer';
 import type { TestAccount, WireItem } from './sealedAcceptance';
+import { LOCAL_KEY, SYNC_KEY } from './secrets';
 
-export const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);
+export { SYNC_KEY };
 export const NOW = '2026-12-01T10:00:00.000Z';
 export const EARLIER = '2026-11-01T10:00:00.000Z';
 export const DAY = 24 * 60 * 60 * 1000;
@@ -37,8 +38,8 @@ export interface JoinedVault {
 /** Only the date is faked, as the client's time limits have to go on */
 export async function joinedVault(): Promise<JoinedVault> {
   vi.useFakeTimers({ toFake: ['Date'], now: new Date(NOW) });
-  const key = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', true, ['encrypt', 'decrypt']);
-  keyManager.setMasterKey({ key, keyBytes: new Uint8Array(32).fill(7), derivedAt: Date.now() });
+  const key = await crypto.subtle.importKey('raw', LOCAL_KEY, 'AES-GCM', true, ['encrypt', 'decrypt']);
+  keyManager.setMasterKey({ key, keyBytes: LOCAL_KEY.slice(), derivedAt: Date.now() });
   await initDB();
   const server = new FakeSealedServer();
   const account = server.account();

@@ -35,17 +35,14 @@ import { versionRepository } from './versionRepository';
 import { closeVaultsV9, openVaultV7, openVaultV9 } from '../../test/vaultV9';
 import { createTestNote } from '../../test/db-utils';
 import { getSent, putSealed, saveProgress } from '../../test/sealedRecords';
+import { KEY_ID, OTHER_PASSWORD, OTHER_SERVER, OTHER_SYNC_KEY as OTHER_KEY, PASSWORD, SERVER, SYNC_KEY } from '../../test/secrets';
 import { ApplicationLockedError, CryptoError } from '../errors';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
 
-const PASSWORD = 'notes-password-correct-horse';
 const NOW = '2026-12-01T10:00:00.000Z';
 const EARLIER = '2026-11-01T10:00:00.000Z';
 const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
-const SYNC_KEY = Uint8Array.from({ length: 32 }, (_, index) => index * 7 + 1);
-const OTHER_KEY = Uint8Array.from({ length: 32 }, (_, index) => 255 - index);
-const KEY_ID = '9zKDgsQSvjsn5iAmQCwYcQ';
-const ACCOUNT = { syncEnabled: true, syncEndpoint: 'https://one.example', userId: ID(900), apiKey: 'encrypted', clientId: ID(901) };
+const ACCOUNT = { syncEnabled: true, syncEndpoint: SERVER, userId: ID(900), apiKey: 'encrypted', clientId: ID(901) };
 
 const version = (noteId: string, number: number, more: Partial<NoteVersion> = {}): NoteVersion => ({
   versionKey: `${noteId}:${number}`, noteId, version: number, createdAt: NOW, syncedAt: NOW,
@@ -399,9 +396,9 @@ describe('a device that joins', () => {
     await syncRepository.updateMetadata({ syncEnabled: false });
     await syncRepository.join(SYNC_KEY, 3, KEY_ID);
 
-    await changePassword(PASSWORD, 'another-password-battery');
+    await changePassword(PASSWORD, OTHER_PASSWORD);
     lock();
-    await unlock('another-password-battery');
+    await unlock(OTHER_PASSWORD);
 
     expect(await syncRepository.getSyncKey()).toEqual(SYNC_KEY);
   });
@@ -456,7 +453,7 @@ describe('a device that joins', () => {
         vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline'));
         return syncService.disconnect();
       }],
-      ['on a change of server', () => syncRepository.updateMetadata({ syncEndpoint: 'https://two.example' })],
+      ['on a change of server', () => syncRepository.updateMetadata({ syncEndpoint: OTHER_SERVER })],
       ['on a change of account', () => syncRepository.updateMetadata({ userId: ID(902) })],
     ];
 

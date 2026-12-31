@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import { closeVault, encrypt, ID, joinedVault, NOW, type JoinedVault } from '../../test/sealedVault';
+import { OTHER_SERVER as OTHER, PASSWORD } from '../../test/secrets';
 import { inboxItems, notes, settings } from '../stores/appStore';
 import type { Note, NoteSyncMetadata, SyncPushRequest } from '../types';
 import { attachmentService } from './attachmentService';
@@ -16,7 +17,6 @@ import * as savedSearches from './savedSearchRepository';
 import { syncRepository } from './syncRepository';
 import { syncService } from './syncService';
 
-const OTHER = 'https://other.example.org';
 const HASH = (c: string) => `${c.repeat(43)}=`;
 let vault: JoinedVault;
 
@@ -182,7 +182,7 @@ describe.each([
       });
       vi.spyOn(authService.authService, 'getWrappedKey').mockResolvedValue(existing as never);
       vi.spyOn(authService.authService, 'putWrappedKey').mockImplementation(async () => { await leave(); return undefined as never; });
-      await ensureServerWrappedKey('the notes password');
+      await ensureServerWrappedKey(PASSWORD);
       const stored = await syncRepository.getMetadata();
       expect(stored?.serverKeyVerified).toBeUndefined();
       expect(stored?.serverKeyStale).toBeUndefined();

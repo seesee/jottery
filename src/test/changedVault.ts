@@ -23,6 +23,7 @@ import { syncRepository } from '../lib/services/syncRepository';
 import { notes } from '../lib/stores/appStore';
 import { pageLine } from '../lib/utils/drawingNote';
 import type { Attachment, ConflictData, Note, NoteVersion, SavedSearch } from '../lib/types';
+import { LOCAL_KEY, SERVER } from './secrets';
 
 export const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const MADE = '2026-10-01T10:00:00.000Z';
@@ -84,8 +85,8 @@ export async function sealedFields(): Promise<Sealed> {
 }
 
 export async function openVault(): Promise<void> {
-  key = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', true, ['encrypt', 'decrypt']);
-  keyManager.setMasterKey({ key, keyBytes: new Uint8Array(32).fill(7), derivedAt: Date.now() });
+  key = await crypto.subtle.importKey('raw', LOCAL_KEY, 'AES-GCM', true, ['encrypt', 'decrypt']);
+  keyManager.setMasterKey({ key, keyBytes: LOCAL_KEY.slice(), derivedAt: Date.now() });
   await initDB();
 }
 
@@ -145,7 +146,7 @@ export async function fillVault(start: Start, { drawing = false, sealed }: { dra
   await syncRepository.updateNoteSyncMetadata(MAIN, { lastSyncStatus: 'synced', uploadedAttachmentIds: [FILE] });
   if (start === 'in conflict') await storeConflict(MAIN, await serverSide(drawing, sealed));
   await syncRepository.updateMetadata({
-    syncEnabled: true, syncEndpoint: 'https://sync.example', userId: ID(900), clientId: ID(901), apiKey: await encrypt('key'),
+    syncEnabled: true, syncEndpoint: SERVER, userId: ID(900), clientId: ID(901), apiKey: await encrypt('key'),
   });
 
   notes.set(await noteService.getNotesForList());

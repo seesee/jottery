@@ -4,11 +4,11 @@
  * the same. A test can also have it misbehave, through `before`, `after` and what it stores.
  */
 import type { TestAccount, WireItem } from './sealedAcceptance';
+import { API_KEY, KEY_ID, SERVER } from './secrets';
 
 const MB = 1024 * 1024;
 const PAGE_BYTES = 16 * MB;
 const MAX_ITEM_BYTES = 11 * MB;
-const KEY_ID = '9zKDgsQSvjsn5iAmQCwYcQ';
 
 interface Held { item: WireItem; seq: number }
 interface Account {
@@ -49,7 +49,7 @@ function faultOf(item: WireItem): 400 | 413 | undefined {
 }
 
 export class FakeSealedServer {
-  readonly endpoint = 'https://sealed.example';
+  readonly endpoint = SERVER;
   /** Every request that arrived, in order */
   requests: FakeRequest[] = [];
   /** Answers in place of the server, before anything is stored */
@@ -65,7 +65,7 @@ export class FakeSealedServer {
 
   /** A new account with a vault, or another device of one */
   account(like?: TestAccount): TestAccount {
-    const apiKey = `key-${this.accounts.size + 1}`;
+    const apiKey = `${API_KEY}-${this.accounts.size + 1}`;
     this.accounts.set(apiKey, like ? this.vaultOf(like) : {
       id: apiKey, state: 'ready', generation: 1, keyId: KEY_ID, items: new Map(), blobs: new Map(), inbox: [], seq: 0,
     });

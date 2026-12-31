@@ -36,13 +36,13 @@ import { cryptoService } from './crypto';
 import { decryptTags } from './tagConversionService';
 import { openInTab } from '../../test/editorTab';
 import { initTestDB, cleanupTestDB, createTestNote } from '../../test/db-utils';
+import { OTHER_SERVER, SERVER as ENDPOINT } from '../../test/secrets';
 import { inboxItems, isLocked, isLocking, notes as appNotes, settings } from '../stores/appStore';
 import { registerPendingSave } from '../utils/pendingSave';
 import { toast } from '../utils/toast.svelte';
 import { DEFAULT_SETTINGS } from '../types';
 import type { Note, NoteVersion, SyncNote, SyncPullRequest, SyncPullResponse, SyncPushRequest, SyncPushResponse } from '../types';
 
-const ENDPOINT = 'https://sync.example.com';
 const ID = (n: number) => `a0000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const NOW = '2026-11-05T01:02:03.000Z';
 const LATER = '2026-11-05T02:00:00.000Z';
@@ -623,7 +623,7 @@ describe('sync protocol', () => {
 
     it('stays in its conflict when the device moves to another server', async () => {
       const id = await noteInConflict();
-      await syncRepository.updateMetadata({ syncEndpoint: 'https://other.example.com' });
+      await syncRepository.updateMetadata({ syncEndpoint: OTHER_SERVER });
       await expectStillInConflict(id);
     });
 
@@ -907,7 +907,7 @@ describe('sync protocol', () => {
 
     it('is forgotten when the server changes', async () => {
       await onCursor('c9');
-      await syncRepository.updateMetadata({ syncEndpoint: 'https://other.example.com' });
+      await syncRepository.updateMetadata({ syncEndpoint: OTHER_SERVER });
 
       expect((await metadata())?.pullCursor).toBeUndefined();
     });

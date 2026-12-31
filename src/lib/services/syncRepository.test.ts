@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { syncRepository } from './syncRepository';
 import type { SyncMetadata, NoteSyncMetadata, ConflictData } from '../types';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
+import { API_KEY, OTHER_SERVER, SERVER } from '../../test/secrets';
 
 describe('syncRepository', () => {
   beforeEach(async () => {
@@ -18,9 +19,9 @@ describe('syncRepository', () => {
 
   const createTestSyncMetadata = (): SyncMetadata => ({
     syncEnabled: true,
-    syncEndpoint: 'https://sync.example.com',
+    syncEndpoint: SERVER,
     lastSyncAt: new Date().toISOString(),
-    apiKey: 'test-api-key',
+    apiKey: API_KEY,
     clientId: 'test-client-id',
     userId: 'test-user-id',
     userEmail: 'test@example.com',
@@ -95,7 +96,7 @@ describe('syncRepository', () => {
       it('should perform partial update', async () => {
         await syncRepository.updateMetadata({
           syncEnabled: false,
-          syncEndpoint: 'https://old.example.com',
+          syncEndpoint: OTHER_SERVER,
         });
 
         const updated = await syncRepository.updateMetadata({
@@ -103,13 +104,13 @@ describe('syncRepository', () => {
         });
 
         expect(updated?.syncEnabled).toBe(true);
-        expect(updated?.syncEndpoint).toBe('https://old.example.com');
+        expect(updated?.syncEndpoint).toBe(OTHER_SERVER);
       });
 
       it('should merge with existing metadata', async () => {
         await syncRepository.updateMetadata({
           syncEnabled: true,
-          syncEndpoint: 'https://sync.example.com',
+          syncEndpoint: SERVER,
         });
 
         await syncRepository.updateMetadata({
@@ -119,7 +120,7 @@ describe('syncRepository', () => {
 
         const metadata = await syncRepository.getMetadata();
         expect(metadata?.syncEnabled).toBe(true);
-        expect(metadata?.syncEndpoint).toBe('https://sync.example.com');
+        expect(metadata?.syncEndpoint).toBe(SERVER);
         expect(metadata?.apiKey).toBe('new-api-key');
         expect(metadata?.clientId).toBe('new-client-id');
       });
@@ -128,7 +129,7 @@ describe('syncRepository', () => {
         const now = new Date().toISOString();
         await syncRepository.updateMetadata({
           syncEnabled: true,
-          syncEndpoint: 'https://sync.example.com',
+          syncEndpoint: SERVER,
           lastSyncAt: now,
         });
 
@@ -145,7 +146,7 @@ describe('syncRepository', () => {
       it('should handle empty update', async () => {
         const initial = await syncRepository.updateMetadata({
           syncEnabled: true,
-          syncEndpoint: 'https://sync.example.com',
+          syncEndpoint: SERVER,
         });
 
         const updated = await syncRepository.updateMetadata({});
@@ -155,7 +156,7 @@ describe('syncRepository', () => {
       it('should update auto sync interval', async () => {
         await syncRepository.updateMetadata({
           syncEnabled: true,
-          syncEndpoint: 'https://sync.example.com',
+          syncEndpoint: SERVER,
           autoSyncInterval: 10,
         });
 
@@ -166,7 +167,7 @@ describe('syncRepository', () => {
       it('should disable auto sync when interval is 0', async () => {
         await syncRepository.updateMetadata({
           syncEnabled: true,
-          syncEndpoint: 'https://sync.example.com',
+          syncEndpoint: SERVER,
           autoSyncInterval: 0,
         });
 
@@ -503,13 +504,13 @@ describe('syncRepository', () => {
 
         const newMetadata = {
           syncEnabled: true,
-          syncEndpoint: 'https://new.example.com',
+          syncEndpoint: OTHER_SERVER,
         };
         await syncRepository.updateMetadata(newMetadata);
 
         const retrieved = await syncRepository.getMetadata();
         expect(retrieved?.syncEnabled).toBe(true);
-        expect(retrieved?.syncEndpoint).toBe('https://new.example.com');
+        expect(retrieved?.syncEndpoint).toBe(OTHER_SERVER);
       });
     });
   });
@@ -519,7 +520,7 @@ describe('syncRepository', () => {
       // Setup sync
       await syncRepository.updateMetadata({
         syncEnabled: true,
-        syncEndpoint: 'https://sync.example.com',
+        syncEndpoint: SERVER,
         apiKey: 'test-key',
         clientId: 'client-123',
       });
@@ -596,7 +597,7 @@ describe('syncRepository', () => {
       // Initial setup
       await syncRepository.updateMetadata({
         syncEnabled: true,
-        syncEndpoint: 'https://sync.example.com',
+        syncEndpoint: SERVER,
         apiKey: 'old-key',
         clientId: 'old-client',
       });
@@ -612,7 +613,7 @@ describe('syncRepository', () => {
       // New registration
       await syncRepository.updateMetadata({
         syncEnabled: true,
-        syncEndpoint: 'https://sync.example.com',
+        syncEndpoint: SERVER,
         apiKey: 'new-key',
         clientId: 'new-client',
       });
@@ -831,7 +832,7 @@ describe('syncRepository', () => {
     it('should handle undefined optional fields', async () => {
       await syncRepository.updateMetadata({
         syncEnabled: true,
-        syncEndpoint: 'https://sync.example.com',
+        syncEndpoint: SERVER,
         apiKey: undefined,
         clientId: undefined,
         userId: undefined,

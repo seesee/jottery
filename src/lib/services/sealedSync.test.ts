@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { FakeRequest } from '../../test/fakeSealedServer';
+import { LOCAL_KEY, OTHER_PASSWORD, PASSWORD } from '../../test/secrets';
 import {
   closeVault, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, sealed, sealedDeletion, serverBody, synced, SYNC_KEY, token, type JoinedVault,
 } from '../../test/sealedVault';
@@ -339,16 +340,16 @@ describe('syncNow', () => {
 
 describe('the wrapped key of version 1', () => {
   it('is neither read nor written for a joined device', async () => {
-    await ensureServerWrappedKey('password');
-    await tryMigrateToEnvelope('password', new Uint8Array(32).fill(7));
-    await expect(uploadWrappedKeyToServer('password')).rejects.toThrow();
+    await ensureServerWrappedKey(PASSWORD);
+    await tryMigrateToEnvelope(PASSWORD, LOCAL_KEY);
+    await expect(uploadWrappedKeyToServer(PASSWORD)).rejects.toThrow();
     expect(vault.server.requests).toEqual([]);
     expect(await getDB().getAll(STORES.ENCRYPTION)).toMatchObject([{ envelopeVersion: 1 }]);
   });
 
   it('stays as it is when the password changes, and that is told', async () => {
-    await tryMigrateToEnvelope('password', new Uint8Array(32).fill(7));
-    expect(await changePassword('password', 'another password')).toEqual({ serverKeyUpdated: false });
+    await tryMigrateToEnvelope(PASSWORD, LOCAL_KEY);
+    expect(await changePassword(PASSWORD, OTHER_PASSWORD)).toEqual({ serverKeyUpdated: false });
     expect(vault.server.requests).toEqual([]);
     expect(await syncRepository.getMetadata()).toMatchObject({ serverKeyStale: true });
     expect(pushes(vault)).toEqual([]);

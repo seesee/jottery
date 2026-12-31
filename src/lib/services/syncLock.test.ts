@@ -3,6 +3,7 @@ import { get } from 'svelte/store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { closeVault, ID, joinedVault, NOW, SYNC_KEY, type JoinedVault } from '../../test/sealedVault';
+import { OTHER_SERVER } from '../../test/secrets';
 import { isSyncing, notes, settings, syncProgress } from '../stores/appStore';
 import { arrayBufferToBase64 } from '../utils/base64';
 import { cryptoService } from './crypto';
@@ -217,13 +218,13 @@ describe('a sync that this device disconnects in the middle of', () => {
   };
   /** Another server, by the same steps as in the app */
   const connect = async () => syncRepository.updateMetadata({
-    syncEnabled: true, syncEndpoint: 'https://other.example.org', userId: ID(910), clientId: ID(911),
+    syncEnabled: true, syncEndpoint: OTHER_SERVER, userId: ID(910), clientId: ID(911),
     apiKey: JSON.stringify(await cryptoService.encryptText('another key', requireMasterKey())),
   });
 
   describe.each([
     ['and that is all', async () => {}, () => null],
-    ['and connects again', async () => { await connect(); }, () => expect.objectContaining({ syncEndpoint: 'https://other.example.org' })],
+    ['and connects again', async () => { await connect(); }, () => expect.objectContaining({ syncEndpoint: OTHER_SERVER })],
   ])('%s', (_what, then, left) => {
     const expectNothingOfIt = async () => {
       const stored = await metadata();
