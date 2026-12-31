@@ -745,6 +745,30 @@ fn a_skipped_version_of_a_note_that_the_server_lost_brings_the_note_back() {
     assert!(!device.is_unsent(&note));
 }
 
+/// The note goes up again as it is, and its versions with it. Then another device's deletion is
+/// there first: the server skips them again, and is right to.
+#[test]
+fn a_version_skipped_with_a_note_that_goes_up_again_is_no_contradiction() {
+    let (account, device, note) = shared("One");
+    keep_version(&device, &note);
+    account.server.vault(&account.on_server, |vault| vault.lose("note", &note));
+    let account = std::rc::Rc::new(account);
+    let (there, vault, id) = (account.clone(), device.vault.clone(), note.clone());
+    let mut is_deleted = false;
+    Device::at_points(move |_| {
+        let stored = vault.borrow().note(&id);
+        if !is_deleted && stored.needs_sync {
+            is_deleted = true;
+            there.put_deletion(ItemKind::Note, &id, &[&token("gone"), &stored.content_hash.unwrap()]);
+        }
+    });
+    let outcome = device.sync();
+    Device::at_no_points();
+    assert!(outcome.unverified.is_empty(), "{:?}", outcome.unverified);
+    device.sync();
+    assert_eq!((account.note(&note).unwrap().content.as_str(), versions_there(&account).len()), ("One", 1));
+}
+
 /// The server has taken nothing of the note, so nothing counts as taken until it has it again.
 #[test]
 fn a_note_that_the_server_lost_has_no_accepted_token_until_it_is_there_again() {
