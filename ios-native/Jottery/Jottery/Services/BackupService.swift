@@ -625,7 +625,7 @@ enum BackupService {
                     }
                     // A batch goes in whole or not at all, and restoring again
                     // after a failure picks up what's missing.
-                    let written = try noteRepo.restore(records, unsent: unsent)
+                    let written = try noteRepo.restore(records, unsent: unsent, key: currentKey)
                     result.notes += written.restored
                     result.keptNewer += written.keptNewer
 
@@ -659,7 +659,7 @@ enum BackupService {
                 case "saved_searches":
                     for item in try decryptItems(record.data, as: BackupSavedSearch.self, key: backupKey, result: &result) {
                         do {
-                            try savedSearchRepo.insertOrReplace(record: reEncrypted(item, from: backupKey, to: currentKey))
+                            try savedSearchRepo.restore(reEncrypted(item, from: backupKey, to: currentKey), key: currentKey)
                         } catch {
                             Log.debug("[Backup] Skipping saved search \(item.id): \(error)")
                             result.skipped += 1

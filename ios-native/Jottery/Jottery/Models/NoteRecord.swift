@@ -39,7 +39,8 @@ struct NoteRecord: Codable, FetchableRecord, PersistableRecord, Identifiable {
     /// Accepted from the inbox, so anyone with the inbox token wrote it. Its
     /// preview stays off until someone turns it on here. Never synced.
     var fromInbox: Bool = false
-    /// Putting the note in the bin is its only unsent change.
+    /// Putting the note in the bin is its only unsent change. Or it's unsent only because it came
+    /// from a backup, which is no proof that a server has it (`JoinedRestore`).
     var onlyBinned: Bool = false
     /// In the bin because another device deleted it for good, until a server
     /// accepts a change to it.

@@ -108,9 +108,10 @@ struct VersionRepository: Sendable {
     // MARK: - Insert
 
     /// Insert a version, pulled or from a backup, unless one with this key is
-    /// already here.
+    /// already here. Joined, one of another state gets another key.
     func insertIfAbsent(_ record: NoteVersionRecord) throws {
         try db.dbPool.write { db in
+            if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
             try record.insert(db, onConflict: .ignore)
         }
     }

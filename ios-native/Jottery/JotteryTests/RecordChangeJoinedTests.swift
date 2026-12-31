@@ -1024,7 +1024,10 @@ struct ChangeSitesTests {
             ".cancelDeletion(", ".cancelDeletion(", ".insertOrReplace(", ".insertOrReplace(", ".markNeedingSync(",
             ".markNeedingSync(", ".markSynced(", ".markSynced(", ".rewrite(", ".rewrite(", ".stampEdit(", ".stampEdit(",
         ],
-        "BackupService.swift": [".insertOrReplace("],
+        // A backup, on the chains that are here
+        "JoinedRestore.swift": [
+            ".save(db", "backedUp.insert(db", "deletion.delete(db", "held.insert(db", "placed.save(db", "version.insert(db",
+        ],
         // Joined: what a sync stores of a note or a search, with the tokens that a server has
         "SealedArrivals.swift": [
             ".delete(db", "DeletionRecord.deleteOne(db", "deletion.save(db", "id).save(db", "id).save(db",

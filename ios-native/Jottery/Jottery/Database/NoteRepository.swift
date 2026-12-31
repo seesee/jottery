@@ -796,11 +796,20 @@ struct NoteRepository: Sendable {
     /// deletion made on another device since the backup. Those in `unsent` had an edit
     /// waiting to go up when the backup was made. It still is, if a server had the note
     /// before it: a note that none had may have been sent, and changed, since then.
-    func restore(_ records: [NoteRecord], unsent: Set<String> = []) throws -> (restored: Int, keptNewer: Int) {
+    ///
+    /// Joined to a sealed account, `JoinedRestore` does it, which needs `key`.
+    func restore(_ records: [NoteRecord], unsent: Set<String> = [], key: SymmetricKey? = nil) throws -> (restored: Int, keptNewer: Int) {
         try db.dbPool.write { db in
-            let hasSynced = try Self.hasSynced(db)
             var restored = 0
             var keptNewer = 0
+            if try SyncRepository.isJoined(in: db) {
+                let restore = JoinedRestore(key: key, db: db)
+                for record in records {
+                    if try restore.restore(record, wasUnsent: unsent.contains(record.id)) { restored += 1 } else { keptNewer += 1 }
+                }
+                return (restored, keptNewer)
+            }
+            let hasSynced = try Self.hasSynced(db)
             for var record in records {
                 let wasUnsent = unsent.contains(record.id) && record.syncedAt != nil
                 record.needsSync = hasSynced || wasUnsent

@@ -191,6 +191,16 @@ struct SavedSearchRepository: Sendable {
         }
     }
 
+    /// Store a search from a backup, unless the one here is at least as new.
+    func restore(_ record: SavedSearchRecord, key: SymmetricKey) throws {
+        let isRestored = try db.dbPool.write { db in
+            guard try SyncRepository.isJoined(in: db) else { return false }
+            try JoinedRestore(key: key, db: db).restore(record)
+            return true
+        }
+        if !isRestored { try insertOrReplace(record: record) }
+    }
+
     // MARK: - Private
 
     private func decrypt(_ record: SavedSearchRecord, key: SymmetricKey) -> SavedSearch? {
