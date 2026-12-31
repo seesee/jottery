@@ -64,8 +64,6 @@ pub struct Household {
     /// Items that were opened, by kind, id and revision
     opened: RefCell<HashMap<Revision, OpenedItem>>,
     pub comebacks: RefCell<ComeBacks>,
-    /// Whether a device was replaced by a backup of it: 26(f)
-    pub has_replaced: Cell<bool>,
     /// The last device doesn't sync before this many acts
     away_until: usize,
     acts: Cell<usize>,
@@ -157,7 +155,7 @@ impl Household {
         let household = Rc::new(Self {
             account, homes: RefCell::new(homes), dice: RefCell::new(dice), texts: RefCell::default(), saved: RefCell::default(),
             said: RefCell::new(vec![format!("seed {seed}: {count} devices, {notes} notes")]), there: RefCell::default(),
-            opened: RefCell::default(), comebacks: RefCell::default(), has_replaced: Cell::default(), away_until, acts: Cell::default(), is_offline: Cell::default(),
+            opened: RefCell::default(), comebacks: RefCell::default(), away_until, acts: Cell::default(), is_offline: Cell::default(),
             names: Cell::new(count),
         });
         for number in 1..=notes {
@@ -316,7 +314,6 @@ impl Household {
         if let Some(saved) = self.pick(&backups).filter(|_| self.throw(4) > 0) {
             said.push_str(" with a backup");
             super::acts::restore(&new, &saved);
-            self.has_replaced.set(true);
         }
         self.say(said);
         self.count("devices lost");

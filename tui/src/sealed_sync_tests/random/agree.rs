@@ -4,7 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use super::household::{Home, Household};
-use crate::crypto::MAX_HASH_CHAIN_LENGTH;
 use crate::repository::sealed::ItemKind;
 use crate::sealed_body::{as_read_back, Body, NoteBody};
 use crate::sealed_items::SealedItems;
@@ -76,25 +75,13 @@ impl Household {
             }
             let row = StoredNote { attachments_complete: true, ..device.notes().stored(&id).unwrap().unwrap() };
             let here = SealedItems::new(&device.key, &self.account.keys).body_of_note(&row).unwrap();
-            let Some(Body::Note(mut here)) = as_read_back(&Body::Note(here)) else { panic!("{}", about(&id)) };
+            let Some(Body::Note(here)) = as_read_back(&Body::Note(here)) else { panic!("{}", about(&id)) };
             let there = sent.notes.get(&id).unwrap_or_else(|| panic!("it isn't there: {}", about(&id)));
-            if here.hash_chain != there.hash_chain && self.is_cut_differently(&here, there) {
-                self.count_allowed("26(f) full chains that differ by an entry");
-                here.hash_chain = there.hash_chain.clone();
-            }
             assert_eq!(&here, there, "{}", about(&id));
             live.insert(id);
         }
         let there: BTreeSet<String> = sent.notes.keys().cloned().collect();
         assert_eq!(live, there, "{}", about("which notes"));
-    }
-
-    /// 26(f), and only after a device was replaced by a backup
-    fn is_cut_differently(&self, here: &NoteBody, there: &NoteBody) -> bool {
-        let (one, other): (BTreeSet<_>, BTreeSet<_>) = (here.hash_chain.iter().collect(), there.hash_chain.iter().collect());
-        self.has_replaced.get() && here.content_hash == there.content_hash
-            && here.hash_chain.len() == MAX_HASH_CHAIN_LENGTH && there.hash_chain.len() == MAX_HASH_CHAIN_LENGTH
-            && one.symmetric_difference(&other).count() <= 2
     }
 
     fn check_searches(&self, home: &Home, sent: &Sent) {
