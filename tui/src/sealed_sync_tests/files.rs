@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::device::{file_body, id, note_body, version_body, Account, Device};
 use super::server::{Answer, Seen};
-use crate::change_tests::vault::{token, Choice};
+use crate::change_tests::vault::{token, Choice, Vault};
 use crate::models::sync::ConflictData;
 use crate::repository::sealed::ItemKind;
 use crate::repository::sync::SyncRepository;
@@ -683,6 +683,25 @@ fn the_files_of_a_conflict_s_other_side_go_once_nothing_names_them() {
     let (_account, device) = with_their_file(&mut file);
     device.purge(&id(1));
     assert!(!device.files().is_held(&file).unwrap());
+}
+
+/// Another note that names it goes, and the end of the sync looks who else does.
+#[test]
+fn a_file_that_only_the_other_side_of_a_conflict_names_stays() {
+    let mut file = String::new();
+    let (account, device) = with_their_file(&mut file);
+    device.write(&id(2), "Names it too");
+    device.act(|vault| vault.change(&id(2), |note| note.attachments.push(Vault::attachment(&file, "theirs"))));
+    device.sync();
+    account.delete_there(&id(2));
+    device.sync();
+    device.act(|vault| vault.purge_remote_deletions(chrono::Utc::now() + Duration::days(40)));
+    assert!(device.find(&id(2)).is_none());
+    device.conn().execute("DELETE FROM note_versions", []).unwrap();
+    assert_eq!(device.count("freed_files"), 1);
+    device.sync();
+    assert_eq!(device.count("freed_files"), 0);
+    assert!(device.conflict(&id(1)).is_some() && device.files().is_held(&file).unwrap());
 }
 
 /// The user may choose that side yet, and nobody else may have the file.

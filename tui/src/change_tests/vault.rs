@@ -167,7 +167,7 @@ impl Vault {
         serde_json::to_string(&CryptoService::new().encrypt_text(text, &self.key).unwrap()).unwrap()
     }
 
-    fn attachment(id: &str, filename: &str) -> Attachment {
+    pub fn attachment(id: &str, filename: &str) -> Attachment {
         Attachment {
             id: id.to_string(), filename: filename.to_string(), mime_type: "image/png".to_string(), size: 3,
             data: id.to_string(), thumbnail_data: None,
