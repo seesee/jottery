@@ -170,6 +170,23 @@ struct JoinedRestoreTests {
         #expect(try await fresh.pushed { try await fresh.synced() } == [])
     }
 
+    /// The backup calls it settled, but this account's server never had it, so it hasn't lost it either.
+    @Test(arguments: [false, true])
+    func aRestoredStateNoServerIsKnownToHaveHadIsNotCalledLost(isDeletion: Bool) async throws {
+        let device = try SealedDevice()
+        let id = UUID().uuidString.lowercased()
+        let backup = try backup(id, "never sent", chain: [SyncKeys.newToken()], on: device)
+        if isDeletion {
+            try device.plantDeletion(id, chain: [SyncKeys.newToken()])
+        } else {
+            try device.plant(id, "theirs", chain: [SyncKeys.newToken()])
+        }
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        let outcome = try await device.synced()
+        #expect(outcome.lostByServer.isEmpty && (isDeletion || outcome.conflictNoteIds == [id]))
+        #expect(try device.text(id) == (isDeletion ? "bin: never sent" : "never sent"))
+    }
+
     /// The backup is from between two changes, as if the device had never been away: a note with
     /// one unsent that another device has changed too.
     @Test func whatWasUnsentIsAskedAbout() async throws {

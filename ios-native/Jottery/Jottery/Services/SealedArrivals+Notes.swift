@@ -76,7 +76,7 @@ extension SealedArrivals {
             try markVersionsUnsent(of: id)
         case .delete:
             guard let note else { return }
-            if fate(of: note, local, remote) == .lost { effects.lostByServer.insert(id) }
+            if fate(of: note, local, remote) == .lost { nameAsLost(note) }
             try bin(note, remote)
         case .resendDeletion: try resend(deletion, local, over: remote)
         }
@@ -189,7 +189,12 @@ extension SealedArrivals {
         // It can be there already, and have been lost with the note
         try markVersionsUnsent(of: note.id)
         effects.hasMoreToPush = true
-        if fate == .lost { effects.lostByServer.insert(note.id) }
+        if fate == .lost { nameAsLost(note) }
+    }
+
+    /// Only what a server is known to have accepted. That isn't known of a state from a backup.
+    private mutating func nameAsLost(_ note: NoteRecord) {
+        if !note.isMarkedUnsent || note.syncHash?.nonEmpty != nil { effects.lostByServer.insert(note.id) }
     }
 
     /// Whether nothing would change by storing what arrived, flags and all.
