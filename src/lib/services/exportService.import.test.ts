@@ -215,6 +215,17 @@ describe('importing notes', () => {
         expect(await noteRepository.getById(GOOD_ID)).toMatchObject({ pinned: true });
       });
 
+      it('has nothing new of a note without a word wrap when the file says the default', async () => {
+        const { wordWrap: _none, ...without } = (await noteRepository.getById(GOOD_ID))!;
+        await getDB().put(STORES.NOTES, without as Note);
+        await replaceWith({ content: 'the original' });
+        expect(await versions()).toEqual([]);
+
+        await getDB().put(STORES.NOTES, without as Note);
+        await replaceWith({ content: 'the original', wordWrap: false });
+        expect(await texts()).toEqual(['the original']);
+      });
+
       it('has nothing twice of a note that goes back and forth', async () => {
         for (let i = 0; i < 2; i++) {
           await replaceWith(withFile('a'));

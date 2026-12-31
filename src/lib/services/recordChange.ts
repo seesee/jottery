@@ -139,7 +139,8 @@ type Kept = Pick<NoteVersion, 'content' | 'tags' | 'attachments' | 'wordWrap' | 
 /** What a version holds of a note, but for its text and files. A preview isn't among it: each device has its own */
 const KEPT_FIELDS = {
   tags: sameTags,
-  wordWrap: same,
+  // Old notes can lack it, and then it is on
+  wordWrap: (before, after) => (before ?? true) === (after ?? true),
   syntaxLanguage: sameName,
   color: sameName,
   extra: sameEncrypted,
