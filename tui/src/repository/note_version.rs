@@ -280,11 +280,33 @@ impl<'a> NoteVersionRepository<'a> {
     ///
     /// The version stays on this device. Under the note's number, it could keep out one that the
     /// backup has.
-    pub fn keep_replaced(&self, note: &Note, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+    pub fn keep_replaced_by_backup(&self, note: &Note, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+        self.keep_replaced(&NoteVersion::device_only_key(&note.id), note, by, now, VersionReason::Sync, key)
+    }
+
+    /// The same for what a file replaces. As for an edit, the version has the note's number and is
+    /// sent, unless another has that number.
+    pub(super) fn keep_replaced_by_file(&self, note: &Note, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+        let version_key = match self.is_number_taken(note)? {
+            true => NoteVersion::device_only_key(&note.id),
+            false => NoteVersion::key_for(&note.id, note.version),
+        };
+        self.keep_replaced(&version_key, note, by, now, VersionReason::ManualSync, key)
+    }
+
+    fn keep_replaced(
+        &self,
+        version_key: &str,
+        note: &Note,
+        by: &Note,
+        now: DateTime<Utc>,
+        reason: VersionReason,
+        key: &[u8; 32],
+    ) -> Result<()> {
         if has_same_contents(note, by) || self.is_in_history(note, key)? {
             return Ok(());
         }
-        self.insert_snapshot(&NoteVersion::device_only_key(&note.id), note, &Standing::default(), now, VersionReason::Sync, key)
+        self.insert_snapshot(version_key, note, &Standing::default(), now, reason, key)
     }
 
     /// Whether any version at all of a note keeps this state of it
@@ -296,8 +318,8 @@ impl<'a> NoteVersionRepository<'a> {
         }))
     }
 
-    /// A backup's version is stored now, so one that `keep_replaced` made of the same state would
-    /// be there twice.
+    /// A backup's version is stored now, so one that `keep_replaced_by_backup` made of the same
+    /// state would be there twice.
     pub fn drop_replaced_like(&self, version: &NoteVersion, key: &[u8; 32]) -> Result<()> {
         let is_kept_here: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM note_versions WHERE note_id = ?1 AND version_key LIKE ?1 || ':local:%')",

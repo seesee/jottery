@@ -4,9 +4,13 @@
 use std::collections::BTreeSet;
 
 
-use super::vault::{Choice, Vault, CONFLICT, EDITED, PLAIN};
+use super::joined::{sealed_conflict, set_conflict};
+use super::vault::{Choice, Vault, BINNED, CONFLICT, EDITED, GENERATION, PLAIN};
+use serde_json::json;
+
 use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
 use crate::crypto::CryptoService;
+use crate::export::ImportStrategy;
 use crate::models::Note;
 use crate::repository::note_version::VersionReason;
 
@@ -168,4 +172,109 @@ fn a_restore_over_a_conflict_loses_neither_side() {
     vault.settle(CONFLICT, Choice::Mine);
     assert_eq!(vault.note(CONFLICT).content, "Mine");
     assert!(texts(&vault, CONFLICT).is_superset(&["Mine since".to_string(), "The server's".to_string()].into()));
+}
+
+// ------------------------------------------------------------ An import
+
+const OVERWRITING: [ImportStrategy; 2] = [ImportStrategy::Newer, ImportStrategy::Replace];
+
+fn vaults() -> [(&'static str, Vault); 2] {
+    [("not joined", Vault::new()), ("joined", Vault::joined().0)]
+}
+
+#[test]
+fn an_import_keeps_what_it_replaces() {
+    for strategy in OVERWRITING {
+        for (joined, mut vault) in vaults() {
+            for id in [EDITED, PLAIN, BINNED] {
+                let before = vault.note(id);
+                vault.import(Vault::in_file(id, json!({})), strategy);
+                assert_eq!(vault.note(id).content, "From a file");
+                let kept = history(&vault, id).into_iter().filter(|(text, _)| *text == before.content).collect::<Vec<_>>();
+                // Under the note's number, which is free, so that it's sent as an edit's is
+                assert_eq!(kept, [(before.content.clone(), false)], "{joined}, {strategy:?}");
+
+                // The same file again replaces nothing, whatever else is in history by now
+                let history_now = history(&vault, id);
+                vault.import(Vault::in_file(id, json!({})), ImportStrategy::Replace);
+                assert_eq!(history(&vault, id), history_now, "{joined}, {strategy:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_import_keeps_what_a_history_shows_and_that_once() {
+    // What the file has, which the note has too but for one thing
+    let file = json!({ "content": "# Plain", "tags": ["Work"], "color": "red", "wordWrap": true, "syntaxLanguage": "markdown", "pinned": false });
+    let changes: [(&str, fn(&mut Note), bool); 7] = [
+        ("nothing", |_| {}, false),
+        ("pinned", |note| note.pinned = !note.pinned, false),
+        ("the text", |note| note.content = "Another".to_string(), true),
+        ("the tags", |note| note.tags.push("Another".to_string()), true),
+        ("the colour", |note| note.color = Some("green".to_string()), true),
+        ("the type", |note| note.set_syntax_name("rust"), true),
+        ("the word wrap", |note| note.word_wrap = !note.word_wrap, true),
+    ];
+    for (joined, mut vault) in vaults() {
+        for (what, change, is_kept) in changes {
+            for is_there_already in [false, true] {
+                forget_history(&vault);
+                vault.change(PLAIN, |note| {
+                    vault_note_as_in_the_file(note);
+                    change(note);
+                });
+                let here = vault.note(PLAIN);
+                if is_there_already {
+                    vault.versions().create_version(&here, here.modified_at, VersionReason::Sync, &vault.key).unwrap();
+                }
+                vault.import(Vault::in_file(PLAIN, file.clone()), ImportStrategy::Replace);
+                let kept = vault.versions().get_versions_for_note(PLAIN, &vault.key).unwrap();
+                assert_eq!(kept.len(), usize::from(is_kept || is_there_already), "{joined}, {what}, there already: {is_there_already}");
+                if let Some(kept) = kept.first() {
+                    assert_eq!((&kept.content, &kept.tags, &kept.color, kept.word_wrap), (&here.content, &here.tags, &here.color, Some(here.word_wrap)));
+                }
+            }
+        }
+    }
+}
+
+fn vault_note_as_in_the_file(note: &mut Note) {
+    note.content = "# Plain".to_string();
+    note.tags = vec!["Work".to_string()];
+    note.color = Some("red".to_string());
+    note.word_wrap = true;
+    note.set_syntax_name("markdown");
+    note.pinned = false;
+}
+
+/// Another device's version can have the note's number. It stays, and the one made here has a key
+/// of its own.
+#[test]
+fn an_import_keeps_out_no_version_that_has_the_notes_number() {
+    let mut vault = Vault::new();
+    vault.conn().execute(
+        "UPDATE note_versions SET version_key = note_id || ':3', version = 3 WHERE note_id = ?1 AND (SELECT version FROM notes WHERE id = ?1) = 3",
+        [EDITED],
+    ).unwrap();
+    vault.import(Vault::in_file(EDITED, json!({})), ImportStrategy::Replace);
+    let mut kept = history(&vault, EDITED);
+    kept.sort();
+    assert_eq!(kept, [(EARLIER.to_string(), false), ("Edited".to_string(), true)]);
+}
+
+#[test]
+fn an_import_over_a_conflict_loses_neither_side() {
+    for is_joined in [false, true] {
+        let mut vault = Vault::new();
+        if is_joined {
+            let keys = vault.join(GENERATION);
+            set_conflict(&vault, &sealed_conflict(&vault, CONFLICT, &keys));
+        }
+        vault.import(Vault::in_file(CONFLICT, json!({})), ImportStrategy::Replace);
+        assert!(texts(&vault, CONFLICT).contains("Mine"));
+        vault.settle(CONFLICT, Choice::Mine);
+        assert_eq!(vault.note(CONFLICT).content, "From a file");
+        assert!(texts(&vault, CONFLICT).is_superset(&["Mine".to_string(), "The server's".to_string()].into()), "joined: {is_joined}");
+    }
 }

@@ -49,9 +49,12 @@ fn everything() -> String {
     text
 }
 
-/// "Keep mine" also puts the server's side into the history, as on web and iOS, since no server
-/// keeps a version of it. Gives the rest of what it stores.
-fn without_the_servers_side_in_the_history(stored: &str) -> String {
+/// What was decided since: these also put into the history what would be in none. "Keep mine" does
+/// it with the server's side, as on web and iOS, and an import with what the file replaces.
+const KEEPS_MORE: [&str; 4] = ["keep mine (", "import over it (", "import something newer (", "import one that is in the bin ("];
+
+/// The rest of what such a change stores
+fn without_the_version_it_adds(stored: &str) -> String {
     let (added, rest): (Vec<&str>, Vec<&str>) = stored.lines().partition(|line| line.starts_with("  + note_versions["));
     assert!(added.iter().any(|line| line.contains(".content: ")), "{stored}");
     rest.join("\n")
@@ -67,7 +70,8 @@ fn a_device_that_has_not_joined_stores_what_it_always_did() {
     let pinned: Vec<&str> = PINNED.split("\n\n").collect();
     let stored: Vec<&str> = stored.split("\n\n").collect();
     for (is, was) in stored.iter().zip(&pinned) {
-        let is = if is.starts_with("keep mine (") { without_the_servers_side_in_the_history(is) } else { is.to_string() };
+        let keeps_more = KEEPS_MORE.iter().any(|change| is.starts_with(change));
+        let is = if keeps_more { without_the_version_it_adds(is) } else { is.to_string() };
         assert!(is == *was, "What was always stored:\n{was}\n\nWhat is stored now:\n{is}");
     }
     assert_eq!(stored.len(), pinned.len());

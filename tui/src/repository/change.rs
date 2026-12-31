@@ -36,6 +36,9 @@ pub enum History {
     KeepAsSynced,
     /// Dated now
     KeepAsOfNow,
+    /// The same, for a file that replaces the note: all that a history keeps counts, and not only
+    /// the text
+    KeepReplaced,
 }
 
 /// What a revision is made on, as an item's row has it.
@@ -189,6 +192,12 @@ impl NoteRepository<'_> {
                 History::Unchanged => None,
                 History::KeepAsSynced => Some(before.synced_at.unwrap_or_else(Utc::now)),
                 History::KeepAsOfNow => Some(Utc::now()),
+                History::KeepReplaced if has_same_contents(&before, &after) => None,
+                History::KeepReplaced if !is_joined => {
+                    NoteVersionRepository::new(self.conn).keep_replaced_by_file(&before, &after, Utc::now(), key)?;
+                    None
+                }
+                History::KeepReplaced => Some(Utc::now()),
             };
             if let Some(at) = kept_at {
                 NoteVersionRepository::new(self.conn).create_version(&before, at, VersionReason::ManualSync, key)?;

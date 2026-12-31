@@ -734,7 +734,7 @@ fn a_restored_version_keeps_the_notes_unknown_fields_and_the_files_own() {
 // ------------------------------------------------------------ Conflicts
 
 /// A conflict as a sealed account's sync stores it: whole, and with its account.
-fn sealed_conflict(vault: &Vault, id: &str, keys: &SyncKeys) -> ConflictData {
+pub(super) fn sealed_conflict(vault: &Vault, id: &str, keys: &SyncKeys) -> ConflictData {
     let extra = crate::repository::sealed::encrypt_extra(
         &crate::crypto::CryptoService::new(),
         &UnknownFields { fields: unknown().fields, ..Default::default() }, &[], &vault.key,
@@ -750,7 +750,7 @@ fn sealed_conflict(vault: &Vault, id: &str, keys: &SyncKeys) -> ConflictData {
     }
 }
 
-fn set_conflict(vault: &Vault, conflict: &ConflictData) {
+pub(super) fn set_conflict(vault: &Vault, conflict: &ConflictData) {
     SyncRepository::new(vault.conn()).set_conflict(&conflict.note_id, conflict).unwrap();
 }
 

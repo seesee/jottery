@@ -1301,7 +1301,7 @@ pub fn restore_backup(
                 } else {
                     note_repo.get_if_readable(&note.id, &keys.vault_key)
                         .and_then(|here| match here {
-                            Some(here) => version_repo.keep_replaced(&here, &note, Utc::now(), &keys.vault_key),
+                            Some(here) => version_repo.keep_replaced_by_backup(&here, &note, Utc::now(), &keys.vault_key),
                             None => Ok(()),
                         })
                         .and_then(|()| {
@@ -1350,7 +1350,7 @@ pub fn restore_backup(
                     if history.0 != version.note_id {
                         history = (version.note_id.clone(), version_repo.get_versions_for_note(&version.note_id, &keys.vault_key)?);
                     }
-                    // One that `keep_replaced` made goes for the backup's
+                    // One that `keep_replaced_by_backup` made goes for the backup's
                     let counts = |held: &&NoteVersion| is_joined || !held.is_device_only();
                     if history.1.iter().filter(counts).any(|held| held.says_the_same(&version)) {
                         continue;

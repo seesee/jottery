@@ -572,7 +572,7 @@ fn store_import(conn: &Connection, key: &[u8; 32], export_data: ExportData, stra
                     let (stored, new_ids, failed) = store_referenced(&attachments, &local.attachments, &imported, key);
                     imported.content = rewrite_attachment_references(&imported.content, &new_ids);
                     summary.failed += failed;
-                    repo.change(&local, key, History::Unchanged, |note| {
+                    repo.change(&local, key, History::KeepReplaced, |note| {
                         update_from_file(note, imported, modified_at);
                         note.attachments.extend(stored);
                         Ok(())
