@@ -213,8 +213,6 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_long_paste_comes_through_to_its_end() {
-        use std::io::{BufRead, BufReader};
-
         const PASTED: usize = 3000;
         const IS_INNER: &str = "JOTTERY_TEST_IN_A_TERMINAL";
         if std::env::var_os(IS_INNER).is_some() {
@@ -224,25 +222,19 @@ mod tests {
                 assert!(matches!(event, Event::Key(_)), "{event:?} after {number} keys");
             }
             assert!(matches!(events.next().unwrap(), Event::Tick), "that was all");
-            println!("\nall of it");
-            while events.next().is_ok() {}
+            println!("all of it");
             return;
         }
 
         let (mut master, terminal) = open_terminal();
         master.write_all(&[b'x'; PASTED]).unwrap();
-        let mut inner = std::process::Command::new(std::env::current_exe().unwrap())
+        let inner = crate::child::command(std::env::current_exe().unwrap())
             .args(["--exact", "--nocapture", "ui::event::tests::a_long_paste_comes_through_to_its_end"])
             .env(IS_INNER, "1")
             .stdin(terminal)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
+            .output()
             .unwrap();
-        let mut said = BufReader::new(inner.stdout.take().unwrap()).lines().map(Result::unwrap);
-        let came_through = said.any(|line| line == "all of it");
-        // The end of the terminal, which is an error in there
-        drop(master);
-        said.for_each(drop);
-        assert!(inner.wait().unwrap().success() && came_through);
+        let said = String::from_utf8_lossy(&inner.stdout);
+        assert!(inner.status.success() && said.contains("all of it"), "{said}{}", String::from_utf8_lossy(&inner.stderr));
     }
 }
