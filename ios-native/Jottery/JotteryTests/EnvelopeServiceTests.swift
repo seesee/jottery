@@ -1626,6 +1626,8 @@ struct EnvelopeServiceTests {
         let sync = try #require(state.syncRepo)
         #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
         try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        // Whatever the change has begun gets its turn on the main actor first
+        await Task {}.value
         #expect(try await isSettled(state))
         #expect(state.accountKeyNotice == nil)
 
