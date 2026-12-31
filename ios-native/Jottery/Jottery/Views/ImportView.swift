@@ -219,19 +219,21 @@ struct ImportView: View {
                 releaseScopedFile()
             }
             do {
-                importResult = try await offMainActor {
-                    try ImportService.importNotes(
-                        from: file,
-                        strategy: currentStrategy,
-                        noteRepo: noteRepo,
-                        attachmentRepo: attachmentRepo,
-                        key: key,
-                        progress: { current, total in
-                            Task { @MainActor in
-                                progress = (current, total)
+                importResult = try await appState.replacingNotes {
+                    try await offMainActor {
+                        try ImportService.importNotes(
+                            from: file,
+                            strategy: currentStrategy,
+                            noteRepo: noteRepo,
+                            attachmentRepo: attachmentRepo,
+                            key: key,
+                            progress: { current, total in
+                                Task { @MainActor in
+                                    progress = (current, total)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
                 // Category names and tag colours, as the web exports them.
                 if let colours = file.settings {

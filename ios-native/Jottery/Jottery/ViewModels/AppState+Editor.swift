@@ -93,8 +93,18 @@ extension AppState {
     enum NewNoteReason { case deleted, readOnly, damaged }
 
     func reportNewNote(insteadOf id: String, because reason: NewNoteReason) {
-        guard reason != .damaged else { return reportWhenSeen(L.editorCannotChangeSavedAsNew) }
+        // An import or a restore here did that, and no other device
+        guard reason != .damaged, !replacedHere.contains(id) else { return reportWhenSeen(L.editorCannotChangeSavedAsNew) }
         reportWhenSeen(reason == .readOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)
+    }
+
+    /// Run an import or a restore, and remember which notes it left as ones that can't be typed in.
+    func replacingNotes<Result>(_ replace: () async throws -> Result) async throws -> Result {
+        guard let noteRepo else { throw AppStateError.notInitialised }
+        let before = try noteRepo.editableIds()
+        replacedHere.formUnion(before)
+        defer { replacedHere.subtract((try? noteRepo.editableIds()) ?? before) }
+        return try await replace()
     }
 
     /// The same for the name of a drawing's page. `text` puts it into the note's text, with `page` if that

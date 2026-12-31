@@ -48,17 +48,19 @@ extension AppState {
     ) async throws -> BackupService.RestoreResult {
         guard let noteRepo, let versionRepo, let attachmentRepo, let savedSearchRepo,
               let key = keyManager.masterKey else { throw AppStateError.notInitialised }
-        let result = try await offMainActor {
-            try BackupService.restoreBackup(
-                from: url,
-                password: password,
-                noteRepo: noteRepo,
-                versionRepo: versionRepo,
-                attachmentRepo: attachmentRepo,
-                savedSearchRepo: savedSearchRepo,
-                currentKey: key,
-                progress: progress
-            )
+        let result = try await replacingNotes {
+            try await offMainActor {
+                try BackupService.restoreBackup(
+                    from: url,
+                    password: password,
+                    noteRepo: noteRepo,
+                    versionRepo: versionRepo,
+                    attachmentRepo: attachmentRepo,
+                    savedSearchRepo: savedSearchRepo,
+                    currentKey: key,
+                    progress: progress
+                )
+            }
         }
         if let colours = result.colours {
             do {

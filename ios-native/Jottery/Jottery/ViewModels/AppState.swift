@@ -200,6 +200,8 @@ final class AppState {
     /// The last edit that went into a new note, as its own had been deleted. Until the editor
     /// has heard of that, it can hand it over again, with more.
     @ObservationIgnored var editInNewNote: (edit: NoteEditorFields, id: String, newFileIds: [String: String])?
+    /// Notes that an import or a restore on this device left in the bin, locked or archived.
+    @ObservationIgnored var replacedHere: Set<String> = []
     /// Swept at launch, lock and wipe, so nothing decrypted outlives the session.
     @ObservationIgnored var temporaryFiles = TemporaryFiles.shared
     @ObservationIgnored var attachmentThumbnails = AttachmentThumbnails.shared

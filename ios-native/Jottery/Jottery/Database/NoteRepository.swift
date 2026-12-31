@@ -91,6 +91,13 @@ struct NoteRepository: Sendable {
         }
     }
 
+    /// The notes that can be typed in.
+    func editableIds() throws -> Set<String> {
+        try db.dbPool.read { db in
+            try String.fetchSet(db, sql: "SELECT id FROM notes WHERE NOT (deleted OR locked OR archived)")
+        }
+    }
+
     /// Whether a sync has finished since this device was linked.
     private static func hasSynced(_ db: Database) throws -> Bool {
         try String.fetchOne(db, sql: "SELECT last_sync_at FROM sync_metadata WHERE id = 1") != nil

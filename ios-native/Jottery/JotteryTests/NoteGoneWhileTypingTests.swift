@@ -406,6 +406,40 @@ struct NoteGoneWhileTypingTests {
         #expect(try await #require(state.db).dbPool.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM notes") } == 1)
     }
 
+    // MARK: - Replaced on this device
+
+    /// A backup of another time has the note in the bin, or locked. No other device had a part in that.
+    @Test(arguments: [true, false], [true, false])
+    func aRestoreOverTheOpenNoteIsNotBlamedOnAnotherDevice(joined: Bool, isBinned: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        let flags = isBinned ? "deleted = 1, deleted_at = '2030-01-01T00:00:00.000Z'" : "locked = 1, locked_at = '2030-01-01T00:00:00.000Z'"
+        try TestVaults.execute(state, "UPDATE notes SET \(flags), modified_at = '2030-01-01T00:00:00.000Z'", [])
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("jottery-open-note-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        // Names no key, so the vault's own is used
+        let vault = try #require(state.encryptionRepo)
+        try vault.store(EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM"))
+        try BackupService.writeBackup(
+            to: backup, noteRepo: #require(state.noteRepo), attachmentRepo: #require(state.attachmentRepo),
+            savedSearchRepo: #require(state.savedSearchRepo), encryptionRepo: vault, key: key
+        )
+        try TestVaults.execute(state, """
+            UPDATE notes SET deleted = 0, deleted_at = NULL, locked = 0, locked_at = NULL, modified_at = '2026-01-01T00:00:00.000Z'
+            """, [])
+        try await state.loadNotes()
+        let typed = try edit(id, "typed", state)
+        #expect(try await state.restoreBackup(from: backup, password: "").notes == 1)
+
+        #expect(state.saveEditorEdit(typed))
+        #expect(state.notes.contains { $0.id != id && $0.content == "typed" })
+        #expect(state.userErrorMessage == L.editorCannotChangeSavedAsNew)
+        // Only of what it did itself
+        let next = try #require(state.notes.first { $0.id != id }?.id)
+        let more = try edit(next, "typed more", state)
+        try isDeletedElsewhere(next, state)
+        #expect(state.saveEditorEdit(more) && state.userErrorMessage == L.editorDeletedSavedAsNew)
+    }
+
     /// All of it together: a sync stores the deletion while someone types.
     @Test func aSyncThatDeletesTheNoteLosesNothing() async throws {
         let device = try SealedDevice()

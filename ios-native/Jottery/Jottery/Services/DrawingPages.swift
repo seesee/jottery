@@ -264,7 +264,7 @@ final class DrawingPages {
             // Locked at the last moment, or deleted
             if case .newNote = saved {
                 let isDeleted = (try? appState.storedNote(id: noteId))?.deleted ?? true
-                appState.reportWhenSeen(isDeleted ? L.editorDeletedSavedAsNew : L.editorReadOnlySavedAsNew)
+                appState.reportNewNote(insteadOf: noteId, because: isDeleted ? .deleted : .readOnly)
             }
         } catch {
             if let index = self.index(of: id), pages[index].isNew { pages[index].label = "" }
