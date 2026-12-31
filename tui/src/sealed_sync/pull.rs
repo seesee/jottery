@@ -132,7 +132,7 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
 fn record_unreadable(run: &mut Run<'_>, item: &UnreadableItem) -> Result<()> {
     match (item.kind.as_deref().and_then(ItemKind::of), &item.id) {
         (Some(kind), Some(id)) if kind != ItemKind::File => {
-            run.sealed().report_unverified(kind, id, item.rev.as_deref(), "unreadable")
+            run.record_unverified(kind, id, item.rev.as_deref(), "unreadable")
         }
         _ => {
             run.outcome.nameless += 1;
@@ -172,7 +172,7 @@ fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> 
         Ok(None) => return Ok(false),
         Err(refusal) => {
             (run.log)(&format!("Sealed sync - {} {id} can't be verified: {refusal}", kind.as_str()));
-            run.sealed().report_unverified(kind, id, Some(&item.rev), &refusal.to_string())?;
+            run.record_unverified(kind, id, Some(&item.rev), &refusal.to_string())?;
             run.name_note(item)?;
             return Ok(false);
         }
@@ -222,7 +222,9 @@ pub fn version_skipped(run: &mut Run<'_>, version: &SealedItem) -> Result<()> {
         Some(_) => {}
     }
     run.given_up.insert((ItemKind::Version, version.id.clone()));
-    run.sealed().report_unverified(ItemKind::Version, &version.id, None, NO_HEAD)?;
+    if !run.sealed().report_unverified(ItemKind::Version, &version.id, None, NO_HEAD)? {
+        run.outcome.unrecorded += 1;
+    }
     run.name_note(version)
 }
 

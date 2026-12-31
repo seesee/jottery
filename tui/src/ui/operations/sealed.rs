@@ -37,7 +37,7 @@ pub(super) fn sync_sealed_vault(
     let found = sync_sealed(start, &mut |stored, left| log(&format!("Sealed sync - Pulled {stored} items, {left} left")));
     log(&format!(
         "Sealed sync - Pushed {}, pulled {}, {} conflicts, {} not verified, {} held back, {} lost by the server, {} without all files. Stopped: {:?}",
-        found.pushed, found.pulled, found.conflicts.len(), found.unverified.len() + found.nameless, found.held_back.len(),
+        found.pushed, found.pulled, found.conflicts.len(), found.unverified.len() + found.unrecorded + found.nameless, found.held_back.len(),
         found.lost_by_server.len(), found.lacking_files.as_ref().map_or(0, |notes| notes.len()) + found.incomplete_lists.len(), found.stopped,
     ));
 
@@ -102,12 +102,15 @@ fn in_known_terms(conn: &Connection, key: &[u8; 32], found: &SealedOutcome, link
     // What stays out of step is known at every sync, and told again only after a while
     let mut known = outcome.refused_ids().clone();
     known.extend(found.unverified.iter().map(|item| format!("{} {} {:?}", item.kind.as_str(), item.id, item.rev)));
+    if found.unrecorded > 0 {
+        known.insert(format!("{} more", found.unrecorded));
+    }
     let is_due = {
         let mut refusals = link.refused_uploads();
         !link.is_cancelled() && refusals.due(&known, outcome.refused_notes, now)
     };
     outcome.set_refusals_due(is_due);
-    outcome.skipped = found.nameless + if is_due { found.unverified.len() } else { 0 };
+    outcome.skipped = found.nameless + if is_due { found.unverified.len() + found.unrecorded } else { 0 };
     outcome
 }
 

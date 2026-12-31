@@ -220,7 +220,9 @@ fn one_deletion_under_ten_thousand_ids() {
     let told = hostile.sync(false);
     let now = look(&hostile.device);
     assert_eq!(told.outcome.stopped, None);
-    assert_eq!(told.outcome.unverified.len(), MANY);
+    assert_eq!(told.outcome.unverified.len(), 1_000, "nobody reads ten thousand");
+    // This server sends them again in the second round, which counts them again
+    assert_eq!(told.outcome.unrecorded, 2 * (MANY - 1_000));
     assert_kept("one deletion", &hostile, &now, &[]);
     assert_nothing_made_up("one deletion", &hostile, &now);
     assert_says_no_secret("one deletion", &hostile, &told);

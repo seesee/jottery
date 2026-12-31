@@ -24,6 +24,10 @@ pub const NO_HEAD: &str = "noHead";
 /// The server refused an item for a state that it was told the item is built on
 pub const CONTRADICTION: &str = "contradiction";
 
+/// How many items that can't be verified are recorded. A server can make up any number of them,
+/// and nobody reads more
+const MAX_UNVERIFIED: i64 = 1_000;
+
 /// What a record is about, by the protocol's name for it. Files have no kind there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
@@ -316,7 +320,7 @@ impl<'a> SealedSyncRepository<'a> {
     /// Pull everything again from the beginning. What can't be verified is found again on the
     /// way, but for what the user chose to put this device's copy over.
     pub fn begin_full_pull(&self) -> Result<()> {
-        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1, full_pulls = full_pulls + 1", [])?;
+        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1, full_pulls = full_pulls + 1, unrecorded = 0", [])?;
         self.conn.execute(
             "DELETE FROM unverified_items WHERE replaced = 0 AND reason NOT IN (?1, ?2)",
             params![NO_HEAD, CONTRADICTION],
@@ -370,16 +374,30 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Record an item that couldn't be verified. A sync can still be running when the user
     /// disconnects, so nothing is recorded once this device has left. What the user chose to do
-    /// about this very revision stays chosen.
-    pub fn report_unverified(&self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<()> {
-        self.conn.execute(
+    /// about this very revision stays chosen. False if there was no room for it.
+    pub fn report_unverified(&self, kind: ItemKind, id: &str, rev: Option<&str>, reason: &str) -> Result<bool> {
+        let recorded = self.conn.execute(
             "INSERT INTO unverified_items (kind, id, rev, reason)
              SELECT ?1, ?2, ?3, ?4 WHERE EXISTS (SELECT 1 FROM sealed_sync)
+                AND (EXISTS (SELECT 1 FROM unverified_items WHERE kind = ?1 AND id = ?2)
+                    OR (SELECT COUNT(*) FROM unverified_items) < ?5)
              ON CONFLICT (kind, id) DO UPDATE SET
                 replaced = CASE WHEN rev IS excluded.rev THEN replaced ELSE 0 END, rev = excluded.rev, reason = excluded.reason",
-            params![kind.as_str(), id, rev, reason],
+            params![kind.as_str(), id, rev, reason, MAX_UNVERIFIED],
         )?;
+        Ok(recorded > 0)
+    }
+
+    /// Count one that a pull brought and that there was no room for. The next pull won't bring it
+    /// again, so the number stays until everything is pulled anew.
+    pub fn count_unrecorded(&self) -> Result<()> {
+        self.conn.execute("UPDATE sealed_sync SET unrecorded = unrecorded + 1", [])?;
         Ok(())
+    }
+
+    pub fn unrecorded(&self) -> Result<usize> {
+        let count: Option<u32> = self.conn.query_row("SELECT unrecorded FROM sealed_sync", [], |row| row.get(0)).optional()?;
+        Ok(count.unwrap_or(0) as usize)
     }
 
     /// Which note a version that couldn't be verified is of, as the server says

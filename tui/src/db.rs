@@ -177,6 +177,7 @@ impl Database {
             (25, include_str!("../migrations/025_add_default_note_type.sql")),
             (26, include_str!("../migrations/026_remember_asked_deletions.sql")),
             (27, include_str!("../migrations/027_add_sealed_sync_state.sql")),
+            (28, include_str!("../migrations/028_add_sealed_vault_state.sql")),
         ];
 
         // Run pending migrations
@@ -480,7 +481,7 @@ mod tests {
 
         db.run_migrations().unwrap();
 
-        assert_eq!(db.schema_version().unwrap(), 27);
+        assert_eq!(db.schema_version().unwrap(), 28);
         assert_eq!(contents(&db.conn, &columns), before);
     }
 
@@ -573,7 +574,7 @@ mod tests {
 
         db.conn.execute_batch("DROP TABLE held_back_items").unwrap();
         db.run_migrations().unwrap();
-        assert_eq!(db.schema_version().unwrap(), 27);
+        assert_eq!(db.schema_version().unwrap(), 28);
     }
 
     #[test]
@@ -626,7 +627,7 @@ mod tests {
 
         upgrade_at_once(&path, &password);
 
-        assert_eq!(old.schema_version().unwrap(), 27);
+        assert_eq!(old.schema_version().unwrap(), 28);
         // The one that had it open all along carries on
         assert_eq!(old.count_notes(true).unwrap(), 7);
     }
@@ -642,7 +643,7 @@ mod tests {
 
         let db = Database::connect(&path, &password).unwrap();
         let applied: i32 = db.conn.query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0)).unwrap();
-        assert_eq!((db.schema_version().unwrap(), applied), (27, 27));
+        assert_eq!((db.schema_version().unwrap(), applied), (28, 28));
     }
 
     fn foreign_keys(db: &Database) -> bool {
@@ -695,7 +696,7 @@ mod tests {
     fn test_in_memory_database() {
         let db = Database::in_memory(&test_password()).unwrap();
         assert!(!db.is_initialized().unwrap());
-        assert_eq!(db.schema_version().unwrap(), 27);
+        assert_eq!(db.schema_version().unwrap(), 28);
         assert_eq!(db.count_notes(false).unwrap(), 0);
     }
 
@@ -758,13 +759,13 @@ mod tests {
         // Create and close database
         {
             let db = Database::open(&db_path, &password).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 27);
+            assert_eq!(db.schema_version().unwrap(), 28);
         }
 
         // Reopen and verify
         {
             let db = Database::open(&db_path, &password).unwrap();
-            assert_eq!(db.schema_version().unwrap(), 27);
+            assert_eq!(db.schema_version().unwrap(), 28);
         }
     }
 }

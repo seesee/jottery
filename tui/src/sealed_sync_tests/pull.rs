@@ -950,6 +950,37 @@ fn a_pull_from_the_beginning_forgets_what_the_server_sent_but_not_what_it_did_wi
     assert_eq!(left, reasons[..2]);
 }
 
+/// The rest is a number, which stays until a pull from the beginning finds them all again.
+#[test]
+fn a_thousand_items_that_cannot_be_verified_are_recorded() {
+    let account = Account::new();
+    let device = account.device();
+    let good = account.put_note(note_body(&id(1), "One", &[&token("a")]));
+    device.sync();
+    for number in 0..1_003 {
+        account.plant(WireItem { id: id(1_000 + number), ..good.clone() });
+    }
+    for _ in 0..2 {
+        let outcome = device.sync();
+        assert_eq!((outcome.unverified.len(), outcome.unrecorded), (1_000, 3));
+    }
+
+    // One that has a record keeps it up to date
+    let recorded = device.sealed().unverified().unwrap()[0].id.clone();
+    assert!(device.sealed().report_unverified(ItemKind::Note, &recorded, None, "unreadable").unwrap());
+    assert!(!device.sealed().report_unverified(ItemKind::Note, &id(9_000), None, "unreadable").unwrap());
+    assert_eq!(device.sealed().unverified().unwrap()[0].reason, "unreadable");
+
+    account.server.vault(&account.on_server, |vault| {
+        for number in 0..1_003 {
+            vault.lose("note", &id(1_000 + number));
+        }
+    });
+    device.sealed().begin_full_pull().unwrap();
+    let outcome = device.sync();
+    assert_eq!((outcome.unverified.len(), outcome.unrecorded), (0, 0));
+}
+
 #[test]
 fn a_file_goes_at_the_end_of_the_sync_once_nothing_names_it() {
     let account = Account::new();

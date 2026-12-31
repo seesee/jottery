@@ -164,6 +164,8 @@ pub struct SealedOutcome {
     pub nameless: usize,
     /// Everything that is known not to be in step, from earlier syncs too
     pub unverified: Vec<UnverifiedItem>,
+    /// How many more of those there are than are recorded
+    pub unrecorded: usize,
     pub held_back: Vec<HeldBackItem>,
     /// Notes with files that neither this device nor the server has. None if it wasn't looked at
     pub lacking_files: Option<BTreeMap<String, Vec<String>>>,
@@ -420,7 +422,7 @@ impl<'a> Run<'a> {
                 conn.execute_batch("ROLLBACK TO item; RELEASE item")?;
                 (self.log)(&format!("Sealed sync - {} {id} can't be stored: {error:#}", kind.as_str()));
                 self.given_up.insert((kind, id.to_string()));
-                self.sealed().report_unverified(kind, id, rev, NOT_STORED)?;
+                self.record_unverified(kind, id, rev, NOT_STORED)?;
             }
         }
         Ok(())
