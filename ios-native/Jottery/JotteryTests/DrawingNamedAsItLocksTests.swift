@@ -164,6 +164,20 @@ struct DrawingNamedAsItLocksTests {
         #expect(try labels(stored(made.id, state)) == ["Shed", "Two"] && state.userErrorMessage == L.editorDeletedSavedAsNew)
     }
 
+    /// There's no page for the name to go to, nor a field to keep it in.
+    @Test(arguments: [true, false], ["Shed", "  "])
+    func aNameForAPageThatIsGoneIsNotDroppedInSilence(hasHeard: Bool, name: String) async throws {
+        let (state, id) = try await app()
+        let pages = state.drawingPages(ofNote: id)
+        pages.typeName(name, forPage: pages.pages[1].id)
+        let left = try #require(try stored(id, state).content.components(separatedBy: "\n").first)
+        try TestVaults.execute(state, "UPDATE notes SET content = ? WHERE id = ?", [try ChangeVault.sealed(left), id])
+        if hasHeard { await isHeard(id, state) }
+        #expect(pages.saveName() && !pages.hasUnsavedName)
+        #expect(state.userErrorMessage == (name == "Shed" ? L.drawingNameNotSaved : nil))
+        #expect(try labels(stored(id, state)) == ["One"] && state.notes.count == 1)
+    }
+
     @Test(arguments: Way.allCases) func noNewNoteIfTheNameIsThereOrEmpty(way: Way) async throws {
         for (name, hasHeard) in [("Shed", false), ("Shed", true), ("  ", false), ("  ", true)] {
             let (state, id) = try await app()

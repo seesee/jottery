@@ -70296,6 +70296,101 @@
         }
       }
     },
+    "drawingNote.nameNotSaved": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die Seite, die Sie benannt haben, ist nicht mehr in dieser Zeichnung. Ihr Name wurde daher nicht gespeichert."
+          }
+        },
+        "el": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Η σελίδα που ονομάζατε δεν υπάρχει πια σε αυτό το σχέδιο, οπότε το όνομά της δεν αποθηκεύτηκε."
+          }
+        },
+        "en-GB": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The page you were naming is no longer in this drawing, so its name wasn't saved."
+          }
+        },
+        "en-US": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The page you were naming is no longer in this drawing, so its name wasn't saved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La página a la que daba nombre ya no está en este dibujo, así que su nombre no se guardó."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La page que vous étiez en train de nommer n'est plus dans ce dessin, son nom n'a donc pas été enregistré."
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La pagina a cui stavi dando un nome non è più in questo disegno, quindi il nome non è stato salvato."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前を入力していたページはこの図にもうないため、名前は保存されませんでした。"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "이름을 입력하던 페이지가 더 이상 이 그림에 없어 이름이 저장되지 않았습니다."
+          }
+        },
+        "nl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "De pagina die je een naam gaf, staat niet meer in deze tekening. De naam is dus niet opgeslagen."
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Strony, której nadawano nazwę, nie ma już w tym rysunku, więc nazwa nie została zapisana."
+          }
+        },
+        "pt": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "A página a que estava a dar nome já não está neste desenho, por isso o nome não foi guardado."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Страницы, которой вы давали название, больше нет в этом рисунке, поэтому название не сохранено."
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ad verdiğiniz sayfa artık bu çizimde yok, bu yüzden adı kaydedilmedi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你正在命名的页面已不在此绘图中，因此名称未保存。"
+          }
+        }
+      }
+    },
     "drawingNote.otherText": {
       "extractionState": "manual",
       "localizations": {

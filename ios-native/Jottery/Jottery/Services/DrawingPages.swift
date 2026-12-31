@@ -299,11 +299,16 @@ final class DrawingPages {
         do {
             do {
                 if let index = index(of: typed.page) { try renamePage(at: index, label: typed.name) }
+                // Or it's only now that this hears of it
+                guard index(of: typed.page) != nil else { throw NoteRepository.ReplaceAttachmentError.attachmentNotFound }
             } catch let error as NoteRepository.ReplaceAttachmentError where error != .attachmentNotFound {
                 try saveNameInNewNote(typed.name, ofPage: typed.page)
             }
         } catch NoteRepository.ReplaceAttachmentError.attachmentNotFound {
             // The page is gone, so there will be no other time
+            if !typed.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appState.reportWhenSeen(L.drawingNameNotSaved)
+            }
         } catch {
             Log.debug("[Drawing] page not renamed: \(error)")
             appState.reportWhenSeen(L.errorCouldntSaveNote)
