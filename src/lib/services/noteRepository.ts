@@ -8,6 +8,7 @@ import type { IDBPTransaction } from 'idb';
 import { getDB, STORES, writeTogether, type JotteryDB } from './db';
 import { isInConflict, needsPush, sentKey, standingAlone, syncRepository } from './syncRepository';
 import { NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNoteDeletion } from './recordChange';
+import { deleteVersionsIn } from './versionRepository';
 import { NotFoundError } from '../errors';
 import { compareTimestamps } from '../utils/timestamps';
 
@@ -495,22 +496,17 @@ class IndexedDBNoteRepository implements NoteRepository {
       .map(d => ({ id: d.id, deletedAt: d.deletedAt }));
   }
 
-  /**
-   * Mark deletions as synced after successful push
-   */
+  /** Mark deletions as synced after successful push. What was pulled of the notes' history since goes too */
   async markDeletionsSynced(ids: string[]): Promise<void> {
-    const db = getDB();
-    const tx = db.transaction(STORES.DELETIONS, 'readwrite');
-
-    for (const id of ids) {
-      const deletion = await tx.store.get(id);
-      if (deletion) {
-        deletion.synced = true;
-        await tx.store.put(deletion);
+    await writeTogether([STORES.DELETIONS, STORES.NOTES, STORES.NOTE_VERSIONS, STORES.SEALED_SYNC], async tx => {
+      for (const id of ids) {
+        const deletion = await tx.objectStore(STORES.DELETIONS).get(id);
+        // Without one, the note was made again meanwhile, and its history is its own
+        if (!deletion) continue;
+        await tx.objectStore(STORES.DELETIONS).put({ ...deletion, synced: true });
+        if (await tx.objectStore(STORES.NOTES).getKey(id) === undefined) await deleteVersionsIn(tx, id);
       }
-    }
-
-    await tx.done;
+    });
   }
 
   /**

@@ -3410,7 +3410,6 @@ describe('sync protocol', () => {
       expect(deletion.ran()).toBe(true);
       expect(pushes[0].notes.map(n => n.id)).toEqual([id]);
       expect(await noteRepository.getById(id)).toBeNull();
-      expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
       expect((await noteRepository.getPendingDeletions()).map(d => d.id)).toEqual([id]);
 
       pushes = [];
@@ -3419,6 +3418,36 @@ describe('sync protocol', () => {
       expect(pushes.flatMap(push => push.deletions ?? []).map(d => d.id)).toEqual([id]);
       expect(await noteRepository.getPendingDeletions()).toEqual([]);
       expect(await noteRepository.getById(id)).toBeNull();
+      // What came of its history before the server knew went with it
+      expect(await versionRepository.getVersionsForNote(id)).toEqual([]);
+    });
+
+    /** Deleted here for good, and a version of another device's comes before the server has heard of that */
+    async function deletedBeforeAVersionCame(): Promise<Note> {
+      const { id } = await noteShowingAttachment({ needsSync: false, syncedAt: NOW });
+      const note = await stored(id);
+      beforeTheSyncWrites(() => noteService.permanentlyDeleteNote(id));
+      const pulled = await remoteNote(1, { id });
+      const version = { noteId: id, version: 7, content: await encrypted('from elsewhere'), tags: [], createdAt: NOW, syncedAt: NOW, reason: 'manual-sync', attachments: [] };
+      serve(() => ({ notes: [pulled], versions: [version] as never }), accept);
+      await syncService.syncNow();
+      expect(await noteRepository.getById(id)).toBeNull();
+      return note;
+    }
+
+    it('a note that is made again before its deletion went has the versions that came meanwhile', async () => {
+      const note = await deletedBeforeAVersionCame();
+      await noteRepository.create({ ...note, needsSync: true });
+      serve(() => ({}), accept);
+      await syncService.syncNow();
+      expect((await versionRepository.getVersionsForNote(note.id)).map(({ version }) => version)).toContain(7);
+    });
+
+    it('so has one whose deletion the server refuses, as it was changed elsewhere', async () => {
+      const { id } = await deletedBeforeAVersionCame();
+      serve(() => ({}), body => ({ ...accept(body), rejectedDeletions: body.deletions?.map(deletion => deletion.id) }));
+      await syncService.syncNow();
+      expect((await versionRepository.getVersionsForNote(id)).map(({ version }) => version)).toEqual([7]);
     });
 
     it('a note permanently deleted during a pull does not come back', async () => {

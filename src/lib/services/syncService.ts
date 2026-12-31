@@ -1700,9 +1700,6 @@ class SyncService {
 
   /** Merge note versions from server */
   private async mergeVersionsFromServer(versions: SyncNoteVersion[], masterKey: CryptoKey): Promise<void> {
-    // The history of a note permanently deleted here went with it
-    const deletedHere = new Set((await noteRepository.getPendingDeletions()).map(deletion => deletion.id));
-
     for (const candidate of versions) {
       const validated = validateRemoteVersion(candidate);
       if (!validated.ok) {
@@ -1710,9 +1707,9 @@ class SyncService {
         continue;
       }
 
+      // One of a note that was deleted here for good is stored too. It goes once the server has taken
+      // the deletion, but the note can come back before that, and the pull never brings this again
       const serverVersion = validated.value;
-      if (deletedHere.has(serverVersion.noteId)) continue;
-
       const existingVersion = await versionRepository.getByKey(`${serverVersion.noteId}:${serverVersion.version}`);
 
       if (!existingVersion) {
