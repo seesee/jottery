@@ -65,14 +65,25 @@ impl NoteVersion {
             && self.extra.of_present(&self.attachments) == note.extra.of_present(&note.attachments)
     }
 
+    /// The type a row gets. It has one for every version, so one that came with none, or with
+    /// one this client doesn't know, reads back as plain.
+    fn stored_type(&self) -> SyntaxLanguage {
+        self.syntax_language.unwrap_or(SyntaxLanguage::Plain)
+    }
+
+    /// The same for the word wrap
+    fn stored_word_wrap(&self) -> bool {
+        self.word_wrap.unwrap_or(true)
+    }
+
     /// Whether two versions keep the same state of a note, whatever they are called and when they
     /// were made
     pub fn says_the_same(&self, other: &Self) -> bool {
         self.content == other.content
             && self.tags == other.tags
             && has_same_files(&self.attachments, &other.attachments)
-            && self.syntax_language == other.syntax_language
-            && self.word_wrap.unwrap_or(true) == other.word_wrap.unwrap_or(true)
+            && self.stored_type() == other.stored_type()
+            && self.stored_word_wrap() == other.stored_word_wrap()
             && self.color == other.color
             && self.extra.of_present(&self.attachments) == other.extra.of_present(&other.attachments)
     }
@@ -496,12 +507,9 @@ impl<'a> NoteVersionRepository<'a> {
             .context("Failed to serialize attachments")?;
 
         // Convert fields for database
-        let syntax_language_str = version.syntax_language
-            .as_ref()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "plain".to_string());
+        let syntax_language_str = version.stored_type().to_string();
 
-        let word_wrap_int = version.word_wrap.unwrap_or(true) as i32;
+        let word_wrap_int = version.stored_word_wrap() as i32;
 
         let show_preview_int = version.show_preview.map(|v| v as i32);
 

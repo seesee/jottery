@@ -2159,8 +2159,12 @@ mod tests {
     }
 
     /// The backup with its notes changed, as another client or release would write them.
-    fn with_notes(mut backup: BackupData, key: &[u8; 32], change: impl Fn(&mut Value)) -> BackupData {
-        for batch in backup.batches.iter_mut().filter(|batch| batch.batch_type == "notes") {
+    fn with_notes(backup: BackupData, key: &[u8; 32], change: impl Fn(&mut Value)) -> BackupData {
+        with_items(backup, "notes", key, change)
+    }
+
+    fn with_items(mut backup: BackupData, kind: &str, key: &[u8; 32], change: impl Fn(&mut Value)) -> BackupData {
+        for batch in backup.batches.iter_mut().filter(|batch| batch.batch_type == kind) {
             let mut items = decrypt_batch(&batch.data, key).unwrap();
             items.iter_mut().for_each(&change);
             batch.data = encrypt_batch(&items, key).unwrap();
@@ -2269,6 +2273,42 @@ mod tests {
                 assert_eq!(kept.iter().map(|(content, _)| content.as_str()).collect::<Vec<_>>(), ["Another", "Both", "From here", "Moved", "The backup's"]);
                 assert_eq!(kept[2].1, format!("{id}:2"), "what is here keeps its id");
                 assert!(kept[4].1.starts_with(&format!("{id}:local:")), "{}", kept[4].1);
+            }
+        }
+    }
+
+    /// A version can lack what the vault stores of every one, and have what this client doesn't
+    /// know. It's the same version the next time all the same.
+    #[test]
+    fn a_backup_restored_again_adds_no_version_that_is_there() {
+        type Change<'a> = &'a dyn Fn(&mut Value);
+        for (db, key) in [{ let (db, key, ..) = joined_vault(); (db, key) }, { let (db, key, _) = envelope_vault(); (db, key) }] {
+            let unknown = json!({ "caption": "Unknown here", "sizes": [1, 2.5] }).as_object().unwrap().clone().into_iter().collect();
+            let unknown = extra_for_backup(&CryptoService::new(), Some(&unknown), &key).unwrap();
+            let as_others_write_it: [(&str, Change); 7] = [
+                ("as it is", &|_| {}),
+                ("no type", &|item| { item.as_object_mut().unwrap().remove("syntaxLanguage"); }),
+                ("an unknown type", &|item| item["syntaxLanguage"] = "rust".into()),
+                ("another name of a type", &|item| item["syntaxLanguage"] = "js".into()),
+                ("no word wrap", &|item| { item.as_object_mut().unwrap().remove("wordWrap"); }),
+                ("an unknown colour", &|item| item["color"] = "ultraviolet".into()),
+                ("unknown fields", &|item| {
+                    item["extra"] = unknown.clone();
+                    item["attachments"][0]["extra"] = unknown.clone();
+                }),
+            ];
+            let versions = NoteVersionRepository::new(db.connection());
+            let note = add_full_note(&db, &key);
+            for (name, change) in as_others_write_it {
+                db.connection().execute("DELETE FROM note_versions", []).unwrap();
+                versions.create_version(&note, Utc::now(), VersionReason::Sync, &key).unwrap();
+                let backup = with_items(create_backup(&db, &key, None).unwrap(), "versions", &key, change);
+                db.connection().execute("DELETE FROM note_versions", []).unwrap();
+                let counts = [(); 3].map(|()| {
+                    assert_eq!(restore_backup(&db, &backup, &RestoreKeys::within(key), None).unwrap().failed, 0);
+                    versions.get_versions_for_note(&note.id, &key).unwrap().len()
+                });
+                assert_eq!(counts, [1, 1, 1], "{name}");
             }
         }
     }
