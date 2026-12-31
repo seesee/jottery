@@ -17,7 +17,7 @@ struct VaultPasswordVerifyTests {
             .appendingPathComponent("jottery-vault-verify-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let state = AppState()
-        try state.initialise(database: DatabaseManager(path: dir.appendingPathComponent("test.db").path))
+        try state.initialise(database: TestFolder.database(in: dir))
         return state
     }
 

@@ -35,10 +35,12 @@ export interface Note {
   syntaxLanguage?: string; // Syntax highlighting language (any supported language ID)
   showPreview?: boolean; // Show preview panel for markdown/html (default: false)
   color?: string; // Semantic color name (e.g., 'red', 'blue') - unencrypted
-  serverHash?: string; // Local-only: the hash the server held when this note last became unsynced
+  serverHash?: string; // Local-only: the hash the server held when this note last became unsynced. Read it with acceptedTokenOf
   needsSync?: boolean; // Local-only flag indicating note needs to be synced (never sent to server)
-  deletionHeld?: boolean; // Local-only: in the bin because a server deleted too many at once
+  deletionHeld?: boolean; // Local-only: in the bin only because another device deleted it for good
+  onlyBinned?: boolean; // Local-only: putting it in the bin is its only unsent change
   binnedAt?: string; // Local-only: when this device found it in the bin, which starts its 30 days
+  extra?: string; // Encrypted JSON: fields of its sealed body that this client doesn't know (encryptExtra)
 }
 
 /**
@@ -52,6 +54,7 @@ export interface Attachment {
   size: number; // Size in bytes
   data: string; // Reference to encrypted blob store
   thumbnailData?: string; // Optional thumbnail for images
+  extra?: string; // Encrypted JSON, as for a note
 }
 
 /**
@@ -224,9 +227,9 @@ export interface DecryptedNote extends Omit<Note, 'content' | 'tags'> {
  * Stores encrypted content at a specific point in time
  */
 export interface NoteVersion {
-  versionKey: string; // `${noteId}:${version}`
+  versionKey: string; // `${noteId}:${version}`, or a UUID if it was made for sealed sync
   noteId: string;
-  version: number;
+  version: number; // Not always its own: two devices can give the same one
   createdAt: string; // When version captured
   syncedAt: string; // When sync completed
   content: string; // Encrypted
@@ -240,6 +243,7 @@ export interface NoteVersion {
   // Hash chain fields for git-like conflict detection
   contentHash?: string;
   parentHash?: string | null;
+  extra?: string; // Encrypted JSON, as for a note
 }
 
 /**
@@ -297,6 +301,12 @@ export interface SavedSearch {
   deletedAt?: string; // Deletion timestamp
   version: number; // Optimistic locking
   needsSync?: boolean; // Local-only flag indicating search needs to be synced
+  // Only once this device has joined a sealed account, as for a note
+  contentHash?: string;
+  parentHash?: string | null;
+  hashChain?: string[];
+  serverHash?: string;
+  extra?: string;
 }
 
 /**

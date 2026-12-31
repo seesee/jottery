@@ -50,7 +50,8 @@ struct SyncMetadataRecord: Codable, FetchableRecord, PersistableRecord {
     }
 }
 
-/// Per-note sync tracking.
+/// Per-note sync tracking. Only a note with a conflict waiting has a row: see
+/// `ConflictRepository`.
 struct NoteSyncRecord: Codable, FetchableRecord, PersistableRecord {
     static let databaseTableName = "note_sync_metadata"
 
@@ -80,6 +81,18 @@ struct SyncRepository: Sendable {
 
     // MARK: - Global Sync Metadata
 
+    private func write(ifStill connection: Int?, _ change: (Database) throws -> Void) throws {
+        let turns = db.syncTurns
+        try db.dbPool.write { db in
+            // Leaving and starting afresh are writes too
+            guard connection == nil || connection == turns.connection else { return }
+            try change(db)
+        }
+    }
+
+    /// Whether this is still that connection to the account: see `SyncTurns.connection`.
+    func isStill(_ connection: Int) -> Bool { db.syncTurns.connection == connection }
+
     func getMetadata() throws -> SyncMetadataRecord? {
         try db.dbPool.read { db in
             try SyncMetadataRecord.fetchOne(db, key: 1)
@@ -92,30 +105,32 @@ struct SyncRepository: Sendable {
         }
     }
 
-    func updateLastSync(at timestamp: String) throws {
-        try db.dbPool.write { db in
+    /// `ifStill`, here and below, is for what a sync found out: the connection that it began with. If
+    /// that is over, nothing is stored, as the next account would go on from it.
+    func updateLastSync(at timestamp: String, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: """
                 UPDATE sync_metadata SET last_sync_at = ? WHERE id = 1
             """, arguments: [timestamp])
         }
     }
 
-    func updatePullCursor(_ cursor: String?) throws {
-        try db.dbPool.write { db in
+    func updatePullCursor(_ cursor: String?, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: "UPDATE sync_metadata SET pull_cursor = ? WHERE id = 1", arguments: [cursor])
         }
     }
 
-    func updateLastPush(at timestamp: String) throws {
-        try db.dbPool.write { db in
+    func updateLastPush(at timestamp: String, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: """
                 UPDATE sync_metadata SET last_push_at = ? WHERE id = 1
             """, arguments: [timestamp])
         }
     }
 
-    func updateLastPull(at timestamp: String) throws {
-        try db.dbPool.write { db in
+    func updateLastPull(at timestamp: String, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: """
                 UPDATE sync_metadata SET last_pull_at = ? WHERE id = 1
             """, arguments: [timestamp])
@@ -128,7 +143,9 @@ struct SyncRepository: Sendable {
     /// here belongs to one account on one server: keeping it would mean pulling
     /// from the wrong place, and treating another account's key as known.
     func beginAccount(userId: String) throws {
+        let turns = db.syncTurns
         try db.dbPool.write { db in
+            turns.changeConnection()
             try db.execute(sql: """
                 UPDATE sync_metadata SET
                     user_id = ?,
@@ -140,12 +157,15 @@ struct SyncRepository: Sendable {
                     pending_wrapped_key = NULL
                 WHERE id = 1
             """, arguments: [userId])
+            try Self.leave(in: db)
         }
     }
 
     /// Forget the account after disconnecting this device or deleting it.
     func clearAccount() throws {
+        let turns = db.syncTurns
         try db.dbPool.write { db in
+            turns.changeConnection()
             try db.execute(sql: """
                 UPDATE sync_metadata SET
                     user_id = NULL,
@@ -158,21 +178,32 @@ struct SyncRepository: Sendable {
                 WHERE id = 1
             """)
             try db.execute(sql: "DELETE FROM note_deletions")
+            try Self.leave(in: db)
         }
     }
 
     // MARK: - Wrapped Key
 
-    func markServerKeyOpened() throws {
-        try db.dbPool.write { db in
+    func markServerKeyOpened(ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(sql: "UPDATE sync_metadata SET server_key_opened = 1 WHERE id = 1")
         }
     }
 
-    func savePendingWrappedKey(_ blob: String?) throws {
-        try db.dbPool.write { db in
+    func savePendingWrappedKey(_ blob: String?, ifStill connection: Int? = nil) throws {
+        try write(ifStill: connection) { db in
             try db.execute(
                 sql: "UPDATE sync_metadata SET pending_wrapped_key = ? WHERE id = 1",
+                arguments: [blob]
+            )
+        }
+    }
+
+    /// It's on the server. One saved since then, by another password change, still waits.
+    func forgetPendingWrappedKey(_ blob: String, ifStill connection: Int) throws {
+        try write(ifStill: connection) { db in
+            try db.execute(
+                sql: "UPDATE sync_metadata SET pending_wrapped_key = NULL WHERE id = 1 AND pending_wrapped_key = ?",
                 arguments: [blob]
             )
         }
@@ -198,7 +229,7 @@ struct SyncRepository: Sendable {
     /// Take a deletion off the queue, as part of `db`'s transaction, because its
     /// note is coming back.
     static func cancelDeletion(id: String, in db: Database) throws {
-        try db.execute(sql: "DELETE FROM note_deletions WHERE id = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM note_deletions WHERE kind = 'note' AND id = ?", arguments: [id])
     }
 
     /// Deletions to send. A permanent deletion removes the note, so one whose note
@@ -208,7 +239,7 @@ struct SyncRepository: Sendable {
         try db.dbPool.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT id, deleted_at FROM note_deletions
-                WHERE id NOT IN (SELECT id FROM notes)
+                WHERE kind = 'note' AND sent = 0 AND id NOT IN (SELECT id FROM notes)
             """)
             return rows.map { (id: $0["id"], deletedAt: $0["deleted_at"]) }
         }
@@ -219,7 +250,7 @@ struct SyncRepository: Sendable {
         try db.dbPool.write { db in
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             try db.execute(
-                sql: "DELETE FROM note_deletions WHERE id IN (\(placeholders))",
+                sql: "DELETE FROM note_deletions WHERE kind = 'note' AND id IN (\(placeholders))",
                 arguments: StatementArguments(ids)
             )
         }

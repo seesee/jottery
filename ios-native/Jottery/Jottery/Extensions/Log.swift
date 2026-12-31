@@ -15,10 +15,17 @@ import Foundation
 /// `os.Logger` with `privacy: .private` on the interpolated values.
 enum Log {
 
+    #if DEBUG
+    /// Sees what is logged, for a test that looks for text that has no business there.
+    @TaskLocal static var listener: (@Sendable (String) -> Void)?
+    #endif
+
     /// Log a diagnostic message. Compiles to nothing in release builds.
     static func debug(_ message: @autoclosure () -> String) {
         #if DEBUG
-        print(message())
+        let message = message()
+        listener?(message)
+        print(message)
         #endif
     }
 }

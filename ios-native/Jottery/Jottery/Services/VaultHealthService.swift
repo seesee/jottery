@@ -167,7 +167,7 @@ enum VaultHealthService {
     /// the result beside the attachment.
     static func repair(
         _ missing: VaultHealthReport.MissingAttachment,
-        client: SyncClient,
+        client: some FileServer,
         attachmentRepo: AttachmentRepository,
         key: SymmetricKey
     ) async -> RepairResult {
@@ -182,12 +182,12 @@ enum VaultHealthService {
         }
 
         do {
-            try attachmentRepo.storeBlob(
+            try attachmentRepo.storeFetchedBlob(
                 id: missing.blobId,
                 mimeType: missing.mimeType,
                 size: missing.size,
                 data: blob,
-                uploaded: true
+                from: client.joining
             )
             return .repaired
         } catch {
@@ -199,31 +199,16 @@ enum VaultHealthService {
     /// Ask the server for an attachment's blob, and check what it sends. Stores
     /// nothing.
     static func fetchBlob(
-        attachmentId: String, blobId: String, client: SyncClient, key: SymmetricKey
+        attachmentId: String, blobId: String, client: some FileServer, key: SymmetricKey
     ) async -> BlobFetch {
         // Notes come from the server, and this one goes into a URL.
         guard SyncValidation.isId(attachmentId), SyncValidation.isId(blobId) else { return .unreadable }
-
-        let response: SyncAttachment?
-        do {
-            response = try await client.fetchAttachment(id: attachmentId)
-        } catch {
-            Log.debug("[VaultHealth] Couldn't fetch attachment \(attachmentId): \(error)")
-            return .failed
-        }
-        guard let response else { return .notOnServer }
-
-        guard response.id == attachmentId,
-              let blob = Data(base64Encoded: response.data),
-              await opens(blob, key: key) else {
-            return .unreadable
-        }
-        return .fetched(blob)
+        return await client.fetchBlob(id: attachmentId, key: key)
     }
 
     /// Whether `blob` is really something encrypted with this vault's key. It's
     /// authenticated, so nothing but the key's holder can pass this.
-    private static func opens(_ blob: Data, key: SymmetricKey) async -> Bool {
+    static func opens(_ blob: Data, key: SymmetricKey) async -> Bool {
         let opened = try? await offMainActor { () -> Bool in
             let encrypted = try CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self))
             _ = try CryptoService.decrypt(encrypted, key: key)
@@ -239,14 +224,14 @@ enum VaultHealthService {
     /// has a blob is no reason to say it doesn't.
     static func missingFromServer(
         _ held: [VaultHealthReport.HeldAttachment],
-        client: SyncClient,
+        client: some FileServer,
         progress: (@Sendable (Progress) -> Void)? = nil
     ) async throws -> [VaultHealthReport.HeldAttachment] {
         var missing: [VaultHealthReport.HeldAttachment] = []
         for (index, attachment) in held.enumerated() {
             try Task.checkCancellation()
             if SyncValidation.isId(attachment.attachmentId),
-               try await !client.hasAttachment(id: attachment.attachmentId) {
+               try await !client.hasFile(id: attachment.attachmentId) {
                 missing.append(attachment)
             }
             progress?(Progress(completed: index + 1, total: held.count))
@@ -260,7 +245,7 @@ enum VaultHealthService {
     /// place without saying so, so it's asked afterwards.
     static func reupload(
         _ held: VaultHealthReport.HeldAttachment,
-        client: SyncClient,
+        client: some FileServer,
         attachmentRepo: AttachmentRepository,
         key: SymmetricKey
     ) async -> UploadResult {
@@ -271,17 +256,13 @@ enum VaultHealthService {
         }
 
         do {
-            _ = try await client.push(SyncPushRequest(
-                notes: [],
-                attachments: [SyncAttachment(id: held.attachmentId, data: blob.base64EncodedString())],
-                versions: []
-            ))
-            guard try await client.hasAttachment(id: held.attachmentId) else { return .notKept }
+            try await client.send(blob, id: held.attachmentId, key: key)
+            guard try await client.hasFile(id: held.attachmentId) else { return .notKept }
         } catch {
             Log.debug("[VaultHealth] Couldn't send attachment \(held.attachmentId): \(error)")
             return .failed
         }
-        try? attachmentRepo.markUploaded(ids: [held.blobId])
+        try? attachmentRepo.markUploaded(ids: [held.blobId], in: client.joining)
         return .uploaded
     }
 }

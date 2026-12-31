@@ -84,8 +84,8 @@ describe('syncRepository', () => {
           syncEnabled: true,
         });
 
-        expect(updated.syncEnabled).toBe(true);
-        expect(updated.syncEndpoint).toBe('https://old.example.com');
+        expect(updated?.syncEnabled).toBe(true);
+        expect(updated?.syncEndpoint).toBe('https://old.example.com');
       });
 
       it('should merge with existing metadata', async () => {

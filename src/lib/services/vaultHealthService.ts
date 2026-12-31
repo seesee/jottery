@@ -3,8 +3,8 @@
  * referenced by notes but missing from local storage. Only plaintext metadata
  * is ever stored here — never note content.
  */
-import { writable } from 'svelte/store';
-import type { Note } from '../types';
+import { derived, writable } from 'svelte/store';
+import type { HeldBackItem, Note, UnverifiedItem } from '../types';
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { syncRepository } from './syncRepository';
@@ -13,6 +13,7 @@ import { cryptoService } from './crypto';
 import { fetchAttachment, SyncApiError } from './syncClient';
 import { base64ToArrayBuffer } from '../utils/base64';
 import { getNoteTitle } from '../utils/noteTitle';
+import { besideOthers } from './syncLock';
 import { isUuid } from './syncValidation';
 
 export interface UndecryptableNote {
@@ -62,6 +63,29 @@ export function reportServerMissingAttachments(warnings: ServerMissingAttachment
   });
 }
 
+/** What isn't in step in a sealed account, and why. What the sync found last, or `loadSealedProblems` since the app started */
+export interface SealedProblems {
+  /** Items from the server that aren't what they say. Nothing of them is stored */
+  unverified: UnverifiedItem[];
+  /** Items and files of this device that the server doesn't take */
+  heldBack: HeldBackItem[];
+}
+
+export const sealedProblems = writable<SealedProblems>({ unverified: [], heldBack: [] });
+
+/** Nothing for a device that hasn't joined, as it has no such records */
+export async function loadSealedProblems(): Promise<void> {
+  sealedProblems.set({ unverified: await syncRepository.getUnverified(), heldBack: await syncRepository.getHeldBack() });
+}
+
+const REJECTED_KINDS: Record<UnverifiedItem['kind'], RejectedRecordKind> = {
+  note: 'note', version: 'version', search: 'savedSearch', file: 'attachment',
+};
+
+/** Unverified items as the interface has words for: those that the server sent and that weren't saved */
+export const unverifiedRecords = derived(sealedProblems, ({ unverified }): RejectedRemoteRecord[] =>
+  unverified.map(({ kind, id, reason }) => ({ kind: REJECTED_KINDS[kind], id: isUuid(id) ? id : null, reason })));
+
 /**
  * Records the sync server sent that failed validation and were dropped. The id
  * is kept only if it is a real UUID, and the reason never quotes the value, so
@@ -108,6 +132,7 @@ export function resetVaultHealth(): void {
   undecryptableNotes.set([]);
   serverMissingAttachments.set([]);
   rejectedRemoteRecords.set([]);
+  sealedProblems.set({ unverified: [], heldBack: [] });
 }
 
 /**
@@ -166,29 +191,42 @@ export type RepairResult = 'repaired' | 'not-on-server' | 'failed';
  */
 export async function repairAttachment(attachmentId: string): Promise<RepairResult> {
   try {
-    const metadata = await syncRepository.getMetadata();
-    if (!metadata?.syncEnabled || !metadata.apiKey || !metadata.syncEndpoint) return 'failed';
-
-    const masterKey = keyManager.getMasterKey();
-    if (!masterKey) return 'failed';
-
-    const apiKey = await cryptoService.decryptText(JSON.parse(metadata.apiKey), masterKey.key);
-    const result = await fetchAttachment(metadata.syncEndpoint, apiKey, attachmentId);
-    // The id decides which file here is written, so it's never the server's to choose
-    if (result.id !== attachmentId) {
-      throw new Error('The server answered with another attachment');
+    if (!(await syncRepository.isJoined())) {
+      const result = await besideOthers(async () => (
+        await syncRepository.isJoined() ? 'joined' : fetchToday(attachmentId)
+      ));
+      if (result !== 'joined') return result === 'taken' ? 'failed' : result;
     }
-    // Nor is it trusted to send a file of this vault. A bad one stored here would count as
-    // present, and never be asked for again.
-    const blob = base64ToArrayBuffer(result.data);
-    await cryptoService.decryptBinary(JSON.parse(new TextDecoder().decode(blob)), masterKey.key);
-    await attachmentRepository.storeBlob(attachmentId, blob);
-    return 'repaired';
+    // Imported lazily, as noteService imports this module
+    const { fetchFileAgain } = await import('./sealedRepair');
+    return await fetchFileAgain(attachmentId);
   } catch (error) {
     console.error(`[VaultHealth] Failed to repair attachment ${attachmentId}:`, error);
     if (error instanceof SyncApiError && error.status === 404) return 'not-on-server';
     return 'failed';
   }
+}
+
+/** By version 1 of the protocol */
+async function fetchToday(attachmentId: string): Promise<RepairResult> {
+  const metadata = await syncRepository.getMetadata();
+  if (!metadata?.syncEnabled || !metadata.apiKey || !metadata.syncEndpoint) return 'failed';
+
+  const masterKey = keyManager.getMasterKey();
+  if (!masterKey) return 'failed';
+
+  const apiKey = await cryptoService.decryptText(JSON.parse(metadata.apiKey), masterKey.key);
+  const result = await fetchAttachment(metadata.syncEndpoint, apiKey, attachmentId);
+  // The id decides which file here is written, so it's never the server's to choose
+  if (result.id !== attachmentId) {
+    throw new Error('The server answered with another attachment');
+  }
+  // Nor is it trusted to send a file of this vault. A bad one stored here would count as
+  // present, and never be asked for again.
+  const blob = base64ToArrayBuffer(result.data);
+  await cryptoService.decryptBinary(JSON.parse(new TextDecoder().decode(blob)), masterKey.key);
+  await attachmentRepository.storeBlob(attachmentId, blob);
+  return 'repaired';
 }
 
 /**

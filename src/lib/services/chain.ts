@@ -6,7 +6,8 @@
  * Everything here is pure. The random part, a new token, is an argument: make it with
  * `newToken()` in sealedFormat.ts.
  *
- * Nothing calls this until sealed sync is switched on
+ * Only called once this device has joined a sealed account.
+ * Nothing does that until sealed sync is switched on
  * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
  */
 

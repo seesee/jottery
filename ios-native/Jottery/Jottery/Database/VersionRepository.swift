@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -8,10 +9,10 @@ struct VersionRepository: Sendable {
 
     // MARK: - Create
 
-    /// Put a note's state into its history. See `createVersion(from:reason:in:)`.
-    func createVersion(from record: NoteRecord, reason: String) throws {
+    /// Put a note's state into its history. See `createVersion(from:reason:key:in:)`.
+    func createVersion(from record: NoteRecord, reason: String, key: SymmetricKey? = nil) throws {
         try db.dbPool.write { db in
-            try Self.createVersion(from: record, reason: reason, in: db)
+            try Self.createVersion(from: record, reason: reason, key: key, in: db)
         }
     }
 
@@ -23,8 +24,33 @@ struct VersionRepository: Sendable {
     /// to go up, `record.version` is still the number of an earlier state. Once
     /// the server takes that state, its version is given the number too, so that
     /// it's sent like any other.
-    static func createVersion(from record: NoteRecord, reason: String, in db: Database) throws {
+    ///
+    /// Once this device has joined a sealed account, every version has a UUID and may go
+    /// up, whether or not the server has had that state. One that's this device's alone
+    /// stays so: it gets no number, and its state isn't stored again under a UUID. `key`
+    /// is for a note from before there were hashes, which has its token as one then. A flag gives
+    /// a note another token, but history shows none, so that alone makes no version.
+    /// `staysHere`: joined too, it's to be this device's alone.
+    static func createVersion(
+        from record: NoteRecord, reason: String, key: SymmetricKey?, staysHere: Bool = false, in db: Database
+    ) throws {
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
+        guard try !SyncRepository.isJoined(in: db) else {
+            guard !history.contains(where: { $0.isSameState(as: record) }) else { return }
+            var version = NoteVersionRecord.from(record, reason: reason)
+            version.versionKey = staysHere ? NoteVersionRecord.deviceLocalKey(noteId: record.id) : CryptoService.generateUUID()
+            version.extra = record.extra
+            if key != nil { version.contentHash = try record.ownToken(key: key, in: db) }
+            guard !history.contains(where: { $0.contentHash != nil && $0.contentHash == version.contentHash
+                && $0.hasSameAttachments(as: record) }) else { return }
+            let newest = history.enumerated().filter { !$1.isDeviceLocal }.max {
+                (Date(iso8601: $0.element.createdAt) ?? .distantPast, $0.offset)
+                    < (Date(iso8601: $1.element.createdAt) ?? .distantPast, $1.offset)
+            }?.element
+            if let newest, BodyComparison(key: key).isSame(newest, as: record) { return }
+            try version.insert(db)
+            return
+        }
         let sameState = history.filter { $0.isSameState(as: record) }
         guard sameState.allSatisfy(\.isDeviceLocal) else { return }
 
@@ -68,13 +94,15 @@ struct VersionRepository: Sendable {
             .map(\.version)
     }
 
-    /// The versions of a note that may go to the server: those with a server
-    /// number, in its order.
+    /// The versions of a note that today's sync sends: those with a server number, in its
+    /// order. One with a UUID, or that shares another's number, waits for sealed sync. Any
+    /// number made up for it could be one that another device comes to by itself, and
+    /// would then lose a version over.
     func getVersionsToPush(noteId: String) throws -> [NoteVersionRecord] {
         try db.dbPool.read { db in
             try NoteVersionRecord
                 .filter(Column("note_id") == noteId)
-                .filter(sql: "NOT \(NoteVersionRecord.isDeviceLocalSQL)")
+                .filter(sql: NoteVersionRecord.isNumberedSQL)
                 .order(Column("version").asc)
                 .fetchAll(db)
         }
@@ -83,13 +111,11 @@ struct VersionRepository: Sendable {
     // MARK: - Insert
 
     /// Insert a version, pulled or from a backup, unless one with this key is
-    /// already here.
+    /// already here. Joined, one of another state gets another key.
     func insertIfAbsent(_ record: NoteVersionRecord) throws {
         try db.dbPool.write { db in
+            if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
             try record.insert(db, onConflict: .ignore)
         }
     }
-
-    // MARK: - Delete
-
 }

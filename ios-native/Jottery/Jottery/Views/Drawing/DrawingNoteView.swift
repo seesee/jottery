@@ -35,12 +35,18 @@ struct DrawingNoteView: View {
         .onChange(of: isNaming) { _, isNaming in
             if !isNaming { pages.saveName() }
         }
+        // The field goes, with what is typed in it
+        .onChange(of: pages.isReadOnly) { _, isReadOnly in
+            if isReadOnly { pages.saveName() }
+        }
         .onDisappear { pages.saveName() }
         .alert(L.drawingRenamePage, isPresented: isShowing($renaming), presenting: renaming) { id in
             TextField(L.drawingName, text: $newName)
             Button(L.commonCancel, role: .cancel) {}
             Button(L.drawingRenamePage) {
-                change(id) { try pages.renamePage(at: $0, label: newName) }
+                guard saveName() else { return }
+                pages.typeName(newName, forPage: id)
+                pages.saveName()
             }
         }
         .alert(L.drawingDeletePageTitle, isPresented: isShowing($deleting), presenting: deleting) { id in

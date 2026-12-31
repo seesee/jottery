@@ -93,7 +93,7 @@ struct PushChunkingServiceTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-push-chunking-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         let versionRepo = VersionRepository(db: db)
         let noteRepo = NoteRepository(db: db, versionRepo: versionRepo)
         let syncRepo = SyncRepository(db: db)

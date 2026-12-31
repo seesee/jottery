@@ -153,7 +153,6 @@ enum ImportService {
             // replacement is complete, so a failure here loses nothing.
             let useNewId = (strategy == .merge && existing != nil)
             let noteId = useNewId ? UUID().uuidString : exportNote.id
-            let replacing = strategy == .replace ? existing : nil
 
             // Build attachment refs (re-encrypt blobs)
             var attachmentRefs: [AttachmentRef] = []
@@ -200,7 +199,7 @@ enum ImportService {
             ) ?? "[]"
 
             let now = Date().iso8601
-            var record = NoteRecord(
+            let record = NoteRecord(
                 id: noteId,
                 createdAt: exportNote.createdAt,
                 modifiedAt: exportNote.modifiedAt,
@@ -226,52 +225,12 @@ enum ImportService {
                 needsSync: true
             )
 
-            // Compute content hash
-            let syncTags = try exportNote.tags.map { tag -> String in
-                try CryptoService.encryptTagForSync(tag, key: key)
-            }
-            let contentHash = HashChainService.computeContentHash(
-                encryptedContent: contentJSON,
-                encryptedTags: syncTags,
-                attachmentIds: attachmentRefs.map(\.id).sorted(),
-                pinned: record.pinned,
-                archived: record.archived,
-                locked: record.locked,
-                syntaxLanguage: record.syntaxLanguage,
-                wordWrap: record.wordWrap,
-                showPreview: record.showPreview,
-                color: record.color
-            )
-            record.contentHash = contentHash
-            // A replacement carries on from the note it replaces, or the server
-            // would see a stranger and call it a conflict.
-            let serverHash = replacing.flatMap { $0.needsSync ? $0.syncHash : $0.contentHash }
-            let hashChain = HashChainService.updateHashChain(
-                currentHash: contentHash,
-                parentChain: Self.decodeHashChain(replacing?.hashChain),
-                keeping: serverHash
-            )
-            record.hashChain = String(data: try JSONEncoder().encode(hashChain), encoding: .utf8)
-
-            if let replacing {
-                record.parentHash = replacing.contentHash
-                record.syncHash = serverHash
-                record.version = replacing.version
-                try noteRepo.versionRepo.createVersion(from: replacing, reason: "pre-overwrite")
-                try noteRepo.replace(with: record)
-            } else {
-                try noteRepo.insertOrReplace(record)
-            }
+            try noteRepo.recordImport(record, key: key)
             result.imported += 1
         } catch {
             for id in storedBlobIds { try? attachmentRepo.deleteBlob(id: id) }
             result.errors.append("\(exportNote.id): \(error.localizedDescription)")
         }
-    }
-
-    private static func decodeHashChain(_ json: String?) -> [String] {
-        guard let json else { return [] }
-        return (try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? []
     }
 
     enum ImportError: LocalizedError {

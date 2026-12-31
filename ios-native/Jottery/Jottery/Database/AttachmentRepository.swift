@@ -45,6 +45,22 @@ struct AttachmentRepository: Sendable {
         }
     }
 
+    /// Store a blob that a server sent. It counts as uploaded only while this device is still in
+    /// the account that it came from.
+    func storeFetchedBlob(id: String, mimeType: String, size: Int, data: Data, from joining: SealedJoining?) throws {
+        try db.dbPool.write { db in
+            try Self.storeFetchedBlob(id: id, mimeType: mimeType, size: size, data: data, from: joining, in: db)
+        }
+    }
+
+    static func storeFetchedBlob(
+        id: String, mimeType: String, size: Int, data: Data, from joining: SealedJoining?, in db: Database
+    ) throws {
+        try storeBlob(
+            id: id, mimeType: mimeType, size: size, data: data, uploaded: SyncRepository.joining(in: db) == joining, in: db
+        )
+    }
+
     /// Copy a blob under a new id, as one the server hasn't got. Copied inside the
     /// database, so a large file never passes through memory. Returns false, having
     /// done nothing, if this device doesn't hold it.
@@ -54,6 +70,36 @@ struct AttachmentRepository: Sendable {
             SELECT ?, '', mime_type, size, data, 0 FROM attachments WHERE id = ?
         """, arguments: [newId, id])
         return db.changesCount > 0
+    }
+
+    /// Those of `files` that no note, version or conflict names. None, if anything can't be read that
+    /// may name one.
+    static func unnamed(_ files: Set<String>, key: SymmetricKey, in db: Database) throws -> Set<String> {
+        guard !files.isEmpty else { return [] }
+        var files = files
+        for list in try String.fetchAll(db, sql: """
+            SELECT attachments FROM notes WHERE attachments != '[]' UNION ALL
+            SELECT attachments FROM note_versions WHERE attachments != '[]'
+            """) {
+            guard let refs = try? JSONDecoder().decode([AttachmentRef].self, from: Data(list.utf8)) else { return [] }
+            for ref in refs { files.remove(ref.data) }
+        }
+        for noteId in try String.fetchAll(db, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL") {
+            guard let conflict = try ConflictRepository.stored(noteId: noteId, key: key, in: db) else { return [] }
+            for ref in conflict.serverAttachments + conflict.localAttachments { files.remove(ref.data) }
+        }
+        return files
+    }
+
+    /// Joined, a restore keeps none of the files it stored if nothing it left in place names them: a
+    /// sync only removes those that a server is known to have.
+    func removeUnnamed(restored files: Set<String>, key: SymmetricKey) throws {
+        try db.dbPool.write { db in
+            guard try SyncRepository.isJoined(in: db) else { return }
+            for id in try Self.unnamed(files, key: key, in: db) {
+                try db.execute(sql: "DELETE FROM attachments WHERE id = ?", arguments: [id])
+            }
+        }
     }
 
     static func storeBlob(
@@ -103,15 +149,21 @@ struct AttachmentRepository: Sendable {
         try setUploaded(1, ids: ids)
     }
 
+    /// As `markUploaded(ids:)`, unless this device has left that account by now.
+    func markUploaded(ids: [String], in joining: SealedJoining?) throws {
+        try setUploaded(1, ids: ids, onlyIn: .some(joining))
+    }
+
     /// Note that the server has a note referring to these blobs, but not the
     /// blobs. Ids this device holds no blob for are ignored.
     func markOwed(ids: [String]) throws {
         try setUploaded(2, ids: ids)
     }
 
-    private func setUploaded(_ state: Int, ids: [String]) throws {
+    private func setUploaded(_ state: Int, ids: [String], onlyIn joining: SealedJoining?? = nil) throws {
         guard !ids.isEmpty else { return }
         try db.dbPool.write { db in
+            if let joining, try SyncRepository.joining(in: db) != joining { return }
             let placeholders = ids.map { _ in "?" }.joined(separator: ",")
             try db.execute(
                 sql: "UPDATE attachments SET uploaded = ? WHERE id IN (\(placeholders))",
@@ -130,8 +182,8 @@ struct AttachmentRepository: Sendable {
     }
 
     /// The attachments of every note that isn't in the recycle bin, then, if
-    /// `includingHistory`, those in the history of such a note. A version only
-    /// this device has doesn't count: no other device can restore it.
+    /// `includingHistory`, those in the history of such a note. A version that today's
+    /// sync doesn't send doesn't count: no other device can restore it.
     func liveReferences(includingHistory: Bool = true) throws -> [AttachmentRef] {
         let lists = try db.dbPool.read { db in
             let current = try String.fetchAll(
@@ -140,7 +192,7 @@ struct AttachmentRepository: Sendable {
             guard includingHistory else { return current }
             return try current + String.fetchAll(db, sql: """
                 SELECT attachments FROM note_versions
-                WHERE attachments != '[]' AND NOT \(NoteVersionRecord.isDeviceLocalSQL)
+                WHERE attachments != '[]' AND \(NoteVersionRecord.isNumberedSQL)
                     AND note_id IN (SELECT id FROM notes WHERE deleted = 0)
             """)
         }

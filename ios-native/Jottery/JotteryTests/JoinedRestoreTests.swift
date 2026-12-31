@@ -1,0 +1,268 @@
+import CryptoKit
+import Foundation
+import GRDB
+import Testing
+
+@testable import Jottery
+
+/// A backup restored on a device that has joined a sealed account. The backup's word that a
+/// server had an item is no proof, and what is here, or was deleted here, has a chain of its own.
+struct JoinedRestoreTests {
+    private let key = SealedDevice.key
+
+    /// `note` as a backup of another time could have it.
+    private func backup(
+        _ id: String, _ text: String, chain: [String], at date: String = "2030-01-01T00:00:00.000Z",
+        on device: SealedDevice, _ change: (inout NoteRecord) -> Void = { _ in }
+    ) throws -> NoteRecord {
+        var note = try device.record(id, text, chain: chain)
+        note.modifiedAt = date
+        change(&note)
+        return note
+    }
+
+    private func token(_ id: String, _ device: SealedDevice) throws -> String {
+        try #require(try device.stored(id)?.contentHash)
+    }
+
+    // MARK: - Over a deletion
+
+    @Test(arguments: [true, false])
+    func aNoteThatWasDeletedHereComesBackEverywhere(isSent: Bool) async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        let backup = try #require(try device.stored(id))
+        try device.notes.permanentlyDelete(id: id, key: key)
+        if isSent { try await device.synced() }
+
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        #expect(try device.deletion(id) == nil && token(id, device) != backup.contentHash)
+        try await device.synced()
+        try await other.synced()
+        #expect(try device.textOnServer(id) == "text" && device.stored(id)?.needsSync == false && other.text(id) == "text")
+    }
+
+    /// Another device has deleted it since the backup, and this one had held it in the bin then.
+    @Test func whatWasHeldInTheBinIsNotSent() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        try device.plantDeletion(id, chain: [SyncKeys.newToken(), token(id, device)])
+        try await device.synced()
+        let backup = try #require(try device.stored(id))
+        #expect(backup.deletedElsewhere)
+        let fresh = try device.another()
+        #expect(try fresh.notes.restore([backup], key: key).restored == 1)
+        try await fresh.synced()
+        #expect(try fresh.text(id) == "bin: text" && fresh.stored(id)?.deletedElsewhere == true)
+        #expect(try fresh.textOnServer(id) == "deleted")
+    }
+
+    // MARK: - Over a note
+
+    /// What it replaces goes into history, and no conflict comes of it.
+    @Test func anOlderNoteIsReplaced() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("here")
+        try await device.synced()
+        try device.edit(id, "unsent")
+        let backup = try backup(id, "from the backup", chain: [SyncKeys.newToken()], on: device)
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        #expect(try device.historyTexts(id).contains("unsent"))
+        #expect(try await device.synced().conflictNoteIds.isEmpty)
+        #expect(try device.textOnServer(id) == "from the backup" && device.stored(id)?.needsSync == false)
+    }
+
+    @Test func aNewerNoteStays() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("here")
+        try await device.synced()
+        let backup = try backup(id, "old", chain: [SyncKeys.newToken()], at: "2020-01-01T00:00:00.000Z", on: device)
+        #expect(try device.notes.restore([backup], key: key).keptNewer == 1)
+        #expect(try device.text(id) == "here" && device.stored(id)?.needsSync == false)
+        #expect(try await device.pushed { try await device.synced() } == [])
+    }
+
+    /// The backup is of a state after the one here: nobody's work is replaced.
+    @Test func aLaterStateOfTheSameNoteKeepsItsToken() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let (own, later, count) = (try token(id, device), SyncKeys.newToken(), try device.history(id).count)
+        #expect(try device.notes.restore([backup(id, "later", chain: [later, own], on: device)], key: key).restored == 1)
+        #expect(try token(id, device) == later && device.stored(id)?.syncHash == own && device.history(id).count == count)
+        try await device.synced()
+        #expect(try device.textOnServer(id) == "later")
+    }
+
+    /// Before sealed sync a pin changed no hash. Two bodies can't go under one token.
+    @Test func theSameTokenWithAnotherPin() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let own = try token(id, device)
+        #expect(try device.notes.restore([backup(id, "text", chain: [own], on: device) { $0.pinned = true }], key: key).restored == 1)
+        #expect(try token(id, device) != own)
+        try await device.synced()
+        guard case .note(let body) = try device.onServer("note", id) else { Issue.record("no note"); return }
+        #expect(body.pinned)
+        #expect(try device.notes.restore([try #require(try device.stored(id))], key: key).restored == 0)
+    }
+
+    // MARK: - On a new device
+
+    /// The backup says of each that a server had it.
+    @Test func whatTheServerHasDecides() async throws {
+        let device = try SealedDevice()
+        let names = ["lacking", "edited", "deleted", "same"]
+        let ids = try names.map { try device.note($0) }
+        try await device.synced()
+        let backups = try ids.map { try #require(try device.stored($0)) }
+        #expect(backups.allSatisfy { !$0.needsSync && $0.syncHash == $0.contentHash })
+        device.server.vault(of: device.account) { vault in
+            vault.items = vault.items.filter { $0.value.item.id != ids[0] && $0.value.item.noteId != ids[0] }
+        }
+        try device.plant(ids[1], "newer", chain: [SyncKeys.newToken(), backups[1].contentHash!])
+        try device.plantDeletion(ids[2], chain: [SyncKeys.newToken(), backups[2].contentHash!])
+
+        let fresh = try device.another()
+        #expect(try fresh.notes.restore(backups, key: key).restored == 4)
+        // Which server had them, the backup can't say
+        #expect(try ids.allSatisfy { try fresh.stored($0).map { $0.syncHash == nil && $0.needsSync } == true })
+        let outcome = try await fresh.synced()
+        #expect(outcome.conflictNoteIds.isEmpty)
+        #expect(try ids.map { try fresh.text($0) } == ["lacking", "newer", "bin: deleted", "same"])
+        #expect(try ids.map { try fresh.textOnServer($0) } == ["lacking", "newer", "deleted", "same"])
+        #expect(try await fresh.pushed { try await fresh.synced() } == [])
+    }
+
+    /// The backup is from between two changes, as if the device had never been away: a note with
+    /// one unsent that another device has changed too.
+    @Test func whatWasUnsentIsAskedAbout() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        try device.notes.softDelete(id: id, key: key)
+        var backup = try #require(try device.stored(id))
+        #expect(backup.onlyBinned && backup.needsSync)
+        backup.localDeletedAt = nil
+        try device.plant(id, "theirs", chain: [SyncKeys.newToken(), try #require(backup.syncHash)])
+        let fresh = try device.another()
+        _ = try fresh.notes.restore([backup], unsent: [id], key: key)
+        #expect(try await fresh.synced().conflictNoteIds == [id])
+        #expect(try fresh.text(id) == "bin: text" && fresh.conflict(id)?.serverContent == "theirs")
+    }
+
+    // MARK: - Versions and searches
+
+    /// The note went on being one that a server has had, so its change is still an edit in a vault
+    /// that joins later, and the server isn't said to have lost it.
+    @Test func whatAnImportPutOverANoteWasUnsentToo() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        var imported = try device.record(id, "imported", chain: [SyncKeys.newToken()])
+        (imported.contentHash, imported.parentHash, imported.hashChain, imported.syncHash) = (nil, nil, nil, nil)
+        (imported.needsSync, imported.syncedAt) = (true, nil)
+        try device.notes.recordImport(imported, key: key)
+        try other.edit(id, "theirs")
+        try await other.synced()
+
+        let backup = try #require(try device.stored(id))
+        #expect(backup.needsSync)
+        let fresh = try SealedDevice(on: device.server, as: device.account, joined: false)
+        _ = try fresh.notes.restore([backup], unsent: [id], key: key)
+        try fresh.join()
+        let outcome = try await fresh.synced()
+        #expect(outcome.lostByServer.isEmpty)
+        #expect(try fresh.text(id) == "imported" && fresh.conflict(id)?.serverContent == "theirs")
+    }
+
+    @Test func aVersionWhoseIdIsTakenIsStoredUnderAnother() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let held = try #require(try device.history(id).first)
+        var backedUp = held
+        (backedUp.content, backedUp.contentHash, backedUp.createdAt) =
+            (try ChangeVault.sealed("another state"), SyncKeys.newToken(), "2026-01-01T00:00:00.000Z")
+        for _ in 0..<2 { try device.versions.insertIfAbsent(backedUp) }
+        try device.versions.insertIfAbsent(held)
+        #expect(try device.historyTexts(id).sorted() == ["another state", "text"])
+        try await device.synced()
+        #expect(try device.history(id).allSatisfy(\.sent))
+    }
+
+    @Test func searchesFollowTheSameRules() async throws {
+        let device = try SealedDevice()
+        let (binned, gone) = (try device.search("binned"), try device.search("gone"))
+        let (older, newer) = (try device.search("older"), try device.search("newer"))
+        try await device.synced()
+        var backups = try [binned, gone, older, newer].map { try #require(try device.storedSearch($0)) }
+        for (index, name) in ["binned", "gone", "restored", "stale"].enumerated() {
+            backups[index].name = try ChangeVault.sealed(name)
+        }
+        (backups[2].modifiedAt, backups[3].modifiedAt) = ("2030-01-01T00:00:00.000Z", "2020-01-01T00:00:00.000Z")
+        (backups[2].contentHash, backups[2].hashChain) = (SyncKeys.newToken(), nil)
+        // Here a search is deleted by a change like any other. Another client can delete one for good
+        _ = try device.searches.delete(id: binned, key: key)
+        try device.plantDeletion(gone, kind: "search", chain: [SyncKeys.newToken(), try #require(backups[1].contentHash)])
+        try await device.synced()
+        #expect(try device.storedSearch(gone) == nil && device.deletion(gone, kind: "search") != nil)
+
+        for backup in backups { try device.searches.restore(backup, key: key) }
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        #expect(try [gone, older, newer].map { try other.searchName($0) } == ["gone", "restored", "newer"])
+        // The deletion is the later change
+        #expect(try other.storedSearch(binned)?.deleted == true)
+        #expect(try device.deletion(gone, kind: "search") == nil)
+    }
+
+    // MARK: - Files
+
+    /// A note that is newer here stays, and the backup's files with it that it no longer has aren't kept.
+    @Test func onlyTheFilesThatSomethingStillHasAreRestored() async throws {
+        let device = try SealedDevice()
+        let (outdated, wanted) = (try device.file("outdated"), try device.file("wanted"))
+        let (changed, deleted) = (try device.note("changed", files: [outdated]), try device.note("deleted", files: [wanted]))
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("jottery-joined-restore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        // Names no key, so the vault's own is used
+        let vault = EncryptionRepository(db: device.db)
+        try vault.store(EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM"))
+        try BackupService.writeBackup(
+            to: backup, noteRepo: device.notes, attachmentRepo: device.files, savedSearchRepo: device.searches,
+            encryptionRepo: vault, key: key
+        )
+        try device.notes.removeAttachment(noteId: changed, attachmentId: outdated.id, key: key)
+        try device.write { try $0.execute(sql: "UPDATE notes SET modified_at = '2030-01-01T00:00:00.000Z' WHERE id = ?", arguments: [changed]) }
+        try device.notes.permanentlyDelete(id: deleted)
+        #expect(try device.fileText(outdated) == nil && device.fileText(wanted) == nil)
+
+        let result = try BackupService.restoreBackup(
+            from: backup, password: "", noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
+            savedSearchRepo: device.searches, currentKey: key
+        )
+        #expect(result.keptNewer == 1 && result.notes == 1 && result.skipped == 0)
+        #expect(try device.fileText(wanted) == "wanted")
+        #expect(try device.fileText(outdated) == nil)
+    }
+
+    // MARK: - Not joined
+
+    @Test func aDeviceThatHasNotJoinedRestoresAsBefore() throws {
+        let device = try SealedDevice(joined: false)
+        let id = UUID().uuidString.lowercased()
+        let backup = try backup(id, "text", chain: ["hash", "before"], on: device)
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        let stored = try #require(try device.stored(id))
+        #expect(stored.contentHash == "hash" && stored.syncHash == "hash" && !stored.needsSync)
+    }
+}

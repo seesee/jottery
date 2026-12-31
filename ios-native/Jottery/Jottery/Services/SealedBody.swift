@@ -186,9 +186,11 @@ enum SealedBody: Sendable, Equatable {
 
 // MARK: - Types of field
 
-private enum FieldRules {
+enum FieldRules {
     /// The largest whole number the web client holds exactly.
     static let maxWhole: Int64 = (1 << 53) - 1
+    /// The TUI holds a version in 32 bits.
+    static let maxVersion = Int64(Int32.max)
     static let maxChainEntries = 1_000
     static let fallbackMimeType = "application/octet-stream"
 
@@ -291,6 +293,60 @@ private enum FieldRules {
         return true
     }
 
+    /// The same instant as a body may have it, or nil if `text` is no date. An import and a
+    /// restored backup store what the file said. Text that will do is kept as it is, and any
+    /// other is written as `canonicalDate` does.
+    static func date(from text: String) -> String? {
+        isDate(text) ? text : canonicalDate(from: text)
+    }
+
+    /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, cut to milliseconds and not rounded: the one spelling that
+    /// every client makes of an instant. Nil if `text` is no date.
+    static func canonicalDate(from text: String) -> String? {
+        guard let date = isDate(text) ? text : tidied(text) else { return nil }
+        let bytes = Array(date.utf8)
+        func number(_ range: Range<Int>) -> Int { Int(String(decoding: bytes[range], as: UTF8.self)) ?? 0 }
+        let decimals = bytes[19] == UInt8(ascii: ".") ? bytes[20...].prefix { $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") } : []
+        let milliseconds = String(decoding: decimals.prefix(3), as: UTF8.self)
+            .padding(toLength: 3, withPad: "0", startingAt: 0)
+
+        var (year, month, day) = (number(0..<4), number(5..<7), number(8..<10))
+        var minute = number(11..<13) * 60 + number(14..<16)
+        if bytes.last != UInt8(ascii: "Z") {
+            let end = bytes.count
+            let offset = number(end - 5..<end - 3) * 60 + number(end - 2..<end)
+            minute += bytes[end - 6] == UInt8(ascii: "-") ? offset : -offset
+        }
+        // At most a day either way
+        if minute < 0 {
+            (minute, day) = (minute + 24 * 60, day - 1)
+            if day == 0 {
+                (year, month) = month == 1 ? (year - 1, 12) : (year, month - 1)
+                day = days(in: month, of: year)
+            }
+        } else if minute >= 24 * 60 {
+            (minute, day) = (minute - 24 * 60, day + 1)
+            if day > days(in: month, of: year) {
+                (year, month, day) = month == 12 ? (year + 1, 1, 1) : (year, month + 1, 1)
+            }
+        }
+        return String(
+            format: "%04d-%02d-%02dT%02d:%02d:%02d.", year, month, day, minute / 60, minute % 60, number(17..<19)
+        ) + milliseconds + "Z"
+    }
+
+    /// Another spelling of a date, such as a space for the `T`, as RFC 3339 has it. What has no
+    /// timezone is taken to be in UTC.
+    private static func tidied(_ text: String) -> String? {
+        let parts = #/\s*([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[Tt\ ]([0-9]{2}:[0-9]{2})(:[0-9]{2})?(?:[.,]([0-9]*))?\s*([Zz]|[+\-][0-9]{2}(?::?[0-9]{2})?)?)?\s*/#
+        guard let (_, day, time, seconds, decimals, zone) = text.wholeMatch(of: parts)?.output else { return nil }
+        var made = "\(day)T\(time ?? "00:00")\(seconds ?? ":00")"
+        if let decimals, !decimals.isEmpty { made += ".\(decimals.prefix(9))" }
+        let offset = (zone ?? "Z").uppercased().filter { $0 != ":" }
+        made += offset == "Z" ? offset : "\(offset.prefix(3)):\(offset.count > 3 ? offset.suffix(2) : "00")"
+        return isDate(made) ? made : nil
+    }
+
     private static func days(in month: Int, of year: Int) -> Int {
         switch month {
         case 4, 6, 9, 11: 30
@@ -361,9 +417,8 @@ private struct Fields {
         } ?? nil
     }
 
-    /// The TUI holds a version in 32 bits.
     mutating func version() throws -> Int {
-        guard let version = try whole("version", in: 0...Int64(Int32.max)) else { throw BodyRefusal.field("version") }
+        guard let version = try whole("version", in: 0...FieldRules.maxVersion) else { throw BodyRefusal.field("version") }
         return version
     }
 
@@ -492,14 +547,14 @@ extension SealedBody {
         let rev: String?
         switch body {
         case .note(let note):
-            isItsOwn = isSame(note.id, item.id)
+            isItsOwn = note.id.hasSameBytes(as: item.id)
             rev = try? keys.revisionId(.note, id: note.id, token: note.contentHash)
         case .version(let version):
-            isItsOwn = isSame(version.versionKey, item.id)
+            isItsOwn = version.versionKey.hasSameBytes(as: item.id)
             // That of the state it holds
             rev = try? keys.revisionId(.note, id: version.noteId, token: version.contentHash)
         case .search(let search):
-            isItsOwn = isSame(search.id, item.id)
+            isItsOwn = search.id.hasSameBytes(as: item.id)
             rev = try? keys.revisionId(.search, id: search.id, token: search.contentHash)
         case .deletion(let deletion):
             // It has no id: the rev is made from the item's
@@ -526,11 +581,6 @@ extension SealedBody {
         case .note: return .note(try NoteBody(&fields))
         case .search: return .search(try SearchBody(&fields))
         }
-    }
-
-    /// By bytes: `==` would call a composed and a decomposed é the same.
-    private static func isSame(_ lhs: String, _ rhs: String) -> Bool {
-        lhs.utf8.elementsEqual(rhs.utf8)
     }
 
     private static func parse(_ bytes: Data) throws -> BodyExtra {

@@ -258,7 +258,7 @@ struct SyncSetupView: View {
         try appState.settingsRepo?.updateSync(enabled: true, endpoint: device.endpoint)
 
         // Store userId for envelope encryption
-        try appState.syncRepo?.beginAccount(userId: device.userId)
+        try appState.beginSyncAccount(userId: device.userId)
 
         appState.settings.syncEnabled = true
         appState.settings.syncEndpoint = device.endpoint
@@ -341,14 +341,8 @@ struct SyncSetupView: View {
     /// and setup used to skip silently. The account was then left without a
     /// key until the next password unlock, which Face ID users may never do.
     private func publishAccountKey(deviceClient: SyncClient, notesPassword: String) async {
-        guard let masterKey = appState.keyManager.masterKey else { return }
-        let envelopeOK = await EnvelopeService.tryEnvelopeSetup(
-            appState: appState,
-            password: notesPassword,
-            masterKey: masterKey,
-            syncClient: deviceClient
-        )
-        if !envelopeOK {
+        guard appState.keyManager.masterKey != nil else { return }
+        if await appState.publishMissingAccountKey(password: notesPassword, syncClient: deviceClient) != .published {
             // Non-fatal: sync itself is set up, but other devices can't onboard
             // until the key upload succeeds. It retries on the next unlock.
             self.error = L.syncSetupEnvelopeUploadFailed

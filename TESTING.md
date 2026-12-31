@@ -41,7 +41,7 @@ npx playwright test e2e/smoke.spec.ts
 npx playwright test --headed
 ```
 
-The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only; set `FULL_MATRIX=1` locally to add Firefox and WebKit.
+The suite starts the web client's dev server on 5173 and the dashboard's on 5174 itself (move them with `E2E_WEB_PORT` and `E2E_ADMIN_PORT`). It needs no sync server: the specs that sync mock the server's responses. CI runs Chromium only, split over three jobs (`--shard`); set `FULL_MATRIX=1` locally to add Firefox and WebKit.
 
 `drawing.spec.ts` draws with the mouse and checks what is stored (ids, strokes, history), not pixels.
 
@@ -116,7 +116,7 @@ All workflows are in `.github/workflows/` and can be started by hand.
 
 | Workflow | Runs on pull requests to `main` | What it runs |
 |---|---|---|
-| `test.yml` | every one | web unit tests; end-to-end tests (Chromium); a production build, checked and smoke-tested; type check |
+| `test.yml` | every one | web unit tests; end-to-end tests (Chromium, in three jobs); a production build, checked and smoke-tested; type check |
 | `repo-checks.yml` | every one | no tracked databases, secrets or large files; settings documentation matches the code; one Rust compiler and one Node version across the tests and the image; the image's entrypoint script |
 | `codeql.yml` | every one, plus pushes to `main`, `v*` tags and weekly | CodeQL |
 | `admin-tests.yml` | `admin/**`, `server/src/**`, `.nvmrc` | dashboard tests, type check, production build |

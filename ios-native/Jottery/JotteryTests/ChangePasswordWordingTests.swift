@@ -32,4 +32,9 @@ struct ChangePasswordWordingTests {
         #expect(!L.changePasswordWarningSameKey.contains("changePassword."), "in the catalogue")
         #expect(!L.changePasswordSuccessSameKey.contains("changePassword."), "in the catalogue")
     }
+
+    /// Nothing is kept to be saved later, as it is for a note: the old password still applies.
+    @Test func aRefusedChangeSaysThatThePasswordIsStillTheSame() {
+        #expect(AppStateError.passwordNotChanged.localizedDescription == "Your password wasn't changed. Try again.")
+    }
 }

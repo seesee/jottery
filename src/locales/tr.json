@@ -206,7 +206,8 @@
     "noteCopied": "Not panoya kopyalandı",
     "saveFailed": "Bu nottaki değişiklikleriniz kaydedilemedi.",
     "otherVersionKept": "Bu not başka bir yerde de değiştirildi. Metniniz kaydedildi ve diğer sürüm sürüm geçmişinde saklandı.",
-    "deletedSavedAsNew": "Bu not başka bir cihazda silindi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
+    "deletedSavedAsNew": "Bu not başka bir cihazda silindi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi.",
+    "readOnlySavedAsNew": "Bu not başka bir yerde kilitlendi veya arşivlendi, bu yüzden yazmakta olduklarınız yeni bir not olarak kaydedildi."
   },
   "noteList": {
     "deleteNote": "Notu sil",

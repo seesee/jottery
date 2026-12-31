@@ -6,12 +6,13 @@
 import type { Note, DecryptedNote, SortOrder, Attachment, NoteVersion } from '../types';
 import { DEFAULT_NOTE } from '../types';
 import { STORES, writeTogether } from './db';
-import { isSameSave, noteRepository, stampChange } from './noteRepository';
+import { isSameSave, noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { attachmentService } from './attachmentService';
 import { deleteUnreferencedAttachments } from './storageCleanupService';
-import { versionRepository } from './versionRepository';
-import { applyContentHash, cryptoService, encryptStringArray, decryptStringArray, updateHashChain } from './crypto';
+import { isKeyedByNumber, versionRepository } from './versionRepository';
+import { forHistory, NOTE_CHANGE_STORES, prepareChange, readAgain, recordChange, recordNew, recordNewOver, recordVersion } from './recordChange';
+import { cryptoService, encryptStringArray, decryptStringArray } from './crypto';
 import { recordDecryptFailure, repairAttachment } from './vaultHealthService';
 import { keyManager } from './keyManager';
 import {
@@ -24,7 +25,7 @@ import {
   VersionAttachmentsMissingError,
 } from '../errors';
 import { syncToStorage } from './tagConversionService';
-import { syncRepository } from './syncRepository';
+import { isJoinedIn, syncRepository } from './syncRepository';
 import { backupSchedulerService } from './backupSchedulerService';
 import { rewriteAttachmentReferences } from '../utils/attachmentMarkdown';
 import { getNoteTitle } from '../utils/noteTitle';
@@ -47,6 +48,24 @@ interface NoteUpdates {
   syntaxLanguage?: string;
   showPreview?: boolean;
   color?: string; // Semantic color name (or undefined to remove)
+}
+
+/** What a new note can be given besides its text and tags */
+interface NewNoteOptions {
+  id?: string; // Optional: preserve ID during import
+  createdAt?: string;
+  modifiedAt?: string;
+  pinned?: boolean;
+  locked?: boolean;
+  lockedAt?: string;
+  archived?: boolean;
+  archivedAt?: string; // Otherwise modifiedAt, or now
+  wordWrap?: boolean;
+  syntaxLanguage?: string;
+  showPreview?: boolean;
+  color?: string; // Semantic color name (e.g., 'red', 'blue')
+  attachments?: Attachment[];
+  extra?: string; // Of the note it is a copy of, as stored
 }
 
 /** The note a save was made from, as the caller loaded it */
@@ -77,23 +96,17 @@ class NoteService {
   /**
    * Create a new note
    */
-  async createNote(
-    content: string,
-    tags: string[] = [],
-    options?: {
-      id?: string; // Optional: preserve ID during import
-      createdAt?: string;
-      modifiedAt?: string;
-      pinned?: boolean;
-      locked?: boolean;
-      archived?: boolean;
-      wordWrap?: boolean;
-      syntaxLanguage?: string;
-      showPreview?: boolean;
-      color?: string; // Semantic color name (e.g., 'red', 'blue')
-      attachments?: Attachment[];
-    }
-  ): Promise<Note> {
+  async createNote(content: string, tags: string[] = [], options?: NewNoteOptions): Promise<Note> {
+    const createdNote = await recordNew(await this.buildNote(content, tags, options));
+
+    // Notify backup scheduler of note creation (fire and forget)
+    backupSchedulerService.onNoteUpdated().catch(() => {});
+
+    return createdNote;
+  }
+
+  /** A new note, encrypted, without a hash or token: storing it gives it one */
+  async buildNote(content: string, tags: string[], options?: NewNoteOptions): Promise<Note> {
     const masterKey = keyManager.getMasterKey();
     if (!masterKey) {
       throw new ApplicationLockedError();
@@ -106,15 +119,16 @@ class NoteService {
     const encryptedContent = await cryptoService.encryptText(content, masterKey.key);
     const encryptedTags = await encryptStringArray(tags, masterKey.key);
 
-    const note: Note = {
+    return {
       ...DEFAULT_NOTE,
       id,
       createdAt: options?.createdAt || now,
       modifiedAt: options?.modifiedAt || now,
       pinned: options?.pinned || false,
       locked: options?.locked || false,
+      ...(options?.lockedAt && { lockedAt: options.lockedAt }),
       archived: options?.archived || false,
-      archivedAt: options?.archived ? (options.modifiedAt ?? now) : undefined,
+      archivedAt: options?.archived ? (options.archivedAt ?? options.modifiedAt ?? now) : undefined,
       wordWrap: options?.wordWrap ?? true,
       syntaxLanguage: options?.syntaxLanguage || 'markdown',
       showPreview: options?.showPreview ?? false,
@@ -122,22 +136,58 @@ class NoteService {
       content: JSON.stringify(encryptedContent),
       tags: [JSON.stringify(encryptedTags)],
       attachments: options?.attachments || [],
+      ...(options?.extra && { extra: options.extra }),
       // Hash chain fields - new notes start with no parent
       parentHash: null,
       hashChain: [],
     };
+  }
 
-    // Compute content hash for the new note
-    const contentHash = await cryptoService.computeContentHash(note);
-    note.contentHash = contentHash;
-    note.hashChain = updateHashChain(contentHash, []);
+  /**
+   * Put new contents in place of a note's, as an import does: all of what the note held
+   * goes, the bin included. Not of a locked one.
+   *
+   * The result is a new note under the old id, with no memory of the old one. Once this
+   * device has joined a sealed account it is a change to the note instead, which other
+   * devices can follow, and what this client doesn't know about the note stays.
+   *
+   * @returns The files that something else may still name, or nothing. The caller looks, once
+   *   for all that it replaces, as that reads the whole vault.
+   */
+  async replaceNote(id: string, content: string, tags: string[], options: NewNoteOptions): Promise<string[]> {
+    const freed = await this.storeOver(await this.buildNote(content, tags, { ...options, id }));
 
-    const createdNote = await noteRepository.create(note);
-
-    // Notify backup scheduler of note creation (fire and forget)
+    // Notify backup scheduler of note update (fire and forget)
     backupSchedulerService.onNoteUpdated().catch(() => {});
 
-    return createdNote;
+    return freed;
+  }
+
+  private async storeOver(replacement: Note): Promise<string[]> {
+    const { id } = replacement;
+    for (;;) {
+      const joined = await syncRepository.isJoined();
+      const read = await noteRepository.getById(id);
+      if (!read) {
+        await recordNew(replacement);
+        return [];
+      }
+      if (read.locked) throw new NoteReadOnlyError(id);
+
+      if (!joined) {
+        if (await recordNewOver(replacement)) return [];
+        continue;
+      }
+
+      const { contentHash: _hash, parentHash: _parent, hashChain: _chain, version: _version, ...contents } = replacement;
+      const change = { deletedAt: undefined, binnedAt: undefined, lockedAt: undefined, ...contents };
+      const prepared = await prepareChange(read, { ...read, ...change }, { joined });
+      const note = await writeTogether(NOTE_CHANGE_STORES, async tx => {
+        const current = await readAgain(tx, read, prepared);
+        return current && recordChange(tx, current, { ...current, ...change }, prepared, replacement.modifiedAt);
+      });
+      if (note) return attachmentIdsOf(read);
+    }
   }
 
   /**
@@ -404,6 +454,7 @@ class NoteService {
     }
 
     for (;;) {
+      const joined = await syncRepository.isJoined();
       const read = await noteRepository.getById(id);
       if (!read) {
         throw new NotFoundError('Note', id);
@@ -414,35 +465,40 @@ class NoteService {
 
       const changes = await this.prepareChanges(read, updates, masterKey.key);
       if (Object.keys(changes).length === 0) return read;
-      const contentHash = await cryptoService.computeContentHash({ ...read, ...changes });
+      const prepared = await prepareChange(read, { ...read, ...changes }, { joined });
 
-      const note = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
-        const current = await tx.objectStore(STORES.NOTES).get(id);
-        if (!current || !isSameSave(current, read)) return null;
+      const note = await writeTogether(NOTE_CHANGE_STORES, async tx => {
+        const current = await readAgain(tx, read, prepared);
+        if (!current) return null;
 
         // From the note as it is now: a sync may have recorded something since it was read
         const updated: Note = { ...current, ...changes };
 
         // Before the first edit, keep the note as it was created, so it can be restored
-        if (current.version === 0) {
+        if (current.version === 0 && prepared.isChange) {
+          updated.version = 1;
           const versions = tx.objectStore(STORES.NOTE_VERSIONS);
           const existing = await versions.index('noteId').getAll(id);
-          if (!existing.some(version => version.version === 0)) {
+          const source = forHistory(current, prepared);
+          // Another device's can have the number 0 too
+          const isKept = existing.some(version =>
+            isKeyedByNumber(version) ? version.version === 0 : version.contentHash === source.contentHash);
+          if (!isKept) {
             const original = versionRepository.buildVersion(
-              current,
-              { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync' },
+              source,
+              { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync', joined },
               existing
             );
-            if (original) await versions.add(original);
+            if (original) {
+              await versions.add(original);
+              // Past the number it got, or history would show it as the current one
+              updated.version = original.version + 1;
+            }
           }
-          updated.version = 1;
         }
 
-        applyContentHash(updated, contentHash);
         // modifiedAt moves for any change (content or UI state) so it syncs properly
-        stampChange(updated);
-        await tx.objectStore(STORES.NOTES).put(updated);
-        return updated;
+        return recordChange(tx, current, updated, prepared);
       });
       if (!note) continue;
 
@@ -561,43 +617,44 @@ class NoteService {
       content: JSON.stringify(await cryptoService.encryptText(text, masterKey.key)),
       attachments: read.attachments.map(a => (a.id === oldAttachmentId ? attachment : a)),
     };
-    const contentHash = await cryptoService.computeContentHash({ ...read, ...swapped });
+    const stores = [...NOTE_CHANGE_STORES, STORES.ATTACHMENTS, STORES.THUMBNAILS];
+    for (;;) {
+      const joined = await syncRepository.isJoined();
+      const prepared = await prepareChange(read, { ...read, ...swapped }, { joined });
 
-    const stores = [STORES.NOTES, STORES.NOTE_VERSIONS, STORES.ATTACHMENTS, STORES.THUMBNAILS];
-    const note = await writeTogether(stores, async tx => {
-      const current = await tx.objectStore(STORES.NOTES).get(noteId);
-      // The text as well, for a note from before there were hashes. The bin isn't hashed.
-      if (!current || current.deleted || current.contentHash !== read.contentHash || current.content !== read.content) {
-        throw new NoteChangedError(noteId);
-      }
+      const note = await writeTogether(stores, async tx => {
+        if (await isJoinedIn(tx) !== joined) return null;
+        const current = await tx.objectStore(STORES.NOTES).get(noteId);
+        // The text as well, for a note from before there were hashes. The bin isn't hashed.
+        if (!current || current.deleted || current.contentHash !== read.contentHash || current.content !== read.content) {
+          throw new NoteChangedError(noteId);
+        }
 
-      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
-      const { version, noteVersion } = versionRepository.buildSnapshot(
-        current,
-        { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync' },
-        await versions.index('noteId').getAll(noteId)
-      );
-      if (version) {
-        await versions.add(version);
-      }
+        const versions = tx.objectStore(STORES.NOTE_VERSIONS);
+        const { version, noteVersion } = versionRepository.buildSnapshot(
+          forHistory(current, prepared),
+          { syncedAt: current.syncedAt || new Date().toISOString(), reason: 'manual-sync', joined },
+          await versions.index('noteId').getAll(noteId)
+        );
+        if (version) {
+          await versions.add(version);
+        }
 
-      await tx.objectStore(STORES.ATTACHMENTS).put(blob, attachment.id);
-      if (thumbnail) {
-        await tx.objectStore(STORES.THUMBNAILS).put(thumbnail, attachment.id);
-      }
+        await tx.objectStore(STORES.ATTACHMENTS).put(blob, attachment.id);
+        if (thumbnail) {
+          await tx.objectStore(STORES.THUMBNAILS).put(thumbnail, attachment.id);
+        }
 
-      // From the note as it is now: a sync may have recorded something since it was read
-      const updated: Note = { ...current, ...swapped, version: noteVersion };
-      applyContentHash(updated, contentHash);
-      stampChange(updated);
-      await tx.objectStore(STORES.NOTES).put(updated);
-      return updated;
-    });
+        // From the note as it is now: a sync may have recorded something since it was read
+        return recordChange(tx, current, { ...current, ...swapped, version: noteVersion }, prepared);
+      });
+      if (!note) continue;
 
-    // Notify backup scheduler of note update (fire and forget)
-    backupSchedulerService.onNoteUpdated().catch(() => {});
+      // Notify backup scheduler of note update (fire and forget)
+      backupSchedulerService.onNoteUpdated().catch(() => {});
 
-    return { note, attachment };
+      return { note, attachment };
+    }
   }
 
   /**
@@ -605,23 +662,9 @@ class NoteService {
    * its text. The note takes the number its version was stored under.
    */
   async keepClosingVersion(noteId: string): Promise<void> {
-    await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
-      const note = await tx.objectStore(STORES.NOTES).get(noteId);
-      if (!note) return;
-
-      const versions = tx.objectStore(STORES.NOTE_VERSIONS);
-      const version = versionRepository.buildClosingVersion(
-        note,
-        { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
-        await versions.index('noteId').getAll(noteId)
-      );
-      if (!version) return;
-
-      await versions.add(version);
-      note.version = version.version;
-      stampChange(note);
-      await tx.objectStore(STORES.NOTES).put(note);
-    });
+    await recordVersion(noteId, (note, existing, joined) => versionRepository.buildClosingVersion(
+      note, { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined }, existing
+    ));
   }
 
   /**
@@ -669,15 +712,16 @@ class NoteService {
   /**
    * Put a note back to a version in its history, and keep the note as it was there.
    * If this is refused, neither the note nor its history has changed.
+   * @param versionKey - The version's own id, as two can have one number
    */
-  async restoreNoteVersion(noteId: string, version: number): Promise<Note> {
+  async restoreNoteVersion(noteId: string, versionKey: string): Promise<Note> {
     if (!keyManager.getMasterKey()) {
       throw new ApplicationLockedError();
     }
 
-    const stored = await versionRepository.getVersion(noteId, version);
-    if (!stored) {
-      throw new NotFoundError('Version', `${noteId}:${version}`);
+    const stored = await versionRepository.getByKey(versionKey);
+    if (stored?.noteId !== noteId) {
+      throw new NotFoundError('Version', versionKey);
     }
 
     await this.getEditableNote(noteId);
@@ -731,21 +775,23 @@ class NoteService {
     };
 
     for (;;) {
+      const joined = await syncRepository.isJoined();
       // Read here, as the note may have been edited or locked while its files were fetched
       const read = await this.getEditableNote(id);
       this.refuseNewlyMissing(read, missing);
-      const contentHash = await cryptoService.computeContentHash({ ...read, ...contents });
+      const prepared = await prepareChange(read, { ...read, ...contents }, { joined });
+      if (!prepared.isChange) return read;
 
-      const saved = await writeTogether([STORES.NOTES, STORES.NOTE_VERSIONS], async tx => {
-        const current = await tx.objectStore(STORES.NOTES).get(id);
-        if (!current || !isSameSave(current, read)) return null;
+      const saved = await writeTogether(NOTE_CHANGE_STORES, async tx => {
+        const current = await readAgain(tx, read, prepared);
+        if (!current) return null;
 
         const updated: Note = { ...current, ...contents };
         if (numbering === 'keep-current') {
           const versions = tx.objectStore(STORES.NOTE_VERSIONS);
           const snapshot = versionRepository.buildSnapshot(
-            current,
-            { syncedAt: new Date().toISOString(), reason: 'manual-sync' },
+            forHistory(current, prepared),
+            { syncedAt: new Date().toISOString(), reason: 'manual-sync', joined },
             await versions.index('noteId').getAll(id)
           );
           if (snapshot.version) await versions.add(snapshot.version);
@@ -754,10 +800,7 @@ class NoteService {
           updated.version = numbering;
         }
 
-        applyContentHash(updated, contentHash);
-        stampChange(updated);
-        await tx.objectStore(STORES.NOTES).put(updated);
-        return updated;
+        return recordChange(tx, current, updated, prepared);
       });
       if (saved) return saved;
     }
@@ -870,6 +913,7 @@ class NoteService {
       showPreview: original.showPreview,
       color: original.color,
       attachments,
+      extra: original.extra,
     });
   }
 
@@ -879,15 +923,14 @@ class NoteService {
   async permanentlyDeleteNote(id: string): Promise<void> {
     const note = await noteRepository.getById(id);
     const versions = await versionRepository.getVersionsForNote(id);
+    // The other side of a conflict that it waits in goes with it, and has files too
+    const theirs = (await syncRepository.getNoteSyncMetadata(id))?.conflictData?.serverAttachments ?? [];
 
-    // Its versions can't be reached once the note has gone, and they would keep its
-    // attachments in use for good
-    await versionRepository.deleteVersionsForNote(id);
+    // With its versions, which can't be reached once the note has gone, and which would
+    // keep its attachments in use for good
     await noteRepository.permanentDelete(id);
-    // After the note, so a conflict that a sync records meanwhile goes too
-    await syncRepository.deleteNoteSyncMetadata(id);
 
-    await deleteUnreferencedAttachments([...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf));
+    await deleteUnreferencedAttachments([...[...(note ? [note] : []), ...versions].flatMap(attachmentIdsOf), ...theirs.map(file => file.id)]);
   }
 
   /**

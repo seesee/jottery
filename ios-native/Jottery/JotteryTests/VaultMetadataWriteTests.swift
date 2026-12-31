@@ -50,6 +50,7 @@ struct VaultMetadataWriteTests {
         let state = try TestVaults.makeState()
         try await state.createVault(password: password)
         let repo = try #require(state.encryptionRepo)
+        let before = try #require(try repo.get())
 
         try repo.saveEnvelope(
             envelopeVersion: 1, deviceSalt: "salt", localWrappedMaster: "wrapped",
@@ -59,5 +60,14 @@ struct VaultMetadataWriteTests {
         let metadata = try #require(try repo.get())
         #expect(metadata.localWrappedMaster == "wrapped")
         #expect(metadata.verification == "the-new-token")
+
+        // Made from what is no longer there, it would lock the vault
+        #expect(throws: AppStateError.vaultBusy) {
+            try repo.saveEnvelope(
+                envelopeVersion: 1, deviceSalt: "late", localWrappedMaster: "late", wrappingKdfVersion: 1,
+                verification: "late", replacing: before
+            )
+        }
+        #expect(try repo.get()?.deviceSalt == "salt")
     }
 }

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -18,18 +19,14 @@ extension SavedSearchRepository {
     /// Each one that moved is queued for a push, with `modified_at` moved on so it
     /// wins last-write-wins here and on the server. The rest are left alone: a
     /// search this device didn't move may have changed on another.
-    func reorder(_ searches: [SavedSearch]) throws -> [SavedSearch] {
+    func reorder(_ searches: [SavedSearch], key: SymmetricKey? = nil) throws -> [SavedSearch] {
         let numbers = Self.orderNumbers(for: searches)
         var reordered = searches
         let now = Date().iso8601
         try db.dbPool.write { db in
             for index in reordered.indices where reordered[index].displayOrder != numbers[index] {
                 reordered[index].displayOrder = numbers[index]
-                try db.execute(sql: """
-                    UPDATE saved_searches
-                    SET display_order = ?, modified_at = ?, needs_sync = 1, version = version + 1
-                    WHERE id = ?
-                """, arguments: [numbers[index], now, reordered[index].id])
+                try recordChange(id: reordered[index].id, key: key, at: now, in: db) { $0.displayOrder = numbers[index] }
             }
         }
         return reordered

@@ -206,6 +206,12 @@ describe('validateRemoteNote', () => {
   });
 });
 
+it('takes no field for this device alone from a server\'s note', () => {
+  const result = reject(PLANTED);
+  expect(result.ok).toBe(true);
+  if (result.ok) for (const field of Object.keys(PLANTED)) expect(result.value).not.toHaveProperty(field);
+});
+
 describe('content hashes', () => {
   it('matches what this client actually computes', async () => {
     const { cryptoService } = await import('./crypto');
@@ -218,6 +224,9 @@ describe('content hashes', () => {
     }
   });
 });
+
+/** Fields that only this device may set, or only a sealed body */
+const PLANTED = { extra: '{"ciphertext":"AA==","iv":"AA=="}', versionId: ID, onlyBinned: true, deletionHeld: true, needsSync: true, serverHash: 'x' };
 
 describe('validateRemoteVersion', () => {
   function version(overrides: Record<string, unknown> = {}): SyncNoteVersion {
@@ -243,6 +252,14 @@ describe('validateRemoteVersion', () => {
 
   it('accepts a missing syncedAt from an older server', () => {
     expect(validateRemoteVersion(version({ syncedAt: undefined })).ok).toBe(true);
+  });
+
+  it('keeps the fields it knows, and none that a server adds', () => {
+    const known = version({
+      syntaxLanguage: 'markdown', wordWrap: true, showPreview: false, color: 'red', contentHash: undefined, parentHash: null,
+    });
+    const result = validateRemoteVersion({ ...known, ...PLANTED, attachments: [{ ...ref(), ...PLANTED }] });
+    expect(result).toEqual({ ok: true, value: { ...known, attachments: [ref()] } });
   });
 
   it('drops a hostile language', () => {
@@ -295,6 +312,10 @@ describe('validateSavedSearch', () => {
 
   it('accepts a normal search', () => {
     expect(validateSavedSearch(search()).ok).toBe(true);
+  });
+
+  it('keeps the fields it knows, and none that a server adds', () => {
+    expect(validateSavedSearch({ ...search(), ...PLANTED })).toEqual({ ok: true, value: search() });
   });
 
   it.each([

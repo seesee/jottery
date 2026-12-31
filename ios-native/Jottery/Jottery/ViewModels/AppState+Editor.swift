@@ -20,6 +20,100 @@ struct AttachmentBatchResult {
 
 extension AppState {
 
+    /// Another device deleted the note that is typed in, or locked or archived it. The bin has it as it
+    /// was, or it stays as it arrived. What was typed before anybody could see that goes into a new
+    /// note, with its tags and files. The user is told, and goes on there. `base` is what the edit was
+    /// made to, if that's known: one that only changes a setting has no text to lose, and is saved in the
+    /// old note if that is still in use.
+    func saveEditInNewNote(_ edit: NoteEditorFields, over base: NoteEditorFields? = nil) throws {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        if let made = editInNewNote, made.edit.noteId == edit.noteId, let note = displayedNote(id: made.id) {
+            if edit == made.edit { return }
+            var more = edit
+            more.content = NoteCombining.content(edit.content, followingCopies: made.newFileIds)
+            return try saveNote(more.applied(to: note))
+        }
+        let stored = try? noteRepo.get(id: edit.noteId, key: key)
+        let isReadOnly = stored.map { !$0.deleted && ($0.locked || $0.archived) } ?? false
+        if let stored, !stored.deleted, !isReadOnly {
+            // It's only the list that lacks it
+            try noteRepo.update(edit.applied(to: stored), over: .another, key: key)
+            return refreshNoteFromStore(id: edit.noteId)
+        }
+
+        let edited = stored.map(edit.applied)
+        let content = edited?.content ?? edit.content
+        func hasNothing(over other: NoteEditorFields) -> Bool {
+            // The pages of a drawing are saved by themselves
+            let isDrawing = edit.syntaxLanguage == NoteType.drawing && other.syntaxLanguage == NoteType.drawing
+            return (isDrawing || other.content.hasSameBytes(as: edit.content)) && other.tags == edit.tags
+        }
+        if let base, hasNothing(over: base) {
+            guard let stored, isReadOnly else { return }
+            let changed = edit.settings(over: base, on: stored)
+            guard NoteEditorFields(note: changed) != NoteEditorFields(note: stored) else { return }
+            try noteRepo.update(changed, over: .fields(NoteEditorFields(note: stored)), key: key)
+            return refreshNoteFromStore(id: edit.noteId)
+        }
+        if let stored, hasNothing(over: NoteEditorFields(note: stored)) { return }
+        let before = base ?? stored.map { NoteEditorFields(note: $0) }
+        guard !content.allSatisfy(\.isWhitespace) || !edit.tags.isEmpty && edit.tags != before?.tags else { return }
+
+        var newFileIds: [String: String] = [:]
+        func make(_ attachments: [AttachmentRef], _ newIds: [String: String]) throws -> DecryptedNote {
+            newFileIds = newIds
+            return try noteRepo.create(
+                content: NoteCombining.content(content, followingCopies: newIds), tags: edit.tags, copying: edited,
+                attachments: attachments, syntaxLanguage: edit.syntaxLanguage, key: key
+            )
+        }
+        let note = try stored.map { try Self.withCopiedFiles(of: $0, in: attachmentRepo, key: key, make: make) } ?? make([], [:])
+        goOn(in: note, after: edit, newFileIds: newFileIds, isReadOnly: isReadOnly)
+    }
+
+    /// What was typed in one note has gone into a new one.
+    private func goOn(in note: DecryptedNote, after edit: NoteEditorFields, newFileIds: [String: String], isReadOnly: Bool) {
+        editInNewNote = (edit, note.id, newFileIds)
+        changeLists { notes.insert(note, at: 0) }
+        if selectedNoteId == edit.noteId { selectedNoteId = note.id }
+        reportWhenSeen(isReadOnly ? L.editorReadOnlySavedAsNew : L.editorDeletedSavedAsNew)
+        scheduleAutoSync()
+    }
+
+    /// The same for the name of a drawing's page. `text` puts it into the note's text, with `page` if that
+    /// was only on the screen so far. `known` is the note as it was last read, for one that's gone for
+    /// good. Returns the new note's id, and the new id of each of its files.
+    func savePageNameInNewNote(
+        of known: DecryptedNote, adding page: (png: Data, filename: String)?,
+        text: (_ content: String, _ page: AttachmentRef?) -> String
+    ) throws -> (noteId: String, newFileIds: [String: String], page: AttachmentRef?) {
+        guard !isReKeying else { throw AppStateError.vaultBusy }
+        guard let noteRepo, let attachmentRepo, let key = keyManager.masterKey else { throw AppStateError.notInitialised }
+        let stored = try noteRepo.get(id: known.id, key: key)
+        let note = stored ?? known
+        var (newFileIds, added): ([String: String], AttachmentRef?) = ([:], nil)
+        let made = try Self.withCopiedFiles(of: note, in: attachmentRepo, key: key) { attachments, newIds in
+            newFileIds = newIds
+            added = try page.map {
+                try Self.storeEncryptedAttachment(
+                    $0.png, filename: $0.filename, mimeType: DrawingFile.mimeType, key: key, in: attachmentRepo
+                )
+            }
+            do {
+                return try noteRepo.create(
+                    content: NoteCombining.content(text(note.content, added), followingCopies: newIds), tags: note.tags,
+                    copying: note, attachments: attachments + (added.map { [$0] } ?? []), key: key
+                )
+            } catch {
+                if let added { try? attachmentRepo.deleteBlob(id: added.data) }
+                throw error
+            }
+        }
+        goOn(in: made, after: NoteEditorFields(note: note), newFileIds: newFileIds, isReadOnly: stored.map { !$0.deleted } ?? false)
+        return (made.id, newFileIds, added)
+    }
+
     /// Add what was picked, pasted or dropped. One that can't go in doesn't stop
     /// the rest, and any copy made on the way in is gone when this returns.
     ///

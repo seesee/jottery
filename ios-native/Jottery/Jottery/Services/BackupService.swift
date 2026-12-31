@@ -142,9 +142,16 @@ enum BackupService {
         let contentHash: String?
         let parentHash: String?
         let hashChain: [String]?
-        /// Kept for the web client, which restores a backup as it stands.
-        /// Restoring here always queues the note for a push.
+        /// Whether it had a change no server had accepted. It still has after a
+        /// restore. Builds before 1.5.0 didn't say.
         let needsSync: Bool?
+        // Sealed sync's, and left out when there's nothing to say.
+        let onlyBinned: Bool?
+        /// `NoteRecord.deletedElsewhere`
+        let deletionHeld: Bool?
+        /// `NoteRecord.syncHash`
+        let serverHash: String?
+        let extra: String?
 
         init(record: NoteRecord) {
             id = record.id
@@ -170,6 +177,10 @@ enum BackupService {
             parentHash = record.parentHash
             hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
             needsSync = record.needsSync
+            onlyBinned = record.onlyBinned ? true : nil
+            deletionHeld = record.deletedElsewhere ? true : nil
+            serverHash = record.syncHash
+            extra = record.extra
         }
 
         /// Web notes leave out what they don't use, and old iOS backups hold
@@ -199,6 +210,10 @@ enum BackupService {
             parentHash = try container.decodeIfPresent(String.self, forKey: .parentHash)
             hashChain = try container.decodeArrayOrJSONString(String.self, forKey: .hashChain)
             needsSync = try container.decodeIfPresent(Bool.self, forKey: .needsSync)
+            onlyBinned = container.decodeIfReadable(Bool.self, forKey: .onlyBinned)
+            deletionHeld = container.decodeIfReadable(Bool.self, forKey: .deletionHeld)
+            serverHash = container.decodeIfReadable(String.self, forKey: .serverHash)
+            extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
 
@@ -208,7 +223,10 @@ enum BackupService {
     }
 
     struct BackupVersion: Codable {
+        /// Always `<noteId>:<version>`: released clients look a version up by it.
         let versionKey: String
+        /// The version's own key in the vault, if that's another.
+        let versionId: String?
         let noteId: String
         let version: Int
         let createdAt: String
@@ -223,11 +241,14 @@ enum BackupService {
         let reason: String?
         let contentHash: String?
         let parentHash: String?
+        let extra: String?
 
-        init(record: NoteVersionRecord) {
-            versionKey = record.versionKey
+        /// `number` is one that no other version of the note has in this backup.
+        init(record: NoteVersionRecord, number: Int) {
+            versionKey = "\(record.noteId):\(number)"
+            versionId = record.versionKey == versionKey ? nil : record.versionKey
             noteId = record.noteId
-            version = record.version
+            version = number
             createdAt = record.createdAt
             syncedAt = record.syncedAt
             content = record.content
@@ -240,11 +261,13 @@ enum BackupService {
             reason = record.reason
             contentHash = record.contentHash
             parentHash = record.parentHash
+            extra = record.extra
         }
 
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             versionKey = try container.decode(String.self, forKey: .versionKey)
+            versionId = container.decodeIfReadable(String.self, forKey: .versionId)
             noteId = try container.decode(String.self, forKey: .noteId)
             version = try container.decode(Int.self, forKey: .version)
             createdAt = try container.decode(String.self, forKey: .createdAt)
@@ -259,6 +282,7 @@ enum BackupService {
             reason = try container.decodeIfPresent(String.self, forKey: .reason)
             contentHash = try container.decodeIfPresent(String.self, forKey: .contentHash)
             parentHash = try container.decodeIfPresent(String.self, forKey: .parentHash)
+            extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
 
@@ -274,6 +298,11 @@ enum BackupService {
         let deletedAt: String?
         let version: Int
         let needsSync: Bool?
+        let contentHash: String?
+        let parentHash: String?
+        let hashChain: [String]?
+        let serverHash: String?
+        let extra: String?
 
         init(record: SavedSearchRepository.SavedSearchRecord) {
             id = record.id
@@ -287,6 +316,31 @@ enum BackupService {
             deletedAt = record.deletedAt
             version = record.version
             needsSync = record.needsSync
+            serverHash = record.syncHash
+            contentHash = record.contentHash
+            parentHash = record.parentHash
+            hashChain = record.hashChain.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+            extra = record.extra
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(String.self, forKey: .id)
+            name = try container.decode(String.self, forKey: .name)
+            query = try container.decode(String.self, forKey: .query)
+            order = try container.decode(Int.self, forKey: .order)
+            createdAt = try container.decode(String.self, forKey: .createdAt)
+            modifiedAt = try container.decode(String.self, forKey: .modifiedAt)
+            syncedAt = try container.decodeIfPresent(String.self, forKey: .syncedAt)
+            deleted = try container.decode(Bool.self, forKey: .deleted)
+            deletedAt = try container.decodeIfPresent(String.self, forKey: .deletedAt)
+            version = try container.decode(Int.self, forKey: .version)
+            needsSync = try container.decodeIfPresent(Bool.self, forKey: .needsSync)
+            contentHash = container.decodeIfReadable(String.self, forKey: .contentHash)
+            parentHash = container.decodeIfReadable(String.self, forKey: .parentHash)
+            hashChain = container.decodeIfReadable([String].self, forKey: .hashChain)
+            serverHash = container.decodeIfReadable(String.self, forKey: .serverHash)
+            extra = container.decodeIfReadable(String.self, forKey: .extra)
         }
     }
 
@@ -315,16 +369,14 @@ enum BackupService {
         // version they restore to the server, where those must never go.
         let database = noteRepo.db.dbPool
         let noteIds = try database.read { try String.fetchAll($0, sql: "SELECT id FROM notes") }
-        let versionKeys = try database.read { try String.fetchAll($0, sql: """
-            SELECT version_key FROM note_versions WHERE NOT \(NoteVersionRecord.isDeviceLocalSQL)
-        """) }
+        let versions = try database.read(numberedVersions)
         let leftOut = try database.read(blobsOnlyDeviceLocalVersionsNeed)
         let blobIds = try attachmentRepo.listBlobIds().filter { !leftOut.contains($0) }
         let savedSearches = try savedSearchRepo.db.dbPool.read {
             try SavedSearchRepository.SavedSearchRecord.fetchAll($0)
         }
 
-        let total = noteIds.count + versionKeys.count + blobIds.count + savedSearches.count
+        let total = noteIds.count + versions.count + blobIds.count + savedSearches.count
         var completed = 0
         func advance(by count: Int) {
             completed += count
@@ -377,14 +429,20 @@ enum BackupService {
         }
         try flushAttachments()
 
-        for (index, start) in stride(from: 0, to: versionKeys.count, by: versionBatchSize).enumerated() {
+        var versionCount = 0
+        for (index, start) in stride(from: 0, to: versions.count, by: versionBatchSize).enumerated() {
             try Task.checkCancellation()
             try autoreleasepool {
-                let keys = versionKeys[start..<min(start + versionBatchSize, versionKeys.count)]
-                let records = try database.read { try NoteVersionRecord.filter(keys: Array(keys)).fetchAll($0) }
-                let items = records.map { BackupVersion(record: $0) }
+                let batch = versions[start..<min(start + versionBatchSize, versions.count)]
+                let records = try database.read { try NoteVersionRecord.filter(keys: batch.map(\.key)).fetchAll($0) }
+                let byKey = Dictionary(uniqueKeysWithValues: records.map { ($0.versionKey, $0) })
+                // In the order they're stored, which decides between two of one time
+                let items = batch.compactMap { version in
+                    byKey[version.key].map { BackupVersion(record: $0, number: version.number) }
+                }
                 try writer.append(type: "versions", index: index, count: items.count, data: encryptBatch(items, key: key))
-                advance(by: keys.count)
+                versionCount += items.count
+                advance(by: batch.count)
             }
         }
 
@@ -408,11 +466,43 @@ enum BackupService {
         let summary = BackupSummary(
             notes: noteIds.count,
             attachments: attachmentCount,
-            versions: versionKeys.count,
+            versions: versionCount,
             savedSearches: savedSearches.count
         )
         try writer.finish(summary: summary)
         return summary
+    }
+
+    /// The versions that go into a backup, each with a number that no other version
+    /// of its note has there. In the vault two can share one, as devices number them
+    /// on their own, but web up to 1.6.2 gives up a whole restore over it and the TUI
+    /// leaves one out. The one whose key is made from the number keeps it, or else
+    /// the first. The others get the next that's free, the note's own not being so.
+    private static func numberedVersions(in db: Database) throws -> [(key: String, number: Int)] {
+        struct Slot: Hashable {
+            let noteId: String
+            var number: Int
+        }
+        let versions = try Row.fetchAll(db, sql: """
+            SELECT version_key, note_id, version FROM note_versions
+            WHERE NOT \(NoteVersionRecord.isDeviceLocalSQL) ORDER BY rowid
+        """).map { (key: $0["version_key"] as String, slot: Slot(noteId: $0["note_id"], number: $0["version"])) }
+
+        var holders: [Slot: String] = [:]
+        for (key, slot) in versions where holders[slot] == nil || key == "\(slot.noteId):\(slot.number)" {
+            holders[slot] = key
+        }
+        var taken = Set(holders.keys)
+        for row in try Row.fetchAll(db, sql: "SELECT id, version FROM notes") {
+            taken.insert(Slot(noteId: row["id"], number: row["version"]))
+        }
+        return versions.map { key, slot in
+            guard holders[slot] != key else { return (key, slot.number) }
+            var free = slot
+            // Numbers come from other devices, so one may be the largest there is
+            while !taken.insert(free).inserted { free.number = free.number == .max ? 0 : free.number + 1 }
+            return (key, free.number)
+        }
     }
 
     /// Files that nothing in the backup would refer to. Ids are UUIDs, so a
@@ -515,6 +605,8 @@ enum BackupService {
         }
 
         var result = RestoreResult()
+        var versionIds = Set<String>()
+        var restoredFiles = Set<String>()
         for (position, range) in index.elements.enumerated() {
             try Task.checkCancellation()
             try autoreleasepool {
@@ -522,9 +614,11 @@ enum BackupService {
                 switch record.type {
                 case "notes":
                     var records: [NoteRecord] = []
+                    var unsent = Set<String>()
                     for item in try decryptItems(record.data, as: BackupNote.self, key: backupKey, result: &result) {
                         do {
                             records.append(try reEncrypted(item, from: backupKey, to: currentKey))
+                            if item.needsSync == true { unsent.insert(item.id) }
                         } catch {
                             Log.debug("[Backup] Skipping note \(item.id): \(error)")
                             result.skipped += 1
@@ -532,14 +626,16 @@ enum BackupService {
                     }
                     // A batch goes in whole or not at all, and restoring again
                     // after a failure picks up what's missing.
-                    let written = try noteRepo.restore(records)
+                    let written = try noteRepo.restore(records, unsent: unsent, key: currentKey)
                     result.notes += written.restored
                     result.keptNewer += written.keptNewer
 
                 case "attachments":
                     for item in try decryptItems(record.data, as: BackupAttachment.self, key: backupKey, result: &result) {
                         do {
-                            try restoreAttachment(item, from: backupKey, to: currentKey, repo: attachmentRepo)
+                            if try restoreAttachment(item, from: backupKey, to: currentKey, repo: attachmentRepo) {
+                                restoredFiles.insert(item.id)
+                            }
                         } catch {
                             Log.debug("[Backup] Skipping attachment blob \(item.id): \(error)")
                             result.skipped += 1
@@ -551,7 +647,12 @@ enum BackupService {
                         do {
                             // Numbers aren't unique across clients, so one that's
                             // here may be another state. It stays, as in a pull.
-                            try versionRepo.insertIfAbsent(reEncrypted(item, from: backupKey, to: currentKey))
+                            var version = try reEncrypted(item, from: backupKey, to: currentKey)
+                            if let id = item.versionId, NoteVersionRecord.isKey(id, ofVersionOf: item.noteId),
+                               versionIds.insert(id).inserted {
+                                version.versionKey = id
+                            }
+                            try versionRepo.insertIfAbsent(version)
                         } catch {
                             Log.debug("[Backup] Skipping version \(item.versionKey): \(error)")
                             result.skipped += 1
@@ -561,7 +662,7 @@ enum BackupService {
                 case "saved_searches":
                     for item in try decryptItems(record.data, as: BackupSavedSearch.self, key: backupKey, result: &result) {
                         do {
-                            try savedSearchRepo.insertOrReplace(record: reEncrypted(item, from: backupKey, to: currentKey))
+                            try savedSearchRepo.restore(reEncrypted(item, from: backupKey, to: currentKey), key: currentKey)
                         } catch {
                             Log.debug("[Backup] Skipping saved search \(item.id): \(error)")
                             result.skipped += 1
@@ -584,6 +685,8 @@ enum BackupService {
             progress?(Progress(completed: position + 1, total: index.elements.count))
         }
 
+        // Only now is everything here that can name one
+        try attachmentRepo.removeUnnamed(restored: restoredFiles, key: currentKey)
         return result
     }
 
@@ -673,6 +776,10 @@ enum BackupService {
         // Its time in the bin starts here. Without one the purge never sees it,
         // and the date in the file isn't this device's to go by.
         record.localDeletedAt = note.deleted ? Date().iso8601 : nil
+        record.onlyBinned = note.onlyBinned ?? false
+        record.deletedElsewhere = note.deletionHeld ?? false
+        record.syncHash = acceptedHash(note.serverHash, own: note.contentHash, needsSync: note.needsSync)
+        record.extra = reEncryptedExtra(note.extra, from: backupKey, to: currentKey)
         return record
     }
 
@@ -692,14 +799,16 @@ enum BackupService {
             color: version.color,
             reason: version.reason ?? "backup-restore",
             contentHash: version.contentHash,
-            parentHash: version.parentHash
+            parentHash: version.parentHash,
+            extra: reEncryptedExtra(version.extra, from: backupKey, to: currentKey)
         )
     }
 
     private static func reEncrypted(
         _ search: BackupSavedSearch, from backupKey: SymmetricKey, to currentKey: SymmetricKey
     ) throws -> SavedSearchRepository.SavedSearchRecord {
-        SavedSearchRepository.SavedSearchRecord(
+        let hashChain = try search.hashChain.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        return SavedSearchRepository.SavedSearchRecord(
             id: search.id,
             name: try reEncrypted(search.name, from: backupKey, to: currentKey),
             query: try reEncrypted(search.query, from: backupKey, to: currentKey),
@@ -710,14 +819,44 @@ enum BackupService {
             deleted: search.deleted,
             deletedAt: search.deletedAt,
             version: search.version,
-            needsSync: true
+            needsSync: true,
+            contentHash: search.contentHash,
+            parentHash: search.parentHash,
+            hashChain: hashChain,
+            syncHash: acceptedHash(search.serverHash, own: search.contentHash, needsSync: search.needsSync),
+            extra: reEncryptedExtra(search.extra, from: backupKey, to: currentKey)
         )
+    }
+
+    /// The last hash a server accepted of an item, nil if the backup doesn't say. Web
+    /// leaves an old one behind once nothing is unsent, when it's the item's own.
+    ///
+    /// That is no proof that a server accepted the item: released web also clears
+    /// `needsSync` on a note that the server refused, for as long as it's in a conflict,
+    /// and the backup doesn't tell such a note from one that was accepted.
+    private static func acceptedHash(_ serverHash: String?, own: String?, needsSync: Bool?) -> String? {
+        guard serverHash != nil, needsSync == false else { return serverHash }
+        return own
     }
 
     /// Text encrypted with `backupKey`, encrypted with `currentKey` instead.
     private static func reEncrypted(_ stored: String, from backupKey: SymmetricKey, to currentKey: SymmetricKey) throws -> String {
         let plaintext = try CryptoService.decryptText(CryptoService.parseEncryptedJSON(stored), key: backupKey)
         return try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(plaintext, key: currentKey))
+    }
+
+    /// Fields nobody here knows aren't worth losing the item for, so they're left
+    /// out if they can't be read.
+    private static func reEncryptedExtra(
+        _ stored: String?, from backupKey: SymmetricKey, to currentKey: SymmetricKey
+    ) -> String? {
+        guard let stored else { return nil }
+        do {
+            return try ExtraFields.seal(ExtraFields.open(stored, key: backupKey), key: currentKey)
+        } catch {
+            Log.debug("[Backup] Leaving out an item's unknown fields: \(error)")
+            return nil
+        }
     }
 
     /// Note tags as a backup holds them, in this client's storage form. The web
@@ -741,25 +880,27 @@ enum BackupService {
             .filter { !$0.isEmpty }
     }
 
-    /// Refs as JSON for the database, with their filenames moved to `currentKey`.
+    /// Refs as JSON for the database, with what's encrypted in them moved to `currentKey`.
     private static func reEncrypted(_ refs: [AttachmentRef], from backupKey: SymmetricKey, to currentKey: SymmetricKey) throws -> String {
         var moved = refs
         for index in moved.indices {
             let name = AttachmentFilename.display(stored: refs[index].filename, key: backupKey)
             moved[index].filename = try AttachmentFilename.encrypted(name, key: currentKey)
+            moved[index].extra = reEncryptedExtra(refs[index].extra, from: backupKey, to: currentKey)
         }
         return String(decoding: try JSONEncoder().encode(moved), as: UTF8.self)
     }
 
+    /// Returns whether it wasn't here yet.
     private static func restoreAttachment(
         _ attachment: BackupAttachment,
         from backupKey: SymmetricKey,
         to currentKey: SymmetricKey,
         repo: AttachmentRepository
-    ) throws {
+    ) throws -> Bool {
         // Ids are never reused for different contents, so nothing would change,
         // and the server would be sent a blob it already has.
-        guard try !repo.hasBlob(id: attachment.id) else { return }
+        guard try !repo.hasBlob(id: attachment.id) else { return false }
         guard let blob = Data(base64Encoded: attachment.blob) else { throw BackupError.invalidFormat }
         let encrypted = try CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self))
         let plaintext = try CryptoService.decrypt(encrypted, key: backupKey)
@@ -768,6 +909,7 @@ enum BackupService {
             id: attachment.id, mimeType: "",
             size: plaintext.count, data: Data(reEncrypted.utf8)
         )
+        return true
     }
 
     /// The key the header leads to from `password`, or nil if it leads nowhere.
@@ -816,7 +958,7 @@ enum BackupService {
     // MARK: - JWE Compact Encryption
 
     /// Encrypt an array of Codable items: JSON → zlib → AES-256-GCM → JWE compact.
-    private static func encryptBatch<T: Encodable>(_ items: [T], key: SymmetricKey) throws -> String {
+    static func encryptBatch<T: Encodable>(_ items: [T], key: SymmetricKey) throws -> String {
         let jsonData = try JSONEncoder().encode(items)
         let compressed = try compress(jsonData)
         return try jweEncrypt(compressed, key: key)
@@ -844,7 +986,7 @@ enum BackupService {
     }
 
     /// Decrypt a JWE compact string to raw data (for key verification).
-    private static func decryptBatchRaw(_ jwe: String, key: SymmetricKey) throws -> Data {
+    static func decryptBatchRaw(_ jwe: String, key: SymmetricKey) throws -> Data {
         let compressed = try jweDecrypt(jwe, key: key)
         return try decompress(compressed)
     }
@@ -1053,6 +1195,11 @@ private func decodedRefs(_ json: String) -> [AttachmentRef] {
 }
 
 private extension KeyedDecodingContainer {
+
+    /// A newer field, that counts as absent if it isn't what's expected here.
+    func decodeIfReadable<T: Decodable>(_ type: T.Type, forKey key: Key) -> T? {
+        (try? decodeIfPresent(type, forKey: key)) ?? nil
+    }
 
     /// Web backups hold an array here. Old iOS backups hold it as JSON in a string.
     func decodeArrayOrJSONString<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> [T]? {

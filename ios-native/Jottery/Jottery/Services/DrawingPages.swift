@@ -73,6 +73,11 @@ final class DrawingPages {
     @ObservationIgnored private var placeholder = ""
     /// By the id of an attachment made for a page, the id of that page.
     @ObservationIgnored private var made: [String: String] = [:]
+    /// The note as it was last read.
+    @ObservationIgnored private var lastRead: DecryptedNote?
+    /// By page, where it is in a new note, made as this one couldn't be changed any more: the note, and
+    /// the page's attachment there.
+    @ObservationIgnored private var elsewhere: [String: (noteId: String, attachmentId: String)] = [:]
     /// A page's name as it's being typed, until it's saved.
     private var typed: (page: String, name: String)?
     @ObservationIgnored private var registration: PendingSaves.Cancellation?
@@ -150,7 +155,9 @@ final class DrawingPages {
                 follow: { self.follow($0) },
                 nameAsListed: { try self.writeId(asListed: $0) },
                 insert: { self.insert(shown, in: $0, attachmentId: $1, beside: $2) },
-                label: { shown.label.isEmpty ? Self.defaultTitle(on: self.now()) : shown.label }
+                label: { shown.label.isEmpty ? Self.defaultTitle(on: self.now()) : shown.label },
+                elsewhere: { self.placeElsewhere(ofPage: shown.id) },
+                isElsewhere: { self.elsewhere[shown.id] = ($0, $1) }
             )
         )
         shown.target = target
@@ -251,11 +258,13 @@ final class DrawingPages {
         // First, as the note is read again on the way
         pages[index].label = label
         do {
-            if let shown, shown.id == id, let target = shown.target {
-                // What is drawn on the canvas goes to the same place later
-                _ = try target.save(blank)
-            } else if let opening = opening(of: index) {
-                _ = try opening.target.save(blank)
+            // What is drawn on the canvas goes to the same place later
+            let onCanvas = shown.flatMap { $0.id == id ? $0.target : nil }
+            let saved = try (onCanvas ?? opening(of: index)?.target)?.save(blank)
+            // Locked at the last moment, or deleted
+            if case .newNote = saved {
+                let isDeleted = (try? appState.storedNote(id: noteId))?.deleted ?? true
+                appState.reportWhenSeen(isDeleted ? L.editorDeletedSavedAsNew : L.editorReadOnlySavedAsNew)
             }
         } catch {
             if let index = self.index(of: id), pages[index].isNew { pages[index].label = "" }
@@ -271,9 +280,10 @@ final class DrawingPages {
         return page(id)?.label ?? ""
     }
 
-    /// Keep what is typed, to be saved with `saveName()`, or before the vault locks.
+    /// Keep what is typed, to be saved with `saveName()`, or before the vault locks. If the note can't be
+    /// changed any more, the field is about to go, so it's saved now.
     func typeName(_ name: String, forPage id: String) {
-        guard !isReadOnly else { return }
+        defer { if isReadOnly { saveName() } }
         if let typed, typed.page != id { saveName() }
         typed = (id, name)
         if registration == nil {
@@ -281,21 +291,95 @@ final class DrawingPages {
         }
     }
 
+    /// If another device has locked, archived or deleted the note since, the name goes into a new one.
     /// False if it couldn't be saved, which the user is told. It's still in the field then.
     @discardableResult
     func saveName() -> Bool {
         guard let typed else { return true }
         do {
-            if !isReadOnly, let index = index(of: typed.page) { try renamePage(at: index, label: typed.name) }
-        } catch where !(error is NoteRepository.ReplaceAttachmentError) {
+            do {
+                if let index = index(of: typed.page) { try renamePage(at: index, label: typed.name) }
+                // Or it's only now that this hears of it
+                guard index(of: typed.page) != nil else { throw NoteRepository.ReplaceAttachmentError.attachmentNotFound }
+            } catch let error as NoteRepository.ReplaceAttachmentError where error != .attachmentNotFound {
+                try saveNameInNewNote(typed.name, ofPage: typed.page)
+            }
+        } catch NoteRepository.ReplaceAttachmentError.attachmentNotFound {
+            // The page is gone, so there will be no other time
+            if !typed.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                appState.reportWhenSeen(L.drawingNameNotSaved)
+            }
+        } catch {
             Log.debug("[Drawing] page not renamed: \(error)")
             appState.reportWhenSeen(L.errorCouldntSaveNote)
             return false
-        } catch {
-            // The note can't be changed any more, so there will be no other time
         }
         stopTyping()
         return true
+    }
+
+    private func saveNameInNewNote(_ name: String, ofPage id: String) throws {
+        // What else was typed goes first, into the same one
+        guard appState.saveEditorEdits(toNotes: [noteId]) else { throw OpenDrawing.Failure.textNotSaved }
+        refresh()
+        guard let index = index(of: id), let lastRead else { throw NoteRepository.ReplaceAttachmentError.attachmentNotFound }
+        // It may have been unlocked again
+        if !isReadOnly, try appState.storedNote(id: noteId) != nil { return try renamePage(at: index, label: name) }
+        let page = pages[index]
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty, label != page.label else { return }
+
+        let new = try appState.editInNewNote.flatMap { made in
+            try made.edit.noteId == noteId && isEditable(made.id) ? (id: made.id, newFileIds: made.newFileIds) : nil
+        }
+        if let new { arePages(in: new.id, newFileIds: new.newFileIds) }
+        if let there = placeElsewhere(ofPage: id) {
+            return try appState.editDrawingNote(there.noteId) { content, listed in
+                (DrawingNoteText.renaming(content, attachmentId: there.attachment.id, label: label), listed)
+            }
+        }
+        if let attachmentId = page.attachmentId {
+            let made = try appState.savePageNameInNewNote(of: lastRead, adding: nil) { content, _ in
+                DrawingNoteText.renaming(content, attachmentId: attachmentId, label: label)
+            }
+            return arePages(in: made.noteId, newFileIds: made.newFileIds)
+        }
+        let blank = (png: try DrawingFile.blank(), filename: DrawingFile.newName(on: now(), calendar: .current))
+        if let new {
+            let added = try appState.addDrawing(blank.png, named: blank.filename, to: new.id) { content, _, page in
+                DrawingNoteText.appending(content, label: label, attachmentId: page.id)
+            }.added
+            elsewhere[id] = (new.id, added.id)
+            return
+        }
+        let named = Shown(page: page, previous: idsBefore(id))
+        named.label = label
+        let made = try appState.savePageNameInNewNote(of: lastRead, adding: blank) { content, new in
+            new.map { self.insert(named, in: content, attachmentId: $0.id, beside: nil) } ?? content
+        }
+        arePages(in: made.noteId, newFileIds: made.newFileIds)
+        elsewhere[id] = made.page.map { (made.noteId, $0.id) }
+    }
+
+    /// A new note has all these pages, but for those that are only on the screen. One that was drawn on has
+    /// its strokes in a note of its own, and stays there.
+    private func arePages(in noteId: String, newFileIds: [String: String]) {
+        for page in pages {
+            guard let id = page.attachmentId, placeElsewhere(ofPage: page.id) == nil else { continue }
+            elsewhere[page.id] = (noteId, newFileIds[id] ?? id)
+        }
+    }
+
+    private func isEditable(_ noteId: String) throws -> Bool {
+        try appState.storedNote(id: noteId).map { !$0.deleted && !$0.locked && !$0.archived } ?? false
+    }
+
+    /// Nil if the page is in no other note, or that can't be changed any more either.
+    private func placeElsewhere(ofPage id: String) -> (noteId: String, attachment: AttachmentRef)? {
+        guard let place = elsewhere[id], let note = try? appState.storedNote(id: place.noteId),
+              !note.deleted, !note.locked, !note.archived else { return nil }
+        let attachmentId = appState.replacedAttachments(ofNote: note.id)[place.attachmentId] ?? place.attachmentId
+        return DrawingFile.attachment(attachmentId, in: note.attachments).map { (note.id, $0) }
     }
 
     private func stopTyping() {
@@ -319,7 +403,9 @@ final class DrawingPages {
     /// The note is this now.
     func follow(_ note: DecryptedNote) {
         guard note.id == noteId else { return }
+        lastRead = note
         isReadOnly = note.locked || note.archived || note.deleted
+        if !isReadOnly { elsewhere = [:] }
 
         let before = pages
         let currentIndex = current
@@ -391,7 +477,7 @@ final class DrawingPages {
     private func successor(of attachmentId: String, in note: DecryptedNote) -> String {
         let id = attachmentId.lowercased()
         // This one is known for sure, unless it was put beside another
-        if let shown, let saved = shown.target?.attachment?.id.lowercased(),
+        if let shown, shown.target?.isElsewhere != true, let saved = shown.target?.attachment?.id.lowercased(),
            shown.attachmentId?.lowercased() == id, saved != id, made[saved] == nil { return saved }
         guard DrawingFile.attachment(id, in: note.attachments) == nil,
               let old = DrawingFile.attachment(attachmentId, in: attachments) else { return id }

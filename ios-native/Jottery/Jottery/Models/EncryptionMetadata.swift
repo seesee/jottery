@@ -39,13 +39,19 @@ struct EncryptionMetadata: Codable, FetchableRecord, PersistableRecord {
         Data(base64Encoded: salt)
     }
 
-    /// Create metadata for a new vault.
+    /// Whether the vault had the same password when `other` was read, and the same key: a change of
+    /// either makes a new salt.
+    func hasSameLock(as other: EncryptionMetadata) -> Bool {
+        salt == other.salt && deviceSalt == other.deviceSalt
+    }
+
     /// The stored count as key derivation takes it, or nil if the row is
     /// damaged: a negative number or one past 32 bits would otherwise trap.
     var iterationCount: UInt32? {
         UInt32(exactly: iterations)
     }
 
+    /// Create metadata for a new vault.
     static func new(salt: Data, iterations: UInt32, verification: String) -> EncryptionMetadata {
         EncryptionMetadata(
             salt: salt.base64EncodedString(),

@@ -12,7 +12,7 @@ struct ImportDeletedTests {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-import-deleted-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try DatabaseManager(path: dir.appendingPathComponent("test.db").path)
+        let db = try TestFolder.database(in: dir)
         let noteRepo = NoteRepository(db: db, versionRepo: VersionRepository(db: db))
         return (noteRepo, AttachmentRepository(db: db), SymmetricKey(data: Data(repeating: 7, count: 32)))
     }
