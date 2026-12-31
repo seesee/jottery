@@ -31,8 +31,13 @@ fn stay_away(app: &mut App) {
 
 /// One note, open, with a text that `$EDITOR` left there and a tag that was typed
 fn with_a_note_open() -> Vault {
+    with_a_note_open_that_was(|_| {})
+}
+
+fn with_a_note_open_that_was(before: fn(&mut Note)) -> Vault {
     let mut vault = Vault::empty();
     let mut note = Note::new("As stored".to_string());
+    before(&mut note);
     note.syntax_language = SyntaxLanguage::Python;
     vault.notes().create(&note, &vault.key).unwrap();
     vault.select(&note.id);
@@ -234,6 +239,22 @@ fn a_text_for_a_note_that_was_locked_or_archived_meanwhile_goes_into_a_new_one()
                     assert!(new[0].needs_sync, "{name}");
                 }
             }
+        }
+    }
+}
+
+/// Whoever opens an archived note sees that it is, and means that one
+#[test]
+fn a_text_for_a_note_that_was_archived_when_it_was_opened_stays_in_it() {
+    for is_joined in [false, true] {
+        for (how, end) in ENDS {
+            let mut vault = with_a_note_open_that_was(archive);
+            if is_joined {
+                vault.join(1);
+            }
+            assert_eq!(end(&mut vault.app), None, "{how}, joined: {is_joined}");
+            let states: Vec<_> = all_stored(&vault).into_iter().map(|note| (note.content, note.tags.join(" "), note.archived)).collect();
+            assert_eq!(states, [("Typed for an hour".to_string(), "new".to_string(), true)], "{how}, joined: {is_joined}");
         }
     }
 }
