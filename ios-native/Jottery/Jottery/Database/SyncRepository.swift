@@ -199,6 +199,16 @@ struct SyncRepository: Sendable {
         }
     }
 
+    /// It's on the server. One saved since then, by another password change, still waits.
+    func forgetPendingWrappedKey(_ blob: String, ifStill connection: Int) throws {
+        try write(ifStill: connection) { db in
+            try db.execute(
+                sql: "UPDATE sync_metadata SET pending_wrapped_key = NULL WHERE id = 1 AND pending_wrapped_key = ?",
+                arguments: [blob]
+            )
+        }
+    }
+
     // MARK: - Per-Note Sync Metadata
 
     // MARK: - Deletions

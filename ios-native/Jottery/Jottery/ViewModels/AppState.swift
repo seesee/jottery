@@ -753,7 +753,8 @@ final class AppState {
                 await EnvelopeService.tryEnvelopeSetup(
                     appState: self,
                     password: password,
-                    masterKey: key
+                    masterKey: key,
+                    vault: metadata
                 )
             }
         }
@@ -1157,13 +1158,20 @@ final class AppState {
     /// entered in response to `needsNotesPasswordForAccountKey`. Runs the same
     /// envelope setup as a password unlock, so an existing server key is never
     /// overwritten.
-    func publishMissingAccountKey(password: String) async -> AccountKeyPublishResult {
+    ///
+    /// Connecting a device publishes its key with this too, with a client of its own: the password was typed
+    /// before the server was asked, so it's checked again.
+    func publishMissingAccountKey(password: String, syncClient: SyncClient? = nil) async -> AccountKeyPublishResult {
+        // As read before the password is checked, so that a change during that is noticed
+        guard let vault = try? encryptionRepo?.get() else { return .failed }
         guard await verifyVaultPassword(password) else { return .wrongPassword }
         guard let masterKey = keyManager.masterKey else { return .failed }
         let ok = await EnvelopeService.tryEnvelopeSetup(
             appState: self,
             password: password,
-            masterKey: masterKey
+            masterKey: masterKey,
+            syncClient: syncClient,
+            vault: vault
         )
         guard ok else { return .failed }
         needsNotesPasswordForAccountKey = false
@@ -2682,6 +2690,7 @@ final class AppState {
         guard let encryptionRepo else {
             throw AppStateError.notInitialised
         }
+        guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let metadata = try encryptionRepo.get() else {
             throw AppStateError.noVault
         }
@@ -2720,8 +2729,10 @@ final class AppState {
             try EnvelopeService.changePasswordLocal(
                 encryptionRepo: encryptionRepo,
                 newPassword: newPassword,
-                masterKeyData: masterKeyData
+                masterKeyData: masterKeyData,
+                replacing: metadata
             )
+            pendingAccountKeyMerge?.notesPassword = newPassword
 
             // Synchronous: update biometric key if enabled (master key unchanged)
             if keyManager.isBiometricEnabled {
@@ -2733,12 +2744,14 @@ final class AppState {
             if settings.syncEnabled, let syncRepo {
                 let dataForServer = masterKeyData
                 let syncClient = self.syncClient
+                let changed = try encryptionRepo.get()
                 Task {
                     let uploaded = await EnvelopeService.changePasswordServer(
                         syncRepo: syncRepo,
                         syncClient: syncClient,
                         newPassword: newPassword,
-                        masterKeyData: dataForServer
+                        masterKeyData: dataForServer,
+                        isCurrent: { changed.flatMap { (try? encryptionRepo.get())?.hasSameLock(as: $0) } != false }
                     )
                     if !uploaded { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
                 }
@@ -2781,19 +2794,22 @@ final class AppState {
             var newMetadata = metadata
             newMetadata.salt = newSalt.base64EncodedString()
             newMetadata.verification = verificationJSON
-            try await performReKey(to: newKey) { [newMetadata] in
+            try await performReKey(of: metadata, to: newKey) { [newMetadata] in
                 try VaultReKeyService.reKey(
                     database: db, from: currentKey, to: newKey, newMetadata: newMetadata
                 )
             }
 
+            pendingAccountKeyMerge?.notesPassword = newPassword
+
             // Try envelope migration after legacy password change
             if settings.syncEnabled {
-                Task {
+                Task { [newMetadata] in
                     await EnvelopeService.tryEnvelopeSetup(
                         appState: self,
                         password: newPassword,
-                        masterKey: newKey
+                        masterKey: newKey,
+                        vault: newMetadata
                     )
                 }
             }
@@ -2822,7 +2838,7 @@ final class AppState {
         let newMetadata = try await Task.detached(priority: .userInitiated) {
             try EnvelopeService.envelopeMetadata(for: newKeyData, localPassword: notesPassword, current: current)
         }.value
-        let summary = try await performReKey(to: newKey) {
+        let summary = try await performReKey(of: current, to: newKey) {
             try VaultReKeyService.reKey(database: db, from: oldKey, to: newKey, newMetadata: newMetadata)
         }
         Log.debug("[ReKey] Vault moved to a new master key: \(summary)")
@@ -2834,8 +2850,12 @@ final class AppState {
     /// re-key commits would be under the wrong key: pushing old ciphertext and
     /// clearing the "needs sync" flag the re-key just set, or writing pulled
     /// tags under the old key. Sync is restarted afterwards on the new key.
+    ///
+    /// `vault` is what the new metadata was made from. If the vault has got another password or key since,
+    /// nothing changes.
     @discardableResult
     private func performReKey(
+        of vault: EncryptionMetadata,
         to newKey: SymmetricKey,
         _ reKey: @escaping @Sendable () throws -> VaultReKeyService.Summary
     ) async throws -> VaultReKeyService.Summary {
@@ -2844,12 +2864,15 @@ final class AppState {
             if syncWasRunning { setupSync() }
             throw AppStateError.syncBusy
         }
+        guard !isReKeying, let encryptionRepo else { throw AppStateError.vaultBusy }
+        // From here on, the account's key isn't set up either (`EnvelopeService.tryEnvelopeSetup`)
         isReKeying = true
         let summary: VaultReKeyService.Summary
         do {
             // Every note and blob, so never on the main thread.
             summary = try await Task.detached(priority: .userInitiated) { [willReKey] in
                 await willReKey?()
+                guard try encryptionRepo.get()?.hasSameLock(as: vault) == true else { throw AppStateError.vaultBusy }
                 return try reKey()
             }.value
         } catch {
@@ -2966,7 +2989,8 @@ enum AccountKeyNotice: Equatable {
 /// held only while the user is asked whether to move the vault onto the key.
 struct PendingAccountKeyMerge {
     let accountKey: Data
-    let notesPassword: String
+    /// Changes with the vault's: the user can take a while to answer.
+    var notesPassword: String
 }
 
 enum AppStateError: LocalizedError, Equatable {
