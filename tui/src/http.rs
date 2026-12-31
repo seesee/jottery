@@ -31,8 +31,11 @@ const MAX_REDIRECTS: usize = 5;
 ///
 /// A redirect is followed only to the same host, and never from HTTPS to plain HTTP:
 /// a 307 or 308 sends the request again as it was, with a password or notes in it, and
-/// the host the user chose is the only one they are for. A reverse proxy that moves
-/// `http://` to `https://` on the same host still works.
+/// the host the user chose is the only one they are for.
+///
+/// A reverse proxy that moves `http://` to `https://` on the same host still works for the
+/// routes that take a password. Those that take an API key don't: HTTPS is on another port, so
+/// reqwest leaves the `Authorization` header out, and the server refuses the request.
 pub fn client(endpoint: &str, connect: Duration, timeout: Duration) -> Result<Client> {
     let same_host_only = reqwest::redirect::Policy::custom(|attempt| {
         let same_host = attempt.previous().first().is_some_and(|first| {
@@ -50,9 +53,9 @@ pub fn client(endpoint: &str, connect: Duration, timeout: Duration) -> Result<Cl
 
 /// A client for sealed sync. `timeout` is for the start of an answer, and for each part of it.
 ///
-/// It follows no redirect. One to HTTPS on the same host is to another port, so it goes without
-/// the API key, and the refusal that follows would look as if the key had been revoked. One
-/// that turns a POST into a GET loses what was sent.
+/// It follows no redirect: the refusal of a request that lost its API key on the way, as above,
+/// would look as if the key had been revoked, and one that turns a POST into a GET loses what
+/// was sent.
 pub fn sealed_client(endpoint: &str, timeout: Duration) -> Result<Client> {
     build(endpoint, CONNECT_TIMEOUT, timeout, reqwest::redirect::Policy::none())
 }

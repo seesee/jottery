@@ -23,11 +23,11 @@ use reqwest::blocking::{Client, Request, Response};
 use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use reqwest::Method;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::sealed_items::{is_item_id, OutgoingItem, SealedItem};
 use crate::sealed_replies::{
-    is_kind, parse, read_item, read_page, read_push_reply, read_vault, PushOutcome, RefusedAs, SealedPage, Vault,
+    is_kind, object, parse, read_item, read_page, read_push_reply, read_vault, text, PushOutcome, RefusedAs, SealedPage, Vault,
     MIN_SEALED_BYTES,
 };
 
@@ -90,6 +90,10 @@ impl TimeLimits {
         (self.bulk_answer + self.per_mebibyte.mul_f64(sent as f64 / MB as f64)).min(self.longest_answer)
     }
 }
+
+/// Up to here a request goes by the client with the shorter limit. Few pushes are larger, and no
+/// other request but a file
+const SMALL_REQUEST: usize = 64 * KB;
 
 /// How often a request that is waited for looks whether it was cancelled
 const TICK: Duration = Duration::from_millis(50);
@@ -154,7 +158,11 @@ pub enum SealedSyncError {
     /// More than this client holds in memory
     #[error("the server's reply is too large")]
     ReplyTooLarge,
-    /// An answer that the protocol doesn't have, a redirect for one
+    /// To another address, which isn't followed (`http::sealed_client`): the one in the settings
+    /// has to be changed
+    #[error("the server is at another address")]
+    Redirected,
+    /// An answer that the protocol doesn't have
     #[error("the server gave an unexpected answer ({status})")]
     Unexpected { status: u16 },
 
@@ -207,8 +215,9 @@ struct Reply {
 /// What a refusal means: by its code if this client knows it, or else by its status.
 fn refusal(reply: &Reply) -> SealedSyncError {
     let code = reply.body.as_deref().and_then(parse)
-        .and_then(|body| SealedSyncError::from_code(body.get("code")?.as_str()?));
+        .and_then(|body| SealedSyncError::from_code(&text(object(body)?.get("code")?)?));
     code.unwrap_or(match reply.status {
+        301 | 302 | 303 | 307 | 308 => SealedSyncError::Redirected,
         400 => SealedSyncError::BadRequest,
         401 => SealedSyncError::Revoked,
         403 => SealedSyncError::Disabled,
@@ -224,9 +233,18 @@ fn refusal(reply: &Reply) -> SealedSyncError {
 
 /// How far a request has got
 enum Step {
-    Answering,
-    MoreCame,
-    Done(Answered<Reply>),
+    /// The answer has begun, and says it's this long, or nothing about that
+    Answering(usize),
+    More(Vec<u8>),
+    Done(Answered<Head>),
+}
+
+/// A reply but for its body, which went ahead of it
+struct Head {
+    status: u16,
+    retry_after: Option<Duration>,
+    /// Whether that was all of it, rather than more than there may be
+    is_whole: bool,
 }
 
 /// Until when to wait for the next step
@@ -247,52 +265,59 @@ impl Wait {
     }
 }
 
-/// Send a request and read its reply, telling of each step. This is a thread of its own,
-/// because nothing can end a blocking read from outside: whoever waits for it can go, and it
-/// ends with its next step, or at the latest when the client's own time is up. All it has is what is
+/// Why no reply came, or only a part. The error itself isn't told, as it has the address in it.
+fn failure(error: Option<&reqwest::Error>) -> SealedSyncError {
+    match error {
+        Some(error) if error.is_connect() => SealedSyncError::Offline,
+        Some(error) if error.is_timeout() => SealedSyncError::TimedOut { retry_after: None },
+        _ => SealedSyncError::ConnectionLost,
+    }
+}
+
+/// Send a request and pass on its reply, piece by piece. This is a thread of its own, because
+/// nothing can end a blocking read from outside. Whoever waits for it can go, and what came in
+/// is let go with them, as the thread keeps no more than one piece.
+///
+/// It notices with the next piece that nobody is waiting. If there is none, it ends when the
+/// client's time is up (`SealedClient::client_for`). A request that is being sent goes on until
+/// all of it has gone or that time is up, whether or not anyone waits. All it has is what is
 /// sent, which is sealed, and the API key.
-fn run(client: &Client, request: Request, most: usize, steps: &Sender<Step>, is_unwanted: &AtomicBool) -> Answered<Reply> {
-    let mut response: Response = client.execute(request).map_err(|error| {
-        // The error itself has the address in it
-        if error.is_connect() {
-            SealedSyncError::Offline
-        } else if error.is_timeout() {
-            SealedSyncError::TimedOut { retry_after: None }
-        } else {
-            SealedSyncError::ConnectionLost
-        }
-    })?;
-    let _ = steps.send(Step::Answering);
+fn run(client: &Client, request: Request, most: usize, steps: &Sender<Step>, is_cancelled: &AtomicBool) -> Answered<Head> {
+    // It may have been a while since the caller looked
+    if is_cancelled.load(Ordering::SeqCst) {
+        return Err(SealedSyncError::Cancelled);
+    }
+    let mut response: Response = client.execute(request).map_err(|error| failure(Some(&error)))?;
 
     let status = response.status().as_u16();
     let most = if matches!(status, 200 | 201) { most } else { MAX_SMALL_REPLY };
     let retry_after = response.headers().get(RETRY_AFTER)
         .and_then(|value| value.to_str().ok()?.trim().parse().ok())
         .map(|seconds| Duration::from_secs(seconds).min(MAX_RETRY_AFTER));
-    let reply = |body| Reply { status, retry_after, body };
+    let head = |is_whole| Ok(Head { status, retry_after, is_whole });
 
     // A server need not say how long its reply is, or tell the truth about it
     let length = response.content_length().unwrap_or(0);
     if length > most as u64 {
-        return Ok(reply(None));
+        return head(false);
     }
-    let mut body = Vec::with_capacity(length as usize);
+    // Whoever is gone takes no more steps
+    let pass_on = |step| steps.send(step).map_err(|_| SealedSyncError::Cancelled);
+    pass_on(Step::Answering(length as usize))?;
     let mut chunk = vec![0; 64 * KB];
+    let mut size = 0;
     loop {
-        if is_unwanted.load(Ordering::SeqCst) {
-            return Err(SealedSyncError::Cancelled);
-        }
         let read = match response.read(&mut chunk) {
-            Ok(0) => return Ok(reply(Some(body))),
+            Ok(0) => return head(true),
             Ok(read) => read,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(_) => return Err(SealedSyncError::ConnectionLost),
+            Err(error) => return Err(failure(error.get_ref().and_then(|error| error.downcast_ref()))),
         };
-        if body.len() + read > most {
-            return Ok(reply(None));
+        size += read;
+        if size > most {
+            return head(false);
         }
-        body.extend_from_slice(&chunk[..read]);
-        let _ = steps.send(Step::MoreCame);
+        pass_on(Step::More(chunk[..read].to_vec()))?;
     }
 }
 
@@ -324,6 +349,8 @@ pub enum BlobPut {
 
 pub struct SealedClient {
     client: Client,
+    /// For requests that take long to send
+    patient_client: Client,
     endpoint: String,
     authorization: HeaderValue,
     /// Set by whoever locks the vault or ends the sync. It ends every request here
@@ -339,8 +366,10 @@ impl SealedClient {
     fn with_limits(endpoint: &str, api_key: &str, is_cancelled: Arc<AtomicBool>, limits: TimeLimits) -> Answered<Self> {
         let mut authorization = HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|_| SealedSyncError::CannotAsk)?;
         authorization.set_sensitive(true); // so that nothing below logs it
+        let client = |timeout| crate::http::sealed_client(endpoint, timeout).map_err(|_| SealedSyncError::CannotAsk);
         Ok(Self {
-            client: crate::http::sealed_client(endpoint, limits.longest_answer).map_err(|_| SealedSyncError::CannotAsk)?,
+            client: client(limits.answer(SMALL_REQUEST))?,
+            patient_client: client(limits.longest_answer)?,
             endpoint: endpoint.trim_end_matches('/').to_string(),
             authorization,
             is_cancelled,
@@ -348,8 +377,16 @@ impl SealedClient {
         })
     }
 
+    /// The client whose own time limit is enough for a request. That limit is what ends a
+    /// request that was given up on while its server is silent. reqwest has one for both the
+    /// start of an answer and each part of it, so the one for large requests is long for both.
+    fn client_for(&self, sent: usize) -> &Client {
+        if sent <= SMALL_REQUEST { &self.client } else { &self.patient_client }
+    }
+
     /// One request and its whole reply, within its time and only until it's cancelled.
     fn send(&self, call: Call) -> Answered<Reply> {
+        let client = self.client_for(call.body.as_ref().map_or(0, |(body, _)| body.len())).clone();
         let mut request = self.client.request(call.method, format!("{}{}", self.endpoint, call.path))
             .header(AUTHORIZATION, self.authorization.clone());
         if let Some((body, content_type)) = call.body {
@@ -362,23 +399,21 @@ impl SealedClient {
         }
 
         let (steps, progress) = channel();
-        let is_unwanted = Arc::new(AtomicBool::new(false));
-        let (client, unwanted, most) = (self.client.clone(), is_unwanted.clone(), call.most);
+        let (is_cancelled, most) = (self.is_cancelled.clone(), call.most);
         std::thread::Builder::new()
             .name("sealed-sync".to_string())
             .spawn(move || {
-                let done = run(&client, request, most, &steps, &unwanted);
+                let done = run(&client, request, most, &steps, &is_cancelled);
                 let _ = steps.send(Step::Done(done));
             })
             .map_err(|_| SealedSyncError::CannotAsk)?;
 
-        let reply = self.wait_for(&progress, call.answer);
-        is_unwanted.store(true, Ordering::SeqCst);
-        reply
+        self.wait_for(&progress, call.answer)
     }
 
     fn wait_for(&self, progress: &Receiver<Step>, answer: Duration) -> Answered<Reply> {
         let mut wait = Wait::new(self.limits, answer, Instant::now());
+        let mut body = Vec::new();
         loop {
             if self.is_cancelled.load(Ordering::SeqCst) {
                 return Err(SealedSyncError::Cancelled);
@@ -388,8 +423,18 @@ impl SealedClient {
                 return Err(SealedSyncError::TimedOut { retry_after: None });
             }
             match progress.recv_timeout(left.min(TICK)) {
-                Ok(Step::Answering | Step::MoreCame) => wait.more_came(Instant::now()),
-                Ok(Step::Done(reply)) => return reply,
+                Ok(Step::Answering(length)) => {
+                    wait.more_came(Instant::now());
+                    body.reserve_exact(length);
+                }
+                Ok(Step::More(more)) => {
+                    wait.more_came(Instant::now());
+                    body.extend_from_slice(&more);
+                }
+                Ok(Step::Done(head)) => {
+                    let Head { status, retry_after, is_whole } = head?;
+                    return Ok(Reply { status, retry_after, body: is_whole.then_some(body) });
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Err(SealedSyncError::ConnectionLost),
             }
@@ -412,9 +457,8 @@ impl SealedClient {
         };
         if reply.status == 200 {
             // All that is needed to tell the server's reply from a proxy's page
-            return match json(reply) {
-                Ok(status) if status.get("clientId").is_some_and(Value::is_string) => SealedSyncError::OldServer,
-                Ok(_) => SealedSyncError::UnreadableReply,
+            return match read(reply, |status| text(object(status)?.get("clientId")?)) {
+                Ok(_) => SealedSyncError::OldServer,
                 Err(error) => error,
             };
         }
@@ -443,11 +487,11 @@ impl SealedClient {
         Call { method: Method::GET, path, body: None, most, answer: self.limits.answer(0) }
     }
 
-    fn post<T: Serialize>(&self, path: &str, body: &T) -> Answered<Value> {
+    fn post<T: Serialize>(&self, path: &str, body: &T) -> Answered<Reply> {
         let body = serde_json::to_vec(body).map_err(|_| SealedSyncError::CannotAsk)?;
         let answer = self.limits.answer(body.len());
         let path = path.to_string();
-        json(self.ask(Call { method: Method::POST, path, body: Some((body, "application/json")), most: MAX_ITEMS_REPLY, answer }, &[200])?)
+        self.ask(Call { method: Method::POST, path, body: Some((body, "application/json")), most: MAX_ITEMS_REPLY, answer }, &[200])
     }
 
     // ------------------------------------------------------------ The vault
@@ -455,7 +499,7 @@ impl SealedClient {
     /// Where the account stands.
     pub fn vault(&self) -> Answered<Vault> {
         let call = Call { answer: self.limits.small_answer, ..self.get("/api/v2/vault".to_string(), MAX_SMALL_REPLY) };
-        read_vault(json(self.ask(call, &[200])?)?).ok_or(SealedSyncError::UnreadableReply)
+        read(self.ask(call, &[200])?, read_vault)
     }
 
     // ------------------------------------------------------------ Items
@@ -464,7 +508,12 @@ impl SealedClient {
     /// makes one and gives what it did, so that it can be recorded before the next one fails.
     /// Whoever stops asking for more stops the pushing.
     ///
-    /// `items` is only read as far as the next request needs. Give a note before its versions:
+    /// `items` is read a little ahead of what the next request needs, so that it can keep a note
+    /// and its versions together. That an item was taken from it doesn't mean that it was sent:
+    /// after an error, what was read ahead gets no outcome, and neither does what was in the
+    /// request that failed. Only an outcome says what became of an item.
+    ///
+    /// Give a note before its versions:
     /// those that follow it go in the same request where they fit, and the server skips one of a
     /// note that it doesn't have yet.
     ///
@@ -493,7 +542,7 @@ impl SealedClient {
         match self.post("/api/v2/sync/push", &request) {
             Ok(reply) => {
                 drop(request);
-                read_push_reply(reply, items).ok_or((SealedSyncError::UnreadableReply, Vec::new()))
+                read(reply, |reply| read_push_reply(reply, items)).map_err(|error| (error, Vec::new()))
             }
             Err(error) => {
                 drop(request);
@@ -506,7 +555,7 @@ impl SealedClient {
     pub fn pull(&self, vault: &VaultRef, cursor: &str, limit: usize) -> Answered<SealedPage> {
         let limit = limit.clamp(1, MAX_PAGE_ITEMS);
         let request = PullRequest { generation: vault.generation, key_id: &vault.key_id, cursor, limit };
-        read_page(self.post("/api/v2/sync/pull", &request)?, cursor, limit).ok_or(SealedSyncError::UnreadableReply)
+        read(self.post("/api/v2/sync/pull", &request)?, |page| read_page(page, cursor, limit))
     }
 
     /// The server's copy of an item, or None if it has none.
@@ -518,10 +567,7 @@ impl SealedClient {
         if reply.status == 404 {
             return Ok(None);
         }
-        read_item(json(reply)?)
-            .filter(|item| (item.kind.as_str(), item.id.as_str()) == (kind, id))
-            .map(Some)
-            .ok_or(SealedSyncError::UnreadableReply)
+        read(reply, |item| read_item(item).filter(|item| (item.kind.as_str(), item.id.as_str()) == (kind, id))).map(Some)
     }
 
     // ------------------------------------------------------------ Files
@@ -556,8 +602,9 @@ impl SealedClient {
 }
 
 /// A reply that was cut off isn't one that makes no sense: raising a limit would help.
-fn json(reply: Reply) -> Answered<Value> {
-    parse(&reply.body.ok_or(SealedSyncError::ReplyTooLarge)?).ok_or(SealedSyncError::UnreadableReply)
+fn read<T>(reply: Reply, read: impl FnOnce(&RawValue) -> Option<T>) -> Answered<T> {
+    let body = reply.body.ok_or(SealedSyncError::ReplyTooLarge)?;
+    parse(&body).and_then(read).ok_or(SealedSyncError::UnreadableReply)
 }
 
 /// Every part of an id is escaped, `/` and `%` too. An address drops `.` and `..` even then, so
@@ -794,7 +841,7 @@ mod tests {
     use crate::sealed_items::SealedItems;
     use crate::sealed_replies::ServersCopy;
     use crate::test_support::{read_request, Request};
-    use serde_json::json;
+    use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
@@ -885,7 +932,7 @@ mod tests {
 
     fn quick() -> TimeLimits {
         let quick = Duration::from_millis(50);
-        TimeLimits { small_answer: quick, bulk_answer: quick, idle: quick, ..TIME_LIMITS }
+        TimeLimits { small_answer: quick, bulk_answer: quick, per_mebibyte: quick, idle: quick, ..TIME_LIMITS }
     }
 
     // ------------------------------------------------------------ Items
@@ -1176,6 +1223,7 @@ mod tests {
             (507, SealedSyncError::StorageQuotaExceeded),
             (201, SealedSyncError::Unexpected { status: 201 }),
             (204, SealedSyncError::Unexpected { status: 204 }),
+            (300, SealedSyncError::Unexpected { status: 300 }),
             (304, SealedSyncError::Unexpected { status: 304 }),
         ] {
             replies.push((answer(status, "", ""), error));
@@ -1263,8 +1311,8 @@ mod tests {
             let server = Server::new(move |_| answer(statuses.next().unwrap(), &location, ""));
             let client = server.client();
             for status in [301, 302, 303, 307, 308] {
-                assert_eq!(client.vault(), Err(SealedSyncError::Unexpected { status }));
-                assert_eq!(client.pull(&vault(), "", 1).err(), Some(SealedSyncError::Unexpected { status }));
+                assert_eq!(client.vault(), Err(SealedSyncError::Redirected), "{status}");
+                assert_eq!(client.pull(&vault(), "", 1).err(), Some(SealedSyncError::Redirected), "{status}");
             }
             server.seen(10);
         }
@@ -1667,6 +1715,47 @@ mod tests {
         assert!(SealedSyncError::TimedOut { retry_after: None }.may_have_taken_effect());
     }
 
+    /// The thread's own limit can run out first on a busy machine.
+    #[test]
+    fn a_stall_that_the_thread_notices_itself_is_one_too() {
+        for start in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"] {
+            let (server, _release) = holding(start);
+            let client = server.client_with(quick());
+            let request = client.client.get(&server.endpoint).build().unwrap();
+            let (steps, _progress) = channel();
+            let done = run(&client.client, request, MAX_FILE, &steps, &AtomicBool::new(false));
+            assert_eq!(done.err(), Some(SealedSyncError::TimedOut { retry_after: None }), "{start:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_large_request_has_a_patient_client() {
+        let client = SealedClient::new("http://localhost", API_KEY, Arc::default()).unwrap();
+        assert!(std::ptr::eq(client.client_for(SMALL_REQUEST), &client.client));
+        assert!(std::ptr::eq(client.client_for(SMALL_REQUEST + 1), &client.patient_client));
+    }
+
+    /// A server that stalls must not collect connections and threads: they end soon after they
+    /// were given up on, also where nothing more comes that would tell them.
+    #[test]
+    fn a_request_that_was_given_up_on_does_not_linger() {
+        for start in [&b""[..], b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"] {
+            let (ended, closed) = channel();
+            let server = Server::raw(move |_, stream| {
+                let _ = stream.write_all(start);
+                // Returns once the other end is closed
+                let _ = stream.read(&mut [0]);
+                let _ = ended.send(());
+            });
+            let client = server.client_with(quick());
+            for _ in 0..2 {
+                assert!(client.pull(&vault(), "", 1).is_err());
+                // The limit is for the failure, which would be a quarter of an hour
+                assert!(closed.recv_timeout(Duration::from_secs(20)).is_ok(), "still there: {start:?}");
+            }
+        }
+    }
+
     // ------------------------------------------------------------ Cancelling
 
     #[test]
@@ -1681,6 +1770,19 @@ mod tests {
         assert_eq!(client.push_items(&vault(), vec![note("a", 100)].into_iter()).collect::<Vec<_>>(), [Err(SealedSyncError::Cancelled)]);
         // One that was sent all the same would come in before this
         SealedClient::new(&server.endpoint, API_KEY, Arc::default()).unwrap().vault().unwrap();
+        server.seen(1);
+    }
+
+    /// Cancelled after the request's thread was started, and before it had the connection
+    #[test]
+    fn a_thread_that_starts_late_sends_nothing() {
+        let server = Server::always(ok(empty_vault()));
+        let client = server.client();
+        let request = client.client.get(format!("{}/late", server.endpoint)).build().unwrap();
+        let (steps, _progress) = channel();
+        let done = run(&client.client, request, MAX_FILE, &steps, &AtomicBool::new(true));
+        assert_eq!(done.err(), Some(SealedSyncError::Cancelled));
+        client.vault().unwrap();
         server.seen(1);
     }
 

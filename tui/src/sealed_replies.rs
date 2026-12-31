@@ -1,6 +1,9 @@
 //! What version 2 of the sync protocol answers (docs/sync-protocol.md, "Version 2"), and the
 //! checks of it. The server isn't trusted: a field that is missing, of the wrong type or out
 //! of bounds makes a reply unreadable. A field this client doesn't know doesn't.
+//!
+//! A reply is checked as JSON once, and its values are read only when they are asked for. So
+//! one that nothing here can hold, like half a character or `1e999`, costs just what it's in.
 
 // Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
 #![allow(dead_code)]
@@ -8,7 +11,7 @@
 use std::collections::HashMap;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use serde_json::{Map, Value};
+use serde_json::value::RawValue;
 
 use crate::sealed_body::whole;
 use crate::sealed_items::{is_item_id, OutgoingItem, SealedItem};
@@ -23,7 +26,7 @@ const MAX_CURSOR_BYTES: usize = 1024;
 const MAX_DEVICE_NAME: usize = 200;
 
 /// The most values and the deepest nesting in a reply. They are counted before it is parsed,
-/// because `{}` takes three bytes as text and many times that once read. The most that a
+/// because a value of two bytes takes many times that once read. The most that a
 /// server can send is a rejection with two copies that each have 1 MiB of ancestors (47,662) and
 /// 1 MiB of ids of files (about 353,000, as short ids run out): 802,000. The deepest are the
 /// ancestors of a copy, at five.
@@ -61,9 +64,9 @@ fn is_within_reason(json: &str) -> bool {
     true
 }
 
-/// A reply as JSON, or None. It has to be UTF-8, as other encodings would pass the counting,
-/// and why it can't be read isn't told, because a parser's error can quote it.
-pub fn parse(reply: &[u8]) -> Option<Value> {
+/// A reply that is JSON, or None. It has to be UTF-8, as other encodings would pass the
+/// counting, and why it can't be read isn't told, because a parser's error can quote it.
+pub fn parse(reply: &[u8]) -> Option<&RawValue> {
     if reply.contains(&0) {
         return None;
     }
@@ -74,29 +77,26 @@ pub fn parse(reply: &[u8]) -> Option<Value> {
     serde_json::from_str(text).ok()
 }
 
-fn object(value: Value) -> Option<Map<String, Value>> {
-    match value {
-        Value::Object(fields) => Some(fields),
-        _ => None,
-    }
+type Fields<'a> = HashMap<String, &'a RawValue>;
+
+fn read<'a, T: serde::Deserialize<'a>>(value: &'a RawValue) -> Option<T> {
+    serde_json::from_str(value.get()).ok()
 }
 
-fn list(value: Value) -> Option<Vec<Value>> {
-    match value {
-        Value::Array(entries) => Some(entries),
-        _ => None,
-    }
+fn is_null(value: &RawValue) -> bool {
+    value.get() == "null"
 }
 
-fn text(value: Value) -> Option<String> {
-    match value {
-        Value::String(text) => Some(text),
-        _ => None,
-    }
+pub fn text(value: &RawValue) -> Option<String> {
+    read(value)
 }
 
-fn count(value: &Value) -> Option<u64> {
-    whole(value).filter(|count| *count < 1 << 53).and_then(|count| u64::try_from(count).ok())
+pub fn object(value: &RawValue) -> Option<Fields<'_>> {
+    read(value)
+}
+
+fn count(value: &RawValue) -> Option<u64> {
+    whole(&read(value)?).filter(|count| *count < 1 << 53).and_then(|count| u64::try_from(count).ok())
 }
 
 pub fn is_kind(kind: &str) -> bool {
@@ -112,27 +112,27 @@ fn is_plain(text: &str, most: usize) -> bool {
     !text.is_empty() && text.len() <= most && !text.chars().any(char::is_control)
 }
 
-fn texts(value: Value, is_one: impl Fn(&str) -> bool) -> Option<Vec<String>> {
-    list(value)?.into_iter().map(|entry| text(entry).filter(|entry| is_one(entry))).collect()
+fn texts(value: &RawValue, is_one: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    read(value).filter(|texts: &Vec<String>| texts.iter().all(|text| is_one(text)))
 }
 
 // ---------------------------------------------------------------- Items
 
 /// An item that has every field, each of its type. What it says may still be untrue.
-pub fn read_item(value: Value) -> Option<SealedItem> {
-    let mut fields = object(value)?;
-    let mut take = |name: &str| fields.remove(name);
+pub fn read_item(value: &RawValue) -> Option<SealedItem> {
+    let fields = object(value)?;
+    let take = |name: &str| fields.get(name).copied();
     let item = SealedItem {
         kind: text(take("kind")?).filter(|kind| is_kind(kind))?,
         id: text(take("id")?).filter(|id| is_item_id(id))?,
         note_id: match take("noteId")? {
-            Value::Null => None,
+            note_id if is_null(note_id) => None,
             note_id => Some(text(note_id).filter(|id| is_item_id(id))?),
         },
         rev: text(take("rev")?).filter(|rev| is_tag(rev))?,
         ancestors: texts(take("ancestors")?, is_tag)?,
         blobs: texts(take("blobs")?, is_item_id)?,
-        gone: take("gone")?.as_bool()?,
+        gone: read(take("gone")?)?,
         // The standard engine takes only what an encoder writes
         data: STANDARD.decode(text(take("data")?)?).ok().filter(|data| data.len() >= MIN_SEALED_BYTES)?,
     };
@@ -149,9 +149,10 @@ pub struct UnreadableItem {
     pub rev: Option<String>,
 }
 
-fn name_of(entry: &Value) -> UnreadableItem {
+fn name_of(entry: &RawValue) -> UnreadableItem {
+    let fields = object(entry).unwrap_or_default();
     let field = |name: &str, is_one: fn(&str) -> bool| {
-        entry.get(name).and_then(Value::as_str).filter(|text| is_one(text)).map(str::to_string)
+        fields.get(name).and_then(|value| text(value)).filter(|text| is_one(text))
     };
     UnreadableItem { kind: field("kind", is_kind), id: field("id", is_item_id), rev: field("rev", is_tag) }
 }
@@ -174,11 +175,11 @@ pub struct SealedPage {
 
 /// `cursor` and `limit` are those of the request. More of the same page is no answer to it:
 /// asking for that would never end.
-pub fn read_page(value: Value, cursor: &str, limit: usize) -> Option<SealedPage> {
-    let mut fields = object(value)?;
-    let entries = list(fields.remove("items")?)?;
-    let next_cursor = text(fields.remove("nextCursor")?).filter(|cursor| is_plain(cursor, MAX_CURSOR_BYTES))?;
-    let has_more = fields.get("hasMore")?.as_bool()?;
+pub fn read_page(value: &RawValue, cursor: &str, limit: usize) -> Option<SealedPage> {
+    let fields = object(value)?;
+    let entries: Vec<&RawValue> = read(fields.get("items")?)?;
+    let next_cursor = text(fields.get("nextCursor")?).filter(|cursor| is_plain(cursor, MAX_CURSOR_BYTES))?;
+    let has_more: bool = read(fields.get("hasMore")?)?;
     if entries.len() > limit || (has_more && (entries.is_empty() || next_cursor == cursor)) {
         return None;
     }
@@ -191,10 +192,9 @@ pub fn read_page(value: Value, cursor: &str, limit: usize) -> Option<SealedPage>
         inbox_count: count(fields.get("inboxCount")?)?,
     };
     for entry in entries {
-        let name = name_of(&entry);
         match read_item(entry) {
             Some(item) => page.items.push(item),
-            None => page.unreadable.push(name),
+            None => page.unreadable.push(name_of(entry)),
         }
     }
     Some(page)
@@ -238,8 +238,8 @@ pub struct PushOutcome {
     pub missing_blobs: Vec<String>,
 }
 
-fn read_copy(item: &SealedItem, head: Option<Value>, ancestor: Option<Value>) -> ServersCopy {
-    let Some(head) = head.filter(|head| !head.is_null()) else {
+fn read_copy(item: &SealedItem, head: Option<&RawValue>, ancestor: Option<&RawValue>) -> ServersCopy {
+    let Some(head) = head.filter(|head| !is_null(head)) else {
         return ServersCopy::NotGiven;
     };
     let Some(head) = read_item(head).filter(|head| (&head.kind, &head.id) == (&item.kind, &item.id)) else {
@@ -253,38 +253,38 @@ fn read_copy(item: &SealedItem, head: Option<Value>, ancestor: Option<Value>) ->
 
 /// What became of the items of a request, if the reply says it of each of them once, and of
 /// nothing else.
-pub fn read_push_reply(value: Value, items: Vec<OutgoingItem>) -> Option<PushOutcome> {
-    let mut fields = object(value)?;
-    let mut entries = |name: &str| list(fields.remove(name)?);
+pub fn read_push_reply(value: &RawValue, items: Vec<OutgoingItem>) -> Option<PushOutcome> {
+    let fields = object(value)?;
+    let entries = |name: &str| read::<Vec<&RawValue>>(fields.get(name)?);
     let (accepted, rejected, skipped) = (entries("accepted")?, entries("rejected")?, entries("skipped")?);
-    let missing_blobs = texts(fields.remove("missingBlobs")?, is_item_id)
+    let missing_blobs = texts(fields.get("missingBlobs")?, is_item_id)
         .filter(|missing| missing.len() <= MAX_MISSING_BLOBS)?;
 
     let mut left: HashMap<(String, String), OutgoingItem> = items.into_iter()
         .map(|outgoing| ((outgoing.item.kind.clone(), outgoing.item.id.clone()), outgoing))
         .collect();
     // The item that an entry is about, each only once, and the entry's other fields
-    let mut take = |entry: Value| {
-        let mut fields = object(entry)?;
-        let name = (text(fields.remove("kind")?)?, text(fields.remove("id")?)?);
+    let mut take = |entry| {
+        let fields = object(entry)?;
+        let name = (text(fields.get("kind")?)?, text(fields.get("id")?)?);
         Some((left.remove(&name)?, fields))
     };
 
     let mut outcome = PushOutcome { missing_blobs, ..Default::default() };
     for entry in accepted {
-        let (outgoing, mut fields) = take(entry)?;
-        let rev = text(fields.remove("rev")?).filter(|rev| is_tag(rev))?;
+        let (outgoing, fields) = take(entry)?;
+        let rev = text(fields.get("rev")?).filter(|rev| is_tag(rev))?;
         if outgoing.item.kind != "version" && rev != outgoing.item.rev {
             return None;
         }
         outcome.accepted.push((outgoing, rev));
     }
     for entry in rejected {
-        let (outgoing, mut fields) = take(entry)?;
+        let (outgoing, fields) = take(entry)?;
         if outgoing.item.kind == "version" {
             return None;
         }
-        let copy = read_copy(&outgoing.item, fields.remove("head"), fields.remove("ancestor"));
+        let copy = read_copy(&outgoing.item, fields.get("head").copied(), fields.get("ancestor").copied());
         outcome.rejected.push((outgoing, copy));
     }
     for entry in skipped {
@@ -345,34 +345,34 @@ pub struct Vault {
     pub sealed_sync: bool,
 }
 
-fn read_move(value: Value) -> Option<VaultMove> {
-    let mut fields = object(value)?;
-    let device = match fields.remove("device")? {
-        Value::Null => None,
+fn read_move(value: &RawValue) -> Option<VaultMove> {
+    let fields = object(value)?;
+    let device = match *fields.get("device")? {
+        name if is_null(name) => None,
         // It's shown in a terminal, which would act on control characters
         name => Some(text(name)?.chars().filter(|c| !c.is_control()).take(MAX_DEVICE_NAME).collect()),
     };
-    let mut date = |name: &str| text(fields.remove(name)?).filter(|date| is_plain(date, 200));
+    let date = |name: &str| text(fields.get(name)?).filter(|date| is_plain(date, 200));
     Some(VaultMove {
         device,
         started_at: date("startedAt")?,
         last_activity: date("lastActivity")?,
-        mine: fields.get("mine")?.as_bool()?,
+        mine: read(fields.get("mine")?)?,
     })
 }
 
-pub fn read_vault(value: Value) -> Option<Vault> {
-    let mut fields = object(value)?;
+pub fn read_vault(value: &RawValue) -> Option<Vault> {
+    let fields = object(value)?;
     let generation = count(fields.get("generation")?)?;
-    let sealed_sync = fields.get("sealedSync")?.as_bool()?;
-    let in_progress = match fields.remove("move")? {
-        Value::Null => None,
+    let sealed_sync = read(fields.get("sealedSync")?)?;
+    let in_progress = match *fields.get("move")? {
+        in_progress if is_null(in_progress) => None,
         in_progress => Some(read_move(in_progress)?),
     };
     let (key_id, wrapped_key, updated_at) =
-        (fields.remove("keyId")?, fields.remove("wrappedKey")?, fields.remove("keyUpdatedAt")?);
-    let has_no_key = key_id.is_null() && wrapped_key.is_null() && updated_at.is_null();
-    let state = match fields.get("state")?.as_str()? {
+        (*fields.get("keyId")?, *fields.get("wrappedKey")?, *fields.get("keyUpdatedAt")?);
+    let has_no_key = is_null(key_id) && is_null(wrapped_key) && is_null(updated_at);
+    let state = match text(fields.get("state")?)?.as_str() {
         "legacy" if has_no_key => VaultState::Legacy,
         "empty" if has_no_key => VaultState::Empty,
         "ready" if generation > 0 => VaultState::Ready(VaultKey {
@@ -388,11 +388,37 @@ pub fn read_vault(value: Value) -> Option<Vault> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     const REV: &str = "Dian730uAlXHiPm3N41_0w";
     const OTHER_REV: &str = "hF0dsWjU67giwf5BqLnexQ";
     const TIME: &str = "2026-12-30T12:00:00.123456+00:00";
+
+    // The readers, for a reply that is written as a value
+
+    fn raw(value: &Value) -> Box<RawValue> {
+        serde_json::value::to_raw_value(value).unwrap()
+    }
+
+    fn read_item(value: Value) -> Option<SealedItem> {
+        super::read_item(&raw(&value))
+    }
+
+    fn read_page(value: Value, cursor: &str, limit: usize) -> Option<SealedPage> {
+        super::read_page(&raw(&value), cursor, limit)
+    }
+
+    fn read_push_reply(value: Value, items: Vec<OutgoingItem>) -> Option<PushOutcome> {
+        super::read_push_reply(&raw(&value), items)
+    }
+
+    fn read_move(value: Value) -> Option<VaultMove> {
+        super::read_move(&raw(&value))
+    }
+
+    fn read_vault(value: Value) -> Option<Vault> {
+        super::read_vault(&raw(&value))
+    }
 
     fn sealed(kind: &str, id: &str, note_id: Option<&str>) -> SealedItem {
         SealedItem {
@@ -443,13 +469,13 @@ mod tests {
 
     #[test]
     fn a_reply_is_utf_8_text_without_anything_around_it() {
-        assert_eq!(parse(br#"{"a":"\u00e9"}"#), Some(json!({ "a": "\u{e9}" })));
-        assert_eq!(parse(" [1]\n".as_bytes()), Some(json!([1])));
+        assert_eq!(object(parse(br#"{"a":"\u00e9"}"#).unwrap()).unwrap()["a"].get(), r#""\u00e9""#);
+        assert_eq!(parse(" [1]\n".as_bytes()).unwrap().get(), "[1]");
 
         let utf_16: Vec<u8> = "[1]".encode_utf16().flat_map(u16::to_le_bytes).collect();
         let marked: Vec<u8> = [0xfe, 0xff].into_iter().chain("[1]".encode_utf16().flat_map(u16::to_be_bytes)).collect();
         for reply in [&b""[..], b"<html>", b"[1", b"[1] [2]", b"[NaN]", b"\xef\xbb\xbf[1]", b"[\"\xff\"]", b"[1]\0", &utf_16, &marked] {
-            assert_eq!(parse(reply), None, "{reply:?}");
+            assert!(parse(reply).is_none(), "{reply:?}");
         }
     }
 
@@ -457,7 +483,7 @@ mod tests {
     fn a_reply_is_counted_before_it_is_parsed() {
         let nested = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
         assert!(parse(nested(MAX_JSON_DEPTH).as_bytes()).is_some());
-        assert_eq!(parse(nested(MAX_JSON_DEPTH + 1).as_bytes()), None);
+        assert!(parse(nested(MAX_JSON_DEPTH + 1).as_bytes()).is_none());
         // Side by side isn't deep
         assert!(parse(format!("[{}[]]", "[[]],".repeat(100)).as_bytes()).is_some());
 
@@ -465,7 +491,7 @@ mod tests {
         let many = |values: usize| format!("[{}0]", "0,".repeat(values - 2));
         assert!(is_within_reason(&many(MAX_JSON_VALUES)));
         assert!(!is_within_reason(&many(MAX_JSON_VALUES + 1)));
-        assert_eq!(parse(many(MAX_JSON_VALUES + 1).as_bytes()), None);
+        assert!(parse(many(MAX_JSON_VALUES + 1).as_bytes()).is_none());
         assert!(!is_within_reason(&format!("[{}0]", "{},".repeat(MAX_JSON_VALUES / 2))));
 
         // What is in a text is text, also after an escaped quote
@@ -595,6 +621,35 @@ mod tests {
         assert_eq!(page.unreadable, [
             named(Some("note"), Some("bad"), Some(REV)), named(Some("note"), None, None), named(None, None, None),
         ]);
+    }
+
+    /// Valid JSON that no text or number here can hold: half a character, and a number that is
+    /// too large. They cost what they're in, and in a field that isn't known, nothing.
+    #[test]
+    fn a_value_that_cannot_be_held_costs_only_its_entry() {
+        let (first, last) = (sealed("note", "first", None), sealed("search", "last", None));
+        let entry = |field: &str, value: &str| {
+            let item = with(&wire(&sealed("note", "odd", None)), field, json!("VALUE"));
+            item.to_string().replace("\"VALUE\"", value)
+        };
+        let half = r#""\ud800""#;
+        let entries = [
+            wire(&first).to_string(), entry("id", half), entry("rev", "1e999"), entry("blobs", &format!("[{half}]")),
+            entry("fromALaterVersion", half), entry("later", "[1e999]"), wire(&last).to_string(),
+        ].join(",");
+        let reply = page(&[json!("ENTRIES")]).to_string().replace("\"ENTRIES\"", &entries);
+        let page = parse(reply.as_bytes()).and_then(|reply| super::read_page(reply, "", 7)).expect("the page is lost");
+
+        assert_eq!(page.items, [first, sealed("note", "odd", None), sealed("note", "odd", None), last]);
+        let names: Vec<_> = page.unreadable.iter().map(|name| (name.id.as_deref(), name.rev.as_deref())).collect();
+        assert_eq!(names, [(None, Some(REV)), (Some("odd"), None), (Some("odd"), Some(REV))]);
+
+        // So does a copy that comes with a rejection
+        let reply = push_reply();
+        let rejected = with(&reply["rejected"][0], "head", json!("HEAD"));
+        let reply = with(&reply, "rejected", json!([rejected])).to_string().replace("\"HEAD\"", &entry("id", half));
+        let outcome = parse(reply.as_bytes()).and_then(|reply| super::read_push_reply(reply, pushed())).expect("the outcome is lost");
+        assert_eq!(outcome.rejected[0].1, ServersCopy::Unreadable);
     }
 
     #[test]
