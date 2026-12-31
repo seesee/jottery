@@ -101,6 +101,14 @@ export class CryptoError extends AppError {
   }
 }
 
+/** The text of a stored note can't be decrypted: it is damaged, or was encrypted with another key. */
+export class NoteUnreadableError extends CryptoError {
+  constructor(noteId: string, cause?: Error) {
+    super('decrypt', `note ${noteId}`, cause);
+    this.name = 'NoteUnreadableError';
+  }
+}
+
 /**
  * Thrown when input validation fails.
  */

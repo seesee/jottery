@@ -6,9 +6,10 @@
  * more, the save is refused, and what changed there is brought in here first.
  */
 import { get } from 'svelte/store';
-import { NoteChangedError, NoteReadOnlyError, NotFoundError } from '../errors';
+import { NoteChangedError, NoteReadOnlyError, NoteUnreadableError, NotFoundError } from '../errors';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { conflictService } from '../services/conflictService';
+import { noteRepository } from '../services/noteRepository';
 import { noteService } from '../services/noteService';
 import type { NoteBasis } from '../services/noteService';
 import { settings } from '../stores/appStore';
@@ -38,9 +39,16 @@ export interface SavedNote {
   note: DecryptedNote;
   /** Whether text or tags had been changed in both places */
   conflict: boolean;
-  /** Whether it is another note, made because the one being edited was gone, or can't be edited any more */
+  /** Whether it is another note, made because the one being edited was gone, or can't be edited or read any more */
   isNew: boolean;
 }
+
+/** Why what was typed went into a new note, and what the user is told */
+const SAVED_AS_NEW = {
+  deleted: 'editor.deletedSavedAsNew',
+  readOnly: 'editor.readOnlySavedAsNew',
+  unreadable: 'editor.unreadableSavedAsNew',
+};
 
 const ids = (attachments: Attachment[]) => attachments.map(attachment => attachment.id);
 const isSameList = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i]);
@@ -175,6 +183,8 @@ export class EditorSession {
    * If the note is gone, or was locked or archived elsewhere, what was typed is saved as a
    * new one, and the user is told. One that is still there stays as it is, and is shown
    * again if nothing is left of its text here.
+   *
+   * One whose stored copy can't be read counts as gone, and that copy stays as it is.
    */
   async save(): Promise<SavedNote | null> {
     if (!this.hasUnsaved) return null;
@@ -182,9 +192,10 @@ export class EditorSession {
       return await this.saveToNote();
     } catch (error) {
       const isReadOnly = error instanceof NoteReadOnlyError;
-      if (!isReadOnly && (!(error instanceof NotFoundError) || await noteService.getNote(this.noteId))) throw error;
+      const isUnreadable = error instanceof NoteUnreadableError;
+      if (!isReadOnly && !isUnreadable && (!(error instanceof NotFoundError) || await noteService.getNote(this.noteId))) throw error;
       const held = this.read();
-      const saved = await this.saveAsNew(isReadOnly);
+      const saved = await this.saveAsNew(isReadOnly ? 'readOnly' : isUnreadable ? 'unreadable' : 'deleted');
       if (saved) return saved;
       const stored = isReadOnly && await noteService.getNote(this.noteId);
       if (!stored) throw error;
@@ -236,14 +247,15 @@ export class EditorSession {
    * are left out. If that is still there, the two share its files, and one of them may be
    * still to come. Returns null if nothing was typed that would be lost.
    */
-  private async saveAsNew(isOldThere: boolean): Promise<SavedNote | null> {
+  private async saveAsNew(reason: keyof typeof SAVED_AS_NEW): Promise<SavedNote | null> {
     const held = this.read();
     const hasOtherTags = !isSameList(held.tags, this.base.tags);
     const isEdited = held.content !== this.base.content || hasOtherTags || !hasSameAttachments(held, this.base);
     if (!isEdited) return null;
 
     const blobs = await Promise.all(held.attachments.map(({ id }) => attachmentRepository.getBlob(id)));
-    const shared = new Set(isOldThere ? ids(this.base.attachments) : []);
+    const old = reason === 'deleted' ? null : await noteRepository.getById(this.noteId);
+    const shared = new Set(ids(old?.attachments ?? []));
     const gone = new Set(ids(held.attachments.filter(({ id }, i) => !blobs[i] && !shared.has(id))));
     const withoutGone = (state: EditorState): EditorState => (
       { ...state, attachments: state.attachments.filter(({ id }) => !gone.has(id)) }
@@ -258,7 +270,7 @@ export class EditorSession {
     this.base = saving;
     this.basis = basisOf(made);
     if (gone.size > 0) this.view.write(withoutGone(this.read()));
-    tellOnceUnlocked(translate(isOldThere ? 'editor.readOnlySavedAsNew' : 'editor.deletedSavedAsNew'), 'info');
+    tellOnceUnlocked(translate(SAVED_AS_NEW[reason]), 'info');
     return { note: { ...made, content, tags, decryptedAt: Date.now() }, conflict: false, isNew: true };
   }
 
@@ -268,7 +280,7 @@ export class EditorSession {
    */
   async refresh(): Promise<SavedNote | null> {
     for (let saved = await this.save(); ; ) {
-      const stored = await noteService.getNote(this.noteId);
+      const stored = await this.readStored();
       if (!stored) return saved;
       if (!this.hasUnsaved) {
         this.follow(stored);
@@ -277,6 +289,16 @@ export class EditorSession {
       // Typed while the note was read. Only a save can tell whether that clashes with it.
       const next = await this.save();
       saved = next && { note: next.note, conflict: next.conflict || !!saved?.conflict, isNew: next.isNew || !!saved?.isNew };
+    }
+  }
+
+  /** The note as stored, or null if it is gone or can't be read */
+  private async readStored(): Promise<DecryptedNote | null> {
+    try {
+      return await noteService.getNote(this.noteId);
+    } catch (error) {
+      if (error instanceof NoteUnreadableError) return null;
+      throw error;
     }
   }
 

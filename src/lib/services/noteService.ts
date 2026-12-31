@@ -18,9 +18,9 @@ import { keyManager } from './keyManager';
 import {
   ApplicationLockedError,
   AttachmentNotOnNoteError,
-  CryptoError,
   NoteChangedError,
   NoteReadOnlyError,
+  NoteUnreadableError,
   NotFoundError,
   VersionAttachmentsMissingError,
 } from '../errors';
@@ -444,8 +444,9 @@ class NoteService {
    * deletion on another device.
    *
    * @param basedOn - The note as the caller loaded it. If the stored note's attachments or
-   *   hash differ, this throws `NoteChangedError` and writes nothing. Without it, the
-   *   updates replace whatever is stored.
+   *   hash differ, this throws `NoteChangedError`, and if its text can't be read any more
+   *   `NoteUnreadableError`, and writes nothing. Without it, the updates replace whatever
+   *   is stored.
    */
   async updateNote(id: string, updates: NoteUpdates, basedOn?: NoteBasis): Promise<Note> {
     const masterKey = keyManager.getMasterKey();
@@ -463,7 +464,7 @@ class NoteService {
         throw new NoteChangedError(id);
       }
 
-      const changes = await this.prepareChanges(read, updates, masterKey.key);
+      const changes = await this.prepareChanges(read, updates, masterKey.key, basedOn !== undefined);
       if (Object.keys(changes).length === 0) return read;
       const prepared = await prepareChange(read, { ...read, ...changes }, { joined });
 
@@ -515,19 +516,24 @@ class NoteService {
   }
 
   /** The fields of a note that these updates change, encrypted. Empty if they change nothing. */
-  private async prepareChanges(note: Note, updates: NoteUpdates, key: CryptoKey): Promise<Partial<Note>> {
+  private async prepareChanges(note: Note, updates: NoteUpdates, key: CryptoKey, mustBeReadable: boolean): Promise<Partial<Note>> {
     const changes: Partial<Note> = {};
 
     // Decrypt current content to compare
     let currentContent = '';
     let currentTags: string[] = [];
+    let isTextRead = false;
     try {
       currentContent = await cryptoService.decryptText(JSON.parse(note.content), key);
+      isTextRead = true;
 
       if (note.tags.length > 0 && note.tags[0]) {
         currentTags = await decryptStringArray(JSON.parse(note.tags[0]), key);
       }
     } catch (error) {
+      if (mustBeReadable && !isTextRead) {
+        throw new NoteUnreadableError(note.id, error instanceof Error ? error : undefined);
+      }
       console.error('Failed to decrypt current note for comparison:', error);
     }
 
@@ -1096,7 +1102,7 @@ class NoteService {
         decryptedAt: Date.now(),
       };
     } catch (error) {
-      throw new CryptoError('decrypt', `note ${note.id}`, error instanceof Error ? error : undefined);
+      throw new NoteUnreadableError(note.id, error instanceof Error ? error : undefined);
     }
   }
 
