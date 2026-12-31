@@ -30,11 +30,10 @@ let home: Household | undefined;
 afterEach(() => { home?.close(); home = undefined; });
 
 /**
- * Without the deletions, and the numbers in a note's history: each device counts for itself, a
- * backup gives a number that two versions share to one of them, and neither is a change
+ * Without the deletions, and the number that a note is at: each device counts for itself, which is no change
  */
 const comparable = (all: Map<string, Body>) => Object.fromEntries([...all].filter(([, { type }]) => type !== 'deletion')
-  .map(([name, body]) => [name, body.type === 'note' || body.type === 'version' ? { ...body, version: 0 } : body] as const).sort(([a], [b]) => a.localeCompare(b)));
+  .map(([name, body]) => [name, body.type === 'note' ? { ...body, version: 0 } : body] as const).sort(([a], [b]) => a.localeCompare(b)));
 
 async function run(seed: number): Promise<void> {
   home = new Household(seed);
