@@ -4,4 +4,4 @@
 mod guard;
 mod joined;
 mod pinned;
-mod vault;
+pub mod vault;

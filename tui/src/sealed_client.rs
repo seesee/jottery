@@ -8,9 +8,6 @@
 //!
 //! An error says what happened and nothing of what was sent or came back.
 
-// Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use std::collections::HashSet;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -177,6 +174,7 @@ pub enum SealedSyncError {
 impl SealedSyncError {
     /// Whether the server may have done what was asked all the same. Every request here can be
     /// sent again safely.
+    #[allow(dead_code)] // For moving an account, where a step isn't simply made again
     pub fn may_have_taken_effect(self) -> bool {
         matches!(
             self,
@@ -668,7 +666,7 @@ impl<'a> WireItem<'a> {
 // ---------------------------------------------------------------- Cutting a push
 
 /// How large an item is for the server's limits (`counted_size` in server/src/db/items.rs)
-fn counted_size(item: &SealedItem) -> usize {
+pub fn counted_size(item: &SealedItem) -> usize {
     const USER_ID: usize = 36;
     let ancestors = if item.ancestors.is_empty() { 2 } else { 25 * item.ancestors.len() + 1 }; // as JSON
     let links: usize = if item.gone {

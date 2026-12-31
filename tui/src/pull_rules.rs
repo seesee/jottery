@@ -5,9 +5,6 @@
 //! A chain lists revisions newest first and starts with the item's own token.
 //! Everything here is pure: no storage, network or clock.
 
-// Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use serde::Deserialize;
 
 /// What this device holds of the item.

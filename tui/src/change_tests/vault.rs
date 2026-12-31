@@ -3,6 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use chrono::{DateTime, Utc};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -77,6 +79,9 @@ fn tokens(names: &[&str]) -> Option<Vec<String>> {
     Some(names.iter().map(|name| token(name)).collect())
 }
 
+/// Of the database of `Vault::empty`
+pub const PASSWORD: &str = "the database's password";
+
 pub struct Vault {
     pub app: App,
     pub key: [u8; 32],
@@ -88,16 +93,43 @@ pub type Rows = BTreeMap<(String, String, String), String>;
 
 impl Vault {
     pub fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(dir.path().join("unused.db"), None).unwrap();
-        let key = CryptoService::new().generate_master_key();
-        app.db = Some(Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap());
-        app.key = Some(key);
-        app.state = AppState::NoteList;
-        let mut vault = Self { app, key, dir };
+        let mut vault = Self::holding(|_| Database::in_memory(&uuid::Uuid::new_v4().to_string()).unwrap());
         vault.fill();
         notes::load_notes(&mut vault.app).unwrap();
         vault
+    }
+
+    /// A vault with nothing in it, on disk, so that a sync can have a connection of its own.
+    pub fn empty() -> Self {
+        // Many tests want one, and going through every migration takes longer than most of them
+        static MADE: OnceLock<Vec<u8>> = OnceLock::new();
+        let made = MADE.get_or_init(|| {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("vault.db");
+            drop(Database::open(&path, PASSWORD).unwrap());
+            std::fs::read(path).unwrap()
+        });
+        Self::holding(|path| {
+            std::fs::write(path, made).unwrap();
+            let db = Database::open_another(path, PASSWORD).unwrap();
+            db.connection().pragma_update(None, "synchronous", "OFF").unwrap();
+            db
+        })
+    }
+
+    fn holding(open: impl FnOnce(&Path) -> Database) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vault.db");
+        let mut app = App::new(path.clone(), None).unwrap();
+        let key = CryptoService::new().generate_master_key();
+        app.db = Some(open(&path));
+        app.key = Some(key);
+        app.state = AppState::NoteList;
+        Self { app, key, dir }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.dir.path().join("vault.db")
     }
 
     /// The same vault once it has joined an account, whose key it holds from then on.
@@ -374,13 +406,13 @@ impl Vault {
         self.app.select_note_at(index);
     }
 
-    fn select_all(&mut self, ids: &[&str]) {
+    pub fn select_all(&mut self, ids: &[&str]) {
         self.select(ids[0]);
         self.app.is_multi_select_mode = true;
         self.app.selected_note_ids = ids.iter().map(|id| id.to_string()).collect();
     }
 
-    fn press(&mut self, id: &str, key: char) {
+    pub fn press(&mut self, id: &str, key: char) {
         self.select(id);
         let modifiers = if key.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
         handle_note_list_key(&mut self.app, KeyEvent::new(KeyCode::Char(key), modifiers)).unwrap();
@@ -406,7 +438,7 @@ impl Vault {
         notes::load_notes(&mut self.app).unwrap();
     }
 
-    fn file(&self, name: &str, contents: &[u8]) -> String {
+    pub fn file(&self, name: &str, contents: &[u8]) -> String {
         let path = self.dir.path().join(name);
         std::fs::File::create(&path).unwrap().write_all(contents).unwrap();
         path.to_str().unwrap().to_string()

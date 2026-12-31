@@ -47,7 +47,26 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/saved_search.rs", "mark_all_pending", 1),
     ("repository/sealed.rs", "leave", 1),
     ("repository/sealed.rs", "forget_what_was_sent", 1),
+    // Of the records beside them, by a name that is only known when it runs
+    ("repository/sealed.rs", "forget_problems", 1),
     ("repository/sync.rs", "clear_all", 1),
+    // The same of a sealed account
+    ("repository/sealed_state.rs", "take_from_server", 1),
+    ("repository/sealed_state.rs", "mark_accepted", 1),
+    ("repository/sealed_state.rs", "mark_earlier_accepted", 1),
+    ("repository/sealed_state.rs", "mark_known", 1),
+    ("repository/sealed_state.rs", "mark_unsent", 1),
+    ("repository/sealed_state.rs", "send_versions_again", 1),
+    ("repository/sealed_state.rs", "compare_restored", 2),
+    ("repository/sealed_state.rs", "send_what_nobody_has", 2),
+    ("repository/sealed_state.rs", "put_in_conflict", 1),
+    ("repository/sealed_state.rs", "rebase_on_deletion", 1),
+    ("repository/sealed_state.rs", "bin_as_deleted", 1),
+    ("repository/sealed_state.rs", "mark_files_complete", 1),
+    ("repository/sealed_state.rs", "keep_in_history", 1),
+    ("repository/sealed_state.rs", "insert_from_server", 1),
+    ("repository/sealed_state.rs", "give_new_id", 1),
+    ("repository/sealed_state.rs", "put", 1),
     // A hash for a note from before there were any, and the same text under another key
     ("repository/note.rs", "set_first_hash", 1),
     ("repository/rekey.rs", "rekey_text_columns", 1),
@@ -75,10 +94,32 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("ui/operations/sync.rs", "apply_remote_saved_searches", 1),
     ("ui/operations/sync.rs", "record_push", 1),
     ("ui/operations/sync.rs", "hold_remote_deletions", 1),
-    ("ui/operations/sync.rs", "settle_remote_deletions", 1),
+    ("ui/operations/sync.rs", "settle_held_deletions", 1),
     ("ui/operations/sync.rs", "apply_held_deletions", 1),
     ("ui/input/note_list.rs", "handle_note_list_key", 1),
     ("ui/operations/sync.rs", "with_hash", 1),
+    // From the server of a sealed account, or by what it said
+    ("repository/change.rs", "refuse_held_deletions", 1),
+    ("repository/note.rs", "apply_held_deletions", 1),
+    ("repository/sealed_state.rs", "bin_as_deleted", 1),
+    ("repository/sealed_state.rs", "mark_unsent", 1),
+    ("repository/sealed_state.rs", "rebase_on_deletion", 1),
+    ("repository/sealed_state.rs", "take_from_server", 3),
+    ("sealed_sync/notes.rs", "conflict", 1),
+    ("sealed_sync/notes.rs", "delete", 1),
+    ("sealed_sync/notes.rs", "ignore", 1),
+    ("sealed_sync/notes.rs", "push", 1),
+    ("sealed_sync/notes.rs", "rebase", 3),
+    ("sealed_sync/notes.rs", "resend_deletion", 1),
+    ("sealed_sync/notes.rs", "take", 3),
+    ("sealed_sync/notes.rs", "with_same_state", 2),
+    ("sealed_sync/pull.rs", "ask_for_skipped", 1),
+    ("sealed_sync/push.rs", "deletion_accepted", 3),
+    ("sealed_sync/push.rs", "note_accepted", 4),
+    ("sealed_sync/push.rs", "send_deletions", 1),
+    ("sealed_sync/searches.rs", "take", 1),
+    ("sealed_sync/versions.rs", "store_version", 2),
+    ("sealed_sync/versions.rs", "version_accepted", 1),
     // From a backup
     ("backup.rs", "restore_backup", 5),
     // A conflict settled on a device that hasn't joined
@@ -87,7 +128,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("ui/operations/sync.rs", "resolve_keep_both", 1),
 ];
 
-const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash)";
+const STORING_AS_GIVEN: &str = r"(store_as_given|create_as_given|insert_version_from_sync|apply_stored|set_sync_state|record_deletion|take_deletion|outlast_deletion|apply_held_deletions|set_first_hash|take_from_server|insert_from_server|rebase_on_deletion|bin_as_deleted|mark_accepted|mark_earlier_accepted|mark_known|mark_unsent|send_versions_again|put_in_conflict|keep_in_history|give_new_id)";
 
 /// Rust source as its code, without strings and comments, and its strings. Both keep their
 /// place, so that a string can be told to be in a function.
@@ -158,8 +199,8 @@ fn nothing_else_writes_a_synced_item() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let (mut statements, mut calls) = (Places::new(), Places::new());
     read_sources(&root, &root, &mut |name, source| {
-        // These two are tests as a whole
-        if !name.starts_with("change_tests/") && !["sealed_fixtures.rs", "test_support.rs"].contains(&name) {
+        // These are tests as a whole
+        if !name.starts_with("change_tests/") && !name.starts_with("sealed_sync_tests/") && !["sealed_fixtures.rs", "test_support.rs"].contains(&name) {
             places(name, source, &mut statements, &mut calls);
         }
     });

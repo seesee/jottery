@@ -1,0 +1,16 @@
+//! The sync of a sealed account, with a server in memory that does what the protocol says, and
+//! with one that doesn't.
+
+mod acceptance;
+mod away;
+mod busy;
+mod device;
+mod entries;
+mod files;
+mod pull;
+mod push;
+mod random;
+mod rounds;
+mod rules;
+mod server;
+mod stops;

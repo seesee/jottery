@@ -22,7 +22,7 @@ use crate::{
     db::Database,
     models::{sync::SyncSavedSearch, Attachment, Note, SyntaxLanguage, UnknownFields, UserSettings},
     repository::{
-        attachment::AttachmentRepository, saved_search::SearchSyncState, sync::SyncRepository,
+        attachment::AttachmentRepository, saved_search::SearchSyncState, sealed_state::Restored, sync::SyncRepository,
         EncryptionRepository, NoteRepository, NoteVersion, NoteVersionRepository, SavedSearchRepository,
         SettingsRepository, VersionReason,
     },
@@ -838,6 +838,14 @@ pub struct RestoreKeys {
     new_vault_password: Option<String>,
 }
 
+#[cfg(test)]
+impl RestoreKeys {
+    /// For a vault and a backup that was made of it
+    pub fn within(key: [u8; 32]) -> Self {
+        Self { backup_key: key, vault_key: key, new_vault_password: None }
+    }
+}
+
 /// Work out where a backup's contents come from and where they're going.
 ///
 /// A vault that already exists keeps its key, its metadata and its password, and the
@@ -1262,6 +1270,7 @@ pub fn restore_backup(
         .is_none_or(|metadata| metadata.last_sync_at.is_none());
     let contents = read_contents(backup, &keys.backup_key);
     let mut summary = RestoreSummary { failed: contents.failed, ..Default::default() };
+    let mut restored = Restored::default();
     let total = contents.notes.len() + contents.versions.len() + contents.attachments.len();
     let mut done = 0;
     let report = |done: usize, item: &str| {
@@ -1294,7 +1303,10 @@ pub fn restore_backup(
                     false => Ok(()),
                 });
                 match stored {
-                    Ok(()) => summary.notes += 1,
+                    Ok(()) => {
+                        summary.notes += 1;
+                        restored.notes.push(note.id);
+                    }
                     Err(e) => {
                         warn!("[Backup] Could not store note {}: {e}", note.id);
                         summary.failed += 1;
@@ -1325,7 +1337,10 @@ pub fn restore_backup(
                     continue;
                 }
                 match version_repo.insert_version_from_sync(&version, &keys.vault_key) {
-                    Ok(()) => summary.versions += 1,
+                    Ok(()) => {
+                        summary.versions += 1;
+                        restored.versions.push(version.version_key);
+                    }
                     Err(e) => {
                         warn!("[Backup] Could not store version {}: {e}", version.version_key);
                         summary.failed += 1;
@@ -1405,8 +1420,12 @@ pub fn restore_backup(
     }
 
     // The server may not have what came from the backup
-    note_repo.mark_changed_since_last_sync()?;
-    version_repo.mark_all_unpushed()?;
+    if note_repo.is_joined()? {
+        note_repo.compare_restored(&restored)?;
+    } else {
+        note_repo.mark_changed_since_last_sync()?;
+        version_repo.mark_all_unpushed()?;
+    }
 
     transaction.commit()?;
 
@@ -2095,18 +2114,19 @@ mod tests {
     }
 
     #[test]
-    fn merging_a_backup_leaves_the_device_joined() {
-        use crate::repository::sealed::SealedSyncRepository;
+    fn merging_a_backup_leaves_the_device_joined_and_has_it_pull_everything() {
+        use crate::repository::sealed::{SealedDevice, SealedSyncRepository};
 
         let (db, key, password, sync_key) = joined_vault();
         let repo = SealedSyncRepository::new(db.connection());
         repo.set_cursor(Some("v2.3.40")).unwrap();
-        let device = repo.device().unwrap();
+        let device = repo.device().unwrap().unwrap();
         let backup = create_backup(&db, &key, None).unwrap();
 
         restore_with(&db, &backup, &password);
 
-        assert_eq!(repo.device().unwrap(), device);
+        let expected = SealedDevice { cursor: None, is_pulling_all: true, ..device };
+        assert_eq!(repo.device().unwrap(), Some(expected));
         assert_eq!(repo.sync_key(&key).unwrap().unwrap(), sync_key);
     }
 

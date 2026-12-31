@@ -30,7 +30,8 @@ use crate::{
         },
     },
     repository::{
-        atomically, attachment::AttachmentRepository, note::date_to_outlast, sync::SyncRepository, NoteRepository,
+        atomically, attachment::AttachmentRepository, note::date_to_outlast, sealed::SealedSyncRepository,
+        sync::SyncRepository, NoteRepository,
         NoteVersionRepository, SavedSearchRepository, ServersSide, Settled, VersionReason,
     },
 };
@@ -57,7 +58,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PULL_PAGES: usize = 100_000;
 
 /// The longest a server can ask this device to wait.
-const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
+pub(super) const MAX_RETRY_AFTER_SECONDS: u64 = 3600;
 
 /// A sync that would remove this many notes asks first.
 const MASS_DELETION_THRESHOLD: usize = 10;
@@ -102,6 +103,8 @@ pub struct SyncOutcome {
     /// Why the files sent by themselves didn't all arrive, unless they were too large. The
     /// rest of the sync went ahead, but it failed. The files are still owed.
     pub blob_failure: Option<String>,
+    /// How many seconds the server wants to be left alone, though the sync got through
+    pub(crate) wait: Option<u64>,
     /// The ids of those files
     pub(crate) refused_ids: BTreeSet<String>,
     /// Whether to tell the user about those notes and files, or they've heard lately
@@ -131,7 +134,15 @@ impl SyncOutcome {
         (!messages.is_empty()).then(|| messages.join(" "))
     }
 
-    fn refuse_file(&mut self, id: String, filename: String) {
+    pub(super) fn refused_ids(&self) -> &BTreeSet<String> {
+        &self.refused_ids
+    }
+
+    pub(super) fn set_refusals_due(&mut self, is_due: bool) {
+        self.refusals_due = is_due;
+    }
+
+    pub(super) fn refuse_file(&mut self, id: String, filename: String) {
         self.refused_ids.insert(id);
         self.refused_attachments.push(filename);
     }
@@ -148,6 +159,8 @@ const REFUSAL_INTERVAL: Duration = Duration::from_secs(60 * 60);
 pub struct Refusals {
     /// Files refused by themselves, and when. They stay owed.
     files: HashMap<String, Instant>,
+    /// What a sealed sync knows of files that didn't come
+    pub(crate) sealed_files: crate::sealed_sync::files::FileMemory,
     /// What the user last heard about, and when: the files, and how many notes
     told: Option<(Instant, BTreeSet<String>, usize)>,
 }
@@ -163,7 +176,7 @@ impl Refusals {
 
     /// Whether to tell the user what was refused: when it isn't what they last heard, or
     /// that was a while ago. If so, this counts as telling them.
-    fn due(&mut self, files: &BTreeSet<String>, notes: usize, now: Instant) -> bool {
+    pub(super) fn due(&mut self, files: &BTreeSet<String>, notes: usize, now: Instant) -> bool {
         if files.is_empty() && notes == 0 {
             return false;
         }
@@ -247,7 +260,7 @@ impl VaultGate {
         *self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = note_id.map(String::from);
     }
 
-    fn note_is_open(&self, note_id: &str) -> bool {
+    pub(crate) fn note_is_open(&self, note_id: &str) -> bool {
         self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref() == Some(note_id)
     }
 
@@ -264,17 +277,17 @@ impl VaultGate {
 /// One sync's link to the UI thread.
 #[derive(Clone, Default)]
 pub(crate) struct SyncLink {
-    gate: VaultGate,
-    cancelled: Arc<AtomicBool>,
+    pub(crate) gate: VaultGate,
+    pub(crate) cancelled: Arc<AtomicBool>,
     refused_uploads: RefusedUploads,
 }
 
 impl SyncLink {
-    fn is_cancelled(&self) -> bool {
+    pub(crate) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
 
-    fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
+    pub(crate) fn refused_uploads(&self) -> MutexGuard<'_, Refusals> {
         self.refused_uploads.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -357,7 +370,7 @@ fn read_tags(crypto: &CryptoService, key: &[u8; 32], entry: &str) -> Result<Vec<
 }
 
 /// Tags as they go to the server: one ciphertext each, the form notes use.
-fn encrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Result<Vec<String>> {
+pub(crate) fn encrypt_tags(crypto: &CryptoService, key: &[u8; 32], tags: &[String]) -> Result<Vec<String>> {
     tags.iter()
         .map(|tag| {
             let tag_json = serde_json::to_string(tag)?;
@@ -445,6 +458,21 @@ impl Run<'_> {
     }
 }
 
+fn read_api_key(crypto: &CryptoService, key: &[u8; 32], metadata: &SyncMetadata) -> Result<String> {
+    let encrypted_api_key = metadata.api_key.as_ref()
+        .ok_or_else(|| anyhow::anyhow!("No API key configured"))?;
+    let api_key_encrypted: EncryptedData = serde_json::from_str(encrypted_api_key)
+        .map_err(|e| anyhow::anyhow!("Invalid API key format: {}", e))?;
+    crypto.decrypt_text(&api_key_encrypted, key)
+}
+
+/// The server this vault is set up for, and this device's key there
+pub(super) fn credentials(conn: &Connection, crypto: &CryptoService, key: &[u8; 32]) -> Result<(String, String)> {
+    let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
+    let api_key = read_api_key(crypto, key, &metadata)?;
+    Ok((metadata.sync_endpoint, api_key))
+}
+
 /// Connect to the server this vault is set up for.
 fn open_run<'a>(
     conn: &'a Connection,
@@ -455,12 +483,7 @@ fn open_run<'a>(
     link: &'a SyncLink,
     now: Instant,
 ) -> Result<Run<'a>> {
-    let encrypted_api_key = metadata.api_key.as_ref()
-        .ok_or_else(|| anyhow::anyhow!("No API key configured"))?;
-    let api_key_encrypted: EncryptedData = serde_json::from_str(encrypted_api_key)
-        .map_err(|e| anyhow::anyhow!("Invalid API key format: {}", e))?;
-    let api_key = crypto.decrypt_text(&api_key_encrypted, key)?;
-
+    let api_key = read_api_key(crypto, key, metadata)?;
     let client = crate::http::client(&metadata.sync_endpoint, CONNECT_TIMEOUT, REQUEST_TIMEOUT)?;
 
     Ok(Run { conn, crypto, key, client, endpoint: metadata.sync_endpoint.clone(), api_key, log, link, now })
@@ -1089,9 +1112,10 @@ fn read_note_attachments(page: &PullPage<'_>, remote_note: &SyncNote) -> Result<
     Ok((note_attachments, unreadable))
 }
 
-/// What to do with a pulled note this device already has.
+/// What to do with a pulled note this device already has. For a sealed account
+/// `crate::pull_rules` says that.
 #[derive(Debug, PartialEq, Eq)]
-enum PullAction {
+enum LegacyPullAction {
     /// It's the note this device has
     Ignore,
     /// It's older than the local edit, which stays and gets pushed
@@ -1121,46 +1145,46 @@ fn differs_despite_equal_hash(local: &Note, remote: &SyncNote) -> bool {
 ///
 /// Any pull can deliver a note this device already has, so this has to be idempotent,
 /// and it must never overwrite a local edit that hasn't been pushed.
-fn decide_pull(local: &Note, remote: &SyncNote, force: bool) -> PullAction {
+fn legacy_decide_pull(local: &Note, remote: &SyncNote, force: bool) -> LegacyPullAction {
     let pending = local.needs_sync;
 
     if let (Some(local_hash), Some(remote_hash)) = (&local.content_hash, &remote.content_hash) {
         if local_hash == remote_hash {
             return if !pending && differs_despite_equal_hash(local, remote) {
-                PullAction::Take
+                LegacyPullAction::Take
             } else {
-                PullAction::Ignore
+                LegacyPullAction::Ignore
             };
         }
 
         if !pending {
-            return PullAction::Take;
+            return LegacyPullAction::Take;
         }
 
         let local_has_seen_it = local.parent_hash.as_ref() == Some(remote_hash)
             || local.hash_chain.as_ref().is_some_and(|chain| chain.contains(remote_hash));
         if local_has_seen_it {
-            return PullAction::KeepLocal;
+            return LegacyPullAction::KeepLocal;
         }
 
         let includes_local_edit = remote.hash_chain.as_ref().is_some_and(|chain| chain.contains(local_hash));
-        return if includes_local_edit { PullAction::Take } else { PullAction::Conflict };
+        return if includes_local_edit { LegacyPullAction::Take } else { LegacyPullAction::Conflict };
     }
 
     // Without hashes on both sides, the times are all there is to go on
     let remote_is_newer = remote.modified_at > local.modified_at;
 
     if pending {
-        return if remote_is_newer { PullAction::Conflict } else { PullAction::KeepLocal };
+        return if remote_is_newer { LegacyPullAction::Conflict } else { LegacyPullAction::KeepLocal };
     }
 
     let lists_differ = local.attachments.len() != remote.attachments.len();
     let gains_a_hash = local.content_hash.is_none() && remote.content_hash.is_some();
 
     if force || remote_is_newer || lists_differ || gains_a_hash {
-        PullAction::Take
+        LegacyPullAction::Take
     } else {
-        PullAction::Ignore
+        LegacyPullAction::Ignore
     }
 }
 
@@ -1324,8 +1348,8 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
         return Ok(applied);
     }
 
-    match decide_pull(&local_note, &remote_note, page.force) {
-        PullAction::Ignore => {
+    match legacy_decide_pull(&local_note, &remote_note, page.force) {
+        LegacyPullAction::Ignore => {
             // A full pull that agrees with this device proves its list
             let same_list = !differs_despite_equal_hash(&local_note, &remote_note);
             if same_list && !local_note.attachments_complete && !local_note.needs_sync && unreadable == 0 {
@@ -1334,18 +1358,18 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
                 run.note_repo().store_as_given(&proven, run.key)?;
             }
         }
-        PullAction::KeepLocal => {}
-        PullAction::Conflict => {
+        LegacyPullAction::KeepLocal => {}
+        LegacyPullAction::Conflict => {
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
         // Its text is in an input buffer, and saving that would quietly undo this. It's
         // a conflict the moment the user types, so it's one now.
-        PullAction::Take if run.link.gate.note_is_open(&remote_note.id) => {
+        LegacyPullAction::Take if run.link.gate.note_is_open(&remote_note.id) => {
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
-        PullAction::Take => {
+        LegacyPullAction::Take => {
             take_remote_note(page, local_note, &remote_note, attachments, unreadable)?;
             applied.changed = true;
         }
@@ -1464,25 +1488,42 @@ fn hold_remote_deletions(run: &Run<'_>, deletions: Vec<SyncDeletion>, server_now
 /// gets is bounded: notes only ever go to the bin, and a pull that would take away a lot
 /// waits for the user to say whether that's expected.
 fn settle_remote_deletions(run: &Run<'_>, outcome: &mut SyncOutcome) -> Result<()> {
-    let note_repo = run.note_repo();
     let transaction = run.conn.unchecked_transaction()?;
+    let settled = settle_held_deletions(&run.note_repo(), Utc::now(), run.key)?;
+    outcome.synced += settled.applied;
+    outcome.deletions_held = settled.waiting;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// What became of the deletions that a pull held
+#[derive(Default)]
+pub(crate) struct SettledDeletions {
+    /// Notes that went to the bin
+    pub applied: usize,
+    /// Notes that the user is asked about
+    pub waiting: usize,
+}
+
+/// The same for either kind of sync, in the caller's transaction.
+pub(crate) fn settle_held_deletions(note_repo: &NoteRepository<'_>, now: DateTime<Utc>, key: &[u8; 32]) -> Result<SettledDeletions> {
+    let mut settled = SettledDeletions::default();
 
     // What's gone lately counts, or a server could stay under the limit on every sync.
     // What's been asked about stays asked, or taking some of it away would free the rest.
     let held = note_repo.count_held_deletions()?;
-    let window_start = Utc::now() - chrono::Duration::hours(MASS_DELETION_WINDOW_HOURS);
+    let window_start = now - chrono::Duration::hours(MASS_DELETION_WINDOW_HOURS);
     let lately = note_repo.count_arrived_in_bin_since(window_start)?;
 
     if held > 0 && (note_repo.has_unanswered_deletions()? || held + lately >= MASS_DELETION_THRESHOLD) {
         note_repo.mark_held_deletions_asked()?;
-        outcome.deletions_held = held;
+        settled.waiting = held;
     } else {
-        outcome.synced += note_repo.apply_held_deletions()?;
+        settled.applied = note_repo.apply_held_deletions(now)?;
     }
 
-    note_repo.purge_remote_deletions(Utc::now() - chrono::Duration::days(REMOTE_DELETION_RETENTION_DAYS), run.key)?;
-    transaction.commit()?;
-    Ok(())
+    note_repo.purge_remote_deletions(now - chrono::Duration::days(REMOTE_DELETION_RETENTION_DAYS), key)?;
+    Ok(settled)
 }
 
 /// Store the saved searches of a pull. A live row has to open with this vault's key, as
@@ -1743,14 +1784,17 @@ fn pull_changes(run: &Run<'_>, metadata: &mut SyncMetadata, force: bool, outcome
 /// What a finished sync leaves for the running app.
 pub struct SyncReport {
     pub outcome: SyncOutcome,
-    pub inbox_items: Vec<InboxItem>,
+    /// None if that isn't known
+    pub inbox_items: Option<Vec<InboxItem>>,
     /// A password change still owes the server a new wrapping of the key
     pub server_key_stale: bool,
     /// What the user needs to hear about the server's copy of the key, if anything
     pub server_key_notice: Option<String>,
 }
 
-/// Push and pull everything, working only with the database.
+/// Push and pull everything, working only with the database. Every sync comes through here, and
+/// this is the one place that chooses which: a device that has joined a sealed account never runs
+/// what is below, nor any other device what `sealed_sync` does.
 ///
 /// An error says what was too large as well, because the outcome that would is lost.
 fn sync_vault(
@@ -1762,6 +1806,10 @@ fn sync_vault(
     link: &SyncLink,
     now: Instant,
 ) -> Result<SyncReport> {
+    if SealedSyncRepository::new(conn).is_joined()? {
+        return super::sealed::sync_sealed_vault(conn, crypto, key, force, log, link, now);
+    }
+
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     let run = open_run(conn, crypto, key, &metadata, log, link, now)?;
     if force {
@@ -1780,7 +1828,7 @@ fn sync_vault(
 
     match result {
         Ok((inbox_items, server_key_stale)) => {
-            Ok(SyncReport { outcome, inbox_items, server_key_stale, server_key_notice: None })
+            Ok(SyncReport { outcome, inbox_items: Some(inbox_items), server_key_stale, server_key_notice: None })
         }
         Err(e) => Err(match outcome.too_large_message() {
             // As context, so that callers can still tell which error it is
@@ -1867,6 +1915,12 @@ pub struct BackgroundSync {
 }
 
 impl BackgroundSync {
+    /// Its thread, for a test that waits for its end.
+    #[cfg(test)]
+    pub(crate) fn thread(&mut self) -> std::thread::JoinHandle<()> {
+        self.thread.take().unwrap()
+    }
+
     /// Wait up to `patience` for it to finish, dropping the result.
     pub fn wait(&self, patience: Duration) {
         let _ = self.receiver.recv_timeout(patience);
@@ -1964,7 +2018,9 @@ pub fn poll_background_sync(app: &mut App) {
 fn finish_background_sync(app: &mut App, result: Result<SyncReport>, force: bool) {
     match result {
         Ok(report) => {
-            app.inbox_items = report.inbox_items;
+            if let Some(items) = report.inbox_items {
+                app.inbox_items = items;
+            }
             app.server_key_check_owed = false;
             report_finished_sync(app, &report.outcome, force, report.server_key_notice);
         }
@@ -2062,6 +2118,9 @@ pub(crate) fn report_finished_sync(
     let failure = outcome.blob_failure.as_ref().map(|error| failure_message(error, force));
     app.notify(failure.clone().unwrap_or(status_msg));
     report_problems(app, outcome, server_key_notice, failure, reload_failure);
+    if let Some(seconds) = outcome.wait {
+        app.sync_paused_until = Some(Instant::now() + Duration::from_secs(seconds));
+    }
 
     // A disabled account gets its stream back when it's turned on again
     if app.sse_gave_up {
@@ -2086,6 +2145,9 @@ fn report_failed_sync(app: &mut App, error: &anyhow::Error, force: bool) {
             app.sync_paused_until = Some(Instant::now() + ACCOUNT_DISABLED_PAUSE);
         }
         Some(SyncRefused::QuotaExceeded(_) | SyncRefused::TooLarge(_)) | None => {}
+    }
+    if super::sealed::is_another_syncing(error) {
+        app.sync_requested = Some(force || app.sync_requested.unwrap_or(false));
     }
 
     let message = failure_message(error, force);
@@ -2129,7 +2191,7 @@ fn report_problems(
 /// Accept what the server said about a large number of deletions: they go to the bin.
 pub fn apply_held_deletions(app: &mut App) -> Result<()> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
-    let moved = NoteRepository::new(db.connection()).apply_held_deletions()?;
+    let moved = NoteRepository::new(db.connection()).apply_held_deletions(Utc::now())?;
 
     app.held_deletions = 0;
     super::notes::load_notes(app)?;
@@ -2178,7 +2240,9 @@ fn perform_sync_at(app: &mut App, force: bool, now: Instant) -> Result<SyncOutco
 
     let link = SyncLink { refused_uploads: app.refused_uploads.clone(), ..Default::default() };
     let report = sync_vault(db.connection(), &app.crypto, key, force, &log, &link, now)?;
-    app.inbox_items = report.inbox_items;
+    if let Some(items) = report.inbox_items {
+        app.inbox_items = items;
+    }
 
     // Reload notes to ensure UI is up to date
     super::notes::load_notes(app)?;
@@ -2201,14 +2265,18 @@ pub fn fetch_all_missing_blobs(app: &App) -> Result<usize> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not available"))?;
     let key = app.key.as_ref().ok_or_else(|| anyhow::anyhow!("Encryption key not available"))?;
 
-    let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
     let link = SyncLink::default();
-    let log = |_: &str| {};
-    let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
-
-    let before = run.attachment_repo().list_missing_blobs()?.len();
-    fetch_missing_blobs(&run, usize::MAX);
-    Ok(before - run.attachment_repo().list_missing_blobs()?.len())
+    let files = AttachmentRepository::new(db.connection());
+    let before = files.list_missing_blobs()?.len();
+    if SealedSyncRepository::new(db.connection()).is_joined()? {
+        super::sealed::fetch_files(db.connection(), &app.crypto, key, &link)?;
+    } else {
+        let metadata = SyncRepository::new(db.connection()).get_metadata()?.unwrap_or_default();
+        let log = |_: &str| {};
+        let run = open_run(db.connection(), &app.crypto, key, &metadata, &log, &link, Instant::now())?;
+        fetch_missing_blobs(&run, usize::MAX);
+    }
+    Ok(before.saturating_sub(files.list_missing_blobs()?.len()))
 }
 
 /// Open conflict resolution for a note
@@ -2316,7 +2384,7 @@ fn server_attachments(crypto: &CryptoService, key: &[u8; 32], conflict: &Conflic
 /// The server's side of a conflict, once this device has joined a sealed account, or None
 /// if the note was deleted for good there. A part that can't be read is an error: a token on
 /// what's left would take the rest away everywhere.
-fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Result<Option<ServersSide>> {
+pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &ConflictData) -> Result<Option<ServersSide>> {
     if conflict.is_deletion() {
         return Ok(None);
     }
@@ -2547,7 +2615,7 @@ fn leave_conflict<T>(app: &mut App, note_id: &str, settled: &Settled<T>) -> Resu
 }
 
 /// A new note that says what the server's side of a conflict does
-fn copy_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
+pub(crate) fn copy_of_servers_side(conflict: &ConflictData, side: ServersSide) -> Note {
     let mut copy = Note::new(side.content);
     copy.tags = side.tags;
     copy.attachments = side.attachments;
@@ -5049,27 +5117,27 @@ mod tests {
     #[test]
     fn the_same_note_is_left_alone_whether_or_not_an_edit_is_pending() {
         let (local, remote) = pair(("a", None, &["a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Ignore);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Ignore);
 
         let (local, remote) = pair(("a", None, &["a"], false), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Ignore);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Ignore);
     }
 
     #[test]
     fn a_copy_older_than_the_local_edit_keeps_the_edit() {
         // The local parent
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
 
         // Further back along the local chain
         let (local, remote) = pair(("c", Some("b"), &["c", "b", "a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
     }
 
     #[test]
     fn a_copy_that_includes_the_local_edit_is_taken() {
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("c", &["c", "b", "a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
     }
 
     /// Sharing an ancestor doesn't make the pulled note newer. Every note's chain starts
@@ -5077,13 +5145,13 @@ mod tests {
     #[test]
     fn two_edits_from_one_parent_are_a_conflict() {
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("c", &["c", "a"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Conflict);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Conflict);
     }
 
     #[test]
     fn with_no_edit_pending_a_different_note_is_taken() {
         let (local, remote) = pair(("a", None, &["a"], false), ("b", &["b"]));
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
     }
 
     /// Not every client's hash covers these, so an equal hash doesn't settle it.
@@ -5091,16 +5159,16 @@ mod tests {
     fn a_state_change_with_an_equal_hash_still_arrives() {
         let (local, mut remote) = pair(("a", None, &["a"], false), ("a", &["a"]));
         remote.deleted = true;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
 
         let (local, mut remote) = pair(("a", None, &["a"], false), ("a", &["a"]));
         remote.pinned = true;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
 
         // A pending edit pushes its own state instead
         let (local, mut remote) = pair(("a", None, &["a"], true), ("a", &["a"]));
         remote.deleted = true;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Ignore);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Ignore);
     }
 
     #[test]
@@ -5109,19 +5177,19 @@ mod tests {
         local.content_hash = None;
         remote.content_hash = None;
         remote.modified_at = local.modified_at - chrono::Duration::days(1);
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
 
         remote.modified_at = local.modified_at + chrono::Duration::days(1);
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Conflict);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Conflict);
 
         local.needs_sync = false;
-        assert_eq!(decide_pull(&local, &remote, false), PullAction::Take);
+        assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Take);
     }
 
     #[test]
     fn force_sync_does_not_overwrite_a_pending_edit() {
         let (local, remote) = pair(("b", Some("a"), &["b", "a"], true), ("a", &["a"]));
-        assert_eq!(decide_pull(&local, &remote, true), PullAction::KeepLocal);
+        assert_eq!(legacy_decide_pull(&local, &remote, true), LegacyPullAction::KeepLocal);
     }
 
     /// A note this device has already seen, as a server would resend it.

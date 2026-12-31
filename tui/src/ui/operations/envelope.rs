@@ -21,7 +21,7 @@ use crate::{
     crypto::{CryptoService, WRAPPING_ITERATIONS, WRAPPING_KDF_VERSION},
     db::Database,
     models::{encryption::EncryptedData, sync::SyncMetadata},
-    repository::{rekey::rekey_vault, sync::SyncRepository},
+    repository::{rekey::rekey_vault, sealed::SealedSyncRepository, sync::SyncRepository},
     vault,
 };
 
@@ -279,6 +279,11 @@ pub(crate) fn check_server_key(
     link: &SyncLink,
     log: &dyn Fn(&str),
 ) -> Result<Option<String>> {
+    // A sealed account's key isn't the vault's, and has a route of its own
+    if SealedSyncRepository::new(conn).is_joined()? {
+        return Ok(None);
+    }
+
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     if metadata.last_sync_at.is_none() {
         return Ok(None);
@@ -350,6 +355,8 @@ fn rewrap_on_server(
     master_key: &[u8; 32],
 ) -> Result<Rewrap> {
     let db = app.db.as_ref().ok_or_else(|| anyhow::anyhow!("Database not unlocked"))?;
+    // The old password still opens the sealed account's key there, so that is to be said
+    anyhow::ensure!(!SealedSyncRepository::new(db.connection()).is_joined()?, "A sealed account's key isn't wrapped here");
     let Some((endpoint, api_key, user_id)) = connection_details(db.connection(), &app.crypto, master_key)? else {
         return Ok(Rewrap::Done);
     };

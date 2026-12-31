@@ -5,9 +5,6 @@
 //! A reply is checked as JSON once, and its values are read only when they are asked for. So
 //! one that nothing here can hold, like half a character or `1e999`, costs just what it's in.
 
-// Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use std::collections::HashMap;
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};

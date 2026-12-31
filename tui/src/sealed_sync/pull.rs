@@ -1,0 +1,232 @@
+//! What the server has that this device doesn't, page by page. Each page is opened, applied and
+//! let go before the next is asked for, and the cursor moves on with what it follows: a sync that
+//! ends in between gets that page again, which changes nothing.
+
+use std::collections::HashSet;
+
+use anyhow::Result;
+
+use super::files::may_have_arrived;
+use super::notes::{apply_note, Arrival, TheirNote};
+use super::run::{Run, StopReason, SyncStopped};
+use super::searches::apply_search;
+use super::versions::apply_version;
+use crate::repository::sealed::ItemKind;
+use crate::repository::sealed_state::HeldNote;
+use crate::repository::sync::SyncRepository;
+use crate::sealed_body::Body;
+use crate::sealed_client::MAX_PAGE_ITEMS;
+use crate::sealed_items::{OpeningRefusal, SealedItem, SealedItems};
+use crate::sealed_replies::UnreadableItem;
+use crate::ui::operations::sync::settle_held_deletions;
+
+/// How many items are stored in one transaction. The user's own saves go in between two
+const ITEMS_AT_ONCE: usize = 25;
+
+/// How long a device goes by its cursor alone. What it has missed, for whatever reason, it then
+/// finds
+const DAYS_BETWEEN_FULL_PULLS: i64 = 30;
+
+/// A server says at first how much is left. It may get more meanwhile, but a pull ends, whatever
+/// it says later.
+fn items_at_most(remaining: u64) -> u64 {
+    2 * remaining + 10_000
+}
+
+/// Where to go on from, and whether it's a pull from the beginning. That, once begun, goes on
+/// from its own cursor until it reaches the end.
+fn begin(run: &mut Run<'_>) -> Result<(String, bool)> {
+    run.store(|run| {
+        let device = run.sealed().device()?.ok_or(SyncStopped::from(StopReason::Left))?;
+        if std::mem::take(&mut run.is_full) {
+            run.sealed().begin_full_pull()?;
+            return Ok((String::new(), true));
+        }
+        let cursor = device.cursor.unwrap_or_default();
+        match device.last_full_pull {
+            // The clock may have been wrong then, or be now
+            Some(last) if !device.is_pulling_all && (run.now() - last).abs() < chrono::Duration::days(DAYS_BETWEEN_FULL_PULLS) => {
+                Ok((cursor, false))
+            }
+            Some(_) if !device.is_pulling_all => {
+                run.sealed().begin_full_pull()?;
+                Ok((String::new(), true))
+            }
+            _ => Ok((cursor, true)),
+        }
+    })
+}
+
+pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> {
+    let (mut cursor, mut is_whole) = begin(run)?;
+    let mut followed = HashSet::new();
+    let mut seen = 0;
+    let mut limit = None;
+    loop {
+        followed.insert(cursor.clone());
+        let page = run.client.pull(&run.vault, &cursor, MAX_PAGE_ITEMS)?;
+        // Each page may look right by itself while the server goes round in a circle
+        if page.has_more && followed.contains(&page.next_cursor) {
+            return Err(SyncStopped::from(StopReason::UnreadableReply).into());
+        }
+        let count = page.items.len() + page.unreadable.len();
+        seen += count as u64;
+        if seen > *limit.get_or_insert(items_at_most(page.remaining)) {
+            return Err(SyncStopped::from(StopReason::UnreadableReply).into());
+        }
+        run.pull_answered()?;
+        run.outcome.inbox_count = Some(page.inbox_count);
+        apply_items(run, page.items)?;
+        let goes_on = run.store(|run| {
+            for item in &page.unreadable {
+                record_unreadable(run, item)?;
+            }
+            let device = run.sealed().device()?.ok_or(SyncStopped::from(StopReason::Left))?;
+            if device.cursor.unwrap_or_default() != cursor {
+                return Ok(false);
+            }
+            run.sealed().set_cursor(Some(&page.next_cursor))?;
+            if !page.has_more {
+                // Nothing the server says takes notes away at once: only now is it known how many
+                let settled = settle_held_deletions(&run.notes(), run.now(), run.key)?;
+                run.outcome.pulled += settled.applied;
+                run.outcome.pulled_notes += settled.applied;
+                run.outcome.held_deletions = settled.waiting;
+                SyncRepository::new(run.conn).record_sealed_pull(run.now())?;
+                if is_whole {
+                    run.has_more_to_push |= run.notes().send_what_nobody_has()?;
+                    run.sealed().set_last_full_pull(run.now())?;
+                }
+            }
+            Ok(true)
+        })?;
+        on_page(count, page.remaining);
+        if !goes_on {
+            // A restored backup has everything pulled from the beginning, also when it comes in
+            // the middle of a pull
+            (cursor, is_whole) = begin(run)?;
+            followed.clear();
+            continue;
+        }
+        if !page.has_more {
+            return Ok(());
+        }
+        cursor = page.next_cursor;
+    }
+}
+
+fn record_unreadable(run: &mut Run<'_>, item: &UnreadableItem) -> Result<()> {
+    match (item.kind.as_deref().and_then(ItemKind::of), &item.id) {
+        (Some(kind), Some(id)) if kind != ItemKind::File => {
+            run.sealed().report_unverified(kind, id, item.rev.as_deref(), "unreadable")
+        }
+        _ => {
+            run.outcome.nameless += 1;
+            Ok(())
+        }
+    }
+}
+
+type Opened = (SealedItem, ItemKind, Result<Option<Body>, OpeningRefusal>);
+
+/// Items are opened outside the transaction, which reads what it goes by and decides.
+fn apply_items(run: &mut Run<'_>, items: Vec<SealedItem>) -> Result<()> {
+    let keys = run.keys.clone();
+    let opener = SealedItems::new(run.key, &keys);
+    let mut items = items.into_iter().peekable();
+    while items.peek().is_some() {
+        let opened: Vec<Opened> = items.by_ref()
+            // One of a kind that a later client has added means nothing here, and is no fault
+            .filter_map(|item| ItemKind::of(&item.kind).map(|kind| (item, kind)))
+            .take(ITEMS_AT_ONCE)
+            .map(|(item, kind)| {
+                let body = opener.open(&item);
+                (item, kind, body)
+            })
+            .collect();
+        run.store(|run| opened.iter().try_for_each(|opened| apply_opened(run, opened).map(|_| ())))?;
+    }
+    Ok(())
+}
+
+/// Store an item that a server has, by the rules for its kind, in the caller's transaction. Says
+/// whether it could be opened.
+fn apply_opened(run: &mut Run<'_>, (item, kind, body): &Opened) -> Result<bool> {
+    let (kind, id) = (*kind, item.id.as_str());
+    let body = match body {
+        Ok(Some(body)) => body,
+        Ok(None) => return Ok(false),
+        Err(refusal) => {
+            (run.log)(&format!("Sealed sync - {} {id} can't be verified: {refusal}", kind.as_str()));
+            run.sealed().report_unverified(kind, id, Some(&item.rev), &refusal.to_string())?;
+            run.name_note(item)?;
+            return Ok(false);
+        }
+    };
+    run.store_item(kind, id, Some(&item.rev), |run| {
+        match (kind, body) {
+            (ItemKind::Version, Body::Version(body)) => apply_version(run, item, body)?,
+            (ItemKind::Search, body) => apply_search(run, id, body, false)?,
+            (ItemKind::Note, body) => {
+                if let Body::Note(body) = body {
+                    may_have_arrived(run, body.attachments.iter().map(|file| file.id.as_str()));
+                }
+                if let Some(theirs) = TheirNote::of(body) {
+                    apply_note(run, id, theirs, &Arrival::default())?;
+                }
+            }
+            _ => {}
+        }
+        // What was found wrong with the answer to a push isn't settled by this
+        if !run.given_up.contains(&(kind, id.to_string())) {
+            run.sealed().forget_unverified(kind, id)?;
+        }
+        Ok(())
+    })?;
+    run.name_note(item)?;
+    Ok(true)
+}
+
+// ---------------------------------------------------------------- Notes that a server lost
+
+/// The token of a note that is as the server took it, by what is stored here
+fn clean_token(held: &HeldNote) -> Option<&String> {
+    (held.row.is_some() && !held.is_unsent && !held.is_deleted_elsewhere).then_some(&held.token)
+}
+
+/// The server skipped a version, which it does if it lacks the note or holds its deletion.
+pub fn note_skipped(run: &mut Run<'_>, note_id: &str) -> Result<()> {
+    let held = run.notes().held(note_id, run.key)?;
+    if let Some(token) = clean_token(&held).filter(|_| !run.asked_for.contains(note_id)) {
+        run.skipped.insert(note_id.to_string(), token.clone());
+    }
+    Ok(())
+}
+
+/// Ask for those notes. One that the server doesn't have goes up again as it is. This comes after
+/// the pull, as that brings the deletion if there is one: marked as unsent before, a note that
+/// was deleted elsewhere would come back.
+///
+/// One can still come back that another device deletes just after the server said that it has
+/// none. No text is lost by that, and the user can delete it again.
+pub fn ask_for_skipped(run: &mut Run<'_>) -> Result<()> {
+    for (id, token) in std::mem::take(&mut run.skipped) {
+        if clean_token(&run.read(|| run.notes().held(&id, run.key))?) != Some(&token) {
+            continue;
+        }
+        run.asked_for.insert(id.clone());
+        match run.client.item(&run.vault, ItemKind::Note.as_str(), &id)? {
+            Some(item) => {
+                apply_items(run, vec![item])?;
+            }
+            None => run.store(|run| {
+                if clean_token(&run.notes().held(&id, run.key)?) != Some(&token) {
+                    return Ok(());
+                }
+                run.has_more_to_push = true;
+                run.notes().mark_unsent(&id, &token, None)
+            })?,
+        }
+    }
+    Ok(())
+}

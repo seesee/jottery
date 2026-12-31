@@ -5,9 +5,6 @@
 //! the item: sending the rest under a new token would take that away on every device. What
 //! is made from a body is left to the caller to store.
 
-// Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use std::collections::BTreeMap;
 
 use anyhow::Result;
@@ -154,7 +151,7 @@ fn body_chain(item: &ChainItem<'_>) -> Vec<String> {
 }
 
 /// Another client may keep a longer one.
-fn stored_chain(content_hash: &str, hash_chain: &[String]) -> Vec<String> {
+pub fn stored_chain(content_hash: &str, hash_chain: &[String]) -> Vec<String> {
     repair_chain(&ChainItem { content_hash: Some(content_hash), hash_chain: Some(hash_chain), ..Default::default() })
 }
 
@@ -554,6 +551,12 @@ impl<'a> SealedItems<'a> {
             },
             token,
         })
+    }
+
+    /// A body as another client may have written it, which no row here could give
+    #[cfg(test)]
+    pub fn seal_body(&self, kind: ItemKind, id: &str, body: Body) -> Sendable<OutgoingItem> {
+        self.seal(kind, id, body)
     }
 
     /// What is sealed in an item from a server, once it's sure that it is what it says. None if
