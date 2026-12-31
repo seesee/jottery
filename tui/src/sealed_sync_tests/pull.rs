@@ -645,6 +645,25 @@ fn an_item_that_can_t_be_stored_doesn_t_keep_the_others_from_coming() {
     assert_eq!((device.text(&first), device.text(&id(2))), ("One".to_string(), "Another".to_string()));
 }
 
+/// What is wrong with the database itself ends the sync, wherever in a page, and so does a kill.
+#[test]
+fn a_page_is_stored_whole_or_not_at_all() {
+    let (account, device, _) = shared("One");
+    account.put_note(note_body(&id(2), "Small", &[&token("s")]));
+    account.put_note(note_body(&id(3), &"Too much for the disk. ".repeat(100_000), &[&token("b")]));
+    let (notes, cursor) = (device.count("notes"), device.sealed().device().unwrap().unwrap().cursor);
+    let pages: i64 = device.conn().query_row("PRAGMA page_count", [], |row| row.get(0)).unwrap();
+    let limit = |pages: i64| device.conn().query_row(&format!("PRAGMA max_page_count = {pages}"), [], |row| row.get::<_, i64>(0)).unwrap();
+    limit(pages + 100);
+    assert!(device.try_sync().stopped.is_some());
+    assert_eq!(device.count("notes"), notes, "the small one came first");
+    assert_eq!(device.sealed().device().unwrap().unwrap().cursor, cursor);
+
+    limit(1_000_000);
+    device.sync();
+    assert_eq!(device.count("notes"), notes + 2);
+}
+
 // ---------------------------------------------------------------- The cursor
 
 fn cursors(account: &Account) -> Vec<String> {
