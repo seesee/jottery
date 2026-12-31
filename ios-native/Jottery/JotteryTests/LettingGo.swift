@@ -1,3 +1,4 @@
+import Foundation
 import os
 import Testing
 
@@ -12,6 +13,15 @@ struct LettingGo: SuiteTrait, TestTrait, TestScoping {
     }
 
     @TaskLocal static var hooks: Hooks?
+
+    /// All tests start at once, and with a few files to each vault that's more than a process may have
+    /// open unless it asks for more.
+    static let moreOpenFiles: Void = {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0 else { return }
+        limit.rlim_cur = min(limit.rlim_max, rlim_t(OPEN_MAX))
+        setrlimit(RLIMIT_NOFILE, &limit)
+    }()
 
     let isRecursive = true
 

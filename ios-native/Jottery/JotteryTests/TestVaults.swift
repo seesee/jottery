@@ -11,6 +11,7 @@ enum TestVaults {
 
     /// A fresh, uninitialised-vault AppState on a temporary database.
     static func makeState() throws -> AppState {
+        LettingGo.moreOpenFiles
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-test-vault-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

@@ -6,7 +6,7 @@ import Testing
 
 /// A sync of version 1 that is still waiting for an answer while its device joins a sealed account,
 /// or leaves the account that it is for.
-@Suite(.lettingGo, .serialized) struct SyncAndAccountTests {
+@Suite(.lettingGo) struct SyncAndAccountTests {
     typealias Reply = FakeSealedServer.Reply
 
     enum Entry: CaseIterable, Sendable {

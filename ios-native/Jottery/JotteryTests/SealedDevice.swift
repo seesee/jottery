@@ -64,6 +64,7 @@ struct SealedDevice: Sendable {
         on server: FakeSealedServer = FakeSealedServer(), as account: TestAccount? = nil, joined: Bool = true,
         live: URLSessionConfiguration? = nil
     ) throws {
+        LettingGo.moreOpenFiles
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("jottery-sealed-tests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
