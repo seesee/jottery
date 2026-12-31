@@ -79,6 +79,8 @@ extension SealedSync {
             headless.add(try await self.take(answer, to: queue, isAgain: isAgain))
         }
         if let error = queue.error { throw error }
+        // It paused at the bad ones that filled a request, and the client took that for the end
+        if queue.hasMore, hasServerTakenAny { hasMoreToPush = true }
         return headless.all
     }
 
@@ -106,7 +108,7 @@ extension SealedSync {
         if answer.results.contains(where: { !$0.isRefused }) { hasServerTakenAny = true }
         var (effects, lost, headless) = (SealedEffects(), [ItemKey](), [SealedPushQueue.Step]())
         var (accused, again) = ([HeldBackItem](), [SealedPushQueue.Sent]())
-        var (skipped, doubted) = (Set<String>(), [String: String]())
+        var (skipped, doubted) = ([String: [ItemKey]](), [String: String]())
         try store.write { db in
             if hasServerTakenAny { try holdAccused(in: db) }
             // First, as nothing says it again once the items that name the files are marked as taken
@@ -135,7 +137,7 @@ extension SealedSync {
                     guard let copies = heads[result.key] else { continue }
                     if try !apply(copies.head, copies.ancestor, to: sent, &arrivals) { lost.append(result.key) }
                 case .skipped:
-                    if case .version(let noteId) = sent.record { skipped.insert(noteId) }
+                    if case .version(let noteId) = sent.record { skipped[noteId, default: []].append(sent.key) }
                 case .refused(let refusal):
                     let held = HeldBackItem(
                         kind: sent.key.kind, id: sent.key.id, token: sent.storedToken, reason: refusal.rawValue, heldAt: store.now
@@ -143,8 +145,15 @@ extension SealedSync {
                     if refusal == .badRequest, !hasServerTakenAny { accused.append(held) } else { try held.save(db) }
                 }
             }
-            for id in skipped {
-                if let token = try cleanToken(of: id, in: db) { doubted[id] = token }
+            for (id, versions) in skipped {
+                guard let token = try cleanToken(of: id, in: db) else { continue }
+                guard askedNotes.contains(id) else {
+                    doubted[id] = token
+                    continue
+                }
+                // It has the note, by its own word, and passes over its versions all the same
+                lost += versions
+                for version in versions { try record(version, of: id, rev: "", .noHead, in: db) }
             }
             effects = arrivals.effects
         }
@@ -169,7 +178,7 @@ extension SealedSync {
     }
 
     /// The server passed over a version of a note that is in step here, so it lacks the note, or
-    /// has deleted it. Only after a pull, which may have brought the deletion: a note that was
+    /// has deleted it. It's asked which, once in a sync. Only after a pull, which may have brought the deletion: a note that was
     /// sent again before that would come back.
     ///
     /// It still does if another device deletes it just after the server has said that it has none:
@@ -188,12 +197,13 @@ extension SealedSync {
                 setBack(by: stop)
                 continue
             }
+            askedNotes.insert(id)
             try requestGotThrough()
             var effects = SealedEffects()
             try store.write { db in
                 guard try cleanToken(of: id, in: db) == token else { return }
                 guard let found else {
-                    try db.execute(sql: "UPDATE notes SET needs_sync = 1 WHERE id = ?", arguments: [id])
+                    try db.execute(sql: "UPDATE notes SET needs_sync = 1, sync_hash = NULL WHERE id = ?", arguments: [id])
                     try db.execute(sql: "UPDATE note_versions SET sent = 0 WHERE note_id = ?", arguments: [id])
                     effects.hasMoreToPush = true
                     return
@@ -203,6 +213,8 @@ extension SealedSync {
                     var arrivals = SealedArrivals(items: items, joining: store.joining, now: store.now, db: db)
                     try arrivals.apply(kind: NoteRecord.kind, id: id, body)
                     effects = arrivals.effects
+                    // It may have come after the versions were passed over, so they get another try
+                    if case .note = body { effects.hasMoreToPush = true }
                 case .refused(let reason): try record(ItemKey(kind: NoteRecord.kind, id: id), rev: found.rev, reason, in: db)
                 case .unknown: break
                 }

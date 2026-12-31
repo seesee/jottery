@@ -363,6 +363,51 @@ struct SealedSyncKeepsTests {
         #expect(try device.text(id) == "bin: text" && device.textOnServer(id) == "deleted")
     }
 
+    /// The server has the note, and still passes over the version. The note is asked about once.
+    @Test func aVersionThatIsAlwaysSkippedIsTold() async throws {
+        let (device, id) = try await withUnsentVersion()
+        let version = try #require(try device.history(id).first { !$0.sent }).versionKey
+        device.server.change { $0.isSkipped = { $0.id == version } }
+        for _ in 0..<2 {
+            var outcome: SealedSyncOutcome?
+            let requests = try await device.requests { outcome = try await device.synced() }
+            #expect(outcome?.unverified.map(\.id) == [version] && outcome?.unverified.first?.reason == "noHead")
+            #expect(outcome?.unverified.first?.noteId == id && requests.count { $0 == "v2/items" } == 1)
+            #expect(try device.history(id).first { $0.versionKey == version }?.sent == false)
+        }
+        // Tried again each time, so it goes once the server takes it
+        device.server.change { $0.isSkipped = { _ in false } }
+        #expect(try await device.synced().unverified.isEmpty)
+        #expect(try device.history(id).allSatisfy(\.sent))
+    }
+
+    /// The note may have come after the version was passed over, and then nothing is wrong.
+    @Test func aVersionThatIsSkippedOnceGoesInTheSameSync() async throws {
+        let (device, id) = try await withUnsentVersion()
+        let isFirst = OSAllocatedUnfairLock(initialState: true)
+        device.server.change { $0.isSkipped = { _ in isFirst.withLock { isFirst in
+            defer { isFirst = false }
+            return isFirst
+        } } }
+        #expect(try await device.synced().unverified.isEmpty)
+        #expect(try device.history(id).allSatisfy(\.sent))
+    }
+
+    /// The server says that it has taken nothing of the note, so no token of it counts as accepted.
+    @Test func aNoteThatTheServerLacksHasNoAcceptedToken() async throws {
+        let (device, id) = try await withUnsentVersion()
+        device.server.vault(of: device.account) { $0.items = [:] }
+        let hasAnswered = OSAllocatedUnfairLock(initialState: false)
+        device.server.change { $0.before = { request in
+            if request.name == "v2/items" { hasAnswered.withLock { $0 = true } }
+            return request.name == "v2/sync/push" && hasAnswered.withLock { $0 } ? .status(500) : nil
+        } }
+        #expect(try await device.syncing().stop == .serverFault)
+        let note = try #require(try device.stored(id))
+        #expect(note.needsSync && note.syncHash == nil)
+        #expect(try device.history(id).allSatisfy { !$0.sent })
+    }
+
     private func withUnsentVersion() async throws -> (SealedDevice, String) {
         let device = try SealedDevice()
         let id = try device.note("text")

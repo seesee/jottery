@@ -275,6 +275,17 @@ struct SealedSyncPushTests {
         }
         #expect(pushed.filter { $0 == "note \(id)" }.count == 2)
         #expect(try device.stored(id)?.needsSync == true && device.text(id) == "mine")
+
+        // A pull of everything brings the server's copies again, but says nothing of a push
+        device.clock.pass(days: 31)
+        #expect(try await device.synced().unverified.map(\.reason) == ["noHead"])
+        try device.write { db in
+            for reason in ["contradiction", "unreadable", "sealed", "wrongItem", "wrongRevision"] {
+                try SyncRepository.recordUnverified(kind: "note", id: reason, rev: "", reason: reason, in: db)
+            }
+            try SyncRepository.beginFullPull(in: db)
+        }
+        #expect(try device.sync.unverifiedItems().map(\.reason) == ["noHead", "contradiction"])
     }
 
     /// The server was told that the push is built on that very copy.

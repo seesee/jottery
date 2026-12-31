@@ -77,6 +77,9 @@ final class SealedPushQueue: Sequence, Sendable {
     /// rest of the request that they were in may still say something better.
     func pause(_ isPaused: Bool) { state.withLock { $0.isPaused = isPaused } }
 
+    /// Whether it ended before all was handed out.
+    var hasMore: Bool { state.withLock { !$0.steps.isEmpty } }
+
     func isSent(_ key: ItemKey) -> Sent? { state.withLock { $0.sent[key] } }
     func forget(_ keys: [ItemKey]) { state.withLock { state in keys.forEach { state.sent[$0] = nil } } }
 

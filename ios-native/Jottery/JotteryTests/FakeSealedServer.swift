@@ -70,6 +70,8 @@ final class FakeSealedServer: Sendable {
         var isDisabled = false
         /// Items that it refuses with a 400, by themselves or with others.
         var isBad: @Sendable (WireItem) -> Bool = { _ in false }
+        /// Versions that it passes over though it has the note.
+        var isSkipped: @Sendable (WireItem) -> Bool = { _ in false }
         /// Answers in place of the server, before anything is stored.
         var before: @Sendable (Request) -> Reply? = { _ in nil }
         /// Sees an answer before the client does, and can change or lose it.
@@ -256,7 +258,7 @@ private extension FakeSealedServer.State {
             let note = item.isVersion ? vault.items["note \(item.noteId!)"]?.item : nil
             if let head, item.isVersion || head.rev == item.rev {
                 accepted.append(head)
-            } else if item.isVersion, note?.gone != false {
+            } else if item.isVersion, note?.gone != false || isSkipped(item) {
                 skipped.append(item)
             } else if !item.isVersion, let head, !item.ancestors.contains(head.rev) {
                 rejected.append(item)

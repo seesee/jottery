@@ -201,11 +201,12 @@ extension SyncRepository {
     }
 
     /// Have the next pull start from the beginning, and count as a full one until it ends.
-    /// Everything comes again, so what still doesn't open is found again.
+    /// Everything comes again, so what still doesn't open is found again. What went wrong with a push
+    /// stays until nothing of that is unsent, as the pull says nothing of it.
     static func beginFullPull(in db: Database) throws {
         try db.execute(sql: """
             UPDATE sealed_sync SET cursor = NULL, is_pulling_all = 1;
-            DELETE FROM sealed_unverified WHERE is_replaced = 0;
+            DELETE FROM sealed_unverified WHERE is_replaced = 0 AND reason NOT IN ('noHead', 'contradiction');
             """)
     }
 

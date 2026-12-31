@@ -165,6 +165,17 @@ struct SealedSyncGoesOnTests {
         #expect(Set(outcome.heldBack.map(\.id)) == Set(ids.prefix(3)) && outcome.pushed == 5)
     }
 
+    /// The bad ones fill a request, so nothing more is handed out until it has been judged.
+    @Test func whatComesAfterARequestOfBadItemsGoesUpToo() async throws {
+        let device = try SealedDevice()
+        let ids = try (0..<1020).map { try device.search("\($0)") }
+        let bad = Set(ids.prefix(1000))
+        device.server.change { $0.isBad = { bad.contains($0.id) } }
+        let outcome = try await device.synced()
+        #expect(outcome.pushed == 20 && outcome.heldBack.count == 1000)
+        #expect(try ids.suffix(20).allSatisfy { try device.storedSearch($0)?.needsSync == false })
+    }
+
     /// Several are called bad, and then the push ends for something else.
     @Test func whatIsCalledBadBeforeThePushFailsIsForgotten() async throws {
         let (device, files, _, theirs) = try await device(files: 2)
