@@ -10,7 +10,7 @@ use super::files::may_have_arrived;
 use super::notes::{apply_note, Arrival, TheirNote};
 use super::run::{Run, StopReason, SyncStopped};
 use super::searches::apply_search;
-use super::versions::apply_version;
+use super::versions::{apply_version, apply_waiting};
 use crate::repository::sealed::{ItemKind, NO_HEAD};
 use crate::repository::sealed_state::HeldNote;
 use crate::repository::sync::SyncRepository;
@@ -96,6 +96,10 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
             }
             run.sealed().set_cursor(Some(&page.next_cursor))?;
             if !page.has_more {
+                // One that was deleted here meanwhile and made again doesn't come from the server
+                for note_id in run.sealed().notes_no_longer_waited_for()? {
+                    apply_waiting(run, &note_id)?;
+                }
                 // Nothing the server says takes notes away at once: only now is it known how many
                 let settled = settle_held_deletions(&run.notes(), run.now(), run.key)?;
                 run.outcome.pulled += settled.applied;

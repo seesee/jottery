@@ -1,5 +1,6 @@
 //! What a sync does with what the server has.
 
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -12,7 +13,8 @@ use crate::change_tests::vault::{token, Choice, Vault};
 use crate::repository::sealed::ItemKind;
 use crate::sealed_body::Body;
 use crate::sealed_sync::files::remove_freed;
-use crate::sealed_sync::run::{Point, Run, StopReason};
+use crate::sealed_sync::run::{Point, Run, Start, StopReason};
+use crate::sealed_sync::sync_sealed;
 
 /// A note that a device has as the server has it
 fn shared(text: &str) -> (Account, Device, String) {
@@ -1020,4 +1022,43 @@ fn the_server_s_side_is_kept_with_the_parent_that_it_names() {
     let kept = device.note(&note);
     assert_eq!((kept.content.as_str(), kept.content_hash, kept.parent_hash), ("Theirs", Some(token("theirs")), Some(token("parent"))));
     assert!(!device.is_unsent(&note));
+}
+
+/// In a pull from the beginning this device deletes a note just before its versions come, which
+/// then wait for it. The sync is cut off, and the user makes the note again from a file.
+#[test]
+fn versions_that_wait_for_a_note_that_was_made_again_here_go_into_its_history() {
+    let mut have_waited = 0;
+    for nth in 0..30 {
+        let account = Account::new();
+        let device = Rc::new(account.device());
+        let waiting = || -> i64 {
+            device.conn().query_row("SELECT COUNT(*) FROM waiting_versions", [], |row| row.get(0)).unwrap()
+        };
+        device.write(&id(1), "First");
+        device.edit(&id(1), "Second");
+        device.sync();
+        let (at_work, mut passed) = (device.clone(), 0);
+        Device::at_points(move |_| {
+            passed += 1;
+            if passed == nth + 1 {
+                at_work.purge(&id(1));
+            }
+            if passed == nth + 3 {
+                at_work.link.cancelled.store(true, Ordering::SeqCst);
+            }
+        });
+        device.start(|start| sync_sealed(Start { is_full: true, ..start }, &mut |_, _| {}));
+        Device::at_no_points();
+        device.link.cancelled.store(false, Ordering::SeqCst);
+        let has_waited = waiting() > 0;
+        have_waited += has_waited as usize;
+        if device.find(&id(1)).is_none() {
+            device.write(&id(1), "Again");
+        }
+        device.sync();
+        assert_eq!(waiting(), 0, "deleted at point {nth}");
+        assert!(!has_waited || device.history_texts(&id(1)).contains("First"), "deleted at point {nth}");
+    }
+    assert!(have_waited > 0);
 }

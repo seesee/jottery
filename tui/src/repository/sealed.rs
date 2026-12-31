@@ -522,6 +522,13 @@ impl<'a> SealedSyncRepository<'a> {
         Ok(waiting)
     }
 
+    /// Notes that are here though versions still wait for them
+    pub fn notes_no_longer_waited_for(&self) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT note_id FROM waiting_versions WHERE note_id IN (SELECT id FROM notes)")?;
+        let ids = stmt.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?;
+        Ok(ids)
+    }
+
     pub fn held_back(&self) -> Result<Vec<HeldBackItem>> {
         let mut stmt = self.conn.prepare(&format!("SELECT {HELD_BACK_COLUMNS} FROM held_back_items ORDER BY kind, id"))?;
         let rows = stmt.query_map([], HeldBackItem::read)?;
