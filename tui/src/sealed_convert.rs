@@ -8,7 +8,6 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::crypto::sealed::SyncKeys;
 use crate::models::validation::is_uuid;
 use crate::models::Attachment;
 use crate::repository::sealed::{ItemKind, StoredDeletion};
@@ -139,11 +138,10 @@ fn token_in(value: Option<&str>) -> Option<String> {
     value.filter(|token| is_token(token)).map(str::to_string)
 }
 
-/// The token that every device makes for an item without a hash. `written` is the date its body
-/// gets.
-fn made_token(kind: ItemKind, id: &str, date: &str, written: DateTime<Utc>, keys: &SyncKeys) -> Option<String> {
-    let of = |date: &str| token_before_joining(&OldItem { kind, id, date, content_hash: None }, keys);
-    of(date).or_else(|| of(&written.to_rfc3339()))
+/// The token that every device makes for an item without a hash. If its date can't be in one,
+/// `body_of_…` makes it from the date that is written.
+fn made_token(kind: ItemKind, id: &str, date: &str, items: &SealedItems<'_>) -> Option<String> {
+    token_before_joining(&OldItem { kind, id, date, content_hash: None }, items.sync_keys())
 }
 
 /// The count that a row can hold, from 0
@@ -215,7 +213,7 @@ pub fn convert_note(note: &OpenedNote, items: &SealedItems<'_>) -> Converted<Not
         syntax_language: note.syntax_language.clone().unwrap_or_default(),
         color: note.color.clone(),
         content_hash: hash
-            .or_else(|| made_token(ItemKind::Note, &note.id, &note.modified_at, modified_at, items.sync_keys())),
+            .or_else(|| made_token(ItemKind::Note, &note.id, &note.modified_at, items)),
         parent_hash,
         hash_chain,
         show_preview: None,
@@ -253,7 +251,7 @@ pub fn convert_version(version: &OpenedVersion, items: &SealedItems<'_>) -> Conv
         color: version.color.clone(),
         reason: version.reason.clone().filter(|reason| !reason.is_empty()).unwrap_or_else(|| "sync".to_string()),
         content_hash: token_in(version.content_hash.as_deref())
-            .or_else(|| made_token(ItemKind::Version, key, &version.created_at, created_at, items.sync_keys())),
+            .or_else(|| made_token(ItemKind::Version, key, &version.created_at, items)),
         parent_hash: token_in(version.parent_hash.as_deref()),
         extra: None,
     })?)
@@ -275,7 +273,7 @@ pub fn convert_search(search: &OpenedSearch, items: &SealedItems<'_>) -> Convert
         deleted_at: if_readable(search.deleted_at.as_deref()),
         version: count(search.version),
         needs_sync: true,
-        content_hash: made_token(ItemKind::Search, &search.id, &search.modified_at, modified_at, items.sync_keys()),
+        content_hash: made_token(ItemKind::Search, &search.id, &search.modified_at, items),
         parent_hash: None,
         hash_chain: None,
         sync_hash: None,
@@ -290,7 +288,7 @@ pub fn convert_deletion(deletion: &OpenedDeletion, items: &SealedItems<'_>) -> C
         kind: ItemKind::Note,
         id: deletion.id.clone(),
         deleted_at,
-        token: made_token(ItemKind::Note, &deletion.id, &deletion.deleted_at, deleted_at, items.sync_keys()),
+        token: made_token(ItemKind::Note, &deletion.id, &deletion.deleted_at, items),
         hash_chain: None,
         accepted_token: None,
         sent: false,
@@ -306,7 +304,7 @@ mod tests {
     use serde_json::{Map, Value};
 
     use super::*;
-    use crate::crypto::sealed::RevisionKind;
+    use crate::crypto::sealed::{RevisionKind, SyncKeys};
     use crate::sealed_body::{read_body, write_body, Body, BodyItem, BodyKind};
 
     // `deny_unknown_fields` throughout, so that what this file doesn't handle fails it

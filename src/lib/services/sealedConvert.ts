@@ -126,10 +126,9 @@ const encrypt = async (text: string): Promise<string> => JSON.stringify(await cr
 
 const tokenIn = (value: Maybe<string>): string | undefined => (value && isToken(value) ? value : undefined);
 
-/** The token that every device makes for an item without a hash. `written` is the date its body gets */
-async function madeToken(item: OldItem, written: string, keys: SyncKeys): Promise<string | undefined> {
-  return await tokenBeforeJoining(item, keys) ?? await tokenBeforeJoining({ ...item, date: written }, keys) ?? undefined;
-}
+/** The token that every device makes for an item without a hash. If its date can't be in one, bodyOf… makes it from the date that is written */
+const madeToken = async (item: OldItem, keys: SyncKeys): Promise<string | undefined> =>
+  await tokenBeforeJoining(item, keys) ?? undefined;
 
 /** What a note and a version both have, as it is stored here */
 async function storedContents(item: OpenedContents) {
@@ -168,7 +167,7 @@ export function convertNote(note: OpenedNote, keys: SyncKeys): Promise<Converted
       lockedAt: readOldDate(note.lockedAt),
       deleted: !!note.deleted,
       deletedAt: readOldDate(note.deletedAt),
-      contentHash: hash ?? await madeToken({ kind: 'note', id: note.id, date: note.modifiedAt }, modifiedAt, keys),
+      contentHash: hash ?? await madeToken({ kind: 'note', id: note.id, date: note.modifiedAt }, keys),
       // The chain of a made token holds just that
       parentHash: hash ? contents.parentHash : undefined,
       hashChain: hash ? note.hashChain?.filter(isToken) : undefined,
@@ -190,7 +189,7 @@ export function convertVersion(version: OpenedVersion, keys: SyncKeys): Promise<
       createdAt,
       syncedAt: firstReadable('syncedAt', version.syncedAt, version.createdAt),
       reason: (version.reason || 'sync') as NoteVersion['reason'],
-      contentHash: tokenIn(version.contentHash) ?? await madeToken({ kind: 'version', id: versionKey, date: version.createdAt }, createdAt, keys),
+      contentHash: tokenIn(version.contentHash) ?? await madeToken({ kind: 'version', id: versionKey, date: version.createdAt }, keys),
     }, keys);
   });
 }
@@ -209,7 +208,7 @@ export function convertSearch(search: OpenedSearch, keys: SyncKeys): Promise<Con
       deleted: !!search.deleted,
       deletedAt: readOldDate(search.deletedAt),
       version: search.version,
-      contentHash: await madeToken({ kind: 'search', id: search.id, date: search.modifiedAt }, modifiedAt, keys),
+      contentHash: await madeToken({ kind: 'search', id: search.id, date: search.modifiedAt }, keys),
     }, keys);
   });
 }
@@ -218,7 +217,7 @@ export function convertDeletion({ id, deletedAt }: OpenedDeletion, keys: SyncKey
   return converted(async () => {
     requireField(isUuid(id), 'id');
     const written = firstReadable('deletedAt', deletedAt);
-    const token = await madeToken({ kind: 'note', id, date: deletedAt }, written, keys);
+    const token = await madeToken({ kind: 'note', id, date: deletedAt }, keys);
     return bodyOfDeletion({ kind: 'note', id, deletedAt: written, token, synced: false }, keys);
   });
 }

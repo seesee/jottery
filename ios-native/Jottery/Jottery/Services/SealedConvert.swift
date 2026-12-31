@@ -101,7 +101,7 @@ enum SealedConvert {
                 syntaxLanguage: note.syntaxLanguage ?? "",
                 showPreview: false,
                 color: note.color,
-                contentHash: hash ?? madeToken(.note, note.id, note.modifiedAt, written: modifiedAt, keys: items.keys),
+                contentHash: hash ?? madeToken(.note, note.id, note.modifiedAt, keys: items.keys),
                 parentHash: parentHash,
                 hashChain: NoteRecord.encoded(chain),
                 needsSync: true
@@ -132,7 +132,7 @@ enum SealedConvert {
                 color: version.color,
                 reason: version.reason?.nonEmpty ?? "sync",
                 contentHash: SealedJoinRules.realToken(version.contentHash)
-                    ?? madeToken(.version, version.versionKey, version.createdAt, written: createdAt, keys: items.keys),
+                    ?? madeToken(.version, version.versionKey, version.createdAt, keys: items.keys),
                 parentHash: SealedJoinRules.realToken(version.parentHash)
             ))
         }
@@ -153,7 +153,7 @@ enum SealedConvert {
                 deletedAt: SealedJoinRules.readOldDate(search.deletedAt),
                 version: search.version,
                 needsSync: true,
-                contentHash: madeToken(.search, search.id, search.modifiedAt, written: modifiedAt, keys: items.keys)
+                contentHash: madeToken(.search, search.id, search.modifiedAt, keys: items.keys)
             ))
         }
     }
@@ -164,7 +164,7 @@ enum SealedConvert {
         return try naming {
             try items.body(of: DeletionRecord(
                 kind: BodyItem.Kind.note.rawValue, id: deletion.id, deletedAt: deletedAt,
-                token: madeToken(.note, deletion.id, deletion.deletedAt, written: deletedAt, keys: items.keys)
+                token: madeToken(.note, deletion.id, deletion.deletedAt, keys: items.keys)
             ))
         }
     }
@@ -190,15 +190,10 @@ enum SealedConvert {
         return read
     }
 
-    /// The token that every device makes for an item without a hash. `written` is the date its
-    /// body gets.
-    private static func madeToken(
-        _ kind: BodyItem.Kind, _ id: String, _ date: String, written: String, keys: SyncKeys
-    ) -> String? {
-        func token(by date: String) -> String? {
-            SealedJoinRules.tokenBeforeJoining(.init(kind: kind, id: id, date: date, contentHash: nil), keys: keys)
-        }
-        return token(by: date) ?? token(by: written)
+    /// The token that every device makes for an item without a hash. If its date can't be in one,
+    /// `body(of:)` makes it from the date that is written.
+    private static func madeToken(_ kind: BodyItem.Kind, _ id: String, _ date: String, keys: SyncKeys) -> String? {
+        SealedJoinRules.tokenBeforeJoining(.init(kind: kind, id: id, date: date, contentHash: nil), keys: keys)
     }
 
     private static func stored(_ attachments: [OpenedAttachment], with items: SealedItems) throws -> String {

@@ -204,6 +204,12 @@
       "cannotConvert": "id"
     },
     {
+      "name": "note: several fields to blame: its id comes first",
+      "kind": "note",
+      "item": {"id": "note-1", "createdAt": "", "modifiedAt": "", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "file-1", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "file-1"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": "oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
+      "cannotConvert": "id"
+    },
+    {
       "name": "note: an id with a line feed, and no hash",
       "kind": "note",
       "item": {"id": "3f2b8c1a-9d4e-4f6a-8b2c-1a5e7d9f0b34\n", "createdAt": "2025-01-01T14:30:00.000Z", "modifiedAt": "2025-01-02T09:15:00.250Z", "content": "# Title\nSome text", "tags": ["Work", "café"], "attachments": [{"id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d", "filename": "résumé.txt", "mimeType": "text/plain", "size": 256, "data": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"}], "pinned": true, "archived": false, "archivedAt": null, "locked": false, "lockedAt": null, "deleted": false, "deletedAt": null, "version": 2, "wordWrap": true, "syntaxLanguage": "markdown", "showPreview": true, "color": "blue", "contentHash": null, "parentHash": "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ=", "hashChain": ["oTCppHhfFNo9Izuyve2rYngNsXavAz/blGL9oQK/7dY=", "J4Di0AjrpPizCsAvXsCmbOUoWim7LRpsAWTqLH3RdUQ="]},
