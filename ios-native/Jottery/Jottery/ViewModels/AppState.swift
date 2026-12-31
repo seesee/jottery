@@ -1674,7 +1674,7 @@ final class AppState {
     }
 
     func deleteNote(id: String) throws {
-        guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
+        guard let noteRepo, saveOpenEdits(toNotes: [id]) else { return }
         try noteRepo.softDelete(id: id, key: keyManager.masterKey)
         changeLists {
             notes.removeAll { $0.id == id }
@@ -1712,7 +1712,7 @@ final class AppState {
 
     /// Move notes to the bin: one transaction and one reload, however many.
     func deleteNotes(ids: Set<String>) async throws {
-        guard let noteRepo else { return }
+        guard let noteRepo, saveOpenEdits(toNotes: ids) else { return }
         let key = keyManager.masterKey
         try await Task.detached(priority: .userInitiated) { try noteRepo.softDelete(ids: Array(ids), key: key) }.value
         if let selected = selectedNoteId, ids.contains(selected) { selectedNoteId = nil }
@@ -1721,7 +1721,7 @@ final class AppState {
     }
 
     func archiveNotes(ids: Set<String>) async throws {
-        guard let noteRepo else { return }
+        guard let noteRepo, saveOpenEdits(toNotes: ids) else { return }
         let key = keyManager.masterKey
         try await Task.detached(priority: .userInitiated) { try noteRepo.archive(ids: Array(ids), key: key) }.value
         if let selected = selectedNoteId, ids.contains(selected) { selectedNoteId = nil }
@@ -1770,7 +1770,7 @@ final class AppState {
     }
 
     func archiveNote(id: String) throws {
-        guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
+        guard let noteRepo, saveOpenEdits(toNotes: [id]) else { return }
         let archivedAt = try noteRepo.archive(id: id, key: keyManager.masterKey)
         if var note = notes.first(where: { $0.id == id }) {
             // Moved across, as the store now has it. Reloading the archive
@@ -1801,7 +1801,7 @@ final class AppState {
 
     func toggleLock(id: String) throws {
         // First, or it would seem to have been typed into a note that was locked elsewhere
-        guard let noteRepo, saveEditorEdits(toNotes: [id]) else { return }
+        guard let noteRepo, saveOpenEdits(toNotes: [id]) else { return }
         try noteRepo.toggleLock(id: id, key: keyManager.masterKey)
         changeNoteInLists(id: id) {
             $0.locked.toggle()

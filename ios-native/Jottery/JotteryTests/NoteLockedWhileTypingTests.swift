@@ -288,6 +288,46 @@ struct NoteLockedWhileTypingTests {
         #expect(note.locked && note.content == "typed start" && state.notes.count == 1 && state.userErrorMessage == nil)
     }
 
+    enum OwnAct: CaseIterable, Sendable { case archivesIt, deletesIt, archivesMany, deletesMany, binsArchived }
+
+    /// So has someone who archives or deletes it, in the list beside the editor.
+    @Test(arguments: [true, false], OwnAct.allCases)
+    func whatIsTypedIsSavedBeforeTheNoteGoes(joined: Bool, act: OwnAct) async throws {
+        let (state, id) = try await TypingApp.app(joined: joined)
+        let other = try #require(try state.createNote(content: "other"))
+        state.selectedNoteId = id
+        let editor = await openEditor(nil, in: state)
+        try await editor.typeText("typed ")
+        switch act {
+        case .archivesIt: try state.archiveNote(id: id)
+        case .deletesIt: try state.deleteNote(id: id)
+        case .archivesMany: try await state.archiveNotes(ids: [id, other.id])
+        case .deletesMany: try await state.deleteNotes(ids: [id, other.id])
+        case .binsArchived:
+            try state.archiveNote(id: id)
+            await NoteActions(appState: state).moveToBin(try #require(state.displayedNote(id: id)))
+        }
+        await editor.leave()
+        let note = try stored(id, state)
+        #expect(note.content == "typed start")
+        #expect(act == .deletesIt || act == .deletesMany || act == .binsArchived ? note.deleted : note.archived)
+        #expect(state.pendingEditorNote == nil && state.selectedNoteId == nil && state.userErrorMessage == nil)
+        let all = try await #require(state.db).dbPool.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM notes") }
+        #expect(all == 2)
+    }
+
+    /// One that can't be saved keeps the notes from going.
+    @Test(arguments: [true, false]) func notesStayIfWhatIsTypedCannotBeSaved(deletes: Bool) async throws {
+        let (state, id) = try await TypingApp.app(joined: false)
+        state.selectedNoteId = id
+        state.pendingEditorNote = try edit(id, "typed", state).applied(to: #require(state.displayedNote(id: id)))
+        try TestVaults.execute(state, "CREATE TRIGGER full BEFORE UPDATE OF content ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+        if deletes { try await state.deleteNotes(ids: [id]) } else { try await state.archiveNotes(ids: [id]) }
+        let note = try stored(id, state)
+        #expect(!note.deleted && !note.archived && state.selectedNoteId == id)
+        #expect(state.pendingEditorNote?.content == "typed" && state.userErrorMessage == L.errorCouldntSaveNote)
+    }
+
     // MARK: - A whole sync
 
     @Test(arguments: Way.allCases) func aSyncLosesNothing(way: Way) async throws {

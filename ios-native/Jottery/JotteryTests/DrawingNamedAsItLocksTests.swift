@@ -317,6 +317,26 @@ struct DrawingNamedAsItLocksTests {
         #expect(try files(stored(drawn, state), state) == [testPNG("more")])
     }
 
+    enum OwnAct: CaseIterable, Sendable { case locks, archives, deletes, archivesMany, deletesMany }
+
+    /// The person's own act on the note saves the name in it first, and says nothing.
+    @Test(arguments: OwnAct.allCases) func aNameIsSavedBeforeTheNoteGoes(act: OwnAct) async throws {
+        let (state, id) = try await app()
+        let pages = state.drawingPages(ofNote: id)
+        pages.typeName("Shed", forPage: pages.pages[0].id)
+        switch act {
+        case .locks: try state.toggleLock(id: id)
+        case .archives: try state.archiveNote(id: id)
+        case .deletes: try state.deleteNote(id: id)
+        case .archivesMany: try await state.archiveNotes(ids: [id])
+        case .deletesMany: try await state.deleteNotes(ids: [id])
+        }
+        pages.refresh()
+        #expect(pages.saveName() && !pages.hasUnsavedName)
+        #expect(try labels(stored(id, state)) == ["Shed", "Two"] && state.userErrorMessage == nil)
+        #expect((state.notes + state.archivedNotes).allSatisfy { $0.id == id })
+    }
+
     // MARK: - In the field
 
     private struct Editor: View {

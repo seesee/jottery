@@ -16,6 +16,13 @@ extension AppState {
         return saveEditorEdit(NoteEditorFields(note: pending))
     }
 
+    /// The same for the name of a drawing's page too, before the person's own act takes these notes away,
+    /// or locks them. Afterwards, what was typed would seem to be for a note that was changed elsewhere,
+    /// and go into a new one.
+    func saveOpenEdits(toNotes ids: Set<String>) -> Bool {
+        ids.allSatisfy { drawingPages[$0]?.saveName() ?? true } && saveEditorEdits(toNotes: ids)
+    }
+
     /// An edit staged for a note that has since been locked, archived or deleted,
     /// which `saveEditorEdits` would make a new note of.
     func editNoteCannotTake(id: String) -> NoteEditorFields? {
@@ -78,7 +85,7 @@ extension AppState {
     func combineNotes(ids: Set<String>, mergeTags: Bool) async throws -> String? {
         guard !isReKeying else { throw AppStateError.vaultBusy }
         guard let noteRepo, let key = keyManager.masterKey else { return nil }
-        guard saveEditorEdits(toNotes: ids) else { return nil }
+        guard saveOpenEdits(toNotes: ids) else { return nil }
 
         let selected = NoteCombining.combinable((notes + archivedNotes).filter { ids.contains($0.id) })
         guard selected.count >= 2 else { throw NoteCombining.Failure.tooFewNotes }
