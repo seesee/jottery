@@ -51,6 +51,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sealed.rs", "forget_problems", 1),
     ("repository/sync.rs", "clear_all", 1),
     // The same of a sealed account
+    ("repository/sealed_state.rs", "set_number", 1),
     ("repository/sealed_state.rs", "take_from_server", 1),
     ("repository/sealed_state.rs", "mark_accepted", 1),
     ("repository/sealed_state.rs", "mark_earlier_accepted", 1),

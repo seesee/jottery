@@ -1,6 +1,6 @@
 //! Keeps two sealed syncs of one vault apart, and a device from joining while any sync runs, in
-//! this program and in another copy of it on the same database. The lock is on a file beside the database, and the system lets go of it when the
-//! program ends, however that happens.
+//! this program and in another copy of it on the same database. The lock is on a file beside the
+//! database, and the system lets go of it when the program ends, however that happens.
 
 use std::fs::{File, TryLockError};
 use std::path::PathBuf;

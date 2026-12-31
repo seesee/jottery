@@ -167,8 +167,7 @@ pub fn save_kept_text(app: &mut App) {
 enum Written {
     There(Box<Note>),
     /// Another device, or another copy of the program, has deleted, locked, archived or changed the
-    /// note meanwhile.
-    /// With what the user is told of it
+    /// note meanwhile. With what the user is told of it
     InNewNote(String, &'static str),
     /// The same, and nothing was left of it here as well
     Nowhere,
