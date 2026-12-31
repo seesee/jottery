@@ -206,7 +206,8 @@
     "noteCopied": "Nota copiada para a área de transferência",
     "saveFailed": "Não foi possível salvar suas alterações nesta nota.",
     "otherVersionKept": "Esta nota também foi alterada em outro lugar. Seu texto foi salvo e a outra versão foi mantida no histórico de versões.",
-    "deletedSavedAsNew": "Esta nota foi excluída em outro dispositivo, por isso o que você estava digitando foi salvo como uma nova nota."
+    "deletedSavedAsNew": "Esta nota foi excluída em outro dispositivo, por isso o que você estava digitando foi salvo como uma nova nota.",
+    "readOnlySavedAsNew": "Esta nota foi bloqueada ou arquivada em outro lugar, por isso o que você estava digitando foi salvo como uma nova nota."
   },
   "noteList": {
     "deleteNote": "Excluir nota",

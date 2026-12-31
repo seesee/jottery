@@ -410,16 +410,19 @@
   }
 
   /**
-   * The note was gone, and what was typed is in a new one: show that in its place. The
-   * editor stays as it is, so typing can go on. Only from within `inOrder`.
+   * The note was gone, or was locked or archived elsewhere, and what was typed is in a new
+   * one: show that in its place. The editor stays as it is, so typing can go on. A note
+   * that is still there stays in the list. Only from within `inOrder`.
    */
-  function publishInPlaceOf(goneId: string, note: DecryptedNote, isOpen: boolean) {
+  async function publishInPlaceOf(oldId: string, note: DecryptedNote, isOpen: () => boolean): Promise<void> {
+    const old = await noteService.getNote(oldId);
     addNoteToStoreAndSearch(note);
-    if (isOpen && $selectedNoteId === goneId) {
+    if (isOpen() && $selectedNoteId === oldId) {
       previousNoteId = note.id;
       selectNote(note.id);
     }
-    removeNoteFromStoreAndSearch(goneId);
+    if (old) updateNoteInStoreAndSearch(old);
+    else removeNoteFromStoreAndSearch(oldId);
   }
 
   /** Save what a session holds, if any of it is unsaved. Only from within `inOrder`. */
@@ -429,7 +432,7 @@
     try {
       const saved = refresh ? await saving.refresh() : await saving.save();
       if (saved) {
-        if (saved.isNew) publishInPlaceOf(noteId, saved.note, saving === session);
+        if (saved.isNew) await publishInPlaceOf(noteId, saved.note, () => saving === session);
         else publish(saved.note, saving);
         triggerBackgroundSync();
       }

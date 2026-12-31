@@ -6,7 +6,7 @@
  * more, the save is refused, and what changed there is brought in here first.
  */
 import { get } from 'svelte/store';
-import { NoteChangedError, NotFoundError } from '../errors';
+import { NoteChangedError, NoteReadOnlyError, NotFoundError } from '../errors';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { conflictService } from '../services/conflictService';
 import { noteService } from '../services/noteService';
@@ -38,7 +38,7 @@ export interface SavedNote {
   note: DecryptedNote;
   /** Whether text or tags had been changed in both places */
   conflict: boolean;
-  /** Whether it is another note, made because the one being edited was gone */
+  /** Whether it is another note, made because the one being edited was gone, or can't be edited any more */
   isNew: boolean;
 }
 
@@ -172,15 +172,17 @@ export class EditorSession {
    * text is kept in history. With sync it is also the other side of a conflict, and
    * without, the user is told.
    *
-   * If the note is gone, what was typed is saved as a new one, and the user is told.
+   * If the note is gone, or was locked or archived elsewhere, what was typed is saved as a
+   * new one, and the user is told. One that is still there stays as it is.
    */
   async save(): Promise<SavedNote | null> {
     if (!this.hasUnsaved) return null;
     try {
       return await this.saveToNote();
     } catch (error) {
-      if (!(error instanceof NotFoundError) || await noteService.getNote(this.noteId)) throw error;
-      const saved = await this.saveAsNew();
+      const isReadOnly = error instanceof NoteReadOnlyError;
+      if (!isReadOnly && (!(error instanceof NotFoundError) || await noteService.getNote(this.noteId))) throw error;
+      const saved = await this.saveAsNew(isReadOnly);
       if (!saved) throw error;
       return saved;
     }
@@ -210,7 +212,9 @@ export class EditorSession {
 
       const theirs = stateOf(stored);
       const { base, mine } = followSwaps(this.base, theirs, this.read());
-      if (isTextClash(base, theirs, mine) || isTagClash(base, theirs, mine)) {
+      // A note that can't be edited keeps its own side, and what was typed goes into another
+      const isReadOnly = stored.locked || stored.archived;
+      if (!isReadOnly && (isTextClash(base, theirs, mine) || isTagClash(base, theirs, mine))) {
         conflict = true;
         if (get(settings).syncEnabled) {
           await conflictService.raiseConflictWithStoredNote(this.noteId);
@@ -223,22 +227,24 @@ export class EditorSession {
 
   /**
    * Go on in a new note, with what the editor holds. The files deleted with the old note
-   * are left out. Returns null if nothing was typed that would be lost.
+   * are left out. If that is still there, the two share its files, and one of them may be
+   * still to come. Returns null if nothing was typed that would be lost.
    */
-  private async saveAsNew(): Promise<SavedNote | null> {
+  private async saveAsNew(isOldThere: boolean): Promise<SavedNote | null> {
     const held = this.read();
-    const isEdited = held.content !== this.base.content
-      || !isSameList(held.tags, this.base.tags)
-      || !hasSameAttachments(held, this.base);
+    const hasOtherTags = !isSameList(held.tags, this.base.tags);
+    const isEdited = held.content !== this.base.content || hasOtherTags || !hasSameAttachments(held, this.base);
     if (!isEdited) return null;
 
     const blobs = await Promise.all(held.attachments.map(({ id }) => attachmentRepository.getBlob(id)));
-    const gone = new Set(ids(held.attachments.filter((_, i) => !blobs[i])));
+    const shared = new Set(isOldThere ? ids(this.base.attachments) : []);
+    const gone = new Set(ids(held.attachments.filter(({ id }, i) => !blobs[i] && !shared.has(id))));
     const withoutGone = (state: EditorState): EditorState => (
       { ...state, attachments: state.attachments.filter(({ id }) => !gone.has(id)) }
     );
     const saving = withoutGone(held);
-    if (!saving.content.trim() && saving.attachments.length === 0) return null;
+    const isEmpty = !saving.content.trim() && saving.attachments.length === 0;
+    if (isEmpty && !(hasOtherTags && saving.tags.length > 0)) return null;
 
     const { content, tags, ...options } = saving;
     const made = await noteService.createNote(content, tags, options);
@@ -246,7 +252,7 @@ export class EditorSession {
     this.base = saving;
     this.basis = basisOf(made);
     if (gone.size > 0) this.view.write(withoutGone(this.read()));
-    tellOnceUnlocked(translate('editor.deletedSavedAsNew'), 'info');
+    tellOnceUnlocked(translate(isOldThere ? 'editor.readOnlySavedAsNew' : 'editor.deletedSavedAsNew'), 'info');
     return { note: { ...made, content, tags, decryptedAt: Date.now() }, conflict: false, isNew: true };
   }
 

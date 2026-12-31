@@ -206,7 +206,8 @@
     "noteCopied": "Notitie gekopieerd naar klembord",
     "saveFailed": "Uw wijzigingen in deze notitie konden niet worden opgeslagen.",
     "otherVersionKept": "Deze notitie is ook elders gewijzigd. Uw tekst is opgeslagen en de andere versie is bewaard in de versiegeschiedenis.",
-    "deletedSavedAsNew": "Deze notitie is op een ander apparaat verwijderd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
+    "deletedSavedAsNew": "Deze notitie is op een ander apparaat verwijderd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen.",
+    "readOnlySavedAsNew": "Deze notitie is elders vergrendeld of gearchiveerd. Wat u aan het typen was, is daarom als nieuwe notitie opgeslagen."
   },
   "noteList": {
     "deleteNote": "Notitie verwijderen",

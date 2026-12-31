@@ -261,3 +261,51 @@ it('what is typed as the note goes is saved: in the note, or in a new one, and t
   expect(inNew).toBeGreaterThan(0);
   expect(inNew).toBeLessThan(all.length);
 }, 60_000);
+
+it.each([['locked', { locked: true }], ['archived', { archived: true }]])('what is typed as a note comes that is %s goes into it or into a new one, never nowhere', async (_state, flags) => {
+  const told = vi.spyOn(toast, 'info').mockImplementation(() => {});
+  isLocked.set(false);
+  const closedElsewhere = async () => {
+    const attachment = await file('a file');
+    const note = await noteService.createNote('base', ['tag'], { attachments: [attachment] });
+    await synced(vault);
+    const head = (await serverBody<'note'>(vault, 'note', note.id))!;
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ ...head, ...flags, hashChain: [token('closed'), ...head.hashChain] })));
+    return { note, attachment };
+  };
+  const all: Point[] = [];
+  await closedElsewhere();
+  points.pass = async point => { all.push(point); };
+  await synced(vault);
+  reset();
+  let inNew = 0;
+  for (let point = 1; point <= all.length; point++) {
+    await closeVault();
+    vault = await joinedVault();
+    told.mockClear();
+    const { note, attachment } = await closedElsewhere();
+    const shown = (await noteService.getNote(note.id))!;
+    let held = stateOf(shown);
+    const session = new EditorSession(shown, { read: () => held, write: state => { held = state; } });
+    const queue = createSaveQueue();
+    const stop = registerPendingSave(() => queue(async () => { await session.save(); }));
+    actAt(point, async () => { held = { ...held, content: 'typed meanwhile' }; });
+    await synced(vault);
+    reset();
+    await queue(() => session.save()); // The editor's pause is over
+    stop();
+    await synced(vault);
+
+    const label = `at ${point} of ${all.length}`;
+    const isNew = session.noteId !== note.id;
+    expect(told, label).toHaveBeenCalledTimes(isNew ? 1 : 0);
+    if (!isNew) continue; // It was saved before the other state came, which is a conflict as always
+    inNew++;
+    expect(await noteService.getNote(note.id), label).toMatchObject({ content: 'base', needsSync: false, ...flags });
+    expect(await serverBody<'note'>(vault, 'note', note.id), label).toMatchObject({ content: 'base', ...flags });
+    expect(await serverBody<'note'>(vault, 'note', session.noteId), label).toMatchObject({ content: 'typed meanwhile', tags: ['tag'], locked: false, archived: false });
+    expect((await noteOf(session.noteId))!.attachments.map(({ id }) => id), label).toEqual([attachment.id]);
+    expect(await isHere(attachment.id), label).toBe(true);
+  }
+  expect(inNew).toBeGreaterThan(0);
+});

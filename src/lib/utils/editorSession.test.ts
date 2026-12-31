@@ -330,12 +330,114 @@ describe('EditorSession', () => {
     expect(ids(await stored())).toEqual([b.id]);
   });
 
-  it('what was typed stays unsaved, and in the editor, if the note was locked', async () => {
-    await noteService.lockNote(noteId);
-    editor.content = 'typed';
-    await expect(session.save()).rejects.toThrow('locked');
-    expect(editor.content).toBe('typed');
-    expect(session.hasUnsaved).toBe(true);
+  describe.each([
+    ['locked', (id: string) => noteService.lockNote(id)],
+    ['archived', (id: string) => noteService.archiveNote(id)],
+  ])('a note %s meanwhile', (_state, close) => {
+    beforeEach(() => {
+      vi.spyOn(toast, 'info').mockImplementation(() => {});
+      isLocked.set(false);
+      vi.mocked(toast.info).mockClear();
+    });
+
+    const all = () => noteService.getNotesForList('recent');
+    const others = async () => (await all()).filter(({ id }) => id !== noteId);
+
+    it('stays as it is, and what was typed goes into a new one, with its tags, and that is told', async () => {
+      await noteService.togglePin(noteId);
+      await close(noteId);
+      const before = await noteRepository.getById(noteId);
+      editor.content = 'typed';
+
+      const saved = await session.save();
+
+      expect(saved).toMatchObject({ isNew: true, conflict: false, note: { content: 'typed', tags: ['tag'] } });
+      expect(await others()).toMatchObject([
+        { id: saved!.note.id, content: 'typed', tags: ['tag'], syntaxLanguage: 'markdown', locked: false, archived: false, pinned: false },
+      ]);
+      expect(await noteRepository.getById(noteId)).toEqual(before);
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/locked or archived elsewhere/));
+    });
+
+    it('is left once, and typing goes on in the new one', async () => {
+      await close(noteId);
+      editor.content = 'typed';
+      const first = await session.save();
+      expect(session.noteId).toBe(first?.note.id);
+      expect(session.hasUnsaved).toBe(false);
+
+      editor.content = 'typed more';
+      expect(await session.save()).toMatchObject({ isNew: false, note: { id: session.noteId } });
+
+      expect((await others()).map(note => note.content)).toEqual(['typed more']);
+      expect(toast.info).toHaveBeenCalledTimes(1);
+    });
+
+    it('is in no conflict, and gets no version, if its text was changed there too', async () => {
+      await noteService.updateNote(noteId, { content: 'theirs', tags: ['tag', 'theirs'] });
+      await close(noteId);
+      const before = [await noteRepository.getById(noteId), await versionRepository.getVersionsForNote(noteId)];
+      const raise = vi.spyOn(conflictService, 'raiseConflictWithStoredNote');
+      editor.content = 'typed';
+
+      expect(await session.save()).toMatchObject({ isNew: true, conflict: false, note: { content: 'typed' } });
+
+      expect(raise).not.toHaveBeenCalled();
+      expect([await noteRepository.getById(noteId), await versionRepository.getVersionsForNote(noteId)]).toEqual(before);
+    });
+
+    it('is left for a new one also if only a tag was changed, even with no text', async () => {
+      await open('', []);
+      await close(noteId);
+      editor.tags = ['t:A title'];
+      expect(await session.save()).toMatchObject({ isNew: true, note: { content: '', tags: ['t:A title'] } });
+    });
+
+    it('takes a change to how it is shown itself, and nothing is told', async () => {
+      await close(noteId);
+      editor.wordWrap = false;
+      expect(await session.save()).toMatchObject({ isNew: false });
+      expect((await stored()).wordWrap).toBe(false);
+      expect(await others()).toEqual([]);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
+
+    it('needs no new one if the same was typed there', async () => {
+      await noteService.updateNote(noteId, { content: 'typed' });
+      await close(noteId);
+      editor.content = 'typed';
+      expect((await session.save())?.isNew ?? false).toBe(false);
+      expect(session.hasUnsaved).toBe(false);
+      expect(await others()).toEqual([]);
+    });
+
+    it('shares its files with the new one, also one that is still to come, and either may go', async () => {
+      const [here, toCome, added] = await Promise.all(['here', 'to come', 'added'].map(name => attachmentService.addAttachment(file(name))));
+      await open('text', [], [here, toCome]);
+      await close(noteId);
+      await attachmentRepository.deleteAll(toCome.id);
+      editor.content = 'typed';
+      editor.attachments = [here, toCome, added];
+
+      const saved = await session.save();
+
+      expect(ids(saved!.note)).toEqual([here.id, toCome.id, added.id]);
+      expect(ids(await stored())).toEqual([here.id, toCome.id]);
+      await noteService.permanentlyDeleteNote(noteId);
+      expect(await attachmentRepository.getBlob(here.id)).toBeTruthy();
+    });
+
+    it('leaves the text unsaved if no new note can be made', async () => {
+      await close(noteId);
+      vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('full'));
+      editor.content = 'typed';
+
+      await expect(session.save()).rejects.toThrow('full');
+
+      expect(editor.content).toBe('typed');
+      expect(session.hasUnsaved).toBe(true);
+      expect(toast.info).not.toHaveBeenCalled();
+    });
   });
 
   it('once detached it holds what the editor held, whatever the editor shows next', async () => {
