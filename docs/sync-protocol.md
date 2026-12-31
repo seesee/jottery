@@ -307,7 +307,12 @@ It keeps the note with its versions and attachments, and pushes it, so that it r
 
 The server takes the note back only if its `modifiedAt` is later than the deletion. If it isn't, the client sets `modifiedAt` to the time it keeps the note, or to just after the deletion if its own clock is behind that, but never to more than 24 hours ahead of its own clock, and **that becomes the note's modified time everywhere**. A `deletedAt` more than 24 hours ahead of the server's clock (`syncedAt` in the pull) is the exception: any edit beats it, and the server refuses a note dated that far ahead, so the client goes by the server's time instead. Nothing else changes: no version is stored, and the hashes stay as they are, because the server has no copy to compare them with. The note goes with the next push and is then an ordinary note. If it's deleted again, later still, the same happens again. `skippedDeleted` doesn't say when the note was deleted, only that it wasn't before the `modifiedAt` that was sent. So if that is all a client hears, and its clock is behind the deletion, the note is refused until the clock passes it. A note in conflict is kept as it is, for the user to resolve. The client remembers the deletion with the conflict, and whichever side the user keeps is dated and pushed in the same way. The exception is keeping the server's side of a note that is in the bin here, which isn't pushed. Keeping this device's side pushes a note in the bin too. If the server accepts the note while its conflict still waits, because the note here is later than the deletion, iOS ends the conflict and puts the server's side into the note's history.
 
-The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause. If the note has gone all the same by the time the editor saves, the text and tags go into a new note, and the user is told. The same if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. A save that changes nothing doesn't write the note, or mark it as unsent.
+The web client saves what is being typed before the push, and again before it applies deletions, as its editor otherwise waits for a pause.
+
+**Typed text outlives its note.** If the note has gone by the time what was typed is saved, the text goes into a new note, with the tags, and the files that are still on the device, and the user is told. All three clients do this, the TUI both for a note that is open and for text that comes back from `$EDITOR`. On web and iOS the same happens if a pull locked or archived the note meanwhile: that note stays as it arrived, in no conflict, and the new one is neither locked, archived nor pinned. What had been saved before the lock or the archive arrived is a conflict, as usual.
+<!-- TUI: fill in once merged -->
+
+A save that changes nothing doesn't write the note, or mark it as unsent.
 
 A note with nothing unsent is removed. Putting a note in the bin isn't a change that outranks a deletion, so a binned note is removed too if that is all that's unsent. One with another unsent change is kept as above, in the bin.
 
@@ -490,6 +495,8 @@ The inbox token routes, `POST`, `DELETE` and `GET /status` under `/api/v1/user/i
 
 `versionKey` (`<noteId>:<version>`), `noteId`, `version`, `createdAt`, `syncedAt`, `content`, `tags`, `attachments` and `reason` are required. `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash` and `parentHash` are optional. A version is only stored if its note was accepted in the same push.
 
+A client sends only versions whose key is made from their number. Any other stays on the device, as here a version is known by its number: one from a sealed account, or from a backup of a vault that was in one, which waits until the device joins such an account, and [those that are never sent](#versions-that-are-never-sent).
+
 ### Saved search
 
 `id`, `name`, `query`, `order`, `createdAt`, `modifiedAt`, `deleted` and `version` are required, and `deletedAt` is optional. Conflicts are last-write-wins on `modifiedAt`. Ids are unique per user.
@@ -509,7 +516,7 @@ To adopt these additions, a client needs to:
 
 ## Version 2, not yet in use
 
-The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
+The server also has a second sync protocol, under `/api/v2`. No released client uses it, and everything above still holds for those that are. Web, iOS and the TUI have the code to sync with it, but nothing in them can join a sealed account yet. In version 2 everything synced is a sealed **item**: encrypted data that carries its own identity, so the server can't alter, swap or forge it. An account moves over in one switch, after which clients of version 1 have to be updated.
 
 **A server lets no account in unless its operator has turned that on** (`SEALED_SYNC`, off by default). Until then the state of every account can be read, but a [first key](#the-wrapped-key) and a [move](#moving-an-account) get 403 with `code: "sealed_sync_off"`. An account that already has a sealed vault goes on as before, except that it can't replace its key.
 
@@ -705,6 +712,18 @@ The copies in one reply take at most 16 MiB of counted size, except that the fir
 
 **`missingBlobs`** covers the accepted items only, including those held already. The list is complete only if it has **fewer than 1,000** ids. Otherwise upload what you hold of those, and if you uploaded any, push the same items again, which changes nothing and gives the next ones. If you hold none of them, the same push would only give the same ids: push fewer of the items at a time to see the others. Always act on the list: it is how a server that has lost a file gets it back.
 
+#### Versions that are never sent
+
+A version whose key is `<noteId>:local:<UUID>` stays on the device that made it. No client sends it, by either version of the protocol. Otherwise it is in the note's history like any other. Which versions these are differs:
+
+| Client | Made before joining a sealed account | Made once joined |
+|---|---|---|
+| Web | None | This device's copy of a note, if the one that replaces it is so much newer that its full chain of 50 has nothing of this one's. Nobody can tell then whether the others had it |
+| iOS | Any state that the server hasn't had, or whose number is taken. If the server later takes that very state, the version gets its number and is sent | As web |
+| TUI | A state whose number another version of the note has | As web |
+
+One made before joining isn't sent afterwards either. iOS and the TUI leave these versions out of a backup; web puts them in.
+
 #### What counts towards the quota
 
 Only on a server that enforces quotas (`ENFORCE_STORAGE_QUOTA`). A push may not take the account's storage past its quota:
@@ -785,6 +804,7 @@ Returns one [item](#items), for a client whose copy didn't open. Refusals: 400, 
 ```
 PUT /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>            (bulk)
 GET /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>            (bulk)
+HEAD /api/v2/blobs/{id}?generation=<generation>&keyId=<keyId>           (bulk)
 ```
 
 The body, each way, is the sealed file as raw bytes, `application/octet-stream`. The id has the limits of an item's `id`. A file is at least 29 bytes, and at most the account's upload limit, up to the server's largest request.
@@ -799,6 +819,8 @@ The body, each way, is the sealed file as raw bytes, `application/octet-stream`.
 | 507 `storage_quota_exceeded` | |
 
 `GET` answers 200 with the file, 400, 404 if the server hasn't got it, or 409 `vault_changed`. A 404 isn't a removed attachment: another device may still be uploading it.
+
+`HEAD` answers as `GET` does, without the body: 200 if the server has the file, with its length in `Content-Length`, and 404 if not. It says whether a file is there without fetching it, which iOS uses in vault health. A proxy may refuse it with 405; `GET` then says the same.
 
 - A file may be sent before or after the items that name it.
 - **A late file.** When a new file arrives that live items already name, versions included, the server moves those items to the end of the sequence, so every device gets them again on its next pull and can fetch the file. They are otherwise unchanged. It also sends a [live event](#live-events), and the commit of a move notices.
