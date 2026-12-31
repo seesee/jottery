@@ -96,7 +96,9 @@ struct SealedSyncDevicesTests {
             let requests = try await member.device.requests { outcome = try await member.device.syncing() }
             try check(requests == ["v2/vault", "v2/sync/pull"], "\(name) has more to send: \(requests)")
             let told = Set((outcome?.lackingFiles ?? [:]).values.flatMap(\.self))
-            try check(told == gone.intersection(files.inNotes.keys), "\(name) is told that it lacks files: \(told)")
+            // Of one in the bin too, as it can be restored
+            let named = Set(files.inNotes.merging(files.held) { $1 }.filter { !files.stored.contains($1) }.keys)
+            try check(told == gone.intersection(named), "\(name) is told that it lacks files: \(told)")
             let lost = told.subtracting(home.deletedFiles)
             if !lost.isEmpty { Household.count("allowed: files that went with a lost device before they had gone up", lost.count) }
             let after = try home.dump(member)

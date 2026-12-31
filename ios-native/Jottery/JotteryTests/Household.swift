@@ -996,14 +996,16 @@ final class Household: @unchecked Sendable {
     }
 
     /// Where the files that something names are kept here, by id: those of notes, and those of old
-    /// versions, which are fetched when somebody asks for them. And all that are stored.
-    func files(_ member: Member) throws -> (inNotes: [String: String], inVersions: [String: String], stored: Set<String>) {
+    /// versions, which are fetched when somebody asks for them, or of notes that are in the bin for
+    /// another device's deletion. And all that are stored.
+    func files(_ member: Member) throws -> (inNotes: [String: String], held: [String: String], inVersions: [String: String], stored: Set<String>) {
         try member.device.read { db in
             func named(_ sql: String) throws -> [String: String] {
                 Dictionary(try String.fetchAll(db, sql: sql).flatMap(SyncService.decodeAttachments).map { ($0.id, $0.data) }) { $1 }
             }
             return (
                 try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 0"),
+                try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 1"),
                 try named("SELECT attachments FROM note_versions UNION ALL SELECT attachments FROM notes WHERE deleted_elsewhere = 1"),
                 Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
             )
