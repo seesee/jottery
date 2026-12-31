@@ -601,8 +601,19 @@ export class Household {
     const outcome = await this.sync();
     this.judge(outcome);
     if (outcome.stopped) throw new Error(`it stopped: ${outcome.stopped}`);
+    await this.lookAtSentFiles();
     await this.follow();
     return outcome;
+  }
+
+  /** A version goes up with its files, whatever its note waits for */
+  private async lookAtSentFiles(): Promise<void> {
+    const { stored } = await this.files();
+    const { blobs } = this.server.vaultOf(this.device.account);
+    for (const body of (await this.onServer()).values()) {
+      const lacking = body.type === 'version' ? body.attachments.filter(({ id }) => stored.has(id) && !blobs.has(id)) : [];
+      if (lacking.length) throw new Error(`a version is there without its files: ${lacking.map(({ id }) => id)}`);
+    }
   }
 
   /** An honest server is never accused of anything */
