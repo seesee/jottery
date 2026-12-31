@@ -1618,6 +1618,25 @@ struct EnvelopeServiceTests {
         #expect(state.notes.map(\.content) == ["legacy note"])
     }
 
+    /// The answer can come as soon as nothing keeps it from being carried out, and before the notes are
+    /// read again. With the old password, the vault would open with that.
+    @Test func aMergeCannotBeAnsweredWithThePasswordFromBeforeAChange() async throws {
+        FakeKeyServerProtocol.reset(blob: try wrap(CryptoService.generateMasterKey(), with: notesPassword))
+        let state = try await makeSyncedLegacyVault()
+        #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+        let found = OSAllocatedUnfairLock(initialState: [String?]())
+        state.willReKey = { @Sendable in
+            await MainActor.run {
+                withObservationTracking { _ = state.isReKeying } onChange: {
+                    let password = MainActor.assumeIsolated { state.pendingAccountKeyMerge?.notesPassword }
+                    found.withLock { $0.append(password) }
+                }
+            }
+        }
+        try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+        #expect(found.withLock { $0 } == [nextPassword])
+    }
+
     /// The server has that key wrapped with the old password. A new device would need that, and every unlock
     /// here would say that the password had been changed on another device.
     @Test(arguments: [true, false]) func theAccountsKeyGetsThePasswordChangedBeforeTheMerge(isReached: Bool) async throws {

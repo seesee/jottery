@@ -2823,13 +2823,13 @@ final class AppState {
             var newMetadata = metadata
             newMetadata.salt = newSalt.base64EncodedString()
             newMetadata.verification = verificationJSON
-            try await performReKey(of: metadata, to: newKey) { [newMetadata] in
+            try await performReKey(
+                of: metadata, to: newKey, whenStored: { self.pendingAccountKeyMerge?.notesPassword = newPassword }
+            ) { [newMetadata] in
                 try VaultReKeyService.reKey(
                     database: db, from: currentKey, to: newKey, newMetadata: newMetadata
                 )
             }
-
-            pendingAccountKeyMerge?.notesPassword = newPassword
 
             // Try envelope migration after legacy password change. Not while the user is asked about the
             // account's key: that is wrapped with the old password until they answer.
@@ -2882,11 +2882,12 @@ final class AppState {
     /// tags under the old key. Sync is restarted afterwards on the new key.
     ///
     /// `vault` is what the new metadata was made from. If the vault has got another password or key since,
-    /// nothing changes.
+    /// nothing changes. `whenStored` is for what has to be so before anything else can use the vault again.
     @discardableResult
     private func performReKey(
         of vault: EncryptionMetadata,
         to newKey: SymmetricKey,
+        whenStored: () -> Void = {},
         _ reKey: @escaping @Sendable () throws -> VaultReKeyService.Summary
     ) async throws -> VaultReKeyService.Summary {
         guard !isReKeying, let encryptionRepo else { throw AppStateError.vaultBusy }
@@ -2914,6 +2915,7 @@ final class AppState {
             if syncWasRunning { setupSync() }
             throw error
         }
+        whenStored()
         // Nothing can run between these two: saving reopens with the key in place.
         isReKeying = false
         await didChangeMasterKey(to: newKey, restartSync: syncWasRunning)
