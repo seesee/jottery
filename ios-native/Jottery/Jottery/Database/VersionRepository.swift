@@ -80,16 +80,36 @@ struct VersionRepository: Sendable {
     /// the same. For a device that hasn't joined: `JoinedRestore` does it for one that has.
     ///
     /// The version is this device's alone, whatever the server has: under a number, it could
-    /// keep out one that the backup has. A note that can't be read has nothing to keep, and
-    /// its version would only stop `VaultReKeyService`.
+    /// keep out one that the backup has. No part of it is one that can't be read, which would
+    /// only stop `VaultReKeyService`: a note whose text can't be has nothing to keep.
     static func keepReplaced(_ record: NoteRecord, key: SymmetricKey?, in db: Database) throws {
         if let key, SyncService.decryptNoteForDisplay(content: record.content, tags: record.tags, key: key) == nil { return }
         var version = NoteVersionRecord.from(record, reason: "pre-overwrite")
         version.versionKey = NoteVersionRecord.deviceLocalKey(noteId: record.id)
         version.extra = record.extra
+        if let key { try leaveOutUnreadable(of: &version, key: key) }
         let history = try NoteVersionRecord.filter(Column("note_id") == record.id).fetchAll(db)
         guard !history.contains(where: { BodyComparison(key: key).isSame($0, as: version) }) else { return }
         try version.insert(db)
+    }
+
+    /// Leaves out the files whose name doesn't open, and unknown fields that don't.
+    private static func leaveOutUnreadable(of version: inout NoteVersionRecord, key: SymmetricKey) throws {
+        func opens(_ stored: String) -> Bool {
+            (try? CryptoService.decrypt(CryptoService.parseEncryptedJSON(stored), key: key)) != nil
+        }
+        version.extra = version.extra.flatMap { opens($0) ? $0 : nil }
+
+        let files = SyncService.decodeAttachments(version.attachments)
+        let readable = files
+            .filter { !AttachmentFilename.isEncrypted($0.filename) || opens($0.filename) }
+            .map { file in
+                var file = file
+                file.extra = file.extra.flatMap { opens($0) ? $0 : nil }
+                return file
+            }
+        guard readable != files || files.isEmpty else { return }
+        version.attachments = String(decoding: try JSONEncoder().encode(readable), as: UTF8.self)
     }
 
     // MARK: - Read

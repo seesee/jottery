@@ -335,4 +335,49 @@ struct JoinedRestoreTests {
         #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
         #expect(try device.text(id) == "from the backup" && device.history(id).isEmpty)
     }
+
+    enum Damage: CaseIterable { case none, filename, attachmentExtra, extra, list }
+
+    /// The text can still be read, and is kept, but with no part that no key opens: the change of
+    /// key would stop at the version, long after the damaged note itself was replaced.
+    @Test(arguments: Damage.allCases)
+    func whatARestoreKeepsNeverStopsAChangeOfTheKey(damage: Damage) throws {
+        let device = try SealedDevice(joined: false)
+        let foreign = try TestCiphertext.foreign()
+        let known = try ExtraFields.seal(["reminder": .string("tomorrow")], key: key)
+        func file(_ name: String) throws -> AttachmentRef {
+            let id = UUID().uuidString.lowercased()
+            let filename = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(name, key: key))
+            return AttachmentRef(id: id, filename: filename, mimeType: "text/plain", size: 1, data: id, thumbnailData: nil, extra: known)
+        }
+        let whole = try file("whole.txt")
+        var damaged = try file("damaged.txt")
+        if damage == .filename { damaged.filename = foreign }
+        if damage == .attachmentExtra { damaged.extra = foreign }
+
+        let id = try device.note("here")
+        var note = try #require(try device.stored(id))
+        note.attachments = damage == .list ? "damaged" : String(decoding: try JSONEncoder().encode([whole, damaged]), as: UTF8.self)
+        note.extra = damage == .extra ? foreign : known
+        try device.notes.insertOrReplace(note)
+
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+
+        #expect(try device.historyTexts(id) == ["here"])
+        let kept = try #require(try device.history(id).first)
+        #expect(kept.extra == (damage == .extra ? nil : known))
+        let files = SyncService.decodeAttachments(kept.attachments)
+        let expected: [String: String?] = switch damage {
+        case .none, .extra: [whole.id: known, damaged.id: known]
+        case .attachmentExtra: [whole.id: known, damaged.id: nil]
+        case .filename: [whole.id: known]
+        case .list: [:]
+        }
+        #expect(Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0.extra) }) == expected)
+
+        try VaultReKeyService.reKey(
+            database: device.db, from: key, to: SymmetricKey(size: .bits256),
+            newMetadata: EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM")
+        )
+    }
 }
