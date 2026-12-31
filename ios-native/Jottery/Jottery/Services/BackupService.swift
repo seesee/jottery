@@ -606,6 +606,7 @@ enum BackupService {
 
         var result = RestoreResult()
         var versionIds = Set<String>()
+        var restoredFiles = Set<String>()
         for (position, range) in index.elements.enumerated() {
             try Task.checkCancellation()
             try autoreleasepool {
@@ -632,7 +633,9 @@ enum BackupService {
                 case "attachments":
                     for item in try decryptItems(record.data, as: BackupAttachment.self, key: backupKey, result: &result) {
                         do {
-                            try restoreAttachment(item, from: backupKey, to: currentKey, repo: attachmentRepo)
+                            if try restoreAttachment(item, from: backupKey, to: currentKey, repo: attachmentRepo) {
+                                restoredFiles.insert(item.id)
+                            }
                         } catch {
                             Log.debug("[Backup] Skipping attachment blob \(item.id): \(error)")
                             result.skipped += 1
@@ -682,6 +685,8 @@ enum BackupService {
             progress?(Progress(completed: position + 1, total: index.elements.count))
         }
 
+        // Only now is everything here that can name one
+        try attachmentRepo.removeUnnamed(restored: restoredFiles, key: currentKey)
         return result
     }
 
@@ -886,15 +891,16 @@ enum BackupService {
         return String(decoding: try JSONEncoder().encode(moved), as: UTF8.self)
     }
 
+    /// Returns whether it wasn't here yet.
     private static func restoreAttachment(
         _ attachment: BackupAttachment,
         from backupKey: SymmetricKey,
         to currentKey: SymmetricKey,
         repo: AttachmentRepository
-    ) throws {
+    ) throws -> Bool {
         // Ids are never reused for different contents, so nothing would change,
         // and the server would be sent a blob it already has.
-        guard try !repo.hasBlob(id: attachment.id) else { return }
+        guard try !repo.hasBlob(id: attachment.id) else { return false }
         guard let blob = Data(base64Encoded: attachment.blob) else { throw BackupError.invalidFormat }
         let encrypted = try CryptoService.parseEncryptedJSON(String(decoding: blob, as: UTF8.self))
         let plaintext = try CryptoService.decrypt(encrypted, key: backupKey)
@@ -903,6 +909,7 @@ enum BackupService {
             id: attachment.id, mimeType: "",
             size: plaintext.count, data: Data(reEncrypted.utf8)
         )
+        return true
     }
 
     /// The key the header leads to from `password`, or nil if it leads nowhere.

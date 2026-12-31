@@ -72,6 +72,36 @@ struct AttachmentRepository: Sendable {
         return db.changesCount > 0
     }
 
+    /// Those of `files` that no note, version or conflict names. None, if anything can't be read that
+    /// may name one.
+    static func unnamed(_ files: Set<String>, key: SymmetricKey, in db: Database) throws -> Set<String> {
+        guard !files.isEmpty else { return [] }
+        var files = files
+        for list in try String.fetchAll(db, sql: """
+            SELECT attachments FROM notes WHERE attachments != '[]' UNION ALL
+            SELECT attachments FROM note_versions WHERE attachments != '[]'
+            """) {
+            guard let refs = try? JSONDecoder().decode([AttachmentRef].self, from: Data(list.utf8)) else { return [] }
+            for ref in refs { files.remove(ref.data) }
+        }
+        for noteId in try String.fetchAll(db, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL") {
+            guard let conflict = try ConflictRepository.stored(noteId: noteId, key: key, in: db) else { return [] }
+            for ref in conflict.serverAttachments + conflict.localAttachments { files.remove(ref.data) }
+        }
+        return files
+    }
+
+    /// Joined, a restore keeps none of the files it stored if nothing it left in place names them: a
+    /// sync only removes those that a server is known to have.
+    func removeUnnamed(restored files: Set<String>, key: SymmetricKey) throws {
+        try db.dbPool.write { db in
+            guard try SyncRepository.isJoined(in: db) else { return }
+            for id in try Self.unnamed(files, key: key, in: db) {
+                try db.execute(sql: "DELETE FROM attachments WHERE id = ?", arguments: [id])
+            }
+        }
+    }
+
     static func storeBlob(
         id: String, mimeType: String, size: Int, data: Data, uploaded: Bool, in db: Database
     ) throws {

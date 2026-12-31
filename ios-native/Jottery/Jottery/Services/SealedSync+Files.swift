@@ -197,22 +197,9 @@ extension SealedSync {
         }
     }
 
-    /// None, if anything can't be read that may name one.
     private func unnamedFiles(_ db: Database) throws -> Set<String> {
-        var files = Set(try String.fetchAll(db, sql: "SELECT id FROM attachments WHERE uploaded = 1"))
-        guard !files.isEmpty else { return [] }
-        for list in try String.fetchAll(db, sql: """
-            SELECT attachments FROM notes WHERE attachments != '[]' UNION ALL
-            SELECT attachments FROM note_versions WHERE attachments != '[]'
-            """) {
-            guard let refs = try? JSONDecoder().decode([AttachmentRef].self, from: Data(list.utf8)) else { return [] }
-            for ref in refs { files.remove(ref.data) }
-        }
-        for noteId in try String.fetchAll(db, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL") {
-            guard let conflict = try ConflictRepository.stored(noteId: noteId, key: key, in: db) else { return [] }
-            for ref in conflict.serverAttachments + conflict.localAttachments { files.remove(ref.data) }
-        }
-        return files
+        let uploaded = Set(try String.fetchAll(db, sql: "SELECT id FROM attachments WHERE uploaded = 1"))
+        return try AttachmentRepository.unnamed(uploaded, key: key, in: db)
     }
 
     // MARK: - Fetching

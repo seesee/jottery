@@ -225,6 +225,36 @@ struct JoinedRestoreTests {
         #expect(try device.deletion(gone, kind: "search") == nil)
     }
 
+    // MARK: - Files
+
+    /// A note that is newer here stays, and the backup's files with it that it no longer has aren't kept.
+    @Test func onlyTheFilesThatSomethingStillHasAreRestored() async throws {
+        let device = try SealedDevice()
+        let (outdated, wanted) = (try device.file("outdated"), try device.file("wanted"))
+        let (changed, deleted) = (try device.note("changed", files: [outdated]), try device.note("deleted", files: [wanted]))
+        let backup = FileManager.default.temporaryDirectory.appendingPathComponent("jottery-joined-restore-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        // Names no key, so the vault's own is used
+        let vault = EncryptionRepository(db: device.db)
+        try vault.store(EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM"))
+        try BackupService.writeBackup(
+            to: backup, noteRepo: device.notes, attachmentRepo: device.files, savedSearchRepo: device.searches,
+            encryptionRepo: vault, key: key
+        )
+        try device.notes.removeAttachment(noteId: changed, attachmentId: outdated.id, key: key)
+        try device.write { try $0.execute(sql: "UPDATE notes SET modified_at = '2030-01-01T00:00:00.000Z' WHERE id = ?", arguments: [changed]) }
+        try device.notes.permanentlyDelete(id: deleted)
+        #expect(try device.fileText(outdated) == nil && device.fileText(wanted) == nil)
+
+        let result = try BackupService.restoreBackup(
+            from: backup, password: "", noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
+            savedSearchRepo: device.searches, currentKey: key
+        )
+        #expect(result.keptNewer == 1 && result.notes == 1 && result.skipped == 0)
+        #expect(try device.fileText(wanted) == "wanted")
+        #expect(try device.fileText(outdated) == nil)
+    }
+
     // MARK: - Not joined
 
     @Test func aDeviceThatHasNotJoinedRestoresAsBefore() throws {
