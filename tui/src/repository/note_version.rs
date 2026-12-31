@@ -37,7 +37,7 @@ impl NoteVersion {
     /// Whether its key is made from its number, as every version's was before sealed sync.
     ///
     /// Two other kinds of key exist. A version from a sealed account can have a UUID. One
-    /// whose number was taken when this device made it has `<note id>:local:<uuid>`, which
+    /// whose number was taken when this device made it, or restored it from a backup, has `<note id>:local:<uuid>`, which
     /// `is_device_only` tells, and is in the history and nothing else: it's never sent, by
     /// sealed sync either, nor put in a backup.
     pub fn is_named_by_number(&self) -> bool {
@@ -63,6 +63,23 @@ impl NoteVersion {
             && self.word_wrap == Some(note.word_wrap)
             && self.color == note.color
             && self.extra.of_present(&self.attachments) == note.extra.of_present(&note.attachments)
+    }
+
+    /// Whether two versions keep the same state of a note, whatever they are called and when they
+    /// were made
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        self.content == other.content
+            && self.tags == other.tags
+            && has_same_files(&self.attachments, &other.attachments)
+            && self.syntax_language == other.syntax_language
+            && self.word_wrap.unwrap_or(true) == other.word_wrap.unwrap_or(true)
+            && self.color == other.color
+            && self.extra.of_present(&self.attachments) == other.extra.of_present(&other.attachments)
+    }
+
+    /// Give it an id that no other version has, as its own is taken. Only this device has it then.
+    pub fn rename(&mut self) {
+        self.version_key = Self::device_only_key(&self.note_id);
     }
 
     fn key_for(note_id: &str, number: i32) -> String {

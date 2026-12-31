@@ -1324,6 +1324,8 @@ pub fn restore_backup(
     }
 
     let own_ids = own_version_ids(&contents.versions);
+    // Of the last note whose history was looked at, as its versions tend to come together
+    let mut history: (String, Vec<NoteVersion>) = Default::default();
     for (item, own_id) in contents.versions.into_iter().zip(own_ids) {
         done += 1;
         report(done, "versions");
@@ -1336,8 +1338,16 @@ pub fn restore_backup(
                 summary.failed += lost;
                 references.extend(version.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
+                // Another state can have its id, as two histories can go on from one number
                 if version_repo.get_version_by_key(&version.version_key)?.is_some() {
-                    continue;
+                    if history.0 != version.note_id {
+                        history = (version.note_id.clone(), version_repo.get_versions_for_note(&version.note_id, &keys.vault_key)?);
+                    }
+                    if history.1.iter().any(|held| held.says_the_same(&version)) {
+                        continue;
+                    }
+                    version.rename();
+                    history.1.push(version.clone());
                 }
                 match version_repo.insert_version_from_sync(&version, &keys.vault_key) {
                     Ok(()) => {
@@ -2222,6 +2232,45 @@ mod tests {
         let pending = NoteRepository::new(restored.connection()).get_pending(&key).unwrap().notes;
         assert_eq!(pending.iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["edited, then binned"]);
         assert!(pending[0].only_binned);
+    }
+
+    /// Two histories can go on from one number, and the backup's is somebody's only copy.
+    #[test]
+    fn a_version_whose_id_is_taken_by_another_gets_one_of_its_own() {
+        let vaults = [
+            { let (db, key, password, _) = joined_vault(); (db, key, password) },
+            synced_vault(),
+        ];
+        for (db, key, password) in vaults {
+            let id = notes_in(&db, &key).remove(0).id;
+            let versions = NoteVersionRepository::new(db.connection());
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            let version = |number: i32, content: &str| NoteVersion {
+                version_key: format!("{id}:{number}"), note_id: id.clone(), version: number, content: content.to_string(),
+                created_at: Utc::now(), synced_at: Utc::now(), tags: vec!["Tag".to_string()], attachments: vec![],
+                syntax_language: None, word_wrap: Some(true), show_preview: None, color: None, reason: VersionReason::Sync,
+                content_hash: None, parent_hash: None, extra: Default::default(),
+            };
+            for (number, content) in [(1, "Both"), (2, "The backup's"), (3, "Moved")] {
+                versions.insert_version_from_sync(&version(number, content), &key).unwrap();
+            }
+            let backup = create_backup(&db, &key, None).unwrap();
+            db.connection().execute("DELETE FROM note_versions", []).unwrap();
+            // The third is there under another number
+            for (number, content) in [(1, "Both"), (2, "From here"), (3, "Another"), (4, "Moved")] {
+                versions.insert_version_from_sync(&version(number, content), &key).unwrap();
+            }
+
+            for _ in 0..2 {
+                assert_eq!(restore_with(&db, &backup, &password).failed, 0);
+                let mut kept: Vec<(String, String)> = versions.get_versions_for_note(&id, &key).unwrap().into_iter()
+                    .map(|version| (version.content, version.version_key)).collect();
+                kept.sort();
+                assert_eq!(kept.iter().map(|(content, _)| content.as_str()).collect::<Vec<_>>(), ["Another", "Both", "From here", "Moved", "The backup's"]);
+                assert_eq!(kept[2].1, format!("{id}:2"), "what is here keeps its id");
+                assert!(kept[4].1.starts_with(&format!("{id}:local:")), "{}", kept[4].1);
+            }
+        }
     }
 
     /// A backup carries no conflict, so all it can say of the local side is that it's unsent.
