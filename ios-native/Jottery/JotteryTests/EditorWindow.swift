@@ -65,6 +65,11 @@ struct OpenEditor {
         await settle()
     }
 
+    /// Types in this very turn, before the views have heard of what else has happened in it.
+    func typeTextInThisTurn(_ text: String) throws {
+        try #require(firstTextInput(in: window) as? UIKeyInput).insertText(text)
+    }
+
     /// Puts `text` in place of all there is, as Select All and Paste would.
     func replaceAll(with text: String) throws {
         let input = try #require(firstTextInput(in: window) as? UITextInput)

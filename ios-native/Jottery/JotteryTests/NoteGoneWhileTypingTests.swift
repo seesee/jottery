@@ -118,6 +118,24 @@ struct NoteGoneWhileTypingTests {
         try expectNewNote("typed", not: id, in: state)
     }
 
+    /// The first key is struck when the list has heard, and the editor is about to go.
+    @Test(arguments: [true, false])
+    func whatIsTypedAsTheEditorGoesMakesANewNote(joined: Bool) async throws {
+        let (state, id) = try await app(joined: joined)
+        state.selectedNoteId = id
+        let editor = await openEditor(nil, in: state)
+        try isDeletedElsewhere(id, state)
+        await state.applySyncChanges(SyncChanges(updatedIds: [id]))
+        #expect(state.notes.isEmpty && state.pendingEditorNote == nil)
+        try editor.typeTextInThisTurn("typed ")
+        await waitUntil { !state.notes.isEmpty }
+        let text = try #require(state.notes.first?.content)
+        #expect(text.contains("typed ") && text.contains("start"))
+        try expectNewNote(text, not: id, in: state)
+        await editor.leave()
+        #expect(state.notes.count == 1)
+    }
+
     @Test(arguments: [true, false])
     func aLockBeforeTheListHasHeardMakesANewNote(joined: Bool) async throws {
         let (state, id) = try await app(joined: joined)

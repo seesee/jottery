@@ -180,8 +180,8 @@ extension SealedSync {
     }
 
     /// The server passed over a version of a note that is in step here, so it lacks the note, or
-    /// has deleted it. It's asked which, once in a sync. Only after a pull, which may have brought the deletion: a note that was
-    /// sent again before that would come back.
+    /// has deleted it. It's asked which, once in a sync. Only after a pull, which may have brought
+    /// the deletion: a note that was sent again before that would come back.
     ///
     /// It still does if another device deletes it just after the server has said that it has none:
     /// then this device's goes up as something new. That's accepted, as no text is lost by it.
