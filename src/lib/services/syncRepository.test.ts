@@ -35,6 +35,24 @@ describe('syncRepository', () => {
     lastSyncStatus: 'synced',
   });
 
+  describe('Accepted inbox items', () => {
+    it('are remembered until the server confirms deleting them, also if several are at once', async () => {
+      await syncRepository.updateMetadata(createTestSyncMetadata());
+      await Promise.all(['a', 'b', 'c'].map(id => syncRepository.addAcceptedInboxId(id)));
+      await Promise.all([syncRepository.removeAcceptedInboxIds(['a', 'x']), syncRepository.addAcceptedInboxId('d')]);
+      expect((await syncRepository.getMetadata())?.acceptedInboxIds?.sort()).toEqual(['b', 'c', 'd']);
+    });
+
+    it('leave nothing behind for a device that has disconnected', async () => {
+      await syncRepository.updateMetadata(createTestSyncMetadata());
+      await syncRepository.addAcceptedInboxId('a');
+      await syncRepository.clearAll();
+      await syncRepository.removeAcceptedInboxIds(['a']);
+      await syncRepository.addAcceptedInboxId('b');
+      expect(await syncRepository.getMetadata()).toBeNull();
+    });
+  });
+
   describe('Global Sync Metadata', () => {
     describe('getMetadata', () => {
       it('should return null when no metadata exists', async () => {

@@ -207,14 +207,21 @@ function isDifferentAccount(current: SyncMetadata, next: Partial<SyncMetadata>):
 class IndexedDBSyncRepository {
   /** Remember an inbox item accepted here, until the server confirms deleting it */
   async addAcceptedInboxId(id: string): Promise<void> {
-    const accepted = (await this.getMetadata())?.acceptedInboxIds ?? [];
-    await this.updateMetadata({ acceptedInboxIds: [...new Set([...accepted, id])] });
+    await this.changeAcceptedInboxIds(accepted => [...new Set([...accepted, id])]);
   }
 
   async removeAcceptedInboxIds(ids: string[]): Promise<void> {
     const done = new Set(ids);
-    const accepted = (await this.getMetadata())?.acceptedInboxIds ?? [];
-    await this.updateMetadata({ acceptedInboxIds: accepted.filter(id => !done.has(id)) });
+    await this.changeAcceptedInboxIds(accepted => accepted.filter(id => !done.has(id)));
+  }
+
+  /** In one transaction, and only while there is an account: the answer can come after this device has disconnected */
+  private async changeAcceptedInboxIds(change: (accepted: string[]) => string[]): Promise<void> {
+    await writeTogether([STORES.SYNC_METADATA], async tx => {
+      const store = tx.objectStore(STORES.SYNC_METADATA);
+      const metadata = await store.get(METADATA_KEY) as SyncMetadata | undefined;
+      if (metadata) await store.put({ ...metadata, acceptedInboxIds: change(metadata.acceptedInboxIds ?? []) }, METADATA_KEY);
+    });
   }
 
   /**
