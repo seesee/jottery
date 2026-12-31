@@ -129,6 +129,27 @@ struct JoinedRestoreTests {
         #expect(try device.textOnServer(id) == "later")
     }
 
+    /// An export or another client's backup can have the same note under a token of its own. As a
+    /// change it would only go up again, on every device that restores it.
+    @Test(arguments: [false, true])
+    func aRestoreOfTheSameContentsChangesNothing(isLater: Bool) async throws {
+        let device = try SealedDevice()
+        let (id, search) = (try device.note("text", tags: ["one"]), try device.search("search"))
+        try await device.synced()
+        let chain = try [SyncKeys.newToken()] + (isLater ? [token(id, device)] : [])
+        var (backup, own) = (try #require(try device.stored(id)), try #require(try device.storedSearch(search)))
+        (backup.contentHash, backup.hashChain) = (chain[0], try NoteRecord.encoded(chain))
+        (backup.content, backup.modifiedAt) = (try ChangeVault.sealed("text"), "2030-01-01T00:00:00.000Z")
+        (own.name, own.modifiedAt) = (try ChangeVault.sealed("search"), "2030-01-01T00:00:00.000Z")
+        (own.contentHash, own.hashChain) = (SyncKeys.newToken(), nil)
+
+        let before = try device.everything()
+        #expect(try device.notes.restore([backup], key: key).restored == 0)
+        try device.searches.restore(own, key: key)
+        #expect(try device.everything() == before)
+        #expect(try await device.pushed { try await device.synced() } == [])
+    }
+
     /// Before sealed sync a pin changed no hash. Two bodies can't go under one token.
     @Test func theSameTokenWithAnotherPin() async throws {
         let device = try SealedDevice()

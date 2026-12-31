@@ -36,8 +36,9 @@ struct JoinedRestore {
         }
 
         if let existing {
+            // Whatever its token: another would only have it go up again as a change
+            if isSameBody(existing, backedUp) { return nil }
             let own = try existing.chainItem(key: key, in: db)
-            if own.contentHash == token, isSameBody(existing, backedUp) { return nil }
             if own.contentHash != token, let ownToken = own.contentHash, chain.contains(ownToken) {
                 // A later state of what is here
                 item.acceptedToken = own.acceptedToken
