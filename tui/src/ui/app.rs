@@ -226,6 +226,8 @@ pub struct App {
     pub conflict_local_content: String,
     /// Decrypted server content for conflict view
     pub conflict_server_content: String,
+    /// Whether that doesn't open, and is shown empty. It can only be replaced by the local version
+    pub conflict_server_unreadable: bool,
     /// Decrypted local tags for conflict view
     pub conflict_local_tags: Vec<String>,
     /// Decrypted server tags for conflict view
@@ -451,6 +453,7 @@ impl App {
             conflict_data: None,
             conflict_local_content: String::new(),
             conflict_server_content: String::new(),
+            conflict_server_unreadable: false,
             conflict_local_tags: Vec::new(),
             conflict_server_tags: Vec::new(),
             conflict_local_scroll: 0,

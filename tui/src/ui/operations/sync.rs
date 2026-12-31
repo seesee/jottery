@@ -2429,11 +2429,12 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
     let conflict_data = note_sync.conflict_data
         .ok_or_else(|| anyhow::anyhow!("No conflict data available"))?;
 
-    // Decrypt server content
+    // Decrypt server content. If it doesn't open, the user can still keep their own
     let server_content = if conflict_data.is_deletion() {
-        String::new()
+        Some(String::new())
     } else {
-        app.crypto.decrypt_text(&serde_json::from_str(&conflict_data.server_content)?, key)?
+        serde_json::from_str(&conflict_data.server_content).ok()
+            .and_then(|encrypted| app.crypto.decrypt_text(&encrypted, key).ok())
     };
 
     // Decrypt server tags
@@ -2454,7 +2455,8 @@ pub fn open_conflict_resolution(app: &mut App, note_id: &str) -> Result<()> {
     app.conflict_note_id = Some(note_id.to_string());
     app.conflict_data = Some(conflict_data);
     app.conflict_local_content = local_note.content;
-    app.conflict_server_content = server_content;
+    app.conflict_server_unreadable = server_content.is_none();
+    app.conflict_server_content = server_content.unwrap_or_default();
     app.conflict_local_tags = local_note.tags;
     app.conflict_server_tags = server_tags;
     app.conflict_ancestor_content = ancestor_content;
@@ -2532,14 +2534,16 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
     Ok(Some(ServersSide { content, tags, attachments, extra }))
 }
 
-/// The same as it's on screen, without what can't be read of its tags
-fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> ServersSide {
-    ServersSide {
+/// The same as it's on screen, without what can't be read of its tags. A text that can't be read
+/// isn't an empty one.
+fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> Result<ServersSide> {
+    anyhow::ensure!(!app.conflict_server_unreadable, "The server's version can't be read");
+    Ok(ServersSide {
         content: app.conflict_server_content.clone(),
         tags: app.conflict_server_tags.clone(),
         attachments,
         extra: None,
-    }
+    })
 }
 
 /// When the server deleted a note in conflict, if it has. A sync can hear of that while
@@ -2586,8 +2590,13 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
             if !conflict_data.is_deletion() {
                 // As above, with what was shown
                 let (attachments, _) = server_attachments(&app.crypto, key, &conflict_data);
-                let theirs = state_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
-                NoteVersionRepository::new(db.connection()).keep_servers_side(&theirs, &note, Utc::now(), key)?;
+                match shown_servers_side(app, attachments) {
+                    Ok(side) => {
+                        let theirs = state_of_servers_side(&conflict_data, side);
+                        NoteVersionRepository::new(db.connection()).keep_servers_side(&theirs, &note, Utc::now(), key)?;
+                    }
+                    Err(e) => tracing::warn!("Settling the conflict of note {note_id}: {e}"),
+                }
             }
             build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
             note_repo.store_as_given(&note, key)?;
@@ -2647,9 +2656,10 @@ pub fn resolve_keep_server(app: &mut App) -> Result<Settled> {
 
             // Create updated note with server content (already decrypted in conflict_server_content)
             let mut updated_note = local_note.clone();
-            updated_note.content = app.conflict_server_content.clone();
-            updated_note.tags = app.conflict_server_tags.clone();
-            updated_note.attachments = attachments.clone();
+            let side = shown_servers_side(app, attachments)?;
+            updated_note.content = side.content;
+            updated_note.tags = side.tags;
+            updated_note.attachments = side.attachments;
             updated_note.attachments_complete = complete;
             // The server may have deleted the note since. The user chose to keep it, so it goes
             // up again, dated to come back. Not from the bin, though: another device's bin
@@ -2733,7 +2743,7 @@ pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
         let mut copy_id = None;
         if !conflict_data.is_deletion() {
             let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
-            let mut new_note = copy_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
+            let mut new_note = copy_of_servers_side(&conflict_data, shown_servers_side(app, attachments)?);
             new_note.attachments_complete = complete;
             note_repo.create(&new_note, key)?;
             copy_id = Some(new_note.id);
@@ -2804,6 +2814,7 @@ fn clear_conflict_state(app: &mut App) {
     app.conflict_data = None;
     app.conflict_local_content.clear();
     app.conflict_server_content.clear();
+    app.conflict_server_unreadable = false;
     app.conflict_local_tags.clear();
     app.conflict_server_tags.clear();
     app.conflict_ancestor_content = None;
@@ -6973,7 +6984,7 @@ mod tests {
             let note = Note::new("My edit".to_string());
             let mut app = app_resolving_a_conflict(&server, &note);
             let mut conflict = app.conflict_data.clone().unwrap();
-            let common = state_of_servers_side(&conflict, shown_servers_side(&app, vec![]));
+            let common = state_of_servers_side(&conflict, shown_servers_side(&app, vec![]).unwrap());
             let versions = |app: &App| {
                 NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap()
             };
@@ -7035,7 +7046,7 @@ mod tests {
             let connection = app.db.as_ref().unwrap().connection();
             let versions = NoteVersionRepository::new(connection);
             if let Some(text) = in_history {
-                let side = ServersSide { content: text.to_string(), ..shown_servers_side(&app, vec![]) };
+                let side = ServersSide { content: text.to_string(), ..shown_servers_side(&app, vec![]).unwrap() };
                 let state = state_of_servers_side(app.conflict_data.as_ref().unwrap(), side);
                 versions.create_version(&state, Utc::now(), VersionReason::Sync, key()).unwrap().unwrap();
                 if is_only_here {
