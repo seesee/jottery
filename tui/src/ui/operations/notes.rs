@@ -247,9 +247,10 @@ fn write_open_note(app: &mut App) -> Result<()> {
                 let mut new = Note::new(typed);
                 new.tags = app.current_tags.clone();
                 new.syntax_language = note.syntax_language;
-                // The text may show them
+                // The text may show them. One that hasn't come yet can still, for as long as a note has it
                 for file in note.attachments {
-                    if files.is_held(&file.id)? {
+                    let is_to_come = stored.as_ref().is_some_and(|stored| stored.attachments.iter().any(|other| other.id == file.id));
+                    if is_to_come || files.is_held(&file.id)? {
                         new.attachments.push(file);
                     }
                 }

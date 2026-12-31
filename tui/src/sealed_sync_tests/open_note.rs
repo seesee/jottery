@@ -39,13 +39,17 @@ fn open_while(typed: Option<&str>, change_there: impl FnOnce(&Account)) -> (Acco
         if let Some(typed) = typed {
             app.note_input = typed.to_string();
         }
-        trigger_sync(app);
-        app.sync_job.as_mut().unwrap().thread().join().unwrap();
-        poll_background_sync(app);
+        sync_behind(app);
         // Nothing else is to sync
         app.settings.sync_enabled = false;
     });
     (account, device, file)
+}
+
+fn sync_behind(app: &mut App) {
+    trigger_sync(app);
+    app.sync_job.as_mut().unwrap().thread().join().unwrap();
+    poll_background_sync(app);
 }
 
 fn open_while_deleted(typed: Option<&str>) -> (Account, Device, String) {
@@ -135,6 +139,44 @@ fn a_note_that_another_device_locks_or_archives_while_it_is_open_stays_as_it_arr
             assert_eq!(account.note(&new[0].id).unwrap().content, "Typed for an hour");
         }
     }
+}
+
+/// Another device has taken the file out as well, but the text here may show it. It stays for as
+/// long as the note is open, and goes with the next sync if nothing took it over.
+#[test]
+fn a_file_taken_out_elsewhere_with_the_lock_goes_into_the_new_note() {
+    for typed in [None, Some("Typed for an hour")] {
+        let (account, device, file) = open_while(typed, |account| {
+            account.change_there(&id(1), |body| {
+                body.locked = true;
+                body.attachments.clear();
+            });
+        });
+        assert!(device.files().is_held(&file).unwrap(), "as long as the note is open");
+        press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+
+        let new = new_notes(&device);
+        let files: Vec<_> = new.iter().flat_map(|note| &note.attachments).map(|file| file.id.clone()).collect();
+        assert_eq!(files, typed.iter().map(|_| file.clone()).collect::<Vec<_>>());
+        device.sync();
+        assert_eq!(device.files().is_held(&file).unwrap(), typed.is_some());
+        if typed.is_some() {
+            assert_eq!(account.note(&new[0].id).unwrap().attachments.len(), 1);
+        }
+    }
+}
+
+/// One that this device hasn't fetched yet is still the note's, and the next sync can fetch it.
+#[test]
+fn a_file_that_hasn_t_come_yet_goes_into_the_new_note_too() {
+    let (_account, device, file) = open_while(Some("Typed for an hour"), |account| {
+        account.change_there(&id(1), |body| body.locked = true);
+    });
+    device.conn().execute("DELETE FROM attachments WHERE id = ?1", [&file]).unwrap();
+    press(&mut device.vault.borrow_mut().app, KeyCode::Char('q'));
+    assert_eq!(new_notes(&device)[0].attachments.iter().map(|file| file.id.as_str()).collect::<Vec<_>>(), [file.as_str()]);
+    device.sync();
+    assert!(device.files().is_held(&file).unwrap());
 }
 
 /// What was saved before the lock came is a conflict, as always.

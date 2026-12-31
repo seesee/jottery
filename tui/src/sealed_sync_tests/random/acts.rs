@@ -1,6 +1,7 @@
 //! What people do, by the keys and functions of the interface. Whoever has a note open can only do
 //! what the note view offers.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use crossterm::event::{KeyCode, KeyEvent};
@@ -90,7 +91,12 @@ impl Household {
     // ------------------------------------------------------------ The note view
 
     fn open(&self, home: &Home) {
-        let Some(note) = self.pick(&self.listed(home, |note| !note.deleted && !note.locked)) else { return };
+        let Some(mut note) = self.pick(&self.listed(home, |note| !note.deleted && !note.locked)) else { return };
+        // Else few notes that somebody has open have one
+        if self.throw(4) == 0 {
+            self.attach_file(home, &note);
+            note = home.device.note(&note.id);
+        }
         self.say(format!("{} opens {}", home.name, note.id));
         {
             let mut vault = home.device.vault.borrow_mut();
@@ -99,6 +105,8 @@ impl Household {
             press(&mut vault, KeyCode::Esc);
         }
         assert!(home.is_note_open());
+        let held = home.files();
+        *home.files_open.borrow_mut() = note.attachments.into_iter().map(|file| file.id).filter(|file| held.contains(file)).collect();
         self.type_text(home);
         // Most are closed at once, as with `$EDITOR`
         if self.throw(3) > 0 {
@@ -133,17 +141,26 @@ impl Household {
         if !home.is_note_open() {
             return;
         }
-        let (typed, told) = {
+        let notes = home.note_ids();
+        let (typed, tags, told) = {
             let mut vault = home.device.vault.borrow_mut();
             let typed = numbers_in(&vault.app.note_input);
+            let tags = vault.app.current_tags.clone();
             press(&mut vault, KeyCode::Char('q'));
             assert!(matches!(vault.app.state, AppState::NoteList), "{:?}", vault.app.error);
-            (typed, vault.app.error.clone())
+            (typed, tags, vault.app.error.clone())
         };
         self.say(format!("{} closes the note with {typed:?}{}", home.name, told.as_ref().map(|told| format!(": {told}")).unwrap_or_default()));
         for (told_as, count) in [("note.deleted_saved_as_new", "closed: deleted meanwhile"), ("note.closed_saved_as_new", "closed: locked or archived meanwhile")] {
             if told == Some(t!(told_as).to_string()) {
                 self.count(count);
+                let new: Vec<String> = home.note_ids().into_iter().filter(|id| !notes.contains(id)).collect();
+                let [new] = &new[..] else { panic!("{new:?} are new") };
+                let new = home.device.note(new);
+                assert_eq!(new.tags, tags);
+                let files: BTreeSet<String> = new.attachments.into_iter().map(|file| file.id).collect();
+                assert!(files.is_superset(&home.files_open.borrow()), "of {:?}, only {files:?} are in the new note", home.files_open);
+                assert!(home.files().is_superset(&home.files_open.borrow()), "{:?} were there", home.files_open);
             }
         }
         if !home.on_screen.take().is_empty() {
@@ -159,7 +176,10 @@ impl Household {
         };
         let open: Vec<(Rc<Home>, String)> = self.homes().iter().filter_map(open_there).collect();
         let Some((other, note)) = self.pick(&open) else { return self.act_but_sync(home) };
-        if home.device.find(&note).is_some_and(|note| !note.deleted && !note.locked && !note.archived) {
+        if let Some(stored) = home.device.find(&note).filter(|note| !note.deleted && !note.locked && !note.archived) {
+            if !stored.attachments.is_empty() && self.throw(2) == 0 {
+                self.take_file_out(home, &stored);
+            }
             let key = ['L', 'z', 'd'][self.throw(3)];
             self.say(format!("{} presses {key} on {note}, which is open at {}", home.name, other.name));
             self.count("locked, archived or deleted while open elsewhere");
@@ -213,21 +233,29 @@ impl Household {
         let note = self.pick(&with_files).filter(|_| self.throw(2) == 0);
         let Some(note) = note.or_else(|| self.pick(&self.listed(home, |note| !note.deleted && !note.locked))) else { return };
         if note.attachments.is_empty() || self.throw(4) == 0 {
-            self.say(format!("{} attaches a file to {}", home.name, note.id));
-            home.device.act(|vault| attach(vault, &note.id, "a file"));
-            self.count("files attached");
+            self.attach_file(home, &note);
         } else {
-            let file = note.attachments[0].id.clone();
-            self.say(format!("{} takes the file {file} out of {}", home.name, note.id));
-            home.device.act(|vault| {
-                vault.select(&note.id);
-                vault.app.selected_attachment = 0;
-                attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
-            });
-            self.count("files taken out");
-            if home.is_syncing.get() && !home.files().contains(&file) && !self.files_there().contains(&file) {
-                self.texts.borrow_mut().allow_files([file], FileGone::TakenOutWhileSent);
-            }
+            self.take_file_out(home, &note);
+        }
+    }
+
+    fn attach_file(&self, home: &Home, note: &Note) {
+        self.say(format!("{} attaches a file to {}", home.name, note.id));
+        home.device.act(|vault| attach(vault, &note.id, "a file"));
+        self.count("files attached");
+    }
+
+    fn take_file_out(&self, home: &Home, note: &Note) {
+        let file = note.attachments[0].id.clone();
+        self.say(format!("{} takes the file {file} out of {}", home.name, note.id));
+        home.device.act(|vault| {
+            vault.select(&note.id);
+            vault.app.selected_attachment = 0;
+            attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
+        });
+        self.count("files taken out");
+        if home.is_syncing.get() && !home.files().contains(&file) && !self.files_there().contains(&file) {
+            self.texts.borrow_mut().allow_files([file], FileGone::TakenOutWhileSent);
         }
     }
 

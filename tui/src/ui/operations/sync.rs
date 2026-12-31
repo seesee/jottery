@@ -267,6 +267,11 @@ impl VaultGate {
         self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref() == Some(note_id)
     }
 
+    /// Whether any note is. Its text may need the files that it had, also if it goes into a new note
+    pub(crate) fn has_open_note(&self) -> bool {
+        self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_some()
+    }
+
     fn mark_changed(&self) {
         self.changed.store(true, Ordering::SeqCst);
     }

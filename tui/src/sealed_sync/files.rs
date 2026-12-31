@@ -364,7 +364,8 @@ impl Unnamed {
     }
 }
 
-/// Remove the files that only what is gone had: notes, states of them, sides of conflicts.
+/// Remove the files that only what is gone had: notes, states of them, sides of conflicts. While
+/// a note is open they all stay until the next sync, as a new note for its text would have them.
 pub fn remove_freed(run: &mut Run<'_>) -> Result<()> {
     let sealed = run.sealed();
     if run.read(|| sealed.freed_files())?.is_empty() {
@@ -372,7 +373,7 @@ pub fn remove_freed(run: &mut Run<'_>) -> Result<()> {
     }
     let unnamed = Unnamed::of(run, || sealed.freed_files())?;
     run.store(|run| match unnamed.still(run)? {
-        Some(unnamed) => run.sealed().remove_freed_files(unnamed),
-        None => Ok(()),
+        Some(unnamed) if !run.link.gate.has_open_note() => run.sealed().remove_freed_files(unnamed),
+        _ => Ok(()),
     })
 }
