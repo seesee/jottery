@@ -245,7 +245,7 @@ async function settle(run: SealedRun, sent: Map<string, Outgoing>, outcome: Push
 
   for (const item of outcome.skipped) {
     const outgoing = outgoingOf(item);
-    if (outgoing.type === 'version') await noteSkipped(run, outgoing.version.noteId);
+    if (outgoing.type === 'version') await noteSkipped(run, outgoing.version);
   }
 
   const headless: ItemName[] = [];

@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { actAt, points, reset, type Point } from '../../test/points';
 import { closeVault, EARLIER, encrypt, ID, joinedVault, noteBody, sealed, sealedDeletion, serverBody, synced, token, type JoinedVault } from '../../test/sealedVault';
+import { isLocked } from '../stores/appStore';
 import type { Attachment, Note, NoteVersion } from '../types';
+import { createSaveQueue, EditorSession, stateOf } from '../utils/editorSession';
+import { registerPendingSave } from '../utils/pendingSave';
+import { toast } from '../utils/toast.svelte';
 import { attachmentService } from './attachmentService';
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
@@ -15,6 +19,7 @@ let vault: JoinedVault;
 beforeEach(async () => { vault = await joinedVault(); });
 afterEach(async () => {
   reset();
+  isLocked.set(true);
   await closeVault();
   vi.restoreAllMocks();
 });
@@ -135,3 +140,47 @@ describe('the files of a note that is deleted', () => {
     expect(isLateEnough).toBe(true);
   }, 60_000);
 });
+
+it('what is typed as the note goes is saved: in the note, or in a new one, and the person is told', async () => {
+  const told = vi.spyOn(toast, 'info').mockImplementation(() => {});
+  isLocked.set(false);
+  const all: Point[] = [];
+  await deletedElsewhere(1);
+  points.pass = async point => { all.push(point); };
+  await synced(vault);
+  reset();
+  let inNew = 0;
+  for (let point = 1; point <= all.length; point++) {
+    await closeVault();
+    vault = await joinedVault();
+    told.mockClear();
+    const [{ note, attachment }] = await deletedElsewhere(1);
+    const shown = (await noteService.getNote(note.id))!;
+    let held = stateOf(shown);
+    const session = new EditorSession(shown, { read: () => held, write: state => { held = state; } });
+    const queue = createSaveQueue();
+    const stop = registerPendingSave(() => queue(async () => { await session.save(); }));
+    actAt(point, async () => { held = { ...held, content: 'typed as it went' }; });
+    await synced(vault);
+    reset();
+    await queue(() => session.save()); // The editor's pause is over
+    stop();
+    await synced(vault);
+
+    const label = `at ${point} of ${all.length}`;
+    const stored = (await noteService.getNote(session.noteId))!;
+    expect(stored, label).toMatchObject({ content: 'typed as it went', deleted: false, needsSync: false });
+    expect(await serverBody<'note'>(vault, 'note', session.noteId), label).toMatchObject({ content: 'typed as it went' });
+    for (const { id } of stored.attachments) expect(await isHere(id), label).toBe(true);
+    const isNew = session.noteId !== note.id;
+    expect(told, label).toHaveBeenCalledTimes(isNew ? 1 : 0);
+    if (isNew) {
+      inNew++;
+      expect(await noteOf(note.id), label).toBeUndefined();
+    } else {
+      expect(stored.attachments.map(({ id }) => id), label).toEqual([attachment.id]);
+    }
+  }
+  expect(inNew).toBeGreaterThan(0);
+  expect(inNew).toBeLessThan(all.length);
+}, 60_000);

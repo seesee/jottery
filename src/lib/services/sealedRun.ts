@@ -173,8 +173,8 @@ export interface SealedRun {
   hasEnded: { sending: boolean; fetching: boolean };
   /** What was taken by an answer that had no room for all the files that are missing. Sent again, it says the rest */
   askAgain: ItemName[];
-  /** Clean notes, each with its token, of which the server skipped a version: it may not have the note */
-  skipped: Map<string, string>;
+  /** Clean notes, each with its token, and the versions of them that the server skipped: it may not have the note */
+  skipped: Map<string, { token: string; versions: string[] }>;
   /** Those that it was asked for */
   askedFor: Set<string>;
   /** Items the server called bad, by themselves. They are only to blame if it takes something else */

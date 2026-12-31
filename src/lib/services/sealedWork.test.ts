@@ -360,6 +360,7 @@ describe('a version that the server skips though its note is in step', () => {
     vault.server.after = async request => isPull(request) ? json({ items: [], nextCursor: 'x', hasMore: false, remaining: 0, inboxCount: 0 }) : undefined;
     await synced(vault);
     expect(await noteOf(note.id)).toBeUndefined();
+    expect(await syncRepository.getUnverified()).toEqual([]);
   });
 
   it('leaves the note alone if it is changed while the server is asked', async () => {
@@ -414,14 +415,52 @@ describe('a version that the server skips though its note is in step', () => {
 
   it('of a server that has the note all the same is asked about once in a sync', async () => {
     const note = await skipped();
-    vault.server.after = async (request, response) => {
-      if (!isPush(request)) return undefined;
-      const { accepted } = await response.json() as { accepted: { kind: string; id: string }[] };
-      return json({ accepted: [], rejected: [], skipped: accepted.map(({ kind, id }) => ({ kind, id })), missingBlobs: [] });
-    };
-    await synced(vault);
+    const isSkipping = (request: FakeRequest) => isPush(request)
+      ? json({ accepted: [], rejected: [], skipped: [{ kind: 'version', id: ID(30) }], missingBlobs: [] }) : undefined;
+    vault.server.before = async request => isSkipping(request);
+    expect((await synced(vault)).unverified).toEqual([{ kind: 'version', id: ID(30), reason: 'noHead' }]);
     expect(vault.server.requests.filter(isItem)).toHaveLength(1);
     expect(await noteOf(note.id)).toMatchObject({ needsSync: false });
+
+    // It is tried again the next time, and then it is over
+    vault.server.requests = [];
+    expect((await synced(vault)).unverified).toHaveLength(1);
+    expect(pushes(vault)).toEqual([[`version ${ID(30)}`]]);
+    vault.server.before = undefined;
+    vault.server.requests = [];
+    expect((await synced(vault)).unverified).toEqual([]);
+    expect(pushes(vault)).toEqual([[`version ${ID(30)}`]]);
+  });
+
+  it('is named with every other of its note', async () => {
+    const note = await skipped();
+    await getDB().put(STORES.NOTE_VERSIONS, await version(note.id, { versionKey: ID(31) }));
+    const all = [30, 31].map(n => ({ kind: 'version' as const, id: ID(n) }));
+    vault.server.before = async request => isPush(request) ? json({ accepted: [], rejected: [], skipped: all, missingBlobs: [] }) : undefined;
+    expect((await synced(vault)).unverified).toEqual(all.map(name => ({ ...name, reason: 'noHead' })));
+    expect(vault.server.requests.filter(isItem)).toHaveLength(1);
+  });
+
+  it('isn\'t named if its note is held in the bin for a deletion that was found by asking', async () => {
+    const note = await skipped();
+    for (let n = 0; n < 11; n++) await noteService.createNote(`other ${n}`);
+    await synced(vault);
+    await getDB().delete(STORES.SEALED_SYNC, `sent:version:${ID(30)}`);
+    // Enough others go in the same sync that the guard holds this one
+    const live = (await getDB().getAll(STORES.NOTES)).filter(({ id }) => id !== note.id);
+    for (const { id, contentHash } of live) vault.server.plant(vault.account, await sealedDeletion(vault.keys, id, [token('gone'), contentHash!]));
+    vault.server.after = async request => {
+      if (!isPull(request)) return undefined;
+      vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone'), note.contentHash!]));
+      vault.server.after = undefined;
+      return undefined;
+    };
+    vault.server.before = async request => isPush(request)
+      ? json({ accepted: [], rejected: [], skipped: [{ kind: 'version', id: ID(30) }], missingBlobs: [] }) : undefined;
+    const outcome = await synced(vault);
+    expect(vault.server.requests.filter(isItem)).toHaveLength(1);
+    expect(await noteOf(note.id)).toMatchObject({ deletionHeld: true });
+    expect(outcome.unverified).toEqual([]);
   });
 
   it('of a server that takes the note and still says that it lacks it is asked about once too', async () => {
@@ -433,8 +472,9 @@ describe('a version that the server skips though its note is in step', () => {
       const isVersion = ({ kind }: { kind: string }) => kind === 'version';
       return json({ accepted: accepted.filter(item => !isVersion(item)), rejected: [], skipped: accepted.filter(isVersion).map(({ kind, id }) => ({ kind, id })), missingBlobs: [] });
     };
-    await synced(vault);
+    expect((await synced(vault)).unverified).toEqual([{ kind: 'version', id: ID(30), reason: 'noHead' }]);
     expect(vault.server.requests.filter(isItem)).toHaveLength(1);
+    expect(pushes(vault).flat().filter(name => name.startsWith('version'))).toHaveLength(2);
   });
 });
 

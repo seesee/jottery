@@ -100,6 +100,7 @@ export function requireSense(run: SealedRun): void {
 
 /** Answers that say nothing about a copy of the server's, but only that this device's wasn't taken */
 const WITHOUT_COPY = new Set(['noHead', 'contradiction']);
+export const isAboutPush = ({ reason }: UnverifiedItem): boolean => WITHOUT_COPY.has(reason);
 
 /**
  * Drop the records whose reason is gone. What the server refused is over once the item has
@@ -116,7 +117,7 @@ async function dropSettled(run: SealedRun): Promise<void> {
     ...badVersions.map(({ kind, id, noteId }) => ({ kind, id, noteId, key: unverifiedKey(kind, id) })),
     ...(await syncRepository.getHeldBack()).map(({ kind, id }) => ({ kind, id, key: heldKey(kind, id) })),
     ...(await syncRepository.getLostUploads()).map(id => ({ kind: 'file' as const, id, key: lostUploadsKey(id) })),
-    ...unverified.filter(({ kind, reason, isReplaced }) => kind !== 'file' && (isReplaced || WITHOUT_COPY.has(reason)))
+    ...unverified.filter(item => item.kind !== 'file' && (item.isReplaced || isAboutPush(item)))
       .map(({ kind, id }) => ({ kind, id, key: unverifiedKey(kind, id) })),
   ];
   const badFiles = unverified.filter(({ kind }) => kind === 'file').map(({ id }) => ({ id, key: unverifiedKey('file', id) }));

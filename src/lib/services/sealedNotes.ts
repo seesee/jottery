@@ -172,8 +172,9 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
           const own = await ownBody(run, note);
           isKept = !own || contentsOf(own) !== contentsOf(body);
           if (isKept && !(own && await isInHistory(run, id, own))) {
-            // Held for a deletion, it has that one's token, though its text may never have been on a server
-            const kept = { ...note, contentHash: note.deletionHeld ? newToken() : local.token ?? undefined };
+            // Under the token of another state, a version that has it already would hide this one. A held note has the deletion's
+            const isAnothers = note.deletionHeld || local.token === remote.token;
+            const kept = { ...note, contentHash: isAnothers ? newToken() : local.token ?? undefined };
             // If the chain was cut, the server most likely had it, so there is nothing to send
             (isUnknown && !isLost ? onlyHere : replaced).push(kept);
           }

@@ -5,13 +5,13 @@
  */
 
 import { flushBeforeSync } from '../utils/pendingSave';
-import type { SealedItem, SealedKind } from '../types';
+import type { NoteVersion, SealedItem, SealedKind } from '../types';
 import type { Body, DeletionBody, NoteBody, SearchBody } from './sealedBody';
 import { getItem, pullItems } from './sealedClient';
 import { mayHaveArrived } from './sealedFiles';
 import { isKnownKind, openSealed } from './sealedItems';
 import { applyNote, deletionsToHold } from './sealedNotes';
-import { nameOf, pullAnswered, reportUnverified } from './sealedRecords';
+import { giveUp, isAboutPush, nameOf, pullAnswered, reportUnverified } from './sealedRecords';
 import { putRecords, readIn, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { applySearch } from './sealedSearches';
 import { change, markVersionsUnsent, noteAsLocal, noteIn, putNote, type HeldNote } from './sealedState';
@@ -35,8 +35,8 @@ async function begin(run: SealedRun): Promise<{ cursor: string; isWhole: boolean
   // The clock may have been wrong then, or be now
   if (Math.abs(Date.now() - Date.parse(lastFullPull)) < FULL_PULL_EVERY_MS) return { cursor, isWhole: false };
 
-  // Everything the server has comes again, so what still can't be verified is found again
-  const unverified = (await syncRepository.getUnverified()).filter(({ isReplaced }) => !isReplaced);
+  // Everything the server has comes again, so a copy that still can't be verified is found again. What it said of a push isn't
+  const unverified = (await syncRepository.getUnverified()).filter(item => !item.isReplaced && !isAboutPush(item));
   await storeIn(run, async tx => {
     await saveProgressIn(tx, { cursor: '', isPullingAll: true });
     await putRecords(tx, Object.fromEntries(unverified.map(({ kind, id }) => [unverifiedKey(kind, id), undefined])));
@@ -135,9 +135,16 @@ async function cleanToken(run: SealedRun, held: HeldNote): Promise<string | unde
 }
 
 /** The server skipped a version, which it does if it lacks the note or holds its deletion */
-export async function noteSkipped(run: SealedRun, noteId: string): Promise<void> {
+export async function noteSkipped(run: SealedRun, { noteId, versionKey }: NoteVersion): Promise<void> {
   const token = await cleanToken(run, await readIn(run, noteIn(noteId)));
-  if (token && !run.askedFor.has(noteId)) run.skipped.set(noteId, token);
+  if (!token) return;
+  if (run.askedFor.has(noteId)) await tellSkipped(run, [versionKey]);
+  else run.skipped.set(noteId, { token, versions: [...run.skipped.get(noteId)?.versions ?? [], versionKey] });
+}
+
+/** Versions that the server doesn't take though it has their note. They are tried again in the next sync */
+async function tellSkipped(run: SealedRun, versions: string[]): Promise<void> {
+  for (const id of versions) await giveUp(run, { kind: 'version', id, reason: 'noHead' });
 }
 
 /**
@@ -151,10 +158,15 @@ export async function noteSkipped(run: SealedRun, noteId: string): Promise<void>
 export async function askForSkipped(run: SealedRun): Promise<void> {
   const skipped = [...run.skipped];
   run.skipped.clear();
-  for (const [id, token] of skipped) {
+  for (const [id, { token, versions }] of skipped) {
     if (await cleanToken(run, await readIn(run, noteIn(id))) !== token) continue;
     run.askedFor.add(id);
-    if (await pullOne(run, 'note', id) !== 'absent') continue;
+    if (await pullOne(run, 'note', id) !== 'absent') {
+      // If that was a deletion, the versions are gone too, or wait with the note
+      const { note } = await readIn(run, noteIn(id));
+      if (note && !note.deletionHeld) await tellSkipped(run, versions);
+      continue;
+    }
     await change(run, noteIn(id), async held => {
       if (!held.note || await cleanToken(run, held) !== token) return undefined;
       const unsent = { ...held.note, contentHash: token, needsSync: true, serverHash: undefined, onlyBinned: false };

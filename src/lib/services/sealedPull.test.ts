@@ -329,7 +329,12 @@ it('another text under the same token takes the place of the one here, which sta
   await plant(sealed(vault.keys, noteBody({ ...body, content: 'other' })));
   expect((await synced(vault)).lostByServer).toEqual([]);
   expect(await textOf(note.id)).toBe('other');
-  expect((await versionsOf(note.id)).map(({ contentHash }) => contentHash)).toEqual([note.contentHash]);
+  // Under a token of its own: a version that has the note's may be another state
+  const [version, ...others] = await versionsOf(note.id);
+  expect(others).toEqual([]);
+  expect(version.contentHash).toMatch(/^[\w-]{22}$/);
+  expect(version.contentHash).not.toBe(note.contentHash);
+  expect(await serverBody<'version'>(vault, 'version', version.versionKey)).toMatchObject({ content: 'one', contentHash: version.contentHash });
 });
 
 it.each([
@@ -821,6 +826,19 @@ describe('the cursor', () => {
     await synced(vault);
     vault.server.vaultOf(vault.account).items.clear();
     vi.setSystemTime(new Date(Date.parse(NOW) + 31 * DAY));
+    expect((await synced(vault)).unverified).toEqual([]);
+  });
+
+  it('is still told if it is about what this device sent, though everything comes again', async () => {
+    const { id } = await noteService.createNote('mine');
+    // It refuses the note, and then doesn't say for what
+    vault.server.before = async ({ path }) => path === '/api/v2/sync/push'
+      ? json({ accepted: [], rejected: [{ kind: 'note', id }], skipped: [], missingBlobs: [] }) : undefined;
+    expect((await synced(vault)).unverified).toEqual([{ kind: 'note', id, reason: 'noHead' }]);
+    vi.setSystemTime(new Date(Date.parse(NOW) + 31 * DAY));
+    expect((await synced(vault)).unverified).toEqual([{ kind: 'note', id, reason: 'noHead' }]);
+    expect((await syncRepository.getSealedDevice())!.lastFullPull).toBe(new Date().toISOString());
+    vault.server.before = undefined;
     expect((await synced(vault)).unverified).toEqual([]);
   });
 });
