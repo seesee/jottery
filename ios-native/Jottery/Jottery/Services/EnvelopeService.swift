@@ -715,7 +715,7 @@ enum EnvelopeService {
         syncClient: SyncClient, syncRepo: SyncRepository, over connection: Int? = nil
     ) async throws {
         let connection = connection ?? syncRepo.db.syncTurns.connection
-        try await syncRepo.db.syncTurns.sendInLine {
+        try await syncRepo.db.syncTurns.sendInLine(of: syncRepo.getMetadata()?.userId ?? "") {
             _ = try await syncRepo.unlessJoined {
                 guard syncRepo.isStill(connection), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
                 try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)

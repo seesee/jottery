@@ -8,7 +8,8 @@ final class SyncTurns: Sendable {
         var version1 = 0
         var connection = 0
         var keysInLine = 0
-        var lastKey: Task<Void, Never>?
+        /// Of each account.
+        var lastKeys: [String: Task<Void, Never>] = [:]
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -28,16 +29,17 @@ final class SyncTurns: Sendable {
     /// How many wrapped keys are being sent, or wait to be.
     var keysInLine: Int { state.withLock { $0.keysInLine } }
 
-    /// Send a wrapped key once those before it have been answered. The server keeps the one that comes last,
-    /// which has to be the newest.
-    func sendInLine(_ send: @escaping @Sendable () async throws -> Void) async throws {
+    /// Send an account's wrapped key once those before it have been answered. The server keeps the one that
+    /// comes last, which has to be the newest. Another account's has its own line, as a server that doesn't
+    /// answer is only given up on after a minute.
+    func sendInLine(of account: String, _ send: @escaping @Sendable () async throws -> Void) async throws {
         let sending = state.withLock { state in
-            let before = state.lastKey
+            let before = state.lastKeys[account]
             let sending = Task {
                 await before?.value
                 try await send()
             }
-            state.lastKey = Task { _ = try? await sending.value }
+            state.lastKeys[account] = Task { _ = try? await sending.value }
             state.keysInLine += 1
             return sending
         }

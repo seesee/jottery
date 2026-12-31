@@ -1709,6 +1709,35 @@ struct EnvelopeServiceTests {
         #expect(try sync.getMetadata()?.pendingWrappedKey == nil)
     }
 
+    /// The server of an account that was left can take a minute to be given up on. The next one has its own.
+    @Test func aKeyForAnAccountThatWasLeftHoldsNoOtherUp() async throws {
+        let state = try await makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        SlowKeyServerProtocol.reset()
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SlowKeyServerProtocol.self]
+        let client = SyncClient(endpoint: "https://sync.example.test", apiKey: "device-key", configuration: configuration)
+        func send() -> Task<Void, Error> {
+            Task { try await EnvelopeService.flushPendingWrappedKey(syncClient: client, syncRepo: sync) }
+        }
+        try sync.savePendingWrappedKey("left")
+        let left = send()
+        try #require(await waitUntil { SlowKeyServerProtocol.isHolding })
+        try sync.beginAccount(userId: "5d0f8f0e-3c1b-4c55-9d52-2f6a1c0e7a99")
+        try sync.savePendingWrappedKey("next")
+        let next = send()
+        #expect(await waitUntil { SlowKeyServerProtocol.kept == ["next"] || sync.db.syncTurns.keysInLine == 2 })
+        // Back in the first: there, the one that waits is still the older
+        try sync.beginAccount(userId: userId)
+        try sync.savePendingWrappedKey("back")
+        let back = send()
+        #expect(await waitUntil { sync.db.syncTurns.keysInLine >= 2 })
+        #expect(SlowKeyServerProtocol.kept == ["next"])
+        SlowKeyServerProtocol.letFirstLand()
+        for sending in [left, next, back] { try await sending.value }
+        #expect(SlowKeyServerProtocol.kept == ["next", "left", "back"])
+    }
+
     /// Or while the key of the last change was still being wrapped.
     @Test func aPasswordChangedTwiceSendsTheLastOne() async throws {
         let state = try await makeSyncedState()
