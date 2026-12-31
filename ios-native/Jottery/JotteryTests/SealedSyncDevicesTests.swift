@@ -1,0 +1,130 @@
+import Foundation
+import Testing
+
+@testable import Jottery
+
+/// Two and three devices of one account at random: every change that the app offers, several notes
+/// at once, with syncs that lose their connection, are closed, or have somebody at work in the middle.
+/// In the end all have the same, and no text is lost.
+///
+/// `RANDOM_SEEDS=from-to` runs others than the usual ones (`TEST_RUNNER_RANDOM_SEEDS` for
+/// xcodebuild). One that fails says what was done, in order.
+struct SealedSyncDevicesTests {
+    private typealias Trouble = Household.Trouble
+
+    /// Without the numbers in a note's history: each device counts for itself, a backup gives a number
+    /// that two versions share to one of them, and neither is a change.
+    private static func comparable(_ all: [String: SealedBody]) -> [String: SealedBody] {
+        all.compactMapValues { body in
+            switch body {
+            case .note(var note):
+                note.version = 0
+                return .note(note)
+            case .version(var version):
+                version.version = 0
+                return .version(version)
+            case .search: return body
+            case .deletion: return nil
+            }
+        }
+    }
+
+    private static func check(_ isFine: Bool, _ what: @autoclosure () -> String) throws {
+        if !isFine { throw Trouble(what()) }
+    }
+
+    private static func run(_ seed: UInt64, in home: Household) async throws {
+        try await home.liveOn(steps: 20 + Int(seed % 20))
+        try await home.settleDown()
+
+        /// What the one lacks that the other has. The history of a note that is back is another matter: the
+        /// server threw it away with the note, and so did the device that deleted it. That one gets the
+        /// versions that are new, and the others when it pulls everything. A third one can't tell that the
+        /// server hasn't got those any more that it had once, and keeps them to itself.
+        func lacking(_ one: [String: SealedBody], _ other: [String: SealedBody], isStrict: Bool = false) -> [String] {
+            other.filter { name, body in
+                guard one[name] == nil else { return false }
+                if !isStrict, case .version(let version) = body, home.deleted.contains(version.noteId) { return false }
+                return true
+            }.map(\.key).sorted()
+        }
+        var returned = 0
+        for member in home.members {
+            let (here, there) = (comparable(try home.bodies(member)), comparable(try home.onServer()))
+            try check(lacking(here, there).isEmpty, "\(member.name) lacks at once: \(lacking(here, there))")
+            returned += lacking(here, there, isStrict: true).count
+        }
+        if returned > 0 {
+            Household.count("allowed: versions of a note that is back, lacking for a month", returned)
+            try await home.aMonthLater()
+        }
+
+        let everything = try home.onServer()
+        let server = comparable(everything)
+        for member in home.members {
+            let name = member.name
+            let all = try home.bodies(member)
+            for (item, body) in all {
+                guard case .deletion = body else { continue }
+                guard case .deletion? = everything[item] else { throw Trouble("\(name) holds \(item) for a deletion that isn't") }
+            }
+            var here = comparable(all)
+            try check(lacking(here, server, isStrict: true).isEmpty, "\(name) lacks \(lacking(here, server, isStrict: true))")
+            try check(lacking(server, here).isEmpty, "only \(name) has \(lacking(server, here))")
+            let onlyHere = lacking(server, here, isStrict: true)
+            if !onlyHere.isEmpty { Household.count("allowed: versions of a note that is back, which only one device has", onlyHere.count) }
+            onlyHere.forEach { here[$0] = nil }
+            for (item, body) in here {
+                guard let there = server[item], there != body else { continue }
+                throw Trouble("\(name) has \(item) otherwise than the server:\n\(body)\n\(there)")
+            }
+
+            let files = try home.files(member)
+            let blobs = home.server.vault(of: member.device.account).blobs
+            let absent = files.inNotes.filter { !files.stored.contains($1) }.keys
+            try check(absent.isEmpty, "\(name) lacks files: \(absent)")
+            let nowhere = files.inVersions.filter { !files.stored.contains($1) && blobs[$0] == nil }.keys
+            try check(nowhere.isEmpty, "nobody has files that \(name)'s versions name: \(nowhere)")
+            let unnamed = files.stored.subtracting(files.inNotes.values).subtracting(files.inVersions.values)
+            try check(unnamed.isEmpty, "\(name) keeps files for nothing: \(unnamed)")
+
+            let before = try home.dump(member)
+            var outcome: SealedSyncOutcome?
+            let requests = try await member.device.requests { outcome = try await member.device.syncing() }
+            try check(requests == ["v2/vault", "v2/sync/pull"], "\(name) has more to send: \(requests)")
+            try check(outcome?.lackingFiles.isEmpty == true, "\(name) is told that it lacks files")
+            let after = try home.dump(member)
+            for (table, rows) in before where after[table] != rows { throw Trouble("\(name) has more to store in \(table)") }
+        }
+        let lost = try home.lostTexts()
+        try check(lost.isEmpty, "texts that are nowhere: \(lost)")
+    }
+
+    /// Nil if all is well.
+    private static func problem(ofSeed seed: UInt64) async -> String? {
+        var home: Household?
+        defer { home?.close() }
+        do {
+            let made = try Household(seed: seed, count: seed % 2 == 0 ? 3 : 2)
+            home = made
+            try await run(seed, in: made)
+            return nil
+        } catch {
+            return "\(error)\n\(home?.log.joined(separator: "\n") ?? "")"
+        }
+    }
+
+    @Test func everyDeviceEndsWithTheSameAndNoTextIsLost() async throws {
+        let bounds = ProcessInfo.processInfo.environment["RANDOM_SEEDS"]?.split(separator: "-").compactMap { UInt64($0) }
+        let seeds = bounds.map { $0[0]...$0[1] } ?? 1...200
+        await withTaskGroup(of: Void.self) { group in
+            for (index, seed) in seeds.enumerated() {
+                if index >= 8 { await group.next() }
+                group.addTask {
+                    if let problem = await Self.problem(ofSeed: seed) { Issue.record("seed \(seed): \(problem)") }
+                }
+            }
+        }
+        if bounds != nil { print("Done: \(Household.done.withLock { $0 }.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" })") }
+    }
+}

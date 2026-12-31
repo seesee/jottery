@@ -1,0 +1,948 @@
+import CryptoKit
+import Foundation
+import GRDB
+import os
+import Testing
+
+@testable import Jottery
+
+/// Several devices of one sealed account, on which people do at random what the app offers. The
+/// server is honest, but the line can drop, and the app can be closed at any point of a sync.
+///
+/// One thing happens after another, in a sync's hooks too, so nothing here needs a lock.
+final class Household: @unchecked Sendable {
+    struct Trouble: Error, CustomStringConvertible {
+        let description: String
+        init(_ description: String) { self.description = description }
+    }
+
+    /// Whoever typed over it had it in front of them, on the device that it had never left, and no
+    /// version of it was made: there's one of a state that is sent, but none as an editor closes.
+    enum Unkept: String {
+        case anImport = "typed over before it was sent: an import"
+        case closed = "typed over before it was sent: a sitting that ended with the app"
+        case earlier = "typed over before it was sent: an earlier sitting"
+    }
+
+    /// A text that somebody typed, which has to be somewhere for ever, unless one of these says why not.
+    /// Each is noted as it happens, and only of a text that was seen to be there right before.
+    struct Typed {
+        let mark: String
+        let by: String
+        var isImported = false
+        /// The server took a state of a note with it, so there has to be a version.
+        var isSent = false
+        /// Its save got to the end.
+        var isSaved = false
+        /// By the same person, on the same device, in the same sitting.
+        var isTypedOver = false
+        /// The app was closed, or the device lost, with it on the screen and not saved.
+        var isUnsaved = false
+        /// An import that was skipped, so it was never here.
+        var isSkipped = false
+        var unkept: Unkept?
+        /// Notes that had it in their history. Only their deletion may take it out again.
+        var inHistoryOf: Set<String> = []
+        /// Somebody who had it on their device deleted its note for good.
+        var isDeleted = false
+        /// Its note was deleted for good by somebody who hadn't got this version, which was elsewhere then.
+        var wentUnseen = false
+        /// It was only on a device that was lost.
+        var isLeft = false
+        /// The app was closed in the middle of the sitting.
+        var isCutOff = false
+    }
+
+    struct Editor {
+        var loaded: NoteEditorFields
+        var fields: NoteEditorFields
+        /// Typed in this sitting, and not typed over.
+        var fresh: [Int] = []
+        var id: String { loaded.noteId }
+    }
+
+    /// `@unchecked`: as for the household.
+    final class Member: @unchecked Sendable {
+        let name: String
+        var device: SealedDevice
+        var editor: Editor?
+        var backup: URL?
+
+        init(_ name: String, _ device: SealedDevice) { (self.name, self.device) = (name, device) }
+    }
+
+    enum Line { case good, bad, closes, busy }
+
+    static let key = SealedDevice.key
+    /// How often each thing was done, over all runs.
+    static let done = OSAllocatedUnfairLock(initialState: [String: Int]())
+    static func count(_ what: String, _ more: Int = 1) { done.withLock { $0[what, default: 0] += more } }
+
+    private(set) var members: [Member] = []
+    private(set) var log: [String] = []
+    private(set) var typed: [Typed] = []
+    /// Notes that somebody deleted for good. One that others had changed meanwhile can be back.
+    private(set) var deleted: Set<String> = []
+    private var random: SealedSyncRandomTests.Seeded
+    private var number = 0
+    private var opened: [String: [Int]] = [:]
+
+    // What the hooks of the sync that runs go by
+    private var line = Line.good
+    private var steps = 0
+    private var closesAt = 0
+    private var actsAt = 0
+    private var isActing = false
+
+    var server: FakeSealedServer { members[0].device.server }
+    private var key: SymmetricKey { Self.key }
+
+    init(seed: UInt64, count: Int) throws {
+        random = .init(state: seed)
+        let first = try SealedDevice()
+        members = try zip(["A", "B", "C"], 0..<count).map { name, index in
+            Member(name, index == 0 ? first : try first.another())
+        }
+    }
+
+    /// Let go of the databases, and delete them.
+    func close() {
+        server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
+        for member in members {
+            member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
+            if let backup = member.backup { try? FileManager.default.removeItem(at: backup) }
+            Self.discard(member.device)
+        }
+    }
+
+    private static func discard(_ device: SealedDevice) {
+        let path = device.db.dbPool.path
+        try? device.db.dbPool.close()
+        try? FileManager.default.removeItem(at: URL(fileURLWithPath: path).deletingLastPathComponent())
+    }
+
+    // MARK: - Chance
+
+    private func chance(_ of: Double) -> Bool { Double.random(in: 0..<1, using: &random) < of }
+    private func below(_ count: Int) -> Int { Int.random(in: 0..<count, using: &random) }
+    private func pick<Element>(_ all: [Element]) -> Element { all[below(all.count)] }
+    private func some<Element>(_ all: [Element]) -> [Element] { all.filter { _ in chance(0.4) } }
+    private func tag() -> String { pick(["Work", "work", "home", "t:Titled", "tag \(below(4))"]) }
+
+    private func say(_ what: String, _ member: Member? = nil) { log.append("\(member?.name ?? "-") \(what)") }
+    private func short(_ id: String) -> String { String(id.prefix(4)) }
+
+    /// Text that is like no other, by its place in `typed`.
+    private func text(_ member: Member, isImported: Bool = false) -> Int {
+        typed.append(Typed(mark: "<\(typed.count)>", by: member.name, isImported: isImported))
+        return typed.count - 1
+    }
+
+    private func file(_ member: Member, _ ending: String = "txt") throws -> AttachmentRef {
+        number += 1
+        return try AppState.storeEncryptedAttachment(
+            Data("file \(number)".utf8), filename: "\(number).\(ending)", mimeType: "text/plain", key: key, in: member.device.files
+        )
+    }
+
+    // MARK: - What people do
+
+    enum Act: String, CaseIterable {
+        case write, draw, type, addFile, removeFile, retag, wrap, leave, redraw, addPage, removePage, pin, archive, unarchive
+        case lock, unlock, bin, restore, purge, duplicate, goBack, combine, tagMany, colourMany, archiveMany, binMany
+        case importNote, search, settle, tidy, backUp, putBackupBack
+
+        var often: Int {
+            switch self {
+            case .type: 9
+            case .settle: 5
+            case .write, .leave: 3
+            case .draw, .bin, .redraw, .addFile, .restore, .purge: 2
+            default: 1
+            }
+        }
+
+        static let bag = allCases.flatMap { Array(repeating: $0, count: $0.often) }
+    }
+
+    private func notes(_ member: Member, _ which: (NoteRecord) -> Bool = { _ in true }) throws -> [NoteRecord] {
+        try member.device.read { try NoteRecord.order(Column.rowID).fetchAll($0) }.filter(which)
+    }
+
+    private func one(_ member: Member, _ which: (NoteRecord) -> Bool) throws -> String? {
+        let all = try notes(member, which)
+        return all.isEmpty ? nil : pick(all).id
+    }
+
+    private static func isEditable(_ note: NoteRecord) -> Bool { !note.deleted && !note.locked && !note.archived }
+    private static func isDrawing(_ note: NoteRecord) -> Bool { note.syntaxLanguage == NoteType.drawing }
+
+    /// All that needs no waiting for, so that it can happen at any step of a sync too. An editor whose
+    /// text can't be saved in its note any more stays open until `follow`.
+    private func act(_ act: Act, _ member: Member) throws {
+        let (device, repo) = (member.device, member.device.notes)
+        func to(_ what: String, _ which: (NoteRecord) -> Bool, closes: Bool = true, _ change: (String) throws -> Void) throws {
+            guard let id = try one(member, which) else { return }
+            // As the list does: what is typed there is saved first
+            if closes, member.editor?.id == id, try !leave(member) { return }
+            say("\(what) \(short(id))", member)
+            try change(id)
+        }
+        func toMany(_ what: String, _ which: (NoteRecord) -> Bool = { !$0.deleted }, _ change: ([String]) throws -> Void) throws {
+            guard try leave(member) else { return }
+            let chosen = some(try notes(member, which).map(\.id))
+            guard !chosen.isEmpty else { return }
+            say("\(what) \(chosen.map(short))", member)
+            try change(chosen)
+        }
+
+        switch act {
+        case .write:
+            let text = text(member)
+            let files = chance(0.3) ? [try file(member)] : []
+            let note = try repo.create(content: typed[text].mark, tags: chance(0.5) ? [tag()] : [], attachments: files, key: key)
+            say("writes \(short(note.id)) \(typed[text].mark)", member)
+        case .draw:
+            let text = text(member)
+            let pages = [try file(member, "ink.png"), try file(member, "ink.png")]
+            let content = pages.reduce(typed[text].mark) { DrawingNoteText.appending($0, label: "Page", attachmentId: $1.id) }
+            let note = try repo.create(content: content, attachments: pages, syntaxLanguage: NoteType.drawing, key: key)
+            say("draws \(short(note.id)) \(typed[text].mark)", member)
+        case .type:
+            if member.editor == nil { try openEditor(member) }
+            try type(member, saves: chance(0.12) ? 20 + below(45) : 1 + below(3))
+        case .addFile:
+            try to("adds a file to", { Self.isEditable($0) && !Self.isDrawing($0) }, closes: false) {
+                try repo.addAttachment(noteId: $0, ref: file(member), key: key)
+            }
+        case .removeFile:
+            try to("removes a file from", { Self.isEditable($0) && !Self.isDrawing($0) && $0.attachments != "[]" }, closes: false) { id in
+                let file = pick(SyncService.decodeAttachments(try #require(try device.stored(id)).attachments))
+                try repo.removeAttachment(noteId: id, attachmentId: file.id, key: key)
+            }
+        case .retag, .wrap:
+            if member.editor == nil { try openEditor(member) }
+            guard var editor = member.editor else { return }
+            let tag = tag()
+            if act == .wrap {
+                editor.fields.wordWrap.toggle()
+                editor.fields.showPreview.toggle()
+            } else if editor.fields.tags.contains(tag) {
+                editor.fields.tags.removeAll { $0 == tag }
+            } else {
+                editor.fields.tags.append(tag)
+            }
+            member.editor = editor
+            say("\(act) \(short(editor.id))", member)
+            try save(member)
+        case .leave: _ = try leave(member)
+        case .redraw:
+            try to("redraws a page of", { Self.isEditable($0) && Self.isDrawing($0) && $0.attachments != "[]" }) { id in
+                let page = pick(SyncService.decodeAttachments(try #require(try device.stored(id)).attachments))
+                number += 1
+                _ = try repo.replaceAttachment(
+                    noteId: id, attachmentId: page.id, data: Data("file \(number)".utf8), filename: "\(number).ink.png",
+                    mimeType: "image/png", key: key
+                )
+            }
+        case .addPage:
+            try to("adds a page to", { Self.isEditable($0) && Self.isDrawing($0) }) { id in
+                number += 1
+                let page = try AttachmentRepository.seal(
+                    Data("file \(number)".utf8), filename: "\(number).ink.png", mimeType: "image/png", key: key
+                )
+                try repo.editTextAndAttachments(noteId: id, storing: page, key: key) { content, files in
+                    (DrawingNoteText.appending(content, label: "More", attachmentId: page.ref.id), files + [page.ref])
+                }
+            }
+        case .removePage:
+            try to("removes a page of", { Self.isEditable($0) && Self.isDrawing($0) && $0.attachments != "[]" }) { id in
+                let page = pick(SyncService.decodeAttachments(try #require(try device.stored(id)).attachments))
+                try repo.editTextAndAttachments(noteId: id, key: key) { content, files in
+                    (DrawingNoteText.removing(content, attachmentId: page.id), files.filter { $0.id != page.id })
+                }
+            }
+        case .pin: try to("pins", { !$0.deleted }, closes: false) { try repo.togglePin(id: $0, key: key) }
+        case .archive: try to("archives", { !$0.deleted && !$0.archived }) { try repo.archive(id: $0, key: key) }
+        case .unarchive: try to("unarchives", { !$0.deleted && $0.archived }) { try repo.unarchive(id: $0, key: key) }
+        case .lock: try to("locks", { !$0.deleted && !$0.locked }) { try repo.toggleLock(id: $0, key: key) }
+        case .unlock: try to("unlocks", { !$0.deleted && $0.locked }) { try repo.toggleLock(id: $0, key: key) }
+        case .bin: try to("bins", { !$0.deleted && !$0.locked }) { try repo.softDelete(id: $0, key: key) }
+        case .restore: try to("restores", { $0.deleted }) { try repo.restore(id: $0, key: key) }
+        case .purge:
+            try to("deletes for good", { $0.deleted }) { id in
+                try purge([id], member) { try repo.permanentlyDelete(id: id, key: key) }
+            }
+        case .duplicate:
+            try to("duplicates", { !$0.deleted }) { id in
+                let note = try #require(try repo.get(id: id, key: key))
+                let (files, newIds) = try copies(of: try #require(try device.stored(id)), member)
+                _ = try repo.create(
+                    content: NoteCombining.content(note.content, followingCopies: newIds), tags: note.tags, copying: note,
+                    attachments: files, key: key
+                )
+            }
+        case .goBack:
+            try to("goes back to a version of", Self.isEditable) { id in
+                let versions = try device.history(id)
+                guard !versions.isEmpty else { return }
+                let version = pick(versions)
+                let lacking = try SyncService.decodeAttachments(version.attachments).map(\.data).filter { try !device.files.hasBlob(id: $0) }
+                do {
+                    try repo.restoreVersion(version, noteId: id, fetchedBlobs: [:], unavailableBlobs: Set(lacking), key: key)
+                } catch AppStateError.versionAttachmentUnavailable {
+                    say("can't, as a file of it isn't here", member)
+                }
+            }
+        case .combine:
+            try toMany("combines", Self.isEditable) { ids in
+                let chosen = NoteCombining.combinable(try ids.compactMap { try repo.get(id: $0, key: key) })
+                guard chosen.count > 1 else { return }
+                do {
+                    _ = try repo.combine(chosen, mergeTags: chance(0.5), key: key)
+                } catch NoteCombining.Failure.attachmentNotOnDevice {
+                    say("can't, as a file isn't here", member)
+                }
+            }
+        case .tagMany:
+            let (tag, isAdding) = (tag(), chance(0.7))
+            try toMany("tags") { ids in
+                for id in ids {
+                    guard let note = try repo.get(id: id, key: key) else { continue }
+                    try repo.update(note, key: key) { note in
+                        let has = note.tags.contains(tag)
+                        if isAdding { note.tags.append(contentsOf: has ? [] : [tag]) } else { note.tags.removeAll { $0 == tag } }
+                        return has != isAdding
+                    }
+                }
+            }
+        case .colourMany:
+            let colour = pick(["red", "blue", nil])
+            try toMany("colours") { ids in
+                for id in ids {
+                    guard let note = try repo.get(id: id, key: key) else { continue }
+                    try repo.update(note, key: key) { $0.color = colour; return true }
+                }
+            }
+        case .archiveMany: try toMany("archives") { try repo.archive(ids: $0, key: key) }
+        case .binMany: try toMany("bins") { try repo.softDelete(ids: $0, key: key) }
+        case .importNote: try importNote(member)
+        case .search: try search(member)
+        case .settle: break
+        case .tidy:
+            guard try leave(member) else { return }
+            // What the app does as it starts, a month later for the bin
+            let days = pick([1.0, 31])
+            member.device.clock.pass(days: days)
+            guard days > 30 else { return }
+            let bin = try notes(member) { $0.deleted }.map(\.id)
+            say("empties the bin of \(bin.map(short))", member)
+            try purge(bin, member) { try repo.purgeOldDeletedNotes(olderThan: -1, key: key) }
+        case .backUp:
+            guard try leave(member) else { return }
+            say("backs up", member)
+            try backUp(member)
+        case .putBackupBack:
+            guard let backup = member.backup, try leave(member) else { return }
+            say("puts its backup back", member)
+            try restore(backup, to: member.device)
+        }
+    }
+
+    /// Something at random, at a time when nothing keeps it from waiting.
+    private func act(_ member: Member, _ chosen: Act? = nil) async throws {
+        let chosen = chosen ?? pick(Act.bag)
+        Self.count("\(chosen)")
+        if chosen == .settle {
+            if let id = try conflicts(member).first { try await settle(id, member) }
+        } else {
+            try act(chosen, member)
+        }
+        try await follow(member)
+        try look(member)
+    }
+
+    /// As `AppState.copyFiles` has them.
+    private func copies(of note: NoteRecord, _ member: Member) throws -> (files: [AttachmentRef], newIds: [String: String]) {
+        var newIds: [String: String] = [:]
+        let files = try SyncService.decodeAttachments(note.attachments).map { ref in
+            guard let blob = try member.device.files.getBlob(id: ref.data) else { return ref }
+            let newId = UUID().uuidString.lowercased()
+            newIds[ref.id] = newId
+            try member.device.files.storeBlob(id: newId, mimeType: ref.mimeType, size: ref.size, data: blob)
+            return ref.copied(to: newId)
+        }
+        return (files, newIds)
+    }
+
+    private func importNote(_ member: Member) throws {
+        guard try leave(member) else { return }
+        let strategy = pick(ImportService.Strategy.allCases)
+        let over = chance(0.7) ? try one(member) { !$0.locked } : nil
+        let text = text(member, isImported: true)
+        number += 1
+        let file = ExportService.ExportAttachment(filename: "\(number).txt", mimeType: "text/plain", data: Data("file \(number)".utf8).base64EncodedString())
+        let at = pick(["2026-01-05T10:00:00.000Z", Date().iso8601])
+        let note = ExportService.ExportNote(
+            id: over ?? UUID().uuidString.lowercased(), createdAt: at, modifiedAt: at, content: typed[text].mark, tags: [tag()],
+            attachments: chance(0.5) ? [file] : [], pinned: false, archived: false, locked: false, wordWrap: nil, syntaxLanguage: nil,
+            showPreview: nil, color: nil
+        )
+        say("imports \(typed[text].mark) over \(over.map(short) ?? "nothing"), \(strategy)", member)
+        let result = try ImportService.importNotes(
+            ExportService.ExportData(version: "1.0", exportDate: at, notes: [note]), strategy: strategy,
+            noteRepo: member.device.notes, attachmentRepo: member.device.files, key: key
+        )
+        guard result.errors.isEmpty else { throw Trouble("the import failed: \(result.errors)") }
+        typed[text].isSkipped = result.imported == 0
+    }
+
+    private func search(_ member: Member) throws {
+        let repo = member.device.searches
+        let all = try repo.listAll(key: key)
+        number += 1
+        switch pick(["make", "make", "change", "delete", "sort"]) {
+        case "change" where !all.isEmpty: try repo.update(id: pick(all).id, name: "search \(number)", query: "#work", key: key)
+        case "delete" where !all.isEmpty: try repo.delete(id: pick(all).id, key: key)
+        case "sort" where !all.isEmpty: _ = try repo.reorder(all.shuffled(using: &random), key: key)
+        default: _ = try repo.create(name: "search \(number)", query: "#work", key: key)
+        }
+        say("changes the searches", member)
+    }
+
+    /// Delete notes for good, with every text that this device has of them.
+    private func purge(_ ids: [String], _ member: Member, _ change: () throws -> Void) throws {
+        let seen = try textsHere(member).filter { ids.contains($0.noteId) }
+        var elsewhere = try members.filter { $0 !== member }.flatMap(textsHere).filter(\.isVersion).map { ($0.noteId, $0.texts) }
+        for case .version(let version) in try onServer().values { elsewhere.append((version.noteId, marks(version.content))) }
+        try change()
+        let left = Set(try notes(member).map(\.id))
+        for (id, _, texts) in seen where !left.contains(id) { for text in texts { typed[text].isDeleted = true } }
+        let gone = Set(ids).subtracting(left)
+        for (id, texts) in elsewhere where gone.contains(id) { for text in texts { typed[text].wentUnseen = true } }
+        deleted.formUnion(gone)
+    }
+
+    // MARK: - Backups
+
+    private func backUp(_ member: Member) throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("jottery-household-\(UUID().uuidString)")
+        let device = member.device
+        // Names no key, so the vault's own is used
+        let vault = EncryptionRepository(db: device.db)
+        if try vault.get() == nil {
+            try vault.store(EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM"))
+        }
+        try BackupService.writeBackup(
+            to: url, noteRepo: device.notes, attachmentRepo: device.files, savedSearchRepo: device.searches, encryptionRepo: vault, key: key
+        )
+        if let old = member.backup { try? FileManager.default.removeItem(at: old) }
+        member.backup = url
+    }
+
+    private func restore(_ url: URL, to device: SealedDevice) throws {
+        let result = try BackupService.restoreBackup(
+            from: url, password: "", noteRepo: device.notes, versionRepo: device.versions, attachmentRepo: device.files,
+            savedSearchRepo: device.searches, currentKey: key
+        )
+        guard result.skipped == 0 else { throw Trouble("the backup lacks \(result.skipped)") }
+    }
+
+    /// The device is lost, and an old backup goes into a new vault, which joins before or after.
+    private func loseDevice(_ member: Member) throws {
+        guard let backup = member.backup else { return }
+        Self.count("a device lost")
+        let isJoinedFirst = chance(0.5)
+        say("starts again with its backup, joined \(isJoinedFirst ? "before" : "after")", member)
+        let here = try textsHere(member).flatMap(\.texts)
+        cutOff(member)
+        let old = member.device
+        member.editor = nil
+        member.device = try SealedDevice(on: old.server, as: old.account, joined: isJoinedFirst)
+        Self.discard(old)
+        try restore(backup, to: member.device)
+        if !isJoinedFirst { try member.device.join() }
+        let elsewhere = try everyText()
+        for text in here where !elsewhere.contains(text) { typed[text].isLeft = true }
+    }
+
+    // MARK: - The editor
+
+    private func openEditor(_ member: Member) throws {
+        guard let id = try one(member, { Self.isEditable($0) && !Self.isDrawing($0) }),
+              let note = try member.device.notes.get(id: id, key: key) else { return }
+        let fields = NoteEditorFields(note: note)
+        member.editor = Editor(loaded: fields, fields: fields)
+        say("opens \(short(id))", member)
+    }
+
+    /// The app goes with an editor open, and with what wasn't saved.
+    private func cutOff(_ member: Member) {
+        guard let editor = member.editor else { return }
+        let shown = marks(editor.fields.content)
+        for text in editor.fresh {
+            typed[text].isCutOff = true
+            if !typed[text].isSaved, shown.contains(text) { typed[text].isUnsaved = true }
+        }
+        member.editor = nil
+    }
+
+    private func type(_ member: Member, saves: Int) throws {
+        guard member.editor != nil else { return }
+        if saves > Chain.maxLength { Self.count("a sitting longer than a chain") }
+        for save in 1...saves {
+            try look(member)
+            guard var editor = member.editor else { return }
+            let (text, isKeeping, before) = (text(member), chance(0.3), marks(editor.fields.content))
+            let mark = typed[text].mark
+            editor.fields.content = isKeeping ? "\(editor.fields.content)\n\(mark)" : mark
+            if save == 1 { say("types \(mark)\(saves > 1 ? " and \(saves - 1) more" : "") in \(short(editor.id))", member) }
+            if !isKeeping {
+                for old in before where editor.fresh.contains(old) { typed[old].isTypedOver = true }
+                editor.fresh = []
+                for old in before where !typed[old].isTypedOver && typed[old].inHistoryOf.isEmpty && typed[old].unkept == nil {
+                    // Another device's has been sent too
+                    guard typed[old].by == member.name, !typed[old].isSent else { continue }
+                    typed[old].unkept = typed[old].isImported ? .anImport : typed[old].isCutOff ? .closed : .earlier
+                }
+            }
+            editor.fresh.append(text)
+            member.editor = editor
+            // The last may still be unsaved when something else happens
+            if save < saves || chance(0.7) { guard try self.save(member) else { return } }
+        }
+    }
+
+    /// Returns false if the note can't take it: then it has to go into a new one.
+    @discardableResult
+    private func save(_ member: Member) throws -> Bool {
+        guard var editor = member.editor, editor.fields != editor.loaded else { return true }
+        let repo = member.device.notes
+        do {
+            guard let latest = try repo.get(id: editor.id, key: key) else { return false }
+            let base = NoteEditorFields(note: editor.loaded.applied(to: latest))
+            try repo.update(editor.fields.applied(to: latest), over: .fields(base), isTyped: true, key: key)
+        } catch let error as AppStateError where error.meansNewNote {
+            return false
+        }
+        for text in marks(editor.fields.content) { typed[text].isSaved = true }
+        guard let stored = try repo.get(id: editor.id, key: key) else { return true }
+        editor.loaded = NoteEditorFields(note: stored)
+        editor.fields = editor.loaded
+        member.editor = editor
+        return true
+    }
+
+    /// Returns false if the editor has to stay, for its text to go into a new note.
+    private func leave(_ member: Member) throws -> Bool {
+        guard let editor = member.editor else { return true }
+        guard try save(member) else { return false }
+        say("leaves \(short(editor.id))", member)
+        member.editor = nil
+        return true
+    }
+
+    /// As the app does it.
+    private func saveInNewNote(_ member: Member) async throws {
+        guard let editor = member.editor else { return }
+        let made = try await Self.newNote(for: editor, on: member.device)
+        Self.count(made == nil ? "nothing to save in a new note" : "typed on in a new note")
+        say(made.map { "goes on in a new note \(short($0))" } ?? "had nothing to save", member)
+        member.editor = nil
+        guard let made, let note = try member.device.notes.get(id: made, key: key) else { return }
+        let fields = NoteEditorFields(note: note)
+        member.editor = Editor(loaded: fields, fields: fields, fresh: editor.fresh)
+    }
+
+    @MainActor private static func newNote(for editor: Editor, on device: SealedDevice) async throws -> String? {
+        let state = try await TypingApp.app(on: device)
+        // Or it would start a sync by itself
+        state.syncService = nil
+        state.selectedNoteId = editor.id
+        try state.saveEditInNewNote(editor.fields, over: editor.loaded)
+        return state.selectedNoteId.flatMap { $0 == editor.id ? nil : $0 }
+    }
+
+    /// The open note may have changed under the editor.
+    private func follow(_ member: Member) async throws {
+        guard var editor = member.editor else { return }
+        let (device, isChanged) = (member.device, editor.fields != editor.loaded)
+        guard let raw = try device.stored(editor.id), Self.isEditable(raw), !Self.isDrawing(raw),
+              let note = try device.notes.get(id: editor.id, key: key) else {
+            if try !save(member) { try await saveInNewNote(member) } else { member.editor = nil }
+            return
+        }
+        let incoming = NoteEditorFields(note: note)
+        if !isChanged {
+            if incoming != editor.loaded { editor.fresh = [] }
+            (editor.loaded, editor.fields) = (incoming, incoming)
+        } else if incoming != editor.loaded {
+            if incoming != editor.fields { try device.versions.createVersion(from: raw, reason: "pre-overwrite", key: key) }
+            editor.loaded = incoming
+        }
+        member.editor = editor
+    }
+
+    // MARK: - Conflicts
+
+    private func conflicts(_ member: Member) throws -> [String] {
+        try member.device.read {
+            try String.fetchAll($0, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL ORDER BY rowid")
+        }
+    }
+
+    private func settle(_ id: String, _ member: Member) async throws {
+        guard let conflict = try member.device.conflict(id) else { throw Trouble("a conflict can't be read") }
+        if member.editor?.id == id, try !leave(member) { try await saveInNewNote(member) }
+        let isDrawing = conflict.offersBothDrawings
+        let strategy = pick([ConflictResolutionStrategy.keepLocal, .keepServer, .keepBoth] + (isDrawing ? [.keepBothDrawings] : []))
+        say("settles \(short(id)): \(strategy)", member)
+        Self.count("settled: \(strategy)\(conflict.serverDeletedForGoodAt == nil ? "" : ", over a deletion")\(isActing ? ", during a sync" : "")")
+        guard try await member.device.service.resolveConflict(noteId: id, strategy: strategy) else {
+            throw Trouble("the service doesn't know the conflict over \(short(id))")
+        }
+    }
+
+    // MARK: - Syncing
+
+    /// A step of the sync that runs. Returns whether the app is closed there.
+    private func pass(_ member: Member) -> Bool {
+        guard !isActing else { return false }
+        steps += 1
+        switch line {
+        case .good, .bad: return false
+        case .closes: return steps >= closesAt
+        case .busy:
+            guard steps >= actsAt else { return false }
+            actsAt = steps + 1 + below(12)
+            isActing = true
+            defer { isActing = false }
+            log.append("(meanwhile, at \(steps))")
+            let chosen = pick(Act.bag)
+            Self.count("during a sync")
+            do {
+                try act(chosen, member)
+                try look(member)
+            } catch {
+                failures.append("\(chosen): \(error)")
+            }
+            return false
+        }
+    }
+
+    /// What went wrong where nothing can be thrown.
+    private(set) var failures: [String] = []
+
+    /// The sync has whoever types save, and is about to store something.
+    private func saveUnsaved(_ member: Member) async {
+        guard !isActing else { return }
+        isActing = true
+        defer { isActing = false }
+        do {
+            if try !save(member) { try await saveInNewNote(member) }
+            guard line == .busy else { return }
+            if chance(0.3), let id = try conflicts(member).first { try await settle(id, member) }
+            if chance(0.15) {
+                let other = pick(members.filter { $0 !== member })
+                say("syncs at the same time", other)
+                Self.count("two at once")
+                try judge(try await other.device.syncing(), other)
+                try await follow(other)
+                try look(other)
+            }
+            try look(member)
+        } catch {
+            failures.append("as text is saved: \(error)")
+        }
+    }
+
+    private struct Closed: Error {}
+
+    private func sync(_ member: Member, _ how: Line) async throws {
+        (line, steps, closesAt, actsAt) = (how, 0, 1 + below(40), 1 + below(20))
+        say("syncs\(how == .good ? "" : how == .closes ? ", closed at \(closesAt)" : ", \(how)")", member)
+        Self.count("synced: \(how)")
+        server.change { state in
+            state.before = { [unowned self] _ in dropped(member) }
+            state.after = { [unowned self] _, _ in dropped(member) }
+        }
+        member.device.around.state.withLock { state in
+            state.passes = { [unowned self] _ in if pass(member) { throw Closed() } }
+            state.typing = { [unowned self] in await saveUnsaved(member) }
+        }
+        let outcome = try await member.device.syncing()
+        server.change { ($0.before, $0.after) = ({ _ in nil }, { _, _ in nil }) }
+        member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
+
+        if how == .closes, steps >= closesAt {
+            cutOff(member)
+            member.device = member.device.reopened()
+        } else {
+            try judge(outcome, member, isLineBad: how == .bad)
+        }
+        line = .good
+        try await follow(member)
+        try look(member)
+        guard failures.isEmpty else { throw Trouble(failures.joined(separator: "; ")) }
+    }
+
+    private func dropped(_ member: Member) -> FakeSealedServer.Reply? {
+        if pass(member) { return .failure(.networkConnectionLost) }
+        return line == .bad && !isActing && chance(0.25) ? .failure(.networkConnectionLost) : nil
+    }
+
+    /// An honest server is never accused of anything.
+    private func judge(_ outcome: SealedSyncOutcome, _ member: Member, isLineBad: Bool = false) throws {
+        var held = outcome.heldBack
+        if isLineBad {
+            // A file whose upload had no answer in three syncs waits for a day, and the user is told
+            let waiting = held.filter { $0.kind == HeldBackItem.file && $0.reason == HeldBackItem.connectionLost }
+            held.removeAll { item in waiting.contains { $0.id == item.id } }
+            if !waiting.isEmpty { member.device.clock.pass(days: 1.01) }
+        }
+        guard outcome.unverified.isEmpty, held.isEmpty, outcome.lostByServer.isEmpty, outcome.nameless == 0 else {
+            throw Trouble("an honest server is accused: \(outcome)")
+        }
+        guard outcome.failure == nil, outcome.stop == nil || isLineBad else { throw Trouble("a sync stopped: \(outcome)") }
+    }
+
+    // MARK: - A run
+
+    /// Everybody goes about their day. One of them may be switched off for most of it.
+    func liveOn(steps: Int) async throws {
+        let away = chance(0.4) ? pick(members) : nil
+        let isBack = 2 + below(steps)
+        for chosen in [Act.write, .write, .write, .draw, .search] { try await act(members[0], chosen) }
+        for member in members { try await sync(member, .good) }
+        var member = members[0]
+        for step in 0..<steps {
+            // People stay at a device for a while
+            if step == 0 || chance(0.35) { member = pick(members) }
+            if member === away, step > 2, step < isBack { member = members.first { $0 !== away }! }
+            if chance(0.35) {
+                try await sync(member, pick([.good, .good, .bad, .closes, .busy, .busy]))
+            } else if chance(0.03) {
+                try loseDevice(member)
+            } else if chance(0.04) {
+                try await closeWhileTyping(member, others: members.filter { $0 !== member && $0 !== away })
+            } else {
+                try await act(member)
+            }
+        }
+    }
+
+    /// Another device locks or archives the note that is open here, and that comes down as somebody types.
+    private func closeWhileTyping(_ member: Member, others: [Member]) async throws {
+        guard !others.isEmpty else { return }
+        if member.editor == nil { try openEditor(member) }
+        try await sync(member, .good)
+        guard let id = member.editor?.id else { return }
+        let other = pick(others)
+        try await sync(other, .good)
+        guard let there = try other.device.stored(id), Self.isEditable(there), try !conflicts(other).contains(id) else { return }
+        if other.editor?.id == id, try !leave(other) { return }
+        let isLocking = chance(0.5)
+        say("\(isLocking ? "locks" : "archives") \(short(id))", other)
+        if isLocking { try other.device.notes.toggleLock(id: id, key: key) } else { try other.device.notes.archive(id: id, key: key) }
+        try await sync(other, .good)
+
+        Self.count("a lock or an archive elsewhere while a page is typed in")
+        let at = 1 + below(12)
+        steps = 0
+        member.device.around.state.withLock { state in
+            state.passes = { [unowned self] _ in
+                steps += 1
+                if steps == at { try type(member, saves: 1) }
+            }
+            state.typing = { [unowned self] in await saveUnsaved(member) }
+        }
+        say("syncs as somebody types", member)
+        let outcome = try await member.device.syncing()
+        member.device.around.state.withLock { $0 = SealedDevice.Around.State() }
+        try judge(outcome, member)
+        if steps < at { try type(member, saves: 1) }
+        try await follow(member)
+        try look(member)
+    }
+
+    /// Everybody syncs until nothing is left to do, and settles what was left open. Of the notes that
+    /// others deleted, some are taken out of the bin, and some stay there.
+    func settleDown() async throws {
+        for member in members where try !leave(member) {
+            try await saveInNewNote(member)
+            _ = try leave(member)
+        }
+        var decided = Set<String>()
+        for _ in 0..<10 {
+            try await syncAll()
+            var isSettled = true
+            for member in members {
+                for id in try conflicts(member) {
+                    isSettled = false
+                    try await settle(id, member)
+                    try await sync(member, .good)
+                }
+                for note in try notes(member, { $0.deletedElsewhere && $0.deleted }) where decided.insert("\(member.name) \(note.id)").inserted {
+                    Self.count("a note held in the bin")
+                    let choice = below(4)
+                    guard choice < 2 else { continue }
+                    isSettled = false
+                    say("\(choice == 0 ? "restores" : "deletes") \(short(note.id)), which is held", member)
+                    if choice == 0 {
+                        try member.device.notes.restore(id: note.id, key: key)
+                    } else {
+                        try purge([note.id], member) { try member.device.notes.permanentlyDelete(id: note.id, key: key) }
+                    }
+                    try await sync(member, .good)
+                }
+            }
+            if isSettled { return }
+        }
+        throw Trouble("the conflicts never end")
+    }
+
+    /// Long enough for everybody to pull the whole account again.
+    func aMonthLater() async throws {
+        for member in members { member.device.clock.pass(days: 31) }
+        try await syncAll()
+    }
+
+    private func syncAll() async throws {
+        for _ in 0..<8 {
+            var isQuiet = true
+            for member in members {
+                let outcome = try await member.device.syncing()
+                try judge(outcome, member)
+                try look(member)
+                say("syncs at the end: \(outcome.pushed) up, \(outcome.pulled) down", member)
+                isQuiet = isQuiet && outcome.pushed + outcome.pulled == 0
+            }
+            if isQuiet { return }
+        }
+        throw Trouble("the syncing never ends")
+    }
+
+    // MARK: - What is where
+
+    /// The texts that are in this one.
+    private func marks(_ text: String) -> [Int] {
+        text.split(separator: "<").compactMap { part in part.firstIndex(of: ">").flatMap { Int(part[..<$0]) } }
+    }
+
+    private func marks(sealed text: String) throws -> [Int] {
+        if let known = opened[text] { return known }
+        let found = marks(try ChangeVault.opened(text))
+        opened[text] = found
+        return found
+    }
+
+    /// Of each note, version and other side of a conflict on this device.
+    private func textsHere(_ member: Member) throws -> [(noteId: String, isVersion: Bool, texts: [Int])] {
+        let rows = try member.device.read { db in
+            (try Row.fetchAll(db, sql: "SELECT id, content FROM notes"), try Row.fetchAll(db, sql: "SELECT note_id, content FROM note_versions"))
+        }
+        var all = try rows.0.map { (noteId: $0["id"] as String, isVersion: false, texts: try marks(sealed: $0["content"])) }
+        all += try rows.1.map { (noteId: $0["note_id"] as String, isVersion: true, texts: try marks(sealed: $0["content"])) }
+        for id in try conflicts(member) {
+            guard let conflict = try member.device.conflict(id), conflict.serverDeletedForGoodAt == nil else { continue }
+            all.append((id, false, marks(conflict.serverContent)))
+        }
+        return all
+    }
+
+    /// What has got into a history has to stay in one, and what was sent has to be in one.
+    private func look(_ member: Member) throws {
+        for note in try notes(member, { !$0.needsSync && !$0.deletedElsewhere }) where try member.device.sync.isJoined() {
+            for text in try marks(sealed: note.content) { typed[text].isSent = true }
+        }
+        for (id, isVersion, texts) in try textsHere(member) where isVersion { for text in texts { typed[text].inHistoryOf.insert(id) } }
+    }
+
+    private func everyText() throws -> Set<Int> {
+        var all = Set(try members.flatMap { try textsHere($0).flatMap(\.texts) })
+        for body in try onServer().values {
+            switch body {
+            case .note(let note): all.formUnion(marks(note.content))
+            case .version(let version): all.formUnion(marks(version.content))
+            case .search, .deletion: break
+            }
+        }
+        return all
+    }
+
+    /// Those that are nowhere, and should be somewhere.
+    func lostTexts() throws -> [String] {
+        let (there, server) = (try everyText(), try onServer())
+        return typed.enumerated().compactMap { index, text in
+            if text.isDeleted || text.isLeft || text.isSkipped || there.contains(index) { return nil }
+            if !text.inHistoryOf.isEmpty {
+                // A note's history goes with it, whether or not all of it had come to the device that deleted it
+                let isGone = text.wentUnseen && text.inHistoryOf.allSatisfy { id in
+                    if deleted.contains(id), case .deletion? = server["note \(id)"] { true } else { false }
+                }
+                guard isGone else { return "\(text.mark), which was in a history" }
+                Self.count("allowed: an old version that went with a note, unseen by who deleted it")
+                return nil
+            }
+            if text.isTypedOver { return nil }
+            if text.isUnsaved {
+                Self.count("allowed: on the screen and not saved as the app was closed")
+                return nil
+            }
+            guard let unkept = text.unkept else { return text.mark }
+            Self.count("allowed: \(unkept.rawValue)")
+            return nil
+        }
+    }
+
+    /// All that the server has, opened, by name.
+    func onServer() throws -> [String: SealedBody] {
+        let (vault, keys) = (server.vault(of: members[0].device.account), members[0].device.items.keys)
+        return try vault.items.mapValues { try #require(try $0.item.sealed.open(with: keys)) }
+    }
+
+    /// What a device would send of all that it has, but for what never leaves it.
+    func bodies(_ member: Member) throws -> [String: SealedBody] {
+        let (device, items) = (member.device, member.device.items)
+        return try device.read { db in
+            var all: [String: SealedBody] = [:]
+            for note in try NoteRecord.fetchAll(db) {
+                all["note \(note.id)"] = note.deletedElsewhere
+                    ? .deletion(DeletionBody(deletedAt: "", contentHash: note.contentHash ?? "", hashChain: [], extra: [:]))
+                    : try items.outgoing(note).item.open(with: items.keys)
+            }
+            for version in try NoteVersionRecord.fetchAll(db) where !version.isDeviceLocal {
+                // What is in the bin for another device's deletion has its history here alone
+                if case .deletion? = all["note \(version.noteId)"] { continue }
+                all["version \(version.versionKey)"] = try items.outgoing(version).item.open(with: items.keys)
+            }
+            for search in try SavedSearchRepository.SavedSearchRecord.fetchAll(db) {
+                all["search \(search.id)"] = try items.outgoing(search).item.open(with: items.keys)
+            }
+            return all
+        }
+    }
+
+    /// Where the files that something names are kept here, by id: those of notes, and those of old
+    /// versions, which are fetched when somebody asks for them. And all that are stored.
+    func files(_ member: Member) throws -> (inNotes: [String: String], inVersions: [String: String], stored: Set<String>) {
+        try member.device.read { db in
+            func named(_ sql: String) throws -> [String: String] {
+                Dictionary(try String.fetchAll(db, sql: sql).flatMap(SyncService.decodeAttachments).map { ($0.id, $0.data) }) { $1 }
+            }
+            return (
+                try named("SELECT attachments FROM notes WHERE deleted_elsewhere = 0"),
+                try named("SELECT attachments FROM note_versions UNION ALL SELECT attachments FROM notes WHERE deleted_elsewhere = 1"),
+                Set(try String.fetchAll(db, sql: "SELECT id FROM attachments"))
+            )
+        }
+    }
+
+    /// Every row of the vault but its files, to compare.
+    func dump(_ member: Member) throws -> [String: [Row]] {
+        try member.device.read { db in
+            let tables = try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'attachments'")
+            return try Dictionary(uniqueKeysWithValues: tables.map { ($0, try Row.fetchAll(db, sql: "SELECT * FROM \($0)")) })
+        }
+    }
+}
