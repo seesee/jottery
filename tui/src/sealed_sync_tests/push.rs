@@ -9,7 +9,7 @@ use super::device::{bin, file_body, id, note_body, save, search_body, version_bo
 use super::server::{Answer, Seen, WireItem};
 use crate::change_tests::vault::{token, Choice};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository};
-use crate::repository::VersionReason;
+use crate::repository::{SavedSearchRepository, VersionReason};
 use crate::sealed_body::Body;
 use crate::sealed_sync::run::{Point, StopReason};
 
@@ -184,6 +184,25 @@ fn a_note_changed_while_it_goes_up_is_accepted_as_it_was_sent_and_its_change_fol
     let there = account.note(&note).unwrap();
     assert_eq!((there.content.as_str(), there.hash_chain.contains(&sent)), ("Three", true));
     assert!(!device.is_unsent(&note));
+}
+
+#[test]
+fn a_search_deleted_while_it_goes_up_is_deleted_there_too() {
+    let (account, device) = new();
+    let search = device.save_search("One");
+    let other = account.device();
+    let deleted = search.clone();
+    device.once_answered(&account.server, "POST sync/push", move |vault| {
+        SavedSearchRepository::new(vault.conn()).delete(&deleted, &vault.key).unwrap();
+    });
+    device.sync();
+    Device::at_no_points();
+    assert!(device.searches().held(&search, &device.key).unwrap().unwrap().is_unsent);
+    other.sync();
+    assert_eq!(other.search_names().len(), 1);
+    device.sync();
+    other.sync();
+    assert!(other.search_names().is_empty());
 }
 
 #[test]
