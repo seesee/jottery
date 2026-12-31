@@ -57,7 +57,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sealed_state.rs", "mark_known", 2),
     ("repository/sealed_state.rs", "mark_unsent", 1),
     ("repository/sealed_state.rs", "send_versions_again", 1),
-    ("repository/sealed_state.rs", "compare_restored", 3),
+    ("repository/restored.rs", "compare_restored", 1),
     ("repository/sealed_state.rs", "send_what_nobody_has", 3),
     ("repository/sealed_state.rs", "put_in_conflict", 1),
     ("repository/sealed_state.rs", "rebase_on_deletion", 1),
@@ -102,7 +102,6 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("repository/change.rs", "refuse_held_deletions", 1),
     ("repository/note.rs", "apply_held_deletions", 1),
     ("repository/sealed_state.rs", "bin_as_deleted", 1),
-    ("repository/sealed_state.rs", "keep_what_is_replaced", 1),
     ("repository/sealed_state.rs", "mark_unsent", 1),
     ("repository/sealed_state.rs", "rebase_on_deletion", 1),
     ("repository/sealed_state.rs", "take_from_server", 3),
@@ -124,6 +123,7 @@ const CALLS: &[(&str, &str, usize)] = &[
     ("sealed_sync/versions.rs", "version_accepted", 1),
     // From a backup
     ("backup.rs", "restore_backup", 5),
+    ("repository/restored.rs", "restore_joined", 8),
     // A conflict settled on a device that hasn't joined
     ("ui/operations/sync.rs", "resolve_keep_local", 1),
     ("ui/operations/sync.rs", "resolve_keep_server", 1),

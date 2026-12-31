@@ -11,6 +11,7 @@ mod open_note;
 mod pull;
 mod push;
 mod random;
+mod restored;
 mod rounds;
 mod rules;
 mod server;

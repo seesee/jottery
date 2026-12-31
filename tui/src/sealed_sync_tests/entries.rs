@@ -8,7 +8,6 @@ use super::server::Answer;
 use crate::change_tests::vault::token;
 use crate::crypto::CryptoService;
 use crate::repository::sync::SyncRepository;
-use crate::repository::VersionReason;
 use crate::ui::operations::{envelope, sync};
 
 /// Set the app up for the server of its account, as connecting it does.
@@ -257,39 +256,6 @@ fn the_wrapped_key_of_version_1_is_left_alone() {
         assert_eq!(app.error.as_deref(), Some(rust_i18n::t!("envelope.server_update_pending").as_ref()));
     });
     assert!(lines.is_empty(), "{lines:?}");
-}
-
-#[test]
-fn a_backup_that_is_merged_into_a_joined_vault_sends_what_it_brought_and_undoes_nothing() {
-    use crate::backup::{create_backup, restore_backup, RestoreKeys};
-    let (account, device) = new();
-    for number in 1..=4 {
-        device.write(&id(number), "As backed up");
-    }
-    device.versions().create_version(&device.note(&id(1)), super::device::long_ago(), VersionReason::Sync, &device.key).unwrap();
-    device.sync();
-    let vault_password = "the notes password";
-    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), vault_password, &device.key).unwrap();
-    let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
-    device.edit(&id(1), "Newer");
-    device.purge(&id(2));
-    device.sync();
-    // The server never had these: its account is another
-    account.server.vault(&account.on_server, |vault| vault.lose("note", &id(3)));
-    device.write(&id(5), "Not in the backup");
-    device.sync();
-
-    let keys = RestoreKeys::within(device.key);
-    restore_backup(device.vault.borrow().app.db.as_ref().unwrap(), &backup, &keys, None).unwrap();
-    assert_eq!(device.text(&id(1)), "As backed up");
-    assert!(!device.is_unsent(&id(5)), "it isn't from the backup");
-    let outcome = device.sync();
-    assert!(outcome.lost_by_server.is_empty());
-    assert_eq!(device.text(&id(1)), "Newer", "an old state is no edit");
-    assert!(device.note(&id(2)).deleted_elsewhere, "nor does it undo a deletion");
-    assert_eq!(account.note(&id(3)).unwrap().content, "As backed up");
-    assert_eq!(device.count("notes WHERE needs_sync = 1"), 0);
-    assert_eq!(device.count("note_versions JOIN notes ON notes.id = note_id WHERE pushed = 0 AND notes.deleted = 0"), 0);
 }
 
 #[test]

@@ -19,14 +19,6 @@ use crate::pull_rules::LocalItem;
 use crate::crypto::sealed::new_token;
 use crate::sealed_body::NoteBody;
 
-/// The ids of what a backup gave back
-#[derive(Default)]
-pub struct Restored {
-    pub notes: Vec<String>,
-    pub versions: Vec<String>,
-    pub searches: Vec<String>,
-}
-
 /// For whom a state goes into a note's history before the server's copy replaces it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeptFor {
@@ -236,29 +228,6 @@ impl NoteRepository<'_> {
         Ok(())
     }
 
-    /// Have it found out whether the server has what came out of a backup, by a pull from the
-    /// beginning. What is restored is no edit: if the server went on from it, or deleted it, that
-    /// is taken again. If it doesn't have it, `send_what_nobody_has` sends it.
-    pub fn compare_restored(&self, restored: &Restored) -> Result<()> {
-        // One that was unsent when the backup was made is an edit still
-        let mut note = self.conn.prepare("UPDATE notes SET accepted_token = NULL WHERE id = ?1 AND needs_sync = 0")?;
-        for id in &restored.notes {
-            note.execute(params![id])?;
-        }
-        let mut version = self.conn.prepare("UPDATE note_versions SET pushed = 0 WHERE version_key = ?1")?;
-        for key in &restored.versions {
-            version.execute(params![key])?;
-        }
-        // Each is marked as never sent, whatever it was in the backup, but its hashes tell
-        let mut search = self.conn.prepare(
-            "UPDATE saved_searches SET sync_hash = NULL, needs_sync = 0, synced_at = modified_at WHERE id = ?1 AND sync_hash = content_hash",
-        )?;
-        for id in &restored.searches {
-            search.execute(params![id])?;
-        }
-        SealedSyncRepository::new(self.conn).begin_full_pull()
-    }
-
     /// At the end of a pull from the beginning, have the notes and searches go up that no server
     /// ever accepted though nothing of them is marked as unsent: this pull would have brought
     /// them. Says whether there are any.
@@ -362,17 +331,6 @@ impl NoteRepository<'_> {
     /// A list of files is complete that is just what the server has.
     fn mark_files_complete(&self, id: &str) -> Result<()> {
         self.conn.execute("UPDATE notes SET attachments_complete = 1 WHERE id = ?1 AND attachments_complete = 0", params![id])?;
-        Ok(())
-    }
-
-    /// Before `by` from a backup takes the place of a note: what no server has of the one here goes
-    /// into its history.
-    pub fn keep_what_is_replaced(&self, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
-        let held = self.held(&by.id, key)?;
-        let is_same = held.note.as_ref().is_some_and(|note| super::change::has_same_contents(note, by));
-        if held.row.is_some() && (held.is_unsent || held.is_deleted_elsewhere) && !is_same {
-            self.keep_in_history(&held, &by.id, KeptFor::All, now, key)?;
-        }
         Ok(())
     }
 

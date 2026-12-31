@@ -9,6 +9,7 @@ pub mod attachment;
 pub mod sync;
 pub mod encryption;
 pub mod rekey;
+mod restored;
 pub mod saved_search;
 pub mod sealed;
 pub mod sealed_state;

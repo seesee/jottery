@@ -75,7 +75,7 @@ impl Standing {
     }
 }
 
-fn give(note: &mut Note, revision: Revision, accepted_token: Option<String>) {
+pub(super) fn give(note: &mut Note, revision: Revision, accepted_token: Option<String>) {
     note.content_hash = Some(revision.content_hash);
     note.parent_hash = revision.parent_hash;
     note.hash_chain = Some(revision.hash_chain);
@@ -109,7 +109,7 @@ pub(super) fn has_same_contents(one: &Note, other: &Note) -> bool {
 /// Whether the sealed bodies of two states of a note would say the same. When it was
 /// changed, its number and its hashes don't count: they follow from a change. Neither does
 /// the preview, which is each device's own.
-fn is_same_state(one: &Note, other: &Note) -> bool {
+pub(super) fn is_same_state(one: &Note, other: &Note) -> bool {
     one.id == other.id
         && one.created_at == other.created_at
         && has_same_contents(one, other)

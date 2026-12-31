@@ -22,7 +22,7 @@ use crate::{
     db::Database,
     models::{sync::SyncSavedSearch, Attachment, Note, SyntaxLanguage, UnknownFields, UserSettings},
     repository::{
-        attachment::AttachmentRepository, saved_search::SearchSyncState, sealed_state::Restored, sync::SyncRepository,
+        attachment::AttachmentRepository, saved_search::SearchSyncState, sync::SyncRepository,
         EncryptionRepository, NoteRepository, NoteVersion, NoteVersionRepository, SavedSearchRepository,
         SettingsRepository, VersionReason,
     },
@@ -1079,7 +1079,7 @@ fn read_saved_search(crypto: &CryptoService, item: Value, keys: &RestoreKeys) ->
 }
 
 /// What a backup says of a saved search's sync. One that's restored is unsent, unless this
-/// device has joined a sealed account (`compare_restored`).
+/// device has joined a sealed account (`SavedSearchRepository::restore_joined`).
 fn read_search_state(crypto: &CryptoService, item: &Value, key: &[u8; 32]) -> SearchSyncState {
     let state = BackupSearchState::deserialize(item).unwrap_or_default();
     SearchSyncState {
@@ -1272,7 +1272,7 @@ pub fn restore_backup(
     let contents = read_contents(backup, &keys.backup_key);
     let mut summary = RestoreSummary { failed: contents.failed, ..Default::default() };
     let is_joined = note_repo.is_joined()?;
-    let mut restored = Restored::default();
+    let mut restored_versions = Vec::new();
     let total = contents.notes.len() + contents.versions.len() + contents.attachments.len();
     let mut done = 0;
     let report = |done: usize, item: &str| {
@@ -1291,27 +1291,25 @@ pub fn restore_backup(
         match read_note(&crypto, item, &keys.backup_key) {
             Ok((mut note, lost)) => {
                 summary.failed += lost;
-                if never_synced && note.deleted && !note.needs_sync {
+                if !is_joined && never_synced && note.deleted && !note.needs_sync {
                     send_from_the_bin(&crypto, &mut note, &keys.vault_key);
                 }
                 references.extend(note.attachments.iter().map(|a| (a.id.clone(), a.clone())));
 
-                if is_joined {
-                    note_repo.keep_what_is_replaced(&note, Utc::now(), &keys.vault_key)?;
-                }
-                let stored = note_repo.create_as_given(&note, &keys.vault_key)
-                    .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key));
-                // A backup can be old, and a note in its bin shouldn't vanish at the next
-                // unlock, with a tombstone behind it, because of a date from back then
-                let stored = stored.and_then(|()| match note.deleted {
-                    true => note_repo.mark_arrived_in_bin(&note.id),
-                    false => Ok(()),
-                });
+                let stored = if is_joined {
+                    note_repo.restore_joined(&note, Utc::now(), &keys.vault_key)
+                } else {
+                    note_repo.create_as_given(&note, &keys.vault_key)
+                        .or_else(|_| note_repo.store_as_given(&note, &keys.vault_key))
+                        // A backup can be old, and a note in its bin shouldn't vanish at the next
+                        // unlock, with a tombstone behind it, because of a date from back then
+                        .and_then(|()| match note.deleted {
+                            true => note_repo.mark_arrived_in_bin(&note.id),
+                            false => Ok(()),
+                        })
+                };
                 match stored {
-                    Ok(()) => {
-                        summary.notes += 1;
-                        restored.notes.push(note.id);
-                    }
+                    Ok(()) => summary.notes += 1,
                     Err(e) => {
                         warn!("[Backup] Could not store note {}: {e}", note.id);
                         summary.failed += 1;
@@ -1344,7 +1342,7 @@ pub fn restore_backup(
                 match version_repo.insert_version_from_sync(&version, &keys.vault_key) {
                     Ok(()) => {
                         summary.versions += 1;
-                        restored.versions.push(version.version_key);
+                        restored_versions.push(version.version_key);
                     }
                     Err(e) => {
                         warn!("[Backup] Could not store version {}: {e}", version.version_key);
@@ -1399,16 +1397,20 @@ pub fn restore_backup(
         match read_saved_search(&crypto, item, keys) {
             // Pending, so that it reaches an account, and on a later time than a copy
             // already here it wins, as any restored change does
+            Ok(search) if is_joined => match saved_search_repo.restore_joined(&search, &state, &keys.vault_key) {
+                Ok(stored) => summary.saved_searches += stored as usize,
+                Err(e) => {
+                    warn!("[Backup] Could not store a saved search: {e}");
+                    summary.failed += 1;
+                }
+            },
             Ok(search) => match saved_search_repo.apply_stored(&search, true, None).and_then(|stored| {
                 if stored {
                     saved_search_repo.set_sync_state(&search.id, &state, &keys.vault_key)?;
                 }
                 Ok(stored)
             }) {
-                Ok(stored) => {
-                    summary.saved_searches += stored as usize;
-                    restored.searches.extend(stored.then_some(search.id));
-                }
+                Ok(stored) => summary.saved_searches += stored as usize,
                 Err(e) => {
                     warn!("[Backup] Could not store a saved search: {e}");
                     summary.failed += 1;
@@ -1429,7 +1431,7 @@ pub fn restore_backup(
 
     // The server may not have what came from the backup
     if is_joined {
-        note_repo.compare_restored(&restored)?;
+        note_repo.compare_restored(&restored_versions)?;
     } else {
         note_repo.mark_changed_since_last_sync()?;
         version_repo.mark_all_unpushed()?;
