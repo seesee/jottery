@@ -141,11 +141,7 @@ fn a_change_stores_the_same_as_before_joining_but_for_the_tokens() {
                 .collect()
         };
         let (joined, always) = (stored(Vault::joined().0), stored(Vault::new()));
-        let mut differs: Vec<_> = joined.symmetric_difference(&always).collect();
-        if change == "keep mine" {
-            // Once joined, the other side goes into the history
-            differs.retain(|line| !line.starts_with("note_versions.") || always.contains(*line));
-        }
+        let differs: Vec<_> = joined.symmetric_difference(&always).collect();
         assert!(differs.is_empty(), "{change} ({}): {differs:#?}", name_of(id));
     }
 }

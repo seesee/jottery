@@ -2449,6 +2449,16 @@ pub(crate) fn servers_side(crypto: &CryptoService, key: &[u8; 32], conflict: &Co
     Ok(Some(ServersSide { content, tags, attachments, extra }))
 }
 
+/// The same as it's on screen, without what can't be read of its tags
+fn shown_servers_side(app: &App, attachments: Vec<Attachment>) -> ServersSide {
+    ServersSide {
+        content: app.conflict_server_content.clone(),
+        tags: app.conflict_server_tags.clone(),
+        attachments,
+        extra: None,
+    }
+}
+
 /// When the server deleted a note in conflict, if it has. A sync can hear of that while
 /// the conflict is open on screen.
 fn stored_server_deletion(sync_repo: &SyncRepository<'_>, note_id: &str) -> Result<Option<DateTime<Utc>>> {
@@ -2490,6 +2500,12 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
         }
         conflict_data.server_deleted_at = stored_server_deletion(&sync_repo, &note_id)?;
         if let Some(mut note) = note_repo.get(&note_id, key)? {
+            if !conflict_data.is_deletion() {
+                // As above, with what was shown
+                let (attachments, _) = server_attachments(&app.crypto, key, &conflict_data);
+                let theirs = state_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
+                NoteVersionRepository::new(db.connection()).create_version(&theirs, Utc::now(), VersionReason::Sync, key)?;
+            }
             build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
             note_repo.store_as_given(&note, key)?;
         }
@@ -2634,12 +2650,7 @@ pub fn resolve_keep_both(app: &mut App) -> Result<Settled<Option<String>>> {
         let mut copy_id = None;
         if !conflict_data.is_deletion() {
             let (attachments, complete) = server_attachments(&app.crypto, key, &conflict_data);
-            let mut new_note = copy_of_servers_side(&conflict_data, ServersSide {
-                content: app.conflict_server_content.clone(),
-                tags: app.conflict_server_tags.clone(),
-                attachments,
-                extra: None,
-            });
+            let mut new_note = copy_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
             new_note.attachments_complete = complete;
             note_repo.create(&new_note, key)?;
             copy_id = Some(new_note.id);
@@ -6798,6 +6809,75 @@ mod tests {
         assert_eq!(pushed["parentHash"], json!("server-hash"));
         assert_eq!(pushed["hashChain"][1], json!("server-hash"));
         assert_eq!(pushed["hashChain"][2], json!("older-hash"));
+    }
+
+    /// The server keeps no version of what it has, and the other device may not have made one. A tag
+    /// that can't be read is no reason to lose the text.
+    #[test]
+    fn keeping_mine_keeps_the_servers_side_in_the_history_of_every_device() {
+        for is_tag_readable in [true, false] {
+            let note = Note::new("My edit".to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let sync = SyncRepository::new(app.db.as_ref().unwrap().connection());
+            let mut conflict = sync.get_note_sync(&note.id).unwrap().unwrap().conflict_data.unwrap();
+            let tags = ["theirs".to_string(), "too".to_string()];
+            conflict.server_tags = encrypt_tags(&crate::crypto::CryptoService::new(), key(), &tags).unwrap();
+            if !is_tag_readable {
+                conflict.server_tags[1] = "damaged".to_string();
+            }
+            conflict.server_attachments = vec![AttachmentRef {
+                id: ATTACHMENT_ID.to_string(),
+                filename: encrypted("server.txt"),
+                mime_type: "text/plain".to_string(),
+                size: 3,
+                data: ATTACHMENT_ID.to_string(),
+            }];
+            sync.set_conflict(&note.id, &conflict).unwrap();
+            open_conflict_resolution(&mut app, &note.id).unwrap();
+
+            resolve_keep_local(&mut app).unwrap();
+
+            let history = NoteVersionRepository::new(app.db.as_ref().unwrap().connection())
+                .get_versions_for_note(&note.id, key()).unwrap();
+            assert_eq!(history.len(), 1);
+            let theirs = &history[0];
+            assert_eq!(theirs.content, "The server's text");
+            assert_eq!(theirs.tags.join(" "), if is_tag_readable { "theirs too" } else { "theirs" });
+            assert_eq!(theirs.attachments[0].filename, "server.txt");
+            assert_eq!(theirs.version, conflict.server_version);
+            assert_eq!(stored_note(&app, &note.id).content, "My edit");
+
+            perform_sync(&mut app, false).unwrap();
+            assert!(sent_versions(&server.last_push(), &note.id).contains(&theirs.version_key));
+        }
+    }
+
+    #[test]
+    fn keeping_mine_against_a_deletion_or_a_text_that_the_history_has_adds_nothing_to_it() {
+        for is_deletion in [false, true] {
+            let note = Note::new("My edit".to_string());
+            let server = StubServer::start(vec![], vec![]);
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let mut conflict = app.conflict_data.clone().unwrap();
+            let versions = |app: &App| {
+                NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap().len()
+            };
+            if is_deletion {
+                // From a sealed account that this device has left
+                conflict.server_content.clear();
+                conflict.server_deleted_at = Some(Utc::now());
+                conflict.server_key_id = Some("key".to_string());
+                assert!(conflict.is_deletion());
+            } else {
+                resolve_keep_local(&mut app).unwrap();
+                assert_eq!(versions(&app), 1);
+            }
+            SyncRepository::new(app.db.as_ref().unwrap().connection()).set_conflict(&note.id, &conflict).unwrap();
+            open_conflict_resolution(&mut app, &note.id).unwrap();
+            resolve_keep_local(&mut app).unwrap();
+            assert_eq!(versions(&app), !is_deletion as usize);
+        }
     }
 
     #[test]

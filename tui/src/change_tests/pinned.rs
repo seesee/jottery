@@ -1,6 +1,7 @@
 //! What a change stores on a device that hasn't joined, compared with pinned.txt. That was
 //! written by the code from before there was one place for changes, and everybody runs this,
-//! so a difference is a fault, not a reason to write it again.
+//! so a difference is a fault, not a reason to write it again. What was decided since is named
+//! here, and only that is let through.
 
 use std::fmt::Write as _;
 
@@ -48,6 +49,14 @@ fn everything() -> String {
     text
 }
 
+/// "Keep mine" also puts the server's side into the history, as on web and iOS, since no server
+/// keeps a version of it. Gives the rest of what it stores.
+fn without_the_servers_side_in_the_history(stored: &str) -> String {
+    let (added, rest): (Vec<&str>, Vec<&str>) = stored.lines().partition(|line| line.starts_with("  + note_versions["));
+    assert!(added.iter().any(|line| line.contains(".content: ")), "{stored}");
+    rest.join("\n")
+}
+
 #[test]
 fn a_device_that_has_not_joined_stores_what_it_always_did() {
     let stored = everything();
@@ -58,7 +67,8 @@ fn a_device_that_has_not_joined_stores_what_it_always_did() {
     let pinned: Vec<&str> = PINNED.split("\n\n").collect();
     let stored: Vec<&str> = stored.split("\n\n").collect();
     for (is, was) in stored.iter().zip(&pinned) {
-        assert!(is == was, "What was always stored:\n{was}\n\nWhat is stored now:\n{is}");
+        let is = if is.starts_with("keep mine (") { without_the_servers_side_in_the_history(is) } else { is.to_string() };
+        assert!(is == *was, "What was always stored:\n{was}\n\nWhat is stored now:\n{is}");
     }
     assert_eq!(stored.len(), pinned.len());
 }
