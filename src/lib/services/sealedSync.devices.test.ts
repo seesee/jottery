@@ -3,7 +3,7 @@
  * interface offers, several notes at once, with syncs that lose their connection, are cut off or
  * have somebody at work in the middle. The server is honest. In the end all have the same.
  *
- * More seeds than the suite runs: `SEEDS=5000 FROM=201 npx vitest run sealedSync.devices`. One that
+ * More seeds than the suite runs: `SEEDS=5000 FROM=1 npx vitest run sealedSync.devices`. One that
  * fails says what was done, in order.
  */
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
@@ -21,7 +21,8 @@ vi.mock('../constants', async importOriginal => ({
 }));
 
 const SEEDS = Number(process.env.SEEDS ?? 200);
-const FROM = Number(process.env.FROM ?? 1);
+/** From here, some of the seeds notice a note that is stored over what was saved meanwhile. The first 200 don't */
+const FROM = Number(process.env.FROM ?? 201);
 /** Each is a test of its own, so that no one of them takes long */
 const AT_ONCE = 25;
 
@@ -78,22 +79,24 @@ async function run(seed: number): Promise<void> {
     expect(here, `${device.name} has what the server has`).toEqual(server);
 
     const { named, inNotes, stored } = await home.files();
-    expect([...inNotes].filter(id => !stored.has(id)), `files that ${device.name} lacks`).toEqual([]);
-    // Those of old versions are fetched when somebody asks for the version
     const { blobs } = home.server.vaultOf(device.account);
+    // The note went up and its file didn't, and then the only device that had it got an old backup
+    const { leftFiles } = home;
+    const isLeft = (id: string) => leftFiles.has(id) && !stored.has(id) && !blobs.has(id);
+    expect([...inNotes].filter(id => !stored.has(id) && !isLeft(id)), `files that ${device.name} lacks`).toEqual([]);
+    // Those of old versions are fetched when somebody asks for the version
     const nowhere = [...named].filter(id => !stored.has(id) && !blobs.has(id));
-    // A version goes up before its file if the sync ends there or its note waits in a conflict,
-    // and then somebody can delete the note for good, and the only copy of the file with it
-    const { deletedFiles } = home;
-    expect(nowhere.filter(id => !deletedFiles.has(id)), `files of ${device.name} that nobody has`).toEqual([]);
-    if (nowhere.length) Household.count('a file deleted with its note before it went up, which old versions elsewhere name', nowhere.length);
+    expect(nowhere.filter(id => !isLeft(id)), `files of ${device.name} that nobody has`).toEqual([]);
+    if (nowhere.length) Household.count('a file that was only on a device that then got an old backup', nowhere.length);
     expect([...stored].filter(id => !named.has(id) && !device.strays.has(id)), `files that ${device.name} keeps for nothing`).toEqual([]);
 
     const before = await home.dump();
     home.server.requests = [];
     const outcome = await home.syncInPeace();
-    expect(outcome.lackingFiles).toEqual([]);
-    expect(home.server.requests.map(({ method, path }) => `${method} ${path}`), `${device.name} has nothing left to send`).toEqual(['GET /api/v2/vault', 'POST /api/v2/sync/pull']);
+    expect((outcome.lackingFiles ?? []).flatMap(({ attachmentIds }) => attachmentIds).filter(id => !isLeft(id))).toEqual([]);
+    // The app asks once for a file that nobody has, but all devices of this test are one app
+    const requests = home.server.requests.filter(({ method, path }) => method !== 'GET' || !isLeft(path.split('/').at(-1)!));
+    expect(requests.map(({ method, path }) => `${method} ${path}`), `${device.name} has nothing left to send`).toEqual(['GET /api/v2/vault', 'POST /api/v2/sync/pull']);
     expect(await home.dump(), `${device.name} has nothing left to store`).toBe(before);
   }
   expect(home.leaks, 'files that something left behind').toEqual([]);
