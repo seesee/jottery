@@ -79,7 +79,7 @@ pub fn save_note(app: &mut App) -> Result<()> {
 
 /// Where the text of an open note went
 enum Written {
-    There(Note),
+    There(Box<Note>),
     /// Another device, or another copy of the program, has deleted the note meanwhile
     InNewNote(String),
     /// The same, and nothing was left of it here as well
@@ -124,7 +124,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
                         }
                         note.touch();
                         Ok(())
-                    }).map(Written::There);
+                    }).map(|stored| Written::There(Box::new(stored)));
                 }
                 if typed.trim().is_empty() {
                     return Ok(Written::Nowhere);
@@ -144,7 +144,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
             match written {
                 Written::There(stored) => {
                     if let Some(listed) = app.notes.iter_mut().find(|n| n.id == stored.id) {
-                        *listed = stored;
+                        *listed = *stored;
                     }
                 }
                 Written::InNewNote(id) => {
