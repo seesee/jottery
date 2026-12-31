@@ -158,6 +158,31 @@ struct JoinedRestoreTests {
 
     // MARK: - Versions and searches
 
+    /// The note went on being one that a server has had, so its change is still an edit in a vault
+    /// that joins later, and the server isn't said to have lost it.
+    @Test func whatAnImportPutOverANoteWasUnsentToo() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        var imported = try device.record(id, "imported", chain: [SyncKeys.newToken()])
+        (imported.contentHash, imported.parentHash, imported.hashChain, imported.syncHash) = (nil, nil, nil, nil)
+        (imported.needsSync, imported.syncedAt) = (true, nil)
+        try device.notes.recordImport(imported, key: key)
+        try other.edit(id, "theirs")
+        try await other.synced()
+
+        let backup = try #require(try device.stored(id))
+        #expect(backup.needsSync)
+        let fresh = try SealedDevice(on: device.server, as: device.account, joined: false)
+        _ = try fresh.notes.restore([backup], unsent: [id], key: key)
+        try fresh.join()
+        let outcome = try await fresh.synced()
+        #expect(outcome.lostByServer.isEmpty)
+        #expect(try fresh.text(id) == "imported" && fresh.conflict(id)?.serverContent == "theirs")
+    }
+
     @Test func aVersionWhoseIdIsTakenIsStoredUnderAnother() async throws {
         let device = try SealedDevice()
         let id = try device.note("text")

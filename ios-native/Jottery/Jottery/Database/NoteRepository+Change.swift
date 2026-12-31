@@ -132,8 +132,12 @@ extension NoteRepository {
                 note.syncHash = old.syncHash
                 note.needsSync = old.needsSync
                 note.extra = old.extra
-                // Until a server accepts the change
-                if isJoined { note.deletedElsewhere = old.deletedElsewhere }
+                if isJoined {
+                    // Until a server accepts the change
+                    note.deletedElsewhere = old.deletedElsewhere
+                    // Or a backup would say that no server had the note, and the change was none
+                    note.syncedAt = old.syncedAt
+                }
             }
             if replaced == nil { try recordNew(imported, key: key, in: db) }
         }
