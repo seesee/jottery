@@ -12,7 +12,7 @@ import { SealedSyncError, type SealedServer } from './sealedClient';
 import { fetchFiles, removeFreed } from './sealedFiles';
 import { askForSkipped, pull } from './sealedPull';
 import { push, sendMissing } from './sealedPush';
-import { readRecords } from './sealedRecords';
+import { gotThrough, readRecords } from './sealedRecords';
 
 const MAX_ROUNDS = 3;
 const LOCK_NAME = 'jottery-sealed-sync';
@@ -88,6 +88,8 @@ async function got(run: SealedRun, step: (run: SealedRun) => Promise<void>): Pro
   } catch (error) {
     const stop = stopFor(error);
     if (!stop || !isPassing(stop)) throw error;
+    // That is an answer about what was sent, so the connection is there
+    if (stop.reason === 'overQuota') await gotThrough(run);
     goOnWithout(run, stop);
     return false;
   }

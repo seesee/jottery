@@ -57,6 +57,18 @@ describe('putting this device\'s copy in the place of one that doesn\'t open', (
     expect(body!.contentHash).not.toBe(note.contentHash);
   });
 
+  it('is still to be done after a pull from the beginning', async () => {
+    await spoiled();
+    expect(await replaceWithOwn(await problem())).toBe(true);
+    vi.setSystemTime(new Date(Date.parse(NOW) + 31 * 24 * 60 * 60 * 1000));
+    vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? new Response('{}', { status: 500 }) : undefined;
+    expect(await syncSealed(vault.account)).toMatchObject({ stopped: 'serverError', hasPulled: true });
+    expect((await syncRepository.getSealedDevice())!.lastFullPull).toBe(new Date().toISOString());
+    expect(await problem()).toMatchObject({ isReplaced: true, rev: expect.any(String) });
+    vault.server.before = undefined;
+    expect(await synced(vault)).toMatchObject({ unverified: [] });
+  });
+
   it('is still to be done after a pull that brings the bad one again', async () => {
     const note = await spoiled();
     await replaceWithOwn(await problem());

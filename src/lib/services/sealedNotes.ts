@@ -13,7 +13,8 @@ import { requireMasterKey } from './keyManager';
 import { decidePull } from './pullRules';
 import { changeAnyway, revise } from './recordChange';
 import { asRead, RefusedBody, type DeletionBody, type NoteBody, type VersionBody } from './sealedBody';
-import { bodyOfNote, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
+import { newToken } from './sealedFormat';
+import { bodyOfNote, bodyOfVersion, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
 import { readIn, type SealedRun } from './sealedRun';
 import {
   asRemote, change, markVersionsUnsent, noteAsLocal, noteAsServers, noteIn, putNote, removeNote, SETTLED,
@@ -50,7 +51,7 @@ async function lostSide({ note, state }: HeldNote, remoteChain: string[]): Promi
 }
 
 /** What a note's history keeps of a state, and so what would be lost with it */
-const contentsOf = ({ content, tags, attachments, wordWrap, syntaxLanguage, color, extra }: NoteBody) =>
+const contentsOf = ({ content, tags, attachments, wordWrap, syntaxLanguage, color, extra }: NoteBody | VersionBody) =>
   JSON.stringify([content, tags, attachments.map(({ id }) => id), wordWrap, syntaxLanguage, color, extra]);
 
 const flagsOf = ({ pinned, archived, locked, deleted }: NoteBody) => JSON.stringify([pinned, archived, locked, deleted]);
@@ -59,13 +60,25 @@ const flagsOf = ({ pinned, archived, locked, deleted }: NoteBody) => JSON.string
  * A note as it would come back from a server, without what every client drops in reading.
  * Nothing for one that is stored in a way no body can have, which is then like no other.
  */
-async function ownBody(run: SealedRun, note: Note): Promise<NoteBody | undefined> {
+const ownBody = (run: SealedRun, note: Note) => readBack(() => bodyOfNote(note, run.keys));
+
+async function readBack<Own extends NoteBody | VersionBody>(make: () => Promise<Own>): Promise<Own | undefined> {
   try {
-    return asRead(await bodyOfNote(note, run.keys));
+    return asRead(await make());
   } catch (error) {
     if (error instanceof UnwritableItem || error instanceof RefusedBody) return undefined;
     throw error;
   }
+}
+
+/** Whether a note's history holds the same as a body, however it is encrypted there */
+async function isInHistory(run: SealedRun, id: string, body: NoteBody): Promise<boolean> {
+  const wanted = contentsOf(body);
+  for (const version of await getDB().getAllFromIndex(STORES.NOTE_VERSIONS, 'noteId', id)) {
+    const held = await readBack(() => bodyOfVersion(version, run.keys));
+    if (held && contentsOf(held) === wanted) return true;
+  }
+  return false;
 }
 
 /**
@@ -155,11 +168,15 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
         const replaced = await lostSide(held, remote.chain);
         const onlyHere: Note[] = [];
         let isKept = false;
-        if (note && local.state === 'live' && (isUnknown || local.token === remote.token)) {
+        if (note && local.state === 'live' && (isUnknown || note.deletionHeld || local.token === remote.token)) {
           const own = await ownBody(run, note);
           isKept = !own || contentsOf(own) !== contentsOf(body);
-          // The server most likely has it, so there is nothing to send
-          if (isKept) (isUnknown && !isLost ? onlyHere : replaced).push({ ...note, contentHash: local.token ?? undefined });
+          if (isKept && !(own && await isInHistory(run, id, own))) {
+            // Held for a deletion, it has that one's token, though its text may never have been on a server
+            const kept = { ...note, contentHash: note.deletionHeld ? newToken() : local.token ?? undefined };
+            // If the chain was cut, the server most likely had it, so there is nothing to send
+            (isUnknown && !isLost ? onlyHere : replaced).push(kept);
+          }
         }
         return {
           write: async tx => {

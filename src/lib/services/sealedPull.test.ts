@@ -252,6 +252,69 @@ describe('what the server took and then lost', () => {
   });
 });
 
+describe('a note held in the bin, with a text that only this device has, that is brought back elsewhere', () => {
+  const openText = (content: string) => cryptoService.decryptText(JSON.parse(content), requireMasterKey());
+
+  /** The text here was never on the server, and the token is that of the deletion */
+  async function held(): Promise<Note> {
+    const [{ id, hashChain }] = await shared('first');
+    await plant(sealedDeletion(vault.keys, id, [token('gone'), ...hashChain!]));
+    vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? json({}, 500) : undefined;
+    await noteService.updateNote(id, { content: 'only here' });
+    await syncSealed(vault.account); // Put on top of the deletion, and not sent
+    vault.server.before = undefined;
+    const mine = (await noteOf(id))!;
+    await getDB().put(STORES.NOTES, {
+      ...mine, deleted: true, deletedAt: NOW, deletionHeld: true, needsSync: false, contentHash: token('gone'), serverHash: token('gone'), parentHash: hashChain![0],
+      hashChain: [token('gone'), ...hashChain!],
+    });
+    for (const { versionKey } of await versionsOf(id)) await getDB().delete(STORES.NOTE_VERSIONS, versionKey);
+    vault.server.requests = [];
+    return (await noteOf(id))!;
+  }
+
+  it('keeps it in the history, under a token of its own, and it goes up', async () => {
+    const { id, hashChain } = await held();
+    await plantNote({ id, content: 'back', hashChain: [token('back'), ...hashChain!] });
+    expect(await synced(vault)).toMatchObject({ lostByServer: [], conflictNoteIds: [] });
+    expect(await noteOf(id)).toMatchObject({ deleted: false, contentHash: token('back'), needsSync: false });
+    const [version, ...others] = await versionsOf(id);
+    expect(others).toEqual([]);
+    expect(await openText(version.content)).toBe('only here');
+    expect(hashChain).not.toContain(version.contentHash);
+    expect(version.contentHash).toMatch(/^[\w-]{22}$/);
+    expect(await serverBody<'version'>(vault, 'version', version.versionKey)).toMatchObject({ content: 'only here', contentHash: version.contentHash });
+  });
+
+  it('keeps it on this device if the chain was cut', async () => {
+    const { id, hashChain } = await held();
+    await plantNote({ id, content: 'back', hashChain: Array.from({ length: 50 }, (_, n) => token(`later ${n}`)) });
+    expect(await synced(vault)).toMatchObject({ lostByServer: [] });
+    const [version, ...others] = await versionsOf(id);
+    expect(others).toEqual([]);
+    expect(version.versionKey).toMatch(new RegExp(`^${id}:local:.`));
+    expect(hashChain).not.toContain(version.contentHash);
+    expect(pushes(vault)).toEqual([]);
+  });
+
+  it('needs no copy if it comes back with the same, or if the history has it, however that is encrypted', async () => {
+    const { id, hashChain } = await held();
+    await plant(sealed(vault.keys, noteBody({ id, content: 'only here', tags: [], wordWrap: true, syntaxLanguage: 'markdown', hashChain: [token('back'), ...hashChain!] })));
+    await synced(vault);
+    expect(await noteOf(id)).toMatchObject({ contentHash: token('back'), deleted: false });
+    expect(await versionsOf(id)).toEqual([]);
+
+    const other = await held();
+    await getDB().put(STORES.NOTE_VERSIONS, {
+      versionKey: ID(30), noteId: other.id, version: 1, createdAt: EARLIER, syncedAt: EARLIER, content: await encrypt('only here'), tags: [], attachments: [], wordWrap: true, syntaxLanguage: 'markdown', reason: 'sync',
+      contentHash: token('was'),
+    } as NoteVersion);
+    await plantNote({ id: other.id, content: 'back', hashChain: [token('back too'), ...other.hashChain!] });
+    await synced(vault);
+    expect((await versionsOf(other.id)).map(({ versionKey }) => versionKey)).toEqual([ID(30)]);
+  });
+});
+
 it('a note that was binned elsewhere before there were tokens is binned here, though its token is the same', async () => {
   const [note] = await shared('one');
   const body = (await serverBody<'note'>(vault, 'note', note.id))!;
@@ -276,6 +339,22 @@ it.each([
   await getDB().put(STORES.NOTES, { ...(await noteOf(id))!, ...over } as Note);
   for (let n = 0; n < 3; n++) expect(await synced(vault)).toMatchObject({ lostByServer: [], heldBack: [] });
   expect(await versionsOf(id)).toEqual([]);
+});
+
+it.each([[false, 'theirs'], [true, 'mine']])('a search with another name under the same token takes the place of the one here, unless that is unsent (%s)', async (isUnsent, expected) => {
+  const { id } = await savedSearches.create('mine', '#work');
+  await synced(vault);
+  const body = (await serverBody<'search'>(vault, 'search', id))!;
+  if (isUnsent) await getDB().put(STORES.SAVED_SEARCHES, { ...(await getDB().get(STORES.SAVED_SEARCHES, id))!, needsSync: true });
+  await plant(sealed(vault.keys, searchBody({ ...body, name: 'theirs' })));
+  if (isUnsent) vault.server.before = async ({ path }) => path === '/api/v2/sync/push' ? json({}, 500) : undefined;
+  const outcome = await syncSealed(vault.account);
+  const stored = (await getDB().get(STORES.SAVED_SEARCHES, id))!;
+  expect(await cryptoService.decryptText(JSON.parse(stored.name), requireMasterKey())).toBe(expected);
+  expect(outcome.pulled).toBe(isUnsent ? 0 : 1);
+  // The same once more is nothing new
+  await plant(sealed(vault.keys, searchBody({ ...body, name: 'theirs' })));
+  if (!isUnsent) expect((await synced(vault)).pulled).toBe(0);
 });
 
 describe('a conflict that waits', () => {

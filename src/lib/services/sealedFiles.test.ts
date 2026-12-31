@@ -225,6 +225,17 @@ describe('a file whose upload ends without an answer about it', () => {
     expect(await lost(files[0].id)).toBe(1);
   });
 
+  it.each([[507, 1], [500, undefined], [503, undefined], [429, undefined]])('counts if the items are then answered with a %i or not: %s', async (status, expected) => {
+    const { files } = await noteWith('huge');
+    vault.server.before = async request => {
+      if (isPut(request)) throw new TypeError('Failed to fetch');
+      if (isPush(request)) return json(status === 507 ? { code: 'storage_quota_exceeded' } : {}, status);
+      return request.path === '/api/v2/sync/pull' ? json({}, 500) : undefined;
+    };
+    await syncSealed(vault.account);
+    expect(await lost(files[0].id)).toBe(expected);
+  });
+
   it('ends the files after two of them in a row, for the whole sync, and only the notes go on', async () => {
     const { note, files } = await noteWith('one', 'two', 'three');
     lose(files.map(({ id }) => id));

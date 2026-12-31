@@ -4,11 +4,23 @@ import type { ConflictData, SavedSearch } from '../types';
 import { STORES } from './db';
 import { decidePull } from './pullRules';
 import { changeAnyway, revise } from './recordChange';
-import type { DeletionBody, SearchBody } from './sealedBody';
-import { deletionFrom, searchFrom } from './sealedItems';
+import { asRead, RefusedBody, type DeletionBody, type SearchBody } from './sealedBody';
+import { bodyOfSearch, deletionFrom, searchFrom, UnwritableItem } from './sealedItems';
 import type { SealedRun } from './sealedRun';
 import { asRemote, asServers, change, putSearch, removeSearch, searchAsLocal, searchIn, type Change } from './sealedState';
 import { acceptedTokenOf } from './syncRepository';
+
+const contentsOf = ({ name, query, order, deleted, extra }: SearchBody) => JSON.stringify([name, query, order, deleted, extra]);
+
+/** Whether a search is what a body says, as every client reads it */
+async function isSame(run: SealedRun, search: SavedSearch, body: SearchBody): Promise<boolean> {
+  try {
+    return contentsOf(asRead(await bodyOfSearch(search, run.keys))) === contentsOf(body);
+  } catch (error) {
+    if (error instanceof UnwritableItem || error instanceof RefusedBody) return false;
+    throw error;
+  }
+}
 
 export async function applySearch(run: SealedRun, id: string, body: SearchBody | DeletionBody, { isAnswer = false } = {}): Promise<void> {
   const remote = asRemote(body);
@@ -17,7 +29,10 @@ export async function applySearch(run: SealedRun, id: string, body: SearchBody |
   await change(run, searchIn(id), async (held): Promise<Change | undefined> => {
     const local = await searchAsLocal(run.keys, held);
     const { search, deletion } = held;
-    if (local.state === 'live' && local.token === remote.token) return undefined;
+    const action = decidePull(local, remote);
+    // One from before there were tokens can differ under the same one
+    if (search && local.state === 'live' && local.token === remote.token
+      && (action !== 'take' || body.type !== 'search' || await isSame(run, search, body))) return undefined;
 
     const take = async (): Promise<Change | undefined> => {
       if (body.type !== 'search') return undefined;
@@ -38,7 +53,7 @@ export async function applySearch(run: SealedRun, id: string, body: SearchBody |
       return { write: tx => putSearch(tx, rebased), after: pushAgain };
     };
 
-    switch (decidePull(local, remote)) {
+    switch (action) {
       case 'report':
         return undefined; // Only for what didn't open
       case 'ignore':
