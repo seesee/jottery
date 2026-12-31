@@ -385,15 +385,16 @@ export async function readBody(
 /** A body of this device's as every client reads it. Throws as writeBody does */
 export const asRead = <Own extends NoteBody | VersionBody | SearchBody>(body: Own): Own => decode(body.type, writeBody(body)) as Own;
 
-/** Fields not known here, written back. They can't stand in for a known one that is absent */
+/**
+ * Sorted by name, as the TUI and iOS write them: docs/sealed-convert-fixture.json has the bytes.
+ * Fields not known here are written back. They can't stand in for a known one that is absent.
+ */
 function writeFields(fields: Fields, { extra, ...values }: Extra): Record<string, unknown> {
   const known = values as Record<string, unknown>;
   const unknown = Object.entries(extra).filter(([field]) => !Object.hasOwn(fields, field));
-  return {
-    // stringify leaves out what is undefined
-    ...Object.fromEntries(Object.keys(fields).map(field => [field, known[field]])),
-    ...Object.fromEntries(unknown),
-  };
+  // stringify leaves out what is undefined
+  const written = [...Object.keys(fields).map((field): [string, unknown] => [field, known[field]]), ...unknown];
+  return Object.fromEntries(written.sort(([a], [b]) => (a < b ? -1 : 1)));
 }
 
 /** Half a surrogate pair, which no client would read back, becomes U+FFFD */
