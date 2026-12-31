@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use super::device::{id, long_ago, Account, Device};
 use crate::backup::{create_backup, restore_backup, BackupData, RestoreKeys};
-use crate::change_tests::vault::token;
+use crate::change_tests::vault::{token, Vault};
 use crate::crypto::CryptoService;
 use crate::repository::note_version::VersionReason;
 use crate::repository::SavedSearchRepository;
@@ -22,9 +22,13 @@ fn back_up(device: &Device) -> Saved {
 }
 
 fn restore(device: &Device, saved: &Saved) {
+    restore_into(&device.vault.borrow(), device.key, saved);
+}
+
+fn restore_into(vault: &Vault, key: [u8; 32], saved: &Saved) {
     let mut keys = RestoreKeys::within(saved.key);
-    keys.vault_key = device.key;
-    let summary = restore_backup(device.vault.borrow().app.db.as_ref().unwrap(), &saved.data, &keys, None).unwrap();
+    keys.vault_key = key;
+    let summary = restore_backup(vault.app.db.as_ref().unwrap(), &saved.data, &keys, None).unwrap();
     assert_eq!(summary.failed, 0);
 }
 
@@ -238,4 +242,29 @@ fn a_restored_search_is_kept_only_if_it_is_later() {
     restore(&device, &saved);
     device.sync();
     assert!(device.search_names().is_empty());
+}
+
+/// At whatever point of a device's first pull a backup is restored, it says nothing of what the
+/// pull has brought already.
+#[test]
+fn a_restore_during_the_first_page_undoes_no_deletion() {
+    let (account, device) = with_notes(2);
+    let saved = std::rc::Rc::new(back_up(&device));
+    account.delete_there(&id(1));
+    for nth in 0..14 {
+        let other = account.device();
+        let (vault, key, mut passed, saved) = (other.vault.clone(), other.key, 0, saved.clone());
+        Device::at_points(move |_| {
+            if passed == nth {
+                restore_into(&vault.borrow(), key, &saved);
+            }
+            passed += 1;
+        });
+        other.sync();
+        Device::at_no_points();
+        other.sync();
+        assert!(account.is_gone("note", &id(1)), "at {nth}");
+        assert!(other.find(&id(1)).is_none_or(|note| note.deleted), "at {nth}");
+        assert_eq!(other.text(&id(2)), "As backed up");
+    }
 }

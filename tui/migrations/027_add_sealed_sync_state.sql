@@ -75,7 +75,9 @@ CREATE TABLE sealed_sync (
     key_id TEXT NOT NULL,
     cursor TEXT,
     last_full_pull TEXT,
-    pulling_all INTEGER NOT NULL DEFAULT 0
+    pulling_all INTEGER NOT NULL DEFAULT 0,
+    -- How many pulls from the beginning were begun, so that one at its first page notices another
+    full_pulls INTEGER NOT NULL DEFAULT 0
 );
 
 -- What the server sent that didn't open, or wasn't what it claimed to be. rev is its name for

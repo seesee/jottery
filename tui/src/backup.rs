@@ -2135,7 +2135,7 @@ mod tests {
 
         restore_with(&db, &backup, &password);
 
-        let expected = SealedDevice { cursor: None, is_pulling_all: true, ..device };
+        let expected = SealedDevice { cursor: None, is_pulling_all: true, full_pulls: 1, ..device };
         assert_eq!(repo.device().unwrap(), Some(expected));
         assert_eq!(repo.sync_key(&key).unwrap().unwrap(), sync_key);
     }

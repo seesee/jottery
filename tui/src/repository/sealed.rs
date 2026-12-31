@@ -67,6 +67,8 @@ pub struct SealedDevice {
     pub last_full_pull: Option<DateTime<Utc>>,
     /// Whether a pull from the beginning was begun, which goes on from the cursor
     pub is_pulling_all: bool,
+    /// How many of those were begun
+    pub full_pulls: i64,
 }
 
 /// A note or a search deleted for good on this device. Its row stays, sent or not, until
@@ -259,7 +261,7 @@ impl<'a> SealedSyncRepository<'a> {
     /// What this device knows about its account, or None if it hasn't joined.
     pub fn device(&self) -> Result<Option<SealedDevice>> {
         Ok(self.conn
-            .query_row("SELECT generation, key_id, cursor, last_full_pull, pulling_all FROM sealed_sync", [], |row| {
+            .query_row("SELECT generation, key_id, cursor, last_full_pull, pulling_all, full_pulls FROM sealed_sync", [], |row| {
                 Ok(SealedDevice {
                     generation: row.get::<_, i64>(0)?.try_into()
                         .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, 0))?,
@@ -267,6 +269,7 @@ impl<'a> SealedSyncRepository<'a> {
                     cursor: row.get(2)?,
                     last_full_pull: row.get::<_, Option<String>>(3)?.and_then(|text| text.parse().ok()),
                     is_pulling_all: row.get::<_, i32>(4)? != 0,
+                    full_pulls: row.get(5)?,
                 })
             })
             .optional()?)
@@ -312,7 +315,7 @@ impl<'a> SealedSyncRepository<'a> {
     /// Pull everything again from the beginning. What can't be verified is found again on the
     /// way, but for what the user chose to put this device's copy over.
     pub fn begin_full_pull(&self) -> Result<()> {
-        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1", [])?;
+        self.conn.execute("UPDATE sealed_sync SET cursor = NULL, pulling_all = 1, full_pulls = full_pulls + 1", [])?;
         self.conn.execute(
             "DELETE FROM unverified_items WHERE replaced = 0 AND reason NOT IN (?1, ?2)",
             params![NO_HEAD, CONTRADICTION],
@@ -595,6 +598,7 @@ mod tests {
             cursor: None,
             last_full_pull: None,
             is_pulling_all: false,
+            full_pulls: 0,
         });
     }
 

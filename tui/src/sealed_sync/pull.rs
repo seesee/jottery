@@ -33,32 +33,41 @@ fn items_at_most(remaining: u64) -> u64 {
     2 * remaining + 10_000
 }
 
-/// Where to go on from, and whether it's a pull from the beginning. That, once begun, goes on
-/// from its own cursor until it reaches the end.
-fn begin(run: &mut Run<'_>) -> Result<(String, bool)> {
+/// Where a pull goes on from
+struct Begun {
+    cursor: String,
+    /// It's one from the beginning. That, once begun, goes on from its own cursor until it
+    /// reaches the end.
+    is_whole: bool,
+    /// How many of those there have been, by which it's told from the next
+    full_pulls: i64,
+}
+
+fn begin(run: &mut Run<'_>) -> Result<Begun> {
     run.store(|run| {
         let device = run.sealed().device()?.ok_or(SyncStopped::from(StopReason::Left))?;
-        if std::mem::take(&mut run.is_full) {
+        let anew = |run: &mut Run<'_>| {
             run.sealed().begin_full_pull()?;
-            return Ok((String::new(), true));
+            Ok(Begun { cursor: String::new(), is_whole: true, full_pulls: device.full_pulls + 1 })
+        };
+        if std::mem::take(&mut run.is_full) {
+            return anew(run);
         }
-        let cursor = device.cursor.unwrap_or_default();
+        let cursor = device.cursor.clone().unwrap_or_default();
+        let full_pulls = device.full_pulls;
         match device.last_full_pull {
             // The clock may have been wrong then, or be now
             Some(last) if !device.is_pulling_all && (run.now() - last).abs() < chrono::Duration::days(DAYS_BETWEEN_FULL_PULLS) => {
-                Ok((cursor, false))
+                Ok(Begun { cursor, is_whole: false, full_pulls })
             }
-            Some(_) if !device.is_pulling_all => {
-                run.sealed().begin_full_pull()?;
-                Ok((String::new(), true))
-            }
-            _ => Ok((cursor, true)),
+            Some(_) if !device.is_pulling_all => anew(run),
+            _ => Ok(Begun { cursor, is_whole: true, full_pulls }),
         }
     })
 }
 
 pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> {
-    let (mut cursor, mut is_whole) = begin(run)?;
+    let Begun { mut cursor, mut is_whole, mut full_pulls } = begin(run)?;
     let mut followed = HashSet::new();
     let mut seen = 0;
     let mut limit = None;
@@ -82,7 +91,7 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
                 record_unreadable(run, item)?;
             }
             let device = run.sealed().device()?.ok_or(SyncStopped::from(StopReason::Left))?;
-            if device.cursor.unwrap_or_default() != cursor {
+            if device.full_pulls != full_pulls || device.cursor.unwrap_or_default() != cursor {
                 return Ok(false);
             }
             run.sealed().set_cursor(Some(&page.next_cursor))?;
@@ -104,7 +113,7 @@ pub fn pull(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()
         if !goes_on {
             // A restored backup has everything pulled from the beginning, also when it comes in
             // the middle of a pull
-            (cursor, is_whole) = begin(run)?;
+            Begun { cursor, is_whole, full_pulls } = begin(run)?;
             followed.clear();
             (seen, limit) = (0, None);
             continue;
