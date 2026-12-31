@@ -10,16 +10,19 @@ import { nodeCodec, testPng } from '../../../ink/src/testPng';
 import { attachmentRepository } from '../services/attachmentRepository';
 import { attachmentService } from '../services/attachmentService';
 import { newDrawingFile, loadDrawing, saveDrawing } from '../services/inkService';
+import { cryptoService } from '../services/crypto';
+import { getDB, STORES } from '../services/db';
 import { keyManager } from '../services/keyManager';
 import { noteRepository } from '../services/noteRepository';
 import { noteService } from '../services/noteService';
 import { versionRepository } from '../services/versionRepository';
-import { NoteChangedError } from '../errors';
+import { ApplicationLockedError, NoteChangedError } from '../errors';
 import { initTestDB, cleanupTestDB } from '../../test/db-utils';
 import { notes } from '../stores/appStore';
 import type { Attachment, DecryptedNote } from '../types';
 import { asOpened, createDrawingSaver, drawingErrorKey, insertAtPlace, OpenDrawing, PLACE } from './drawingFlow';
 import type { EditorHooks } from './drawingFlow';
+import { EditorSession, stateOf, type EditorState } from './editorSession';
 
 vi.mock('./inkRaster', () => ({ rasteriseInBrowser: async () => testPng(nodeCodec) }));
 
@@ -239,6 +242,79 @@ describe('saving a drawing', () => {
       content += ' typed';
       await noteService.lockNote(noteId);
       expect(await drawing.save(drawn())).toBe('newNote');
+    });
+
+    describe.each([
+      ['under the hash it had', undefined],
+      ['under another hash', 'another'],
+    ])('when the stored copy of the note can\'t be read any more, %s', (_hash, otherHash) => {
+      const readable = async () => (await noteService.getNotesForList()).filter(({ id }) => id !== noteId);
+
+      /** The canvas over an editor as it is in the app, and then a damaged row */
+      async function openAndSpoil() {
+        const drawing = await open();
+        const note = await stored();
+        let editor = stateOf(note);
+        const session = new EditorSession(note, { read: () => editor, write: state => { editor = state; } });
+        hooks.flush = vi.fn(async () => { await session.refresh(); });
+
+        const otherKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+        const row = (await noteRepository.getById(noteId))!;
+        await getDB().put(STORES.NOTES, {
+          ...row,
+          content: JSON.stringify(await cryptoService.encryptText('theirs', otherKey)),
+          contentHash: otherHash ?? row.contentHash,
+        });
+        return { drawing, change: (updates: Partial<typeof editor>) => { editor = { ...editor, ...updates }; } };
+      }
+
+      it.each<[string, Partial<EditorState>, string[]]>([
+        ['nothing typed', {}, []],
+        ['text typed', { content: 'typed' }, ['typed']],
+        ['only word wrap changed', { wordWrap: false }, []],
+        ['its text deleted', { content: '', attachments: [] }, []],
+      ])('goes into a note of its own, with %s', async (_what, updates, texts) => {
+        const { drawing, change } = await openAndSpoil();
+        const spoilt = await noteRepository.getById(noteId);
+        change(updates);
+
+        expect(await drawing.save(drawn())).toBe('newNote');
+
+        const drawings = async () => (await readable()).filter(({ content }) => !texts.includes(content));
+        const [made, ...more] = await drawings();
+        expect(more).toEqual([]);
+        expect(made.content).toBe(reference(made.attachments[0].id));
+        expect(await strokesOf(made.attachments[0])).toEqual([FIRST]);
+        expect(hooks.created).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: made.id }));
+        expect(await readable()).toHaveLength(1 + texts.length);
+        expect(await noteRepository.getById(noteId)).toEqual(spoilt);
+
+        // And stays there
+        expect(await drawing.save(drawn(SECOND))).toBe('same');
+        expect(await readable()).toHaveLength(1 + texts.length);
+        const [again] = await drawings();
+        expect(again.id).toBe(made.id);
+        expect(await strokesOf(again.attachments[0])).toEqual([SECOND]);
+        expect(await noteRepository.getById(noteId)).toEqual(spoilt);
+      });
+
+      it('has nothing to take back', async () => {
+        const { drawing } = await openAndSpoil();
+        const before = await noteRepository.getAll();
+        expect(await drawing.save(asOpened(drawn()))).toBe('same');
+        expect(await noteRepository.getAll()).toEqual(before);
+      });
+    });
+
+    it('stays on the canvas while the app is locked, which says nothing about the note', async () => {
+      const drawing = await open();
+      const masterKey = keyManager.getMasterKey()!;
+      vi.mocked(hooks.flush).mockResolvedValue();
+      keyManager.clearMasterKey();
+      await expect(drawing.save(drawn())).rejects.toBeInstanceOf(ApplicationLockedError);
+      keyManager.setMasterKey(masterKey);
+      expect(await drawing.save(drawn())).toBe('same');
+      expect(await otherNotes()).toEqual([]);
     });
 
     it('leaves no file behind if that note cannot be made', async () => {

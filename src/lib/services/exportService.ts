@@ -6,7 +6,7 @@ import type { EncryptionResult, ExportData, ExportNote, ExportAttachment, Note, 
 import { noteRepository } from './noteRepository';
 import { attachmentRepository } from './attachmentRepository';
 import { noteService } from './noteService';
-import { NoteReadOnlyError } from '../errors';
+import { NoteReadOnlyError, NoteUnreadableError } from '../errors';
 import { keyManager } from './keyManager';
 import { cryptoService, decryptStringArray } from './crypto';
 import { arrayBufferToBase64, base64ToArrayBuffer } from '../utils/base64';
@@ -290,7 +290,7 @@ export async function importNotes(
   }
 
   const totalNotes = data.notes.length;
-  /** Files of notes that were replaced */
+  /** Files of notes that were replaced, and of those that couldn't be stored */
   const freed: string[] = [];
 
   for (let i = 0; i < data.notes.length; i++) {
@@ -309,6 +309,7 @@ export async function importNotes(
       continue;
     }
 
+    const noteAttachments: Attachment[] = [];
     try {
       // Check if note already exists by ID
       const existingNote = exportNote.id ? await noteRepository.getById(exportNote.id) : null;
@@ -335,7 +336,6 @@ export async function importNotes(
       }
 
       // Process attachments: re-encrypt and store
-      const noteAttachments: Attachment[] = [];
       // Id in the file to id stored under, so the note's text can follow
       const attachmentIds = new Map<string, string>();
       if (exportNote.attachments && exportNote.attachments.length > 0) {
@@ -418,6 +418,13 @@ export async function importNotes(
       attachments += noteAttachments.length;
       exportNote.tags.forEach(tag => tags.add(tag));
     } catch (error) {
+      // Stored for a note that isn't
+      freed.push(...noteAttachments.map(({ id }) => id));
+      if (error instanceof NoteUnreadableError) {
+        errors.push(`Note ${i + 1} was not replaced: the copy that is here can't be read, and would be lost`);
+        onProgress?.(i + 1, totalNotes);
+        continue;
+      }
       if (error instanceof NoteReadOnlyError) {
         // Locked since it was looked at above
         skipped++;

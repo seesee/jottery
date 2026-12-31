@@ -265,4 +265,140 @@ struct JoinedRestoreTests {
         let stored = try #require(try device.stored(id))
         #expect(stored.contentHash == "hash" && stored.syncHash == "hash" && !stored.needsSync)
     }
+
+    /// An edit made here that no server has seen is nowhere else.
+    @Test func aRestoreKeepsTheUnsentTextThatItReplaces() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z")
+        try device.edit(id, "unsent")
+        let backup = try backup(id, "from the backup", chain: ["hash"], on: device)
+        #expect(try device.notes.restore([backup], key: key).restored == 1)
+        #expect(try device.text(id) == "from the backup")
+        #expect(try device.historyTexts(id) == ["here", "unsent"])
+        #expect(try device.history(id).last.map { $0.isDeviceLocal && $0.reason == "pre-overwrite" } == true)
+        #expect(try device.notes.restore([backup], key: key).keptNewer == 1)
+        #expect(try device.history(id).count == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func whatIsInHistoryAlreadyIsNotKeptTwice(isLocal: Bool) throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        if !isLocal { try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z") }
+        try device.versions.createVersion(from: #require(try device.stored(id)), reason: "sync")
+        #expect(try device.history(id).map(\.isDeviceLocal) == [isLocal])
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(try device.text(id) == "from the backup" && device.historyTexts(id) == ["here"])
+    }
+
+    /// Web clients of old put a version back without moving the hash on, and the server stored that.
+    @Test func anotherTextUnderAHashThatIsInHistoryIsKeptToo() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("first")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z")
+        var note = try #require(try device.stored(id))
+        try device.versions.createVersion(from: note, reason: "sync")
+        note.content = try ChangeVault.sealed("put back")
+        try device.notes.insertOrReplace(note)
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(try device.historyTexts(id).sorted() == ["first", "put back"])
+    }
+
+    /// So is another colour, which history shows.
+    @Test func anotherColourOfTheSameTextIsKept() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        var note = try #require(try device.stored(id))
+        try device.versions.createVersion(from: note, reason: "sync")
+        note.color = "red"
+        try device.notes.insertOrReplace(note)
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(Set(try device.history(id).map(\.color)) == [nil, "red"])
+    }
+
+    @Test func aNoteThatStaysGetsNoVersion() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        let old = try backup(id, "old", chain: ["hash"], at: "2020-01-01T00:00:00.000Z", on: device)
+        #expect(try device.notes.restore([old], key: key).keptNewer == 1)
+        #expect(try device.text(id) == "here" && device.history(id).isEmpty)
+    }
+
+    /// It has nothing to keep, and a version that can't be read would stop a change of the key.
+    @Test func aDamagedNoteIsReplacedWithNoVersion() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        var note = try #require(try device.stored(id))
+        note.content = "damaged"
+        try device.notes.insertOrReplace(note)
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        #expect(try device.text(id) == "from the backup" && device.history(id).isEmpty)
+    }
+
+    enum Damage: CaseIterable { case none, filename, attachmentExtra, extra, list }
+
+    /// The text can still be read, and is kept, but with no part that no key opens: the change of
+    /// key would stop at the version, long after the damaged note itself was replaced.
+    @Test(arguments: Damage.allCases)
+    func whatARestoreKeepsNeverStopsAChangeOfTheKey(damage: Damage) throws {
+        let device = try SealedDevice(joined: false)
+        let foreign = try TestCiphertext.foreign()
+        let known = try ExtraFields.seal(["reminder": .string("tomorrow")], key: key)
+        func file(_ name: String) throws -> AttachmentRef {
+            let id = UUID().uuidString.lowercased()
+            let filename = try CryptoService.serializeEncryptedJSON(CryptoService.encryptText(name, key: key))
+            return AttachmentRef(id: id, filename: filename, mimeType: "text/plain", size: 1, data: id, thumbnailData: nil, extra: known)
+        }
+        let whole = try file("whole.txt")
+        var damaged = try file("damaged.txt")
+        if damage == .filename { damaged.filename = foreign }
+        if damage == .attachmentExtra { damaged.extra = foreign }
+
+        let id = try device.note("here")
+        var note = try #require(try device.stored(id))
+        note.attachments = damage == .list ? "damaged" : String(decoding: try JSONEncoder().encode([whole, damaged]), as: UTF8.self)
+        note.extra = damage == .extra ? foreign : known
+        try device.notes.insertOrReplace(note)
+
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+
+        #expect(try device.historyTexts(id) == ["here"])
+        let kept = try #require(try device.history(id).first)
+        #expect(kept.extra == (damage == .extra ? nil : known))
+        let files = SyncService.decodeAttachments(kept.attachments)
+        let expected: [String: String?] = switch damage {
+        case .none, .extra: [whole.id: known, damaged.id: known]
+        case .attachmentExtra: [whole.id: known, damaged.id: nil]
+        case .filename: [whole.id: known]
+        case .list: [:]
+        }
+        #expect(Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0.extra) }) == expected)
+
+        try VaultReKeyService.reKey(
+            database: device.db, from: key, to: SymmetricKey(size: .bits256),
+            newMetadata: EncryptionMetadata(salt: "", iterations: 0, createdAt: "2026-01-01T00:00:00.000Z", algorithm: "AES-256-GCM")
+        )
+    }
+
+    /// Clients of old left out what they didn't know. That mustn't take the place of what says it.
+    @Test(arguments: [true, false], [true, false])
+    func aVersionThatSaysLessTakesNoPlace(lacksType: Bool, isInBackup: Bool) throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z")
+        var note = try #require(try device.stored(id))
+        (note.syntaxLanguage, note.wordWrap) = ("python", false)
+        try device.notes.insertOrReplace(note)
+        var poorer = NoteVersionRecord.from(note, reason: "sync")
+        if lacksType { poorer.syntaxLanguage = nil } else { poorer.wordWrap = nil }
+
+        if !isInBackup { try device.write { try poorer.insert($0) } }
+        #expect(try device.notes.restore([backup(id, "from the backup", chain: ["hash"], on: device)], key: key).restored == 1)
+        if isInBackup { try device.versions.restore(poorer, key: key) }
+
+        let history = try device.history(id)
+        #expect(history.contains { $0.syntaxLanguage == "python" && $0.wordWrap == false })
+        #expect(history.contains { $0.versionKey == poorer.versionKey })
+    }
 }

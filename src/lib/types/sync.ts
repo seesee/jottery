@@ -347,7 +347,7 @@ export interface SyncDeletion {
 
 // Note version for sync
 export interface SyncNoteVersion {
-  versionKey: string;        // `${noteId}:${version}`, or a UUID if it was made for sealed sync
+  versionKey: string;        // `${noteId}:${version}`. One with another key isn't sent
   noteId: string;
   version: number;
   createdAt: string;

@@ -652,7 +652,7 @@ enum BackupService {
                                versionIds.insert(id).inserted {
                                 version.versionKey = id
                             }
-                            try versionRepo.insertIfAbsent(version)
+                            try versionRepo.restore(version, key: currentKey)
                         } catch {
                             Log.debug("[Backup] Skipping version \(item.versionKey): \(error)")
                             result.skipped += 1

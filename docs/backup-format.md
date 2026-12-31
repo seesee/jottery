@@ -229,10 +229,12 @@ Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `
 `extra`.
 
 **`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
-the same `version`.** In a vault made for sealed sync neither need be so: a version can have
-a UUID for its key, and two devices can give one number. But released clients up to 1.6.2
-look a version up by that key when it is to be restored, and can't hold two with one number:
-web gives up the whole restore, and the TUI leaves one out. So a writer changes them in the
+the same `version`.** In a vault neither need be so: a version can have a UUID for its key,
+if it was made for sealed sync or, on web, by a JSON import that replaced the note, and two
+versions can then have one number ([which of an import's versions, and what that
+means](ARCHITECTURE.md#cross-client-rules)). But released clients up to 1.6.2 look a version
+up by that key when it is to be restored, and can't hold two with one number: web gives up
+the whole restore, and the TUI leaves one out. So a writer changes them in the
 backup, and leaves the vault as it is:
 
 - **`versionId`** (optional) is the key that the version has in the vault, if that isn't its
@@ -263,8 +265,8 @@ its number. It leaves those out of a backup.
 | Value | Written by | When |
 |---|---|---|
 | `sync` | iOS, TUI | The note was synced |
-| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time or restored. TUI: before an edit or a restore. iOS: before a note's first edit |
-| `pre-overwrite` | iOS | Before unsaved edits, an import, or the side kept in a conflict, replaced a copy, here or on the server |
+| `manual-sync` | Web, iOS, TUI | Web: a changed note was closed, or was about to be edited for the first time, restored, or replaced by a JSON import, or a JSON import had just put its contents in a note's place. TUI: before an edit or a restore. iOS: before a note's first edit |
+| `pre-overwrite` | iOS | Before unsaved edits, an import, a backup, or the side kept in a conflict, replaced a copy, here or on the server |
 | `pre-restore` | iOS | Before an earlier version was restored |
 | `pre-replace` | iOS | Before one of the note's attachments was replaced, or a drawing was added to it or taken out |
 | `sync-conflict-resolved` | iOS | A conflict was settled with the server's copy |
@@ -350,8 +352,8 @@ The clients restore differently, and this is intended:
   only frees space when a database is deleted, so web deletes first, which is why
   everything is checked before that happens.
 - **iOS merges** the backup into the vault it is unlocked into. A note the vault already
-  has is replaced only if the backup's copy is newer. The backup's password may differ
-  from the vault's.
+  has is replaced only if the backup's copy is newer, and what it held goes into its
+  history, unless that has it already. The backup's password may differ from the vault's.
 - **The TUI merges** too (`jottery restore-backup`): a note the vault lacks is added, and
   a note it already has is overwritten by the backup's copy. Notes the backup lacks stay.
 
