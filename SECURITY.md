@@ -290,6 +290,35 @@ The clients treat the server as untrusted for the content of notes, but not for 
 - **Keep access after a password change.** Changing the password re-wraps the master key but doesn't replace it, so anyone who already has the master key, or an old wrapped copy and the old password, can still read notes encrypted afterwards.
 - **Read the account password.** The server receives it at every sign-in, which is why it must differ from the notes password (see [Wrapped Key Security](#wrapped-key-security)).
 
+### Sealed Sync (Not Switched On)
+
+The clients and the server contain a second way to sync that closes most of the limits above. **It isn't switched on, so it protects nobody yet**: no released client uses it, nothing in the clients can join a sealed account, and a server lets no account in unless its operator sets `SEALED_SYNC`. Until then the list above is what holds. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#two-ways-to-sync) explains the two ways.
+
+**What it will protect, for an account that uses it:**
+
+- **Everything in a note is encrypted as one item**: text, tags, dates, flags, colour, language, and the names and types of its files. So are versions and saved searches. The server can no longer read or change any of these by themselves.
+- **An item is bound to what it is.** Its kind, id and revision are authenticated with it, and a file's id with the file. An item or file that was changed, or passed off as another, doesn't open, and the client keeps its own copy and records that it couldn't verify the server's.
+- **Only a deletion made by one of the account's devices deletes.** It is sealed like everything else.
+- **The server doesn't choose the salt** of the wrapped key. That is random, and the user id and the key's generation are authenticated with it.
+- **The key for the server's copy is separate** from the key of each device's own vault, so that it can be replaced without re-encrypting the devices. No client can replace it yet.
+
+So a server won't be able to make a device show, send or delete anything that no device of the account made. A device that was lost or stolen while it was in the account is still one of its devices: what it seals is genuine.
+
+#### What a Server Can Do That No Client Can See
+
+Sealing proves who made an item, not that it is the latest one, or that it is all there is. A malicious or compromised server will still be able to:
+
+- **Withhold.** It can leave out a change, a file or everything, and the device believes that it is up to date. Clients pull everything again every 30 days, which finds what was left out, but not if the server leaves it out then too.
+- **Stay behind.** It can serve only states that it once had. A device that has seen a newer one doesn't go back, but a new device, or one that was away for long, takes the old state for the current one.
+- **Say that it took what it threw away.** The device marks the item as sent. A note that the server still has in an older state is sent again after the next full pull. A new note is sent again only when it is changed, and a version never. Until then the only copy is on that device.
+- **Serve devices differently.** Each sees something consistent. They find out only if one of them gets a state that the other made.
+- **Delete everything.** The devices keep what they hold. What only the server had is lost.
+- **Refuse or stall.** That shows, but not whether it is ill will or a fault. A server can also have a device fetch up to 100 MB for a file that never ends, at each sync.
+- **Fill storage with records.** A device records each item that it couldn't verify, and one genuine deletion sent under 10,000 ids leaves 10,000 records. Nothing limits them until the next full pull, which clears them.
+- **See** ids, kinds, sizes and times of arrival, which versions and files belong to which note, which items are deleted for good, and which revision follows which. Account email, device names, and inbox items until they are accepted, are plaintext as they are today.
+
+Two more limits stay as they are. The web client's own code comes from the server, so a web user has to trust it. And someone who has a device's storage and its old password can still open that device's vault.
+
 ## Cryptographic Details
 
 ### Algorithms
