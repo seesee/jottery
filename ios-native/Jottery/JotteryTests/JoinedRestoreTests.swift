@@ -360,6 +360,26 @@ struct JoinedRestoreTests {
         #expect(stored.contentHash == "hash" && stored.syncHash == "hash" && !stored.needsSync)
     }
 
+    /// Two devices can go on from the same number, each by itself. The backup's version is no less a
+    /// text of this note for it.
+    @Test func aVersionWhoseNumberIsTakenIsStoredBeforeJoiningToo() throws {
+        let device = try SealedDevice(joined: false)
+        let id = try device.note("here")
+        try device.notes.markSynced(id: id, syncedAt: "2026-05-01T10:00:00.000Z", serverVersion: 3)
+        try device.versions.createVersion(from: #require(try device.stored(id)), reason: "sync")
+        let held = try #require(try device.history(id).first)
+        #expect(held.versionKey == "\(id):3")
+        var backedUp = held
+        (backedUp.content, backedUp.contentHash, backedUp.createdAt) =
+            (try ChangeVault.sealed("another state"), "another", "2026-01-01T00:00:00.000Z")
+        for _ in 0..<2 { try device.versions.restore(backedUp, key: key) }
+        try device.versions.restore(held, key: key)
+        #expect(try device.historyTexts(id) == ["another state", "here"])
+        // Today's sync knows a version by its number, so this one waits
+        #expect(try device.versions.getVersionsToPush(noteId: id).map(\.versionKey) == [held.versionKey])
+        #expect(try device.history(id).allSatisfy { !$0.isDeviceLocal })
+    }
+
     /// An edit made here that no server has seen is nowhere else.
     @Test func aRestoreKeepsTheUnsentTextThatItReplaces() throws {
         let device = try SealedDevice(joined: false)

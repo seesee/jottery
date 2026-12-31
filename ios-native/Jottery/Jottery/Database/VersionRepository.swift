@@ -175,7 +175,16 @@ struct VersionRepository: Sendable {
     func restore(_ record: NoteVersionRecord, key: SymmetricKey) throws {
         try db.dbPool.write { db in
             if try SyncRepository.isJoined(in: db) { return try JoinedRestore(key: nil, db: db).restore(record) }
-            guard try !NoteVersionRecord.exists(db, key: record.versionKey) else { return }
+            var record = record
+            if try NoteVersionRecord.exists(db, key: record.versionKey) {
+                // Two devices can each have gone on from one number. Another state is stored under an id of its
+                // own, once
+                let history = try NoteVersionRecord
+                    .filter(Column("note_id") == record.noteId).filter(sql: "NOT \(NoteVersionRecord.isDeviceLocalSQL)")
+                    .fetchAll(db)
+                guard !history.contains(where: { BodyComparison(key: key).isSame($0, as: record) }) else { return }
+                record.versionKey = CryptoService.generateUUID()
+            }
             if let hash = record.contentHash?.nonEmpty {
                 let kept = try NoteVersionRecord
                     .filter(Column("note_id") == record.noteId && Column("content_hash") == hash)

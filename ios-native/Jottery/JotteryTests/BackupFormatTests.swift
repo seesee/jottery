@@ -501,7 +501,8 @@ struct BackupFormatTests {
         #expect(try target.attachmentRepo?.listBlobIds() == [shared.data])
     }
 
-    /// Numbers aren't unique across clients, so the same key can hold another state.
+    /// Numbers aren't unique across clients, so the same key can hold another state. The backup's is then
+    /// stored under another.
     @Test func aRestoreKeepsAVersionAlreadyHereAndAddsTheOnesThatArent() async throws {
         let state = try await makeVault()
         let note = try #require(try state.createNote(content: "Y"))
@@ -533,7 +534,9 @@ struct BackupFormatTests {
         let contents = try versionRepo.getVersions(noteId: note.id).map {
             try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0.content), key: key)
         }
-        #expect(contents == ["X", "second"])
+        #expect(contents == ["X", "Y", "second"])
+        #expect(try restore(url, into: state).skipped == 0)
+        #expect(try versionRepo.getVersions(noteId: note.id).count == 3)
     }
 
     // MARK: - Streaming
