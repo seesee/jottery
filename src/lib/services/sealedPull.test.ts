@@ -475,6 +475,14 @@ describe('a deletion that comes', () => {
     expect(await getDB().count(STORES.NOTES)).toBe(6);
   });
 
+  it.each([[60, 0, 15, 0], [61, 0, 16, 16], [60, 60, 16, 16]])('may be a quarter of the notes that aren\'t in the bin (%i, %i in the bin, %i deleted: %i held)', async (live, binned, deleted, held) => {
+    const [note] = await shared('one of many');
+    const chain = note.hashChain!;
+    for (let n = 1; n < live + binned; n++) await getDB().put(STORES.NOTES, { ...note, id: ID(100 + n), deleted: n >= live });
+    for (let n = 1; n <= deleted; n++) await plant(sealedDeletion(vault.keys, ID(100 + n), [token(`gone ${n}`), ...chain]));
+    expect(await synced(vault)).toMatchObject({ heldDeletions: held });
+  });
+
   it('of what is in the bin here doesn\'t count', async () => {
     const notes = await shared(...Array.from({ length: 12 }, (_, n) => `note ${n}`));
     for (const { id } of notes) await noteService.deleteNote(id);
