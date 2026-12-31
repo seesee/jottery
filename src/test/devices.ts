@@ -294,9 +294,12 @@ export class Household {
     restore: () => this.to(() => this.one(({ deleted }) => deleted), 'restores', id => noteService.restoreNote(id)),
     purge: () => this.to(() => this.one(({ deleted }) => deleted), 'deletes for good', id => this.purge([id], () => noteService.permanentlyDeleteNote(id))),
     duplicate: () => this.to(this.live, 'duplicates', async id => {
-      const lacking = await this.lackingFilesOf(id);
-      if (lacking === 0) await noteService.duplicateNote(id);
-      else await noteService.duplicateNote(id).then(() => { throw new Error('a note was duplicated without its files'); }, () => this.say('can\'t, as a file of it is still to come'));
+      // One that is still to come is fetched for it, or it isn't made at all
+      const isLacking = await this.isLackingFiles(id);
+      await noteService.duplicateNote(id).catch(error => {
+        if (!isLacking) throw error;
+        this.say('can\'t, as a file of it is still to come');
+      });
     }),
     goBack: async () => {
       const note = await this.editable();
@@ -430,9 +433,9 @@ export class Household {
     await this.follow();
   }
 
-  private async lackingFilesOf(id: string): Promise<number> {
-    const { attachments } = (await getDB().get(STORES.NOTES, id) as Note);
-    return (await Promise.all(attachments.map(({ data }) => getDB().getKey(STORES.ATTACHMENTS, data)))).filter(key => key === undefined).length;
+  private async isLackingFiles(id: string): Promise<boolean> {
+    const { stored } = await this.files();
+    return ((await getDB().get(STORES.NOTES, id)) as Note).attachments.some(({ data }) => !stored.has(data));
   }
 
   /** Several of the notes in the list */
