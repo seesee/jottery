@@ -1882,6 +1882,29 @@ fn run() -> Result<()> {
         info!("Auto-unlock successful");
     }
 
+    let ended = run_until_quit(&mut tui, &mut app);
+
+    // Ctrl+C and the other keys have saved what was typed. A signal hasn't, nor an error, which
+    // is what a terminal that has gone away gives
+    let told = app.save_before_ending();
+    let restored = tui.exit();
+    if let Some(told) = told {
+        // `errln!` panics if the terminal is what has gone
+        let _ = writeln!(io::stderr(), "⚠ {}", terminal_text::for_stderr(&told));
+    }
+    if let Some(signal) = secure_temp::ended_by() {
+        secure_temp::remove_everything();
+        std::process::exit(128 + signal);
+    }
+    ended?;
+    restored?;
+    app.wait_for_sync(std::time::Duration::from_secs(5));
+
+    Ok(())
+}
+
+/// Show the app and give it its events, until the user quits or a signal asks it to end.
+fn run_until_quit(tui: &mut Tui, app: &mut App) -> Result<()> {
     // Event handler
     let events = EventHandler::default();
 
@@ -1894,7 +1917,7 @@ fn run() -> Result<()> {
     let mut needs_draw = true;
 
     // Main loop
-    while !app.should_quit() {
+    while !app.should_quit() && secure_temp::ended_by().is_none() {
         // Force full redraw when the app state variant changes (e.g., Locked→NoteList,
         // NoteList→Settings). This works around terminals that leave stale characters
         // or spacing artifacts across screen transitions.
@@ -1943,10 +1966,6 @@ fn run() -> Result<()> {
             }
         }
     }
-
-    // Clean exit
-    tui.exit()?;
-    app.wait_for_sync(std::time::Duration::from_secs(5));
 
     Ok(())
 }

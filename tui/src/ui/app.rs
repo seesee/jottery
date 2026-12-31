@@ -525,22 +525,41 @@ impl App {
         }
     }
 
+    /// Save what was typed in a note that is open, whatever covers it, as the user isn't there
+    /// to do it. Returns what they are to know of it.
+    fn save_open_note(&mut self) -> Option<String> {
+        if !self.state.is_note_open() {
+            return None;
+        }
+        let open = self.editing_note_id.clone();
+        match crate::ui::operations::notes::save_note(self) {
+            // It went into a new note
+            Ok(()) if open.is_some() && self.editing_note_id != open => self.error.take(),
+            Ok(()) => None,
+            Err(e) => {
+                self.debug_log(&format!("Could not save the open note: {}", e));
+                Some(t!("note.save_failed", error = e.to_string()).to_string())
+            }
+        }
+    }
+
+    /// Save what was typed as the program ends for another reason than a key: a signal, or a
+    /// terminal that is gone.
+    pub fn save_before_ending(&mut self) -> Option<String> {
+        let gate = self.sync_gate.clone();
+        let _held = gate.hold();
+        crate::ui::operations::sync::absorb_sync_changes(self);
+
+        self.save_open_note()
+    }
+
     /// Lock the vault, keeping nothing of it in memory.
     ///
     /// Text that hasn't been saved yet is saved first, or the lock would lose it.
     /// Anything held as a plain String is wiped, since dropping it would leave the
     /// bytes behind. Unlocking starts over from the database.
     pub fn lock(&mut self) {
-        let mut told = None;
-        if matches!(self.state, AppState::NoteView) {
-            let open = self.editing_note_id.clone();
-            match crate::ui::operations::notes::save_note(self) {
-                // It went into a new note, which the user is to know after the lock as well
-                Ok(()) if open.is_some() && self.editing_note_id != open => told = self.error.take(),
-                Ok(()) => {}
-                Err(e) => self.debug_log(&format!("Lock - Could not save the open note: {}", e)),
-            }
-        }
+        let told = self.save_open_note();
         self.wipe_opened_note();
 
         crate::ui::operations::sync::cancel_background_sync(self);
@@ -710,9 +729,11 @@ impl App {
         // The terminal is in raw mode, so this arrives as a key rather than a signal.
         // It means the same in every screen, and it isn't text for a prompt.
         if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            if matches!(self.state, AppState::NoteView) {
+            if self.state.is_note_open() {
                 if let Err(e) = crate::ui::operations::notes::save_note(self) {
                     self.error = Some(t!("note.save_failed", error = e.to_string()).to_string());
+                    // Where the message is seen, and the text
+                    self.state = AppState::NoteView;
                     return Ok(());
                 }
             }
@@ -1167,7 +1188,7 @@ impl App {
     /// Whether the user has a note open, whose text is in a buffer rather than the
     /// database. A sync that starts now could change the note under them.
     pub(crate) fn is_editing(&self) -> bool {
-        matches!(self.state, AppState::NoteView) || self.editing_note_id.is_some()
+        self.state.is_note_open() || self.editing_note_id.is_some()
     }
 
     /// Wait a moment for a background sync on the way out, so that what was saved last
