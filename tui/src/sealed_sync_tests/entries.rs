@@ -352,3 +352,34 @@ fn a_restored_note_leaves_what_was_unsent_in_the_history() {
     other.sync();
     assert!(other.history_texts(&id(1)).contains("And not sent"));
 }
+
+/// What the history keeps is more than text and tags.
+#[test]
+fn whatever_differs_in_a_note_that_a_restore_replaces_goes_into_its_history() {
+    use crate::backup::{create_backup, restore_backup, RestoreKeys};
+    let account = Account::new();
+    let device = account.device();
+    for number in 1..=4 {
+        device.write(&id(number), "As backed up");
+    }
+    device.sync();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
+    let file = device.attach(&id(1), "only here");
+    device.act(|vault| {
+        vault.change(&id(2), |note| note.color = Some("red".to_string()));
+        vault.change(&id(3), |note| note.word_wrap = !note.word_wrap);
+        // The history has nothing of this one
+        vault.change(&id(4), |note| note.pinned = true);
+    });
+    let wrap = device.note(&id(3)).word_wrap;
+    restore_backup(device.vault.borrow().app.db.as_ref().unwrap(), &backup, &RestoreKeys::within(device.key), None).unwrap();
+
+    let kept = |number: u32| device.history(&id(number)).into_iter().next().unwrap();
+    assert_eq!(kept(1).attachments[0].id, file);
+    assert_eq!(kept(2).color.as_deref(), Some("red"));
+    assert_eq!(kept(3).word_wrap, Some(wrap));
+    assert!(device.history(&id(4)).is_empty());
+    device.sync();
+    assert_eq!(account.blobs(), 1);
+}

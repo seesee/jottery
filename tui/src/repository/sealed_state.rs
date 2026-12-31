@@ -369,7 +369,7 @@ impl NoteRepository<'_> {
     /// into its history.
     pub fn keep_what_is_replaced(&self, by: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
         let held = self.held(&by.id, key)?;
-        let is_same = held.note.as_ref().is_some_and(|note| note.content == by.content && note.tags == by.tags);
+        let is_same = held.note.as_ref().is_some_and(|note| super::change::has_same_contents(note, by));
         if held.row.is_some() && (held.is_unsent || held.is_deleted_elsewhere) && !is_same {
             self.keep_in_history(&held, &by.id, KeptFor::All, now, key)?;
         }

@@ -94,23 +94,29 @@ pub(super) fn has_same_files(one: &[Attachment], other: &[Attachment]) -> bool {
     files(one).eq(files(other))
 }
 
+/// Whether two states of a note are the same in everything that its history keeps, so that
+/// nothing is lost with one of them.
+pub(super) fn has_same_contents(one: &Note, other: &Note) -> bool {
+    one.content == other.content
+        && one.tags == other.tags
+        && has_same_files(&one.attachments, &other.attachments)
+        && one.word_wrap == other.word_wrap
+        && one.syntax_name() == other.syntax_name()
+        && one.color == other.color
+        && one.extra.of_present(&one.attachments) == other.extra.of_present(&other.attachments)
+}
+
 /// Whether the sealed bodies of two states of a note would say the same. When it was
 /// changed, its number and its hashes don't count: they follow from a change. Neither does
 /// the preview, which is each device's own.
 fn is_same_state(one: &Note, other: &Note) -> bool {
     one.id == other.id
         && one.created_at == other.created_at
-        && one.content == other.content
-        && one.tags == other.tags
-        && has_same_files(&one.attachments, &other.attachments)
+        && has_same_contents(one, other)
         && one.pinned == other.pinned
         && (one.archived, one.archived_at) == (other.archived, other.archived_at)
         && (one.locked, one.locked_at) == (other.locked, other.locked_at)
         && (one.deleted, one.deleted_at) == (other.deleted, other.deleted_at)
-        && one.word_wrap == other.word_wrap
-        && one.syntax_name() == other.syntax_name()
-        && one.color == other.color
-        && one.extra.of_present(&one.attachments) == other.extra.of_present(&other.attachments)
 }
 
 /// A conflict's other side, decrypted.
