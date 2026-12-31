@@ -234,4 +234,57 @@ struct SealedSyncFileTests {
         try await device.synced()
         #expect(puts(of: file.id, device) == 0)
     }
+
+    /// The version can go to other devices, and then somebody deletes the note, and with it the only copy.
+    @Test func aVersionOfANoteThatWaitsTakesItsFileAlong() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        try other.edit(id, "theirs")
+        try await other.synced()
+        try device.edit(id, "mine")
+        try await device.synced()
+        let file = try device.file("a file")
+        try set([file], on: id, device)
+        try device.write { try VersionRepository.createVersion(from: NoteRecord.fetchOne($0, key: id)!, reason: "sync", key: key, in: $0) }
+        try set([], on: id, device)
+        #expect(try device.conflict(id) != nil)
+        // It doesn't fit, which doesn't keep the version back
+        device.server.change { $0.before = { $0.method == "PUT" ? FakeSealedServer.refuse(413) : nil } }
+        #expect(try await device.synced().heldBack.map(\.id) == [file.id])
+        #expect(try device.history(id).allSatisfy(\.sent))
+        device.server.change { $0.before = { _ in nil } }
+        device.clock.pass(days: 1.1)
+        try await device.synced()
+        #expect(device.server.vault(of: device.account).blobs[file.id] != nil)
+    }
+
+    /// Nor do the versions go then, until the user has chosen.
+    @Test func theFilesOfVersionsWaitWhileTheOtherSideIsADeletion() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("first")
+        try await device.synced()
+        let other = try device.another()
+        try await other.synced()
+        try other.edit(id, "theirs")
+        try await other.synced()
+        try device.edit(id, "mine")
+        try await device.synced()
+        try other.notes.permanentlyDelete(id: id, key: key)
+        try await other.synced()
+        try await device.synced()
+        #expect(try device.conflict(id)?.serverDeletedForGoodAt != nil)
+        let file = try device.file("a file")
+        try set([file], on: id, device)
+        try device.write { try VersionRepository.createVersion(from: NoteRecord.fetchOne($0, key: id)!, reason: "sync", key: key, in: $0) }
+        try set([], on: id, device)
+        try await device.synced()
+        #expect(puts(of: file.id, device) == 0)
+        #expect(try device.fileText(file) == "a file")
+        _ = try await device.service.resolveConflict(noteId: id, strategy: .keepLocal)
+        try await device.synced()
+        #expect(device.server.vault(of: device.account).blobs[file.id] != nil)
+    }
 }

@@ -17,7 +17,7 @@ extension SealedSync {
 
     /// Send every file that the server isn't known to have.
     func sendFiles() async throws {
-        try await send(try store.read(Self.filesToSend).filter { !$0.isUploaded })
+        try await send(try store.read(filesToSend).filter { !$0.isUploaded })
     }
 
     /// Send the files that the answers to a push have named, whatever was known of them before.
@@ -25,7 +25,7 @@ extension SealedSync {
         let (missing, again) = (missingFiles, toAskAgain)
         (missingFiles, toAskAgain) = ([], [])
         guard !missing.isEmpty else { return }
-        let sent = try await send(try store.read(Self.filesToSend).filter { missing.contains($0.id) })
+        let sent = try await send(try store.read(filesToSend).filter { missing.contains($0.id) })
         guard !again.isEmpty, !sent.isSetBack else { return }
         if sent.count > 0 {
             // Those that are pushed again say what else is missing
@@ -68,19 +68,20 @@ extension SealedSync {
     }
 
     /// The files on this device that belong on the server, because a note or a version there
-    /// names them, or is to.
-    private static func filesToSend(_ db: Database) throws -> [File] {
-        let belongsThere = """
-            NOT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = notes.id AND conflict_data IS NOT NULL)
-            AND NOT (deleted_elsewhere = 1 AND NOT \(NoteRepository.isUnsentSQL))
-            """
+    /// names them, or is to. A note that waits in a conflict isn't sent, but its versions are, unless
+    /// the other side is a deletion.
+    private func filesToSend(_ db: Database) throws -> [File] {
+        let isHeld = "(deleted_elsewhere = 1 AND NOT \(NoteRepository.isUnsentSQL))"
+        let waiting = try String.fetchAll(db, sql: "SELECT note_id FROM note_sync_metadata WHERE conflict_data IS NOT NULL")
+        let deleted = try waiting.filter { try ConflictRepository.stored(noteId: $0, key: key, in: db)?.serverDeletedForGoodAt != nil }
         let lists = try String.fetchAll(db, sql: """
-            SELECT attachments FROM notes WHERE attachments != '[]' AND \(belongsThere)
-            """) + String.fetchAll(db, sql: """
-            SELECT attachments FROM note_versions
+            SELECT attachments FROM notes WHERE attachments != '[]' AND NOT \(isHeld)
+                AND NOT EXISTS (SELECT 1 FROM note_sync_metadata WHERE note_id = notes.id AND conflict_data IS NOT NULL)
+            """) + Row.fetchAll(db, sql: """
+            SELECT note_id, attachments FROM note_versions
             WHERE attachments != '[]' AND NOT \(NoteVersionRecord.isDeviceLocalSQL)
-                AND note_id IN (SELECT id FROM notes WHERE \(belongsThere))
-            """)
+                AND note_id IN (SELECT id FROM notes WHERE NOT \(isHeld))
+            """).filter { !deleted.contains($0["note_id"]) }.map { $0["attachments"] }
         let uploaded = Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT id, uploaded FROM attachments").map {
             ($0["id"] as String, $0["uploaded"] as Int == 1)
         })
