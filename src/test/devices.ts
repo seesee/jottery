@@ -483,7 +483,9 @@ export class Household {
     const gone = [];
     for (const id of ids) if (await getDB().getKey(STORES.NOTES, id) === undefined) gone.push(id);
     if (gone.length < ids.length) throw new Error('a note is still there after it was deleted for good');
-    for (const typed of this.typed) if (seen.includes(typed.mark)) typed.isDeleted = true;
+    // A copy, a combined note or an open editor can have a text of it too, and nobody deleted that
+    const left = [...(await this.textsHere()).map(({ text }) => text), this.device.editor?.held.content].join('\n');
+    for (const typed of this.typed) if (seen.includes(typed.mark) && !left.includes(typed.mark)) typed.isDeleted = true;
     ids.forEach(id => { this.deleted.add(id); this.device.deleted.add(id); });
   }
 
@@ -516,13 +518,17 @@ export class Household {
         const old = await getDB().get(STORES.NOTES, noteId) as Note | undefined;
         Household.count(`typed on in a new note, as the other was ${old ? 'locked or archived' : 'deleted'}`);
       }
-      if (!points.isClosed && !editor.session.hasUnsaved) {
-        for (const typed of editor.fresh) if (editor.held.content.includes(typed.mark)) typed.isSaved = true;
-      }
+      this.noteSaved(editor);
     } finally {
       editor.isSaving = false;
     }
   });
+
+  /** After a save that wasn't cut short: from here on, closing the app is no excuse for what the editor holds */
+  private noteSaved({ session, held, fresh }: Editor): void {
+    if (points.isClosed || session.hasUnsaved) return;
+    for (const typed of fresh) if (held.content.includes(typed.mark)) typed.isSaved = true;
+  }
 
   /** The lines of its pages stay, and the text is another */
   private async type(editor: Editor, saves: number): Promise<void> {
@@ -547,10 +553,10 @@ export class Household {
   }
 
   /** Why no version was made of a text by now. No reason, and it has to be somewhere */
-  private whyWithoutVersion({ mark, isImported, isCutOff }: Typed): Typed['overLater'] {
+  private whyWithoutVersion({ mark, by, isImported, isCutOff }: Typed): Typed['overLater'] {
     if (isImported) return 'an import';
     if (isCutOff) return 'a sitting that the app ended';
-    const isOpenElsewhere = this.devices.some(({ editor }) => editor !== this.device.editor && editor?.held.content.includes(mark));
+    const isOpenElsewhere = this.devices.some(({ name, editor }) => name === by && editor !== this.device.editor && editor?.held.content.includes(mark));
     return isOpenElsewhere ? 'another device\'s sitting' : undefined;
   }
 
@@ -569,8 +575,10 @@ export class Household {
     const { editor } = this.device;
     if (!editor) return;
     const isThere = await noteService.getNote(editor.session.noteId);
-    if (isThere && !isThere.deleted && !isThere.locked && !isThere.archived) await editor.queue(() => editor.session.refresh());
-    else await this.leaveEditor();
+    if (isThere && !isThere.deleted && !isThere.locked && !isThere.archived) {
+      await editor.queue(() => editor.session.refresh());
+      this.noteSaved(editor); // It saves what is unsaved first
+    } else await this.leaveEditor();
   }
 
   async leaveEditor(): Promise<void> {
