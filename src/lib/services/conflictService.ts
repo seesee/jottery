@@ -346,7 +346,10 @@ async function saveResolution(
       }, `note:${noteId}`);
       return true;
     });
-    if (saved) return;
+    if (!saved) continue;
+    // Either side may have had files that neither the note nor its history has now, nor a copy, which gets its own
+    if (joined) await deleteUnreferencedAttachments([...read.attachments, ...(conflict?.serverAttachments ?? [])].map(({ id }) => id));
+    return;
   }
 }
 
@@ -669,9 +672,6 @@ async function keepBothInOne(noteId: string, side: string | undefined, key: Cryp
   }
 
   if (!made) return noteId;
-
-  // The copy has files of its own, so those that came with the server's side may be nobody's now
-  await deleteUnreferencedAttachments((made.from.serverAttachments as Attachment[]).map(({ id }) => id));
 
   // Notify backup scheduler of note creation (fire and forget)
   backupSchedulerService.onNoteUpdated().catch(() => {});

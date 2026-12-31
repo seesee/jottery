@@ -169,7 +169,9 @@ describe('a conflict with a deletion', () => {
       expect(contents(note)).toEqual(contents(was));
       expect(note).toMatchObject({ deleted: false, needsSync: true, parentHash: 'deletion' });
       expect(note.hashChain).toEqual([note.contentHash, ...DELETION.serverHashChain!]);
-      expect(await counts()).toEqual(before);
+      // What the note was at the server before it was deleted there had a file, which is nobody's now
+      const [notes, versions, files] = before;
+      expect(await counts()).toEqual([notes, versions, given.holds === 'the last copy' ? files - 1 : files]);
       if (made !== undefined) expect(made).toBe(MAIN);
     });
 

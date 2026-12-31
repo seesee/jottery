@@ -9,7 +9,7 @@ import { getSent } from '../../test/sealedRecords';
 import { arrivedAttachments, settings } from '../stores/appStore';
 import type { Attachment, Note, NoteVersion } from '../types';
 import { attachmentService } from './attachmentService';
-import { resolveKeepBoth } from './conflictService';
+import { resolveKeepBoth, resolveKeepMine, resolveKeepServer } from './conflictService';
 import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import { sealFile } from './sealedItems';
@@ -583,6 +583,21 @@ describe('files that come down', () => {
       expect(outcome.hasPulled).toBeFalsy();
       expect(await isHere(taken)).toEqual([true]);
     });
+  });
+
+  it.each([['mine', resolveKeepMine], ['the deletion', resolveKeepServer]])('for the server\'s side of a conflict go when that was deleted since, and %s is kept', async (_, settle) => {
+    const { note, files: [own] } = await noteWith('own');
+    await synced(vault);
+    const attachment = await file('theirs');
+    await onlyThere(attachment);
+    const chain = [token('theirs'), note.contentHash!];
+    vault.server.plant(vault.account, await sealed(vault.keys, noteBody({ id: note.id, content: 'with files', attachments: [inBody(own), inBody(attachment)], hashChain: chain })));
+    await noteService.updateNote(note.id, { content: 'mine' });
+    expect((await synced(vault)).conflictNoteIds).toEqual([note.id]);
+    vault.server.plant(vault.account, await sealedDeletion(vault.keys, note.id, [token('gone'), ...chain]));
+    await synced(vault);
+    await settle(note.id);
+    expect(await getDB().getAllKeys(STORES.ATTACHMENTS)).toEqual([own.id]);
   });
 
   it('for the server\'s side of a conflict go with the note when that is deleted for good', async () => {
