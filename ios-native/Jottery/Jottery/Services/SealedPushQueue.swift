@@ -57,12 +57,10 @@ final class SealedPushQueue: Sequence, Sendable {
     private let items: SealedItems
     /// Not to be sent again in this sync.
     private let givenUp: Set<ItemKey>
-    let isOfDeletions: Bool
 
     init(_ steps: [Step], store: SealedStore, items: SealedItems, givenUp: Set<ItemKey>) {
         state = OSAllocatedUnfairLock(initialState: State(steps: steps.reversed()))
         (self.store, self.items, self.givenUp) = (store, items, givenUp)
-        isOfDeletions = if case .deletion? = steps.first { true } else { false }
     }
 
     func makeIterator() -> AnyIterator<OutgoingItem> { AnyIterator { self.next() } }

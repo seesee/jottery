@@ -145,6 +145,17 @@ struct SealedSyncGoesOnTests {
         #expect(try device.textOnServer(id) == "good" && Set(outcome.heldBack.map(\.id)) == Set(gone))
     }
 
+    /// But it isn't sent everything there is, one item after another, to be told that each is bad.
+    @Test func nothingMoreIsSentToAServerThatTakesNothing() async throws {
+        let device = try SealedDevice()
+        let ids = try (0..<6).map { try device.note("\($0)" + String(repeating: "x", count: 2_000_000)) }
+        device.server.change { $0.isBad = { _ in true } }
+        var outcome: SealedSyncOutcome?
+        let sent = try await device.pushed { outcome = try await device.syncing() }
+        #expect(outcome?.stop == .unreadableReply)
+        #expect(sent.contains("note \(ids[0])") && !sent.contains("note \(ids[5])"))
+    }
+
     /// The first request decides, and all of it: what comes after the bad ones may be good.
     @Test func aRequestThatStartsWithBadItemsIsJudgedWhole() async throws {
         let device = try SealedDevice()

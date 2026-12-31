@@ -155,7 +155,7 @@ extension SealedSync {
         toAskAgain += again
         missingFiles.formUnion(answer.missingBlobs)
         accuse(accused)
-        queue.pause(!queue.isOfDeletions && self.accused.count > 1 && !hasServerTakenAny)
+        queue.pause(self.accused.count > 1 && !hasServerTakenAny)
         return headless
     }
 
