@@ -50,6 +50,9 @@ fn forget_history(vault: &Vault) {
 
 const EARLIER: &str = "An earlier text";
 
+/// What is different in a note from what replaces it, and whether a history keeps it
+type Difference = (&'static str, fn(&mut Note), bool);
+
 #[test]
 fn a_restore_keeps_the_unsent_text_that_it_replaces() {
     let mut vault = Vault::new();
@@ -76,7 +79,7 @@ fn a_restore_keeps_the_unsent_text_that_it_replaces() {
 fn a_restore_keeps_what_a_history_shows_and_that_once() {
     let mut vault = Vault::new();
     let (backup, key) = (back_up(&vault), vault.key);
-    let changes: [(&str, fn(&mut Note), bool); 7] = [
+    let changes: [Difference; 7] = [
         ("nothing", |_| {}, false),
         ("pinned", |note| note.pinned = !note.pinned, false),
         ("the text", |note| note.content = "Another".to_string(), true),
@@ -207,7 +210,7 @@ fn an_import_keeps_what_it_replaces() {
 fn an_import_keeps_what_a_history_shows_and_that_once() {
     // What the file has, which the note has too but for one thing
     let file = json!({ "content": "# Plain", "tags": ["Work"], "color": "red", "wordWrap": true, "syntaxLanguage": "markdown", "pinned": false });
-    let changes: [(&str, fn(&mut Note), bool); 7] = [
+    let changes: [Difference; 7] = [
         ("nothing", |_| {}, false),
         ("pinned", |note| note.pinned = !note.pinned, false),
         ("the text", |note| note.content = "Another".to_string(), true),
