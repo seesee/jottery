@@ -46,6 +46,7 @@ use crate::{
 
 
 use super::state::{AppState, InputMode, ViewMode};
+use super::operations::sync::NoteAsOpened;
 use super::rendering;
 use super::input;
 
@@ -730,11 +731,12 @@ impl App {
     /// Say which note is open, and keep it as it is now if it was opened just now. Until the gate
     /// is let go of, no sync can take it off the list.
     fn remember_open_note(&mut self) {
-        self.sync_gate.set_open_note(self.editing_note_id.as_deref());
         if self.opened_note.as_ref().map(|note| &note.id) != self.editing_note_id.as_ref() {
             self.wipe_opened_note();
             self.opened_note = self.notes.iter().find(|note| Some(&note.id) == self.editing_note_id.as_ref()).cloned();
         }
+        let open = self.editing_note_id.as_ref().map(|id| NoteAsOpened::new(id, self.opened_note.as_ref()));
+        self.sync_gate.set_open_note(open);
     }
 
     fn wipe_opened_note(&mut self) {

@@ -237,9 +237,30 @@ pub struct VaultGate {
     gate: Arc<Mutex<()>>,
     /// A sync has changed the vault since the UI last looked
     changed: Arc<AtomicBool>,
-    /// The note the user has open. Its text is in an input buffer, so a pull that
-    /// replaced the note would be overwritten by the next save.
-    open_note: Arc<Mutex<Option<String>>>,
+    open_note: Arc<Mutex<Option<NoteAsOpened>>>,
+}
+
+/// The note the user has open. Its text is in an input buffer, so a pull that replaced the note
+/// would be overwritten by the next save.
+#[derive(Debug, Clone)]
+pub struct NoteAsOpened {
+    id: String,
+    is_locked: bool,
+    is_archived: bool,
+}
+
+impl NoteAsOpened {
+    /// `shown` is the note as it was when the user opened it.
+    pub fn new(id: &str, shown: Option<&Note>) -> Self {
+        Self { id: id.to_string(), is_locked: shown.is_some_and(|note| note.locked), is_archived: shown.is_some_and(|note| note.archived) }
+    }
+
+    /// Whether a state of it is locked or archived when it wasn't as the user saw it. What they
+    /// type isn't for it any more, though they had no way to know. One that was archived when they
+    /// opened it takes what they type.
+    pub fn is_closed_by(&self, is_locked: bool, is_archived: bool) -> bool {
+        (is_locked && !self.is_locked) || (is_archived && !self.is_archived)
+    }
 }
 
 impl VaultGate {
@@ -259,12 +280,15 @@ impl VaultGate {
     }
 
     /// Say which note is open. Only call this holding the gate.
-    pub fn set_open_note(&self, note_id: Option<&str>) {
-        *self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = note_id.map(String::from);
+    pub fn set_open_note(&self, note: Option<NoteAsOpened>) {
+        *self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = note;
     }
 
-    pub(crate) fn note_is_open(&self, note_id: &str) -> bool {
-        self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_deref() == Some(note_id)
+    /// Whether a state from elsewhere is of the open note, and saving what is typed would quietly
+    /// undo it. If the state closes the note, saving puts the text in a new one instead.
+    pub(crate) fn would_be_overwritten(&self, note_id: &str, is_locked: bool, is_archived: bool) -> bool {
+        self.open_note.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref()
+            .is_some_and(|open| open.id == note_id && !open.is_closed_by(is_locked, is_archived))
     }
 
     /// Whether any note is. Its text may need the files that it had, also if it goes into a new note
@@ -1394,12 +1418,8 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
-        // Its text is in an input buffer, and saving that would quietly undo this. It's
-        // a conflict the moment the user types, so it's one now. Unless it's locked or archived
-        // there: saving puts the text in a new note then.
-        LegacyPullAction::Take
-            if run.link.gate.note_is_open(&remote_note.id) && !super::notes::closes(&local_note, remote_note.locked, remote_note.archived) =>
-        {
+        // It's a conflict the moment the user types, so it's one now
+        LegacyPullAction::Take if run.link.gate.would_be_overwritten(&remote_note.id, remote_note.locked, remote_note.archived) => {
             sync_repo.set_conflict(&remote_note.id, &conflict_from_pull(&local_note, &remote_note))?;
             applied.conflict = true;
         }
@@ -3771,7 +3791,7 @@ mod tests {
         remote["hashChain"] = json!(["remote-hash", "local-hash"]);
         server.script(vec![cursor_page(vec![remote], "c1", false)]);
 
-        app.sync_gate.set_open_note(Some(&note.id));
+        app.sync_gate.set_open_note(Some(NoteAsOpened::new(&note.id, None)));
         trigger_sync(&mut app);
         finish_background_sync_now(&mut app);
 
@@ -3797,7 +3817,13 @@ mod tests {
             remote["contentHash"] = json!("remote-hash");
             remote["hashChain"] = json!(["remote-hash", "local-hash"]);
             remote[closed] = json!(true);
-            server.script(vec![cursor_page(vec![remote], "c1", false)]);
+            // One change after another, the second of a note that is locked or archived here by then
+            let mut first = remote.clone();
+            first["content"] = json!(encrypted("In between"));
+            first["contentHash"] = json!("first-hash");
+            first["hashChain"] = json!(["first-hash", "local-hash"]);
+            remote["hashChain"] = json!(["remote-hash", "first-hash", "local-hash"]);
+            server.script(vec![cursor_page(vec![first], "c1", true), cursor_page(vec![remote], "c2", false)]);
 
             app.handle_key(KeyEvent::from(KeyCode::Char('t'))).unwrap();
             app.handle_key(KeyEvent::from(KeyCode::Esc)).unwrap();

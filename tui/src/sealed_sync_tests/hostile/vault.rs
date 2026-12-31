@@ -14,6 +14,7 @@ use crate::sealed_sync::run::{SealedOutcome, Start};
 use crate::sealed_sync::sync_sealed;
 use crate::sealed_sync_tests::device::{id, note_body, version_body, Account, Device, Kept};
 use crate::sealed_sync_tests::server::{FakeServer, Vault, WireItem};
+use crate::ui::operations::sync::NoteAsOpened;
 use crate::ui::state::AppState;
 
 /// In agreement with the server: with tags, flags, a file and versions that were sent
@@ -155,7 +156,7 @@ impl Hostile {
             assert!(matches!(vault.app.state, AppState::NoteView));
             vault.app.note_input = TYPED.to_string();
         });
-        self.device.link.gate.set_open_note(Some(&id(OPEN)));
+        self.device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(OPEN), None)));
         self.account.server.seen();
     }
 

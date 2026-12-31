@@ -15,6 +15,7 @@ use crate::sealed_body::Body;
 use crate::sealed_sync::files::remove_freed;
 use crate::sealed_sync::run::{Point, Run, Start, StopReason};
 use crate::sealed_sync::sync_sealed;
+use crate::ui::operations::sync::NoteAsOpened;
 
 /// A note that a device has as the server has it
 fn shared(text: &str) -> (Account, Device, String) {
@@ -134,7 +135,7 @@ fn a_note_that_the_server_was_put_back_from_goes_up_again() {
 fn a_note_that_is_open_isn_t_replaced_under_the_user() {
     let (account, device, id) = shared("One");
     account.change_there(&id, |note| note.content = "Two".to_string());
-    device.link.gate.set_open_note(Some(&id));
+    device.link.gate.set_open_note(Some(NoteAsOpened::new(&id, None)));
     device.sync();
     assert_eq!((device.text(&id), device.conflict_text(&id)), ("One".to_string(), Some("Two".to_string())));
 }

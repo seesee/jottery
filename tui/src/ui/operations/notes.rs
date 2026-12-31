@@ -11,6 +11,7 @@ use crate::{
     repository::{atomically, attachment::AttachmentRepository, History, NoteRepository, NoteVersionRepository},
 };
 
+use super::sync::NoteAsOpened;
 use super::super::app::App;
 use super::super::state::{AppState, InputMode, ViewMode};
 
@@ -205,7 +206,7 @@ fn write_open_note(app: &mut App) -> Result<()> {
                 let has_same = |stored: &Note| stored.content == typed && stored.tags == app.current_tags;
                 let told = match &stored {
                     None => Some("note.deleted_saved_as_new"),
-                    Some(stored) if closes(&note, stored.locked, stored.archived) => {
+                    Some(stored) if NoteAsOpened::new(&note.id, Some(&note)).is_closed_by(stored.locked, stored.archived) => {
                         if has_same(stored) {
                             return Ok(Written::Nowhere);
                         }
@@ -289,13 +290,6 @@ fn write_open_note(app: &mut App) -> Result<()> {
         note_saved(app);
     }
     Ok(())
-}
-
-/// Whether a note is locked or archived now that wasn't as the user saw it. What they type isn't
-/// for it any more, though they had no way to know. One that was archived when they opened it
-/// takes what they type.
-pub fn closes(shown: &Note, is_locked: bool, is_archived: bool) -> bool {
-    (is_locked && !shown.locked) || (is_archived && !shown.archived)
 }
 
 /// `tags` with what was added and removed between `before` and `after`

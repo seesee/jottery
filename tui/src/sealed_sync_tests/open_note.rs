@@ -11,7 +11,7 @@ use super::entries::connect;
 use crate::change_tests::vault::PASSWORD;
 use crate::sealed_body::NoteBody;
 use crate::ui::app::App;
-use crate::ui::operations::sync::{poll_background_sync, trigger_sync};
+use crate::ui::operations::sync::{poll_background_sync, trigger_sync, NoteAsOpened};
 use crate::ui::state::AppState;
 
 fn press(app: &mut App, key: KeyCode) {
@@ -141,6 +141,27 @@ fn a_note_that_another_device_locks_or_archives_while_it_is_open_stays_as_it_arr
     }
 }
 
+/// The next change comes while the note is open still, in a later round of the same sync. It isn't
+/// one for the user to choose about: both sides would be of other devices.
+#[test]
+fn a_change_after_the_lock_of_an_open_note_is_no_conflict() {
+    for closing in [(|body| body.locked = true) as fn(&mut NoteBody), |body| body.archived = true] {
+        let (account, device, _) = open_while(Some("Typed for an hour"), |account| {
+            account.change_there(&id(1), closing);
+        });
+        account.change_there(&id(1), |body| body.content = "One, and more".to_string());
+        device.act(|vault| {
+            vault.app.settings.sync_enabled = true;
+            sync_behind(&mut vault.app);
+            vault.app.settings.sync_enabled = false;
+            press(&mut vault.app, KeyCode::Char('q'));
+        });
+        assert!(device.conflict(&id(1)).is_none());
+        assert_eq!(device.text(&id(1)), "One, and more");
+        assert_eq!(new_notes(&device).iter().map(|note| note.content.as_str()).collect::<Vec<_>>(), ["Typed for an hour"]);
+    }
+}
+
 /// Another device has taken the file out as well, but the text here may show it. It stays for as
 /// long as the note is open, and goes with the next sync if nothing took it over.
 #[test]
@@ -188,7 +209,7 @@ fn an_edit_from_before_a_lock_elsewhere_is_a_conflict_still() {
     device.sync();
     device.edit(&id(1), "Saved here");
     account.change_there(&id(1), |body| body.locked = true);
-    device.link.gate.set_open_note(Some(&id(1)));
+    device.link.gate.set_open_note(Some(NoteAsOpened::new(&id(1), None)));
     device.sync();
     assert_eq!(device.text(&id(1)), "Saved here");
     assert_eq!(device.conflict_text(&id(1)).as_deref(), Some("One"));
