@@ -3,9 +3,8 @@
 import type { ConflictData, SavedSearch } from '../types';
 import { STORES } from './db';
 import { decidePull } from './pullRules';
-import { revise } from './recordChange';
+import { changeAnyway, revise } from './recordChange';
 import type { DeletionBody, SearchBody } from './sealedBody';
-import { newToken } from './sealedFormat';
 import { deletionFrom, searchFrom } from './sealedItems';
 import type { SealedRun } from './sealedRun';
 import { asRemote, asServers, change, putSearch, removeSearch, searchAsLocal, searchIn, type Change } from './sealedState';
@@ -34,9 +33,8 @@ export async function applySearch(run: SealedRun, id: string, body: SearchBody |
     /** This device's own goes on, on top of the server's side */
     const rebase = (): Change | undefined => {
       if (!search || local.state !== 'live') return undefined;
-      const prepared = { joined: true, isChange: true, isBinning: false, token: newToken(), ownToken: local.token ?? undefined };
       const theirs = { serverContentHash: remote.token, serverHashChain: remote.chain } as ConflictData;
-      const rebased: SavedSearch = { ...search, ...revise(search, prepared, undefined, theirs) };
+      const rebased: SavedSearch = { ...search, ...revise(search, changeAnyway(local.token), undefined, theirs) };
       return { write: tx => putSearch(tx, rebased), after: pushAgain };
     };
 

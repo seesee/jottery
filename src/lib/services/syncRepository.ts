@@ -82,7 +82,10 @@ export function standingAlone(note: Note, syncState: NoteSyncMetadata | undefine
 /** Where the state of a joined device is, in the store for sealed sync */
 const DEVICE_KEY = 'device';
 
-/** Where that store says that the server has a version or a file */
+/**
+ * Where that store says that the server has a version, by its key, or a file, by its id. It is
+ * kept there and not with the item: a backup copies those whole, and the next account won't have them.
+ */
 export function sentKey(kind: SentKind, id: string): string {
   return `sent:${kind}:${id}`;
 }
@@ -456,24 +459,8 @@ class IndexedDBSyncRepository {
     }
   }
 
-  /** Remember how far a pull has got */
-  async saveSealedProgress(progress: Pick<SealedDevice, 'cursor' | 'lastFullPull'>): Promise<void> {
-    await this.whileJoined(async store => {
-      const device = await store.get(DEVICE_KEY) as SealedDevice;
-      await store.put({ ...device, ...progress }, DEVICE_KEY);
-    });
-  }
-
   async getUnverified(): Promise<UnverifiedItem[]> {
     return await getDB().getAll(STORES.SEALED_SYNC, keysUnder('unverified:')) as UnverifiedItem[];
-  }
-
-  async recordUnverified(item: UnverifiedItem): Promise<void> {
-    await this.whileJoined(store => store.put(item, unverifiedKey(item.kind, item.id)));
-  }
-
-  async forgetUnverified(kind: UnverifiedItem['kind'], id: string): Promise<void> {
-    await getDB().delete(STORES.SEALED_SYNC, unverifiedKey(kind, id));
   }
 
   async getHeldBack(): Promise<HeldBackItem[]> {
@@ -486,48 +473,8 @@ class IndexedDBSyncRepository {
     return (await getDB().getAllKeys(STORES.SEALED_SYNC, keysUnder(prefix))).map(key => String(key).slice(prefix.length));
   }
 
-  async holdBack(item: HeldBackItem): Promise<void> {
-    await this.whileJoined(store => store.put(item, heldKey(item.kind, item.id)));
-  }
-
-  async release(kind: HeldBackItem['kind'], id: string): Promise<void> {
-    await getDB().delete(STORES.SEALED_SYNC, heldKey(kind, id));
-  }
-
-  /**
-   * The versions, by key, or the files, by id, that the sealed account has. Kept here and
-   * not with the item: a backup copies those whole, and the next account won't have them.
-   */
-  async getSent(kind: SentKind): Promise<Set<string>> {
-    const prefix = sentKey(kind, '');
-    const keys = await getDB().getAllKeys(STORES.SEALED_SYNC, keysUnder(prefix));
-    return new Set(keys.map(key => String(key).slice(prefix.length)));
-  }
-
-  async markSent(kind: SentKind, ids: string[]): Promise<void> {
-    await this.whileJoined(async store => {
-      for (const id of ids) await store.put({ sent: true }, sentKey(kind, id));
-    });
-  }
-
-  async markUnsent(kind: SentKind, ids: string[]): Promise<void> {
-    await writeTogether([STORES.SEALED_SYNC], async tx => {
-      for (const id of ids) await tx.objectStore(STORES.SEALED_SYNC).delete(sentKey(kind, id));
-    });
-  }
-
   private async readDevice(): Promise<SealedDevice | undefined> {
     return await getDB().get(STORES.SEALED_SYNC, DEVICE_KEY) as SealedDevice | undefined;
-  }
-
-  /** Write to the store for sealed sync, unless this device has left while a sync was running */
-  private async whileJoined(
-    write: (store: IDBPObjectStore<JotteryDB, StoreNames<JotteryDB>[], 'sealed_sync', 'readwrite'>) => Promise<unknown>
-  ): Promise<void> {
-    await writeTogether([STORES.SEALED_SYNC], async tx => {
-      const store = tx.objectStore(STORES.SEALED_SYNC);
-      if ((await store.getKey(DEVICE_KEY)) !== undefined) await write(store);
-    });
   }
 }
 

@@ -406,6 +406,14 @@ export function getDB(): IDBPDatabase<JotteryDB> {
   return dbInstance;
 }
 
+/** Read from several stores as they are at one moment. A save of the same waits until this is done, so read little at a time */
+export async function readTogether<Store extends StoreNames<JotteryDB>, Result>(
+  stores: Store[],
+  read: (tx: IDBPTransaction<JotteryDB, Store[], 'readonly'>) => Promise<Result>
+): Promise<Result> {
+  return read(getDB().transaction(stores, 'readonly'));
+}
+
 /**
  * Write to several stores in one transaction, so that it all happens or none does.
  * `write` must wait for nothing but the transaction's own requests, or IndexedDB closes it.

@@ -5,9 +5,6 @@
  *
  * It reads and writes no storage, and makes no change to an item: storing is for the caller,
  * and so is saying whether an item is sent.
- *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
  */
 
 import { AppError } from '../errors';

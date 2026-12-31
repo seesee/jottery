@@ -9,6 +9,7 @@ import {
   closeVault, EARLIER, encrypt, ID, joinedVault, noteBody, pushes, searchBody, sealed, sealedDeletion, serverBody, synced, token, versionBody,
   type JoinedVault,
 } from '../../test/sealedVault';
+import { getSent } from '../../test/sealedRecords';
 import type { Attachment, DeletionRecord, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
 import { attachmentService } from './attachmentService';
 import { getConflictInfo, resolveKeepMine } from './conflictService';
@@ -122,7 +123,7 @@ async function everything(vault: JoinedVault): Promise<unknown> {
   const open = (sealedText: string) => cryptoService.decryptText(JSON.parse(sealedText), requireMasterKey());
   const sorted = <T>(all: T[]) => all.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
   const states = new Map((await db.getAll(STORES.SYNC_METADATA) as NoteSyncMetadata[]).map(state => [state.noteId, state]));
-  const sent = await syncRepository.getSent('version');
+  const sent = await getSent('version');
   const { account, server } = vault;
 
   const notes = await Promise.all((await db.getAll(STORES.NOTES) as Note[]).map(async note => {

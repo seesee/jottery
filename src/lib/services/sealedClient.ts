@@ -8,9 +8,6 @@
  *
  * Nothing is tried again here, except that a push that is too large or has a bad item in it is
  * cut into smaller ones. Locking the app ends every request.
- *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
  */
 
 import { SYNC_PULL_BATCH_SIZE, SYNC_PUSH_MAX_BYTES } from '../constants';

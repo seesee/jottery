@@ -9,9 +9,6 @@
  *
  * Fields this client doesn't know are kept in `extra` and written back, so that a later version can
  * add one without losing it here.
- *
- * Nothing calls this until sealed sync is switched on
- * (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md).
  */
 
 import { revisionId, type SyncKeys } from './sealedFormat';

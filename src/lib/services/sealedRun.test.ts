@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { cleanupTestDB, createTestNote } from '../../test/db-utils';
 import { EARLIER, ID, joinedVault, NOW, SYNC_KEY, token, type JoinedVault } from '../../test/sealedVault';
+import { getSent, putSealed } from '../../test/sealedRecords';
 import { ApplicationLockedError } from '../errors';
 import type { ConflictData, NoteSyncMetadata, SavedSearch } from '../types';
 import { closeDB, getDB, STORES } from './db';
@@ -11,7 +12,7 @@ import { getVault, SealedSyncError, type SealedSyncReason } from './sealedClient
 import { legacyToken } from './sealedFormat';
 import { checkVault, putRecords, startRun, stopFor, storeIn, SyncStopped, type SealedRun } from './sealedRun';
 import { asRemote, change, markVersionsUnsent, noteAsLocal, noteIn, putNote, removeNote, searchAsLocal, searchIn } from './sealedState';
-import { syncRepository } from './syncRepository';
+import { sentKey, syncRepository } from './syncRepository';
 
 let vault: JoinedVault;
 let run: SealedRun;
@@ -102,7 +103,7 @@ describe('storing', () => {
       await putRecords(tx, { 'sent:file:x': { sent: true } });
       throw new Error('half way');
     })).rejects.toThrow('half way');
-    expect([await count(), (await syncRepository.getSent('file')).size]).toEqual([0, 0]);
+    expect([await count(), (await getSent('file')).size]).toEqual([0, 0]);
   });
 
   it('can\'t start for a device that hasn\'t joined', async () => {
@@ -191,7 +192,7 @@ it('the versions of one note are unsent again, and of no other', async () => {
   const version = (versionKey: string, noteId: string) => ({ versionKey, noteId, version: 1, createdAt: NOW, content: '', tags: [], attachments: [], reason: 'sync' as const });
   await getDB().put(STORES.NOTE_VERSIONS, version('a', ID(1)));
   await getDB().put(STORES.NOTE_VERSIONS, version('b', ID(2)));
-  await syncRepository.markSent('version', ['a', 'b']);
+  await putSealed({ [sentKey('version', 'a')]: { sent: true }, [sentKey('version', 'b')]: { sent: true } });
   await storeIn(run, tx => markVersionsUnsent(tx, ID(1)));
-  expect(await syncRepository.getSent('version')).toEqual(new Set(['b']));
+  expect(await getSent('version')).toEqual(new Set(['b']));
 });

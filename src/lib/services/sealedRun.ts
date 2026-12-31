@@ -9,7 +9,7 @@
 import type { IDBPIndex, IDBPObjectStore, IDBPTransaction, IndexNames } from 'idb';
 import { AppError, ApplicationLockedError } from '../errors';
 import type { HeldBackItem, SealedKind, SealedSyncRecord, SyncMetadata, UnverifiedItem } from '../types';
-import { getDB, STORES, writeTogether, type JotteryDB } from './db';
+import { readTogether, STORES, writeTogether, type JotteryDB } from './db';
 import { keyManager } from './keyManager';
 import { getVault, SealedSyncError, type SealedServer, type SealedSyncReason, type VaultRef } from './sealedClient';
 import { deriveSyncKeys, type SyncKeys } from './sealedFormat';
@@ -260,10 +260,11 @@ async function requireJoining({ joining }: Pick<SealedRun, 'joining'>, tx: ReadT
 }
 
 /** Read the same way. The person's own saves wait only for what is being written, so nothing else may be done in `storeIn` */
-export async function readIn<Result>(run: Pick<SealedRun, 'joining'>, read: (tx: ReadTransaction) => Promise<Result>): Promise<Result> {
-  const tx: ReadTransaction = getDB().transaction([...RUN_STORES, STORES.ATTACHMENTS], 'readonly');
-  await requireJoining(run, tx);
-  return read(tx);
+export function readIn<Result>(run: Pick<SealedRun, 'joining'>, read: (tx: ReadTransaction) => Promise<Result>): Promise<Result> {
+  return readTogether([...RUN_STORES, STORES.ATTACHMENTS], async tx => {
+    await requireJoining(run, tx);
+    return read(tx);
+  });
 }
 
 /** Store or remove records of the sync itself */

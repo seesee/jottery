@@ -7,9 +7,8 @@ import type { Attachment, Note, NoteSyncMetadata, NoteVersion, SavedSearch, Seal
 import { cryptoService } from './crypto';
 import { getDB, STORES } from './db';
 import { requireMasterKey } from './keyManager';
-import { ownTokenOf, revise } from './recordChange';
+import { changeAnyway, ownTokenOf, revise } from './recordChange';
 import type { SealedServer } from './sealedClient';
-import { newToken } from './sealedFormat';
 import { fetchFile } from './sealedFiles';
 import { pullOne } from './sealedPull';
 import { checkVault, putRecords, startRun, storeIn, type RunTransaction, type SealedOutcome, type SealedRun } from './sealedRun';
@@ -96,19 +95,17 @@ export async function replaceWithOwn(item: UnverifiedItem): Promise<boolean> {
     },
     after: () => { isDone = true; },
   });
-  const preparedFor = async (own: Note | SavedSearch, ofKind: 'note' | 'search') =>
-    ({ joined: true, isChange: true, isBinning: false, token: newToken(), ownToken: await ownTokenOf(ofKind, own) });
 
   if (kind === 'note') {
     await change(run, noteIn(id), async ({ note, state }) => {
       if (!note || isInConflict(state)) return undefined;
-      const replacement: Note = { ...note, ...revise(note, await preparedFor(note, 'note'), state), onlyBinned: false };
+      const replacement: Note = { ...note, ...revise(note, changeAnyway(await ownTokenOf('note', note)), state), onlyBinned: false };
       return replacing(tx => putNote(tx, replacement));
     });
   } else {
     await change(run, searchIn(id), async ({ search }) => {
       if (!search) return undefined;
-      const replacement: SavedSearch = { ...search, ...revise(search, await preparedFor(search, 'search')) };
+      const replacement: SavedSearch = { ...search, ...revise(search, changeAnyway(await ownTokenOf('search', search))) };
       return replacing(tx => putSearch(tx, replacement));
     });
   }

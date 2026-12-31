@@ -20,6 +20,7 @@ import {
   SEARCH_CHANGES, sealedFields, type Change, type Sealed, type Start,
 } from '../../test/changedVault';
 import { openInTab } from '../../test/editorTab';
+import { saveProgress } from '../../test/sealedRecords';
 import bodyFixture from '../../../docs/sealed-body-fixture.json';
 import { ApplicationLockedError, NoteChangedError } from '../errors';
 import { settings } from '../stores/appStore';
@@ -753,7 +754,7 @@ describe('joined, settling a conflict with what this device had stored', () => {
 
   it('makes no token of a copy that a pull stored', async () => {
     await joinedVault();
-    await syncRepository.saveSealedProgress({ lastFullPull: BEFORE });
+    await saveProgress({ lastFullPull: BEFORE });
     await pulledUnderTab();
 
     await resolveKeepServer(MAIN);
@@ -825,7 +826,7 @@ describe('a conflict from an account that this device has left', () => {
   });
 
   describe('that a stored copy raises', () => {
-    const fullPull = () => syncRepository.saveSealedProgress({ cursor: 'end', lastFullPull: NOW });
+    const fullPull = () => saveProgress({ cursor: 'end', lastFullPull: NOW });
 
     /** Something that happens once the copy has been read, and before the conflict is stored */
     function meanwhile(happens: () => Promise<unknown>) {

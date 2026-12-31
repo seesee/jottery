@@ -8,10 +8,9 @@ import { MASS_DELETION_MINIMUM, MASS_DELETION_SHARE } from '../constants';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion } from '../types';
 import { asServerSide, conflictState, serverCopyForHistory } from './conflictService';
 import { STORES, getDB } from './db';
-import { newToken } from './sealedFormat';
 import { requireMasterKey } from './keyManager';
 import { decidePull } from './pullRules';
-import { revise } from './recordChange';
+import { changeAnyway, revise } from './recordChange';
 import type { DeletionBody, NoteBody, VersionBody } from './sealedBody';
 import { bodyOfNote, deletionFrom, noteFrom, UnwritableItem, versionFrom } from './sealedItems';
 import { storeIn, type SealedRun } from './sealedRun';
@@ -214,8 +213,7 @@ export async function applyNote(run: SealedRun, id: string, body: NoteBody | Del
             after: () => { shown(); conflictNoteIds.push(id); },
           };
         }
-        const prepared = { joined: true, isChange: true, isBinning: false, token: newToken(), ownToken: local.token ?? undefined };
-        const rebased: Note = { ...note, ...revise(note, prepared, state, theirs as ConflictData), onlyBinned: false, deletionHeld: undefined };
+        const rebased: Note = { ...note, ...revise(note, changeAnyway(local.token), state, theirs as ConflictData), onlyBinned: false, deletionHeld: undefined };
         return {
           write: async tx => {
             await putNote(tx, rebased);

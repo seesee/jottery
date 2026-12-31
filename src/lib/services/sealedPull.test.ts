@@ -7,6 +7,7 @@ import {
   closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, searchBody, sealed, sealedDeletion, serverBody, synced, token, versionBody,
   type JoinedVault,
 } from '../../test/sealedVault';
+import { getSent } from '../../test/sealedRecords';
 import { isLocked } from '../stores/appStore';
 import type { ConflictData, DeletionRecord, Note, NoteVersion } from '../types';
 import { registerPendingSave } from '../utils/pendingSave';
@@ -480,7 +481,7 @@ describe('a pulled version', () => {
     await plant(sealed(vault.keys, versionBody({ noteId: ID(5) })));
     await synced(vault);
     expect(await versionsOf(ID(5))).toMatchObject([{ versionKey: ID(30), contentHash: token('was'), createdAt: EARLIER }]);
-    expect(await syncRepository.getSent('version')).toEqual(new Set([ID(30)]));
+    expect(await getSent('version')).toEqual(new Set([ID(30)]));
     await plantNote({ id: ID(5) });
     vault.server.requests = [];
     await synced(vault);
@@ -495,7 +496,7 @@ describe('a pulled version', () => {
     await getDB().put(STORES.NOTE_VERSIONS, own as NoteVersion);
     await syncSealed(vault.account);
     expect(await versionsOf(note.id)).toMatchObject([{ version: 4 }]);
-    expect(await syncRepository.getSent('version')).toContain(ID(30));
+    expect(await getSent('version')).toContain(ID(30));
   });
 
   it('under the id of another that is here leaves both, and that one goes up under a new id', async () => {
@@ -507,7 +508,7 @@ describe('a pulled version', () => {
     const own = (await versionsOf(note.id)).find(({ contentHash }) => contentHash === token('own'))!;
     expect(own.versionKey).not.toBe(ID(30));
     expect(await versionsOf(note.id)).toHaveLength(2);
-    expect(await syncRepository.getSent('version')).toEqual(new Set([ID(30)]));
+    expect(await getSent('version')).toEqual(new Set([ID(30)]));
   });
 
   it('under the id of another has that one follow in the same sync', async () => {

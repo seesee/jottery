@@ -7,6 +7,7 @@ import {
   closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, searchBody, sealed, sealedDeletion, serverBody, synced, token, versionBody,
   type JoinedVault,
 } from '../../test/sealedVault';
+import { getSent } from '../../test/sealedRecords';
 import type { DeletionRecord, Note, NoteVersion, SavedSearch } from '../types';
 import { attachmentService } from './attachmentService';
 import { getConflictInfo, raiseConflictWithStoredNote } from './conflictService';
@@ -161,7 +162,7 @@ describe('versions', () => {
     await savedSearches.create('Work', '#work'); // Something that the server does take
     await syncSealed(vault.account);
     // Sent along, and skipped there: that is no mark
-    expect(await syncRepository.getSent('version')).toEqual(new Set());
+    expect(await getSent('version')).toEqual(new Set());
 
     vault.server.requests = [];
     await syncSealed(vault.account);
@@ -170,7 +171,7 @@ describe('versions', () => {
     vault.server.isBad = () => false;
     later(DAY);
     await synced(vault);
-    expect(await syncRepository.getSent('version')).toEqual(new Set([ID(30)]));
+    expect(await getSent('version')).toEqual(new Set([ID(30)]));
   });
 
   it('from before there were tokens get theirs once they are sent', async () => {
@@ -193,7 +194,7 @@ describe('versions', () => {
     const [own] = await versionsOf(note.id);
     expect(own).toMatchObject({ contentHash: token('was') });
     expect(own.versionKey).not.toBe(ID(30));
-    expect(await syncRepository.getSent('version')).toEqual(new Set());
+    expect(await getSent('version')).toEqual(new Set());
   });
 
   it('under an id that another device took go up under a new one', async () => {

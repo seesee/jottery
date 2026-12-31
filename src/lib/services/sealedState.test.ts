@@ -29,11 +29,12 @@ import { keyManager } from './keyManager';
 import { acceptedTokenOf, isUnsent, noteRepository } from './noteRepository';
 import { noteService } from './noteService';
 import { savedSearchRepository } from './savedSearchRepository';
-import { syncRepository } from './syncRepository';
+import { heldKey, lostUploadsKey, sentKey, syncRepository, unverifiedKey } from './syncRepository';
 import { syncService } from './syncService';
 import { versionRepository } from './versionRepository';
 import { closeVaultsV9, openVaultV7, openVaultV9 } from '../../test/vaultV9';
 import { createTestNote } from '../../test/db-utils';
+import { getSent, putSealed, saveProgress } from '../../test/sealedRecords';
 import { ApplicationLockedError, CryptoError } from '../errors';
 import type { ConflictData, Note, NoteSyncMetadata, NoteVersion, SavedSearch } from '../types';
 
@@ -129,8 +130,8 @@ describe('opening a vault of version 9', () => {
     expect(await syncRepository.getSyncKey()).toBeNull();
     expect(await syncRepository.getUnverified()).toEqual([]);
     expect(await syncRepository.getHeldBack()).toEqual([]);
-    expect(await syncRepository.getSent('version')).toEqual(new Set());
-    expect(await syncRepository.getSent('file')).toEqual(new Set());
+    expect(await getSent('version')).toEqual(new Set());
+    expect(await getSent('file')).toEqual(new Set());
     for (const note of await noteRepository.getAll()) {
       expect([!!note.onlyBinned, !!note.deletionHeld, note.extra]).toEqual([false, note.id === ID(5), undefined]);
     }
@@ -329,11 +330,14 @@ describe('a device that joins', () => {
   /** Joined, with something in every place that belongs to the account */
   async function joinAndSync(): Promise<void> {
     await syncRepository.join(SYNC_KEY, 3, KEY_ID);
-    await syncRepository.saveSealedProgress({ cursor: 'v2-cursor', lastFullPull: NOW });
-    await syncRepository.recordUnverified({ kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' });
-    await syncRepository.holdBack({ kind: 'file', id: ID(2), reason: 'too_large', at: NOW });
-    await syncRepository.markSent('version', [ID(3)]);
-    await syncRepository.markSent('file', [ID(4)]);
+    await saveProgress({ cursor: 'v2-cursor', lastFullPull: NOW });
+    await putSealed({
+      [unverifiedKey('note', ID(1))]: { kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' },
+      [heldKey('file', ID(2))]: { kind: 'file', id: ID(2), reason: 'too_large', at: NOW },
+      [lostUploadsKey(ID(9))]: { lost: 2 },
+      [sentKey('version', ID(3))]: { sent: true },
+      [sentKey('file', ID(4))]: { sent: true },
+    });
     await getDB().put(STORES.DELETIONS, { id: ID(5), deletedAt: NOW, synced: true, kind: 'note', token: 'a', chain: ['a'] });
     await getDB().put(STORES.DELETIONS, { id: ID(6), deletedAt: NOW, synced: false, kind: 'note', token: 'b', chain: ['b', 'c'] });
   }
@@ -408,7 +412,7 @@ describe('a device that joins', () => {
 
     expect(await syncRepository.getSealedDevice()).toEqual({ generation: 4, keyId: 'another-key-id' });
     expect(await syncRepository.getSyncKey()).toEqual(OTHER_KEY);
-    expect(await syncRepository.getSent('file')).toEqual(new Set());
+    expect(await getSent('file')).toEqual(new Set());
     expect(await syncRepository.getUnverified()).toEqual([]);
     expect(await syncRepository.getHeldBack()).toEqual([]);
     // What it deleted is still deleted
@@ -419,40 +423,15 @@ describe('a device that joins', () => {
     await joinAndSync();
 
     expect(await syncRepository.getSealedDevice()).toEqual({ generation: 3, keyId: KEY_ID, cursor: 'v2-cursor', lastFullPull: NOW });
-    await syncRepository.saveSealedProgress({ cursor: 'next' });
+    await saveProgress({ cursor: 'next' });
     expect(await syncRepository.getSealedDevice()).toMatchObject({ cursor: 'next', lastFullPull: NOW });
     expect(await syncRepository.getSyncKey()).toEqual(SYNC_KEY);
 
-    // A second look at an item replaces the first
-    await syncRepository.recordUnverified({ kind: 'note', id: ID(1), rev: 'later', reason: 'wrongRevision' });
-    await syncRepository.recordUnverified({ kind: 'search', id: ID(1), rev: 'rev', reason: 'unreadable' });
-    expect(await syncRepository.getUnverified()).toEqual([
-      { kind: 'note', id: ID(1), rev: 'later', reason: 'wrongRevision' },
-      { kind: 'search', id: ID(1), rev: 'rev', reason: 'unreadable' },
-    ]);
-    await syncRepository.forgetUnverified('note', ID(1));
-    expect((await syncRepository.getUnverified()).map(item => item.kind)).toEqual(['search']);
-
+    expect(await syncRepository.getUnverified()).toEqual([{ kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' }]);
     expect(await syncRepository.getHeldBack()).toEqual([{ kind: 'file', id: ID(2), reason: 'too_large', at: NOW }]);
-    await syncRepository.release('file', ID(2));
-    expect(await syncRepository.getHeldBack()).toEqual([]);
-
-    await syncRepository.markSent('file', [ID(7), ID(8)]);
-    await syncRepository.markUnsent('file', [ID(4), ID(7)]);
-    expect(await syncRepository.getSent('file')).toEqual(new Set([ID(8)]));
-    expect(await syncRepository.getSent('version')).toEqual(new Set([ID(3)]));
-  });
-
-  it('records nothing for an account it has left, as when a sync was still running', async () => {
-    await joinAndSync();
-    await syncRepository.leave();
-
-    await syncRepository.saveSealedProgress({ cursor: 'late' });
-    await syncRepository.recordUnverified({ kind: 'note', id: ID(1), rev: 'rev', reason: 'unreadable' });
-    await syncRepository.holdBack({ kind: 'note', id: ID(1), token: 't', reason: 'too_large', at: NOW });
-    await syncRepository.markSent('version', [ID(3)]);
-
-    await expectLeft();
+    expect(await syncRepository.getLostUploads()).toEqual([ID(9)]);
+    expect(await getSent('file')).toEqual(new Set([ID(4)]));
+    expect(await getSent('version')).toEqual(new Set([ID(3)]));
   });
 
   it('forgets that a version was sent when the version goes', async () => {
@@ -461,13 +440,13 @@ describe('a device that joins', () => {
     for (const note of [kept, permanentlyDeleted, deletedElsewhere]) {
       await noteRepository.create(note);
       await getDB().put(STORES.NOTE_VERSIONS, version(note.id, 1));
-      await syncRepository.markSent('version', [`${note.id}:1`]);
+      await putSealed({ [sentKey('version', `${note.id}:1`)]: { sent: true } });
     }
 
     await noteService.permanentlyDeleteNote(permanentlyDeleted.id);
     await noteRepository.deleteUnlessUnsent(deletedElsewhere.id, NOW);
 
-    expect(await syncRepository.getSent('version')).toEqual(new Set([`${kept.id}:1`]));
+    expect(await getSent('version')).toEqual(new Set([`${kept.id}:1`]));
   });
 
   describe('leaves', () => {

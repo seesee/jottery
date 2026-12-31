@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { FakeRequest } from '../../test/fakeSealedServer';
 import type { WireItem } from '../../test/sealedAcceptance';
 import { closeVault, DAY, encrypt, EARLIER, ID, joinedVault, noteBody, NOW, pushes, sealed, sealedDeletion, synced, token, type JoinedVault } from '../../test/sealedVault';
+import { getSent } from '../../test/sealedRecords';
 import { arrivedAttachments, settings } from '../stores/appStore';
 import type { Attachment, Note, NoteVersion } from '../types';
 import { attachmentService } from './attachmentService';
@@ -13,7 +14,7 @@ import { getDB, STORES } from './db';
 import { noteService } from './noteService';
 import { sealFile } from './sealedItems';
 import { syncSealed } from './sealedSync';
-import { lostUploadsKey, syncRepository } from './syncRepository';
+import { lostUploadsKey } from './syncRepository';
 import { syncService } from './syncService';
 import { repairAttachment, resetVaultHealth, serverMissingAttachments } from './vaultHealthService';
 
@@ -98,12 +99,12 @@ describe('files that go up', () => {
     const { files } = await noteWith('one');
     vault.server.after = async request => isPut(request) ? answer() : undefined;
     expect((await syncSealed(vault.account)).stopped).toBeDefined();
-    expect(await syncRepository.getSent('file')).toEqual(new Set());
+    expect(await getSent('file')).toEqual(new Set());
     vault.server.after = undefined;
     vault.server.requests = [];
     await synced(vault);
     expect(paths(isPut)).toEqual([files[0].id]);
-    expect(await syncRepository.getSent('file')).toEqual(new Set([files[0].id]));
+    expect(await getSent('file')).toEqual(new Set([files[0].id]));
   });
 });
 
@@ -343,7 +344,7 @@ it('a file goes up once in a sync, whatever the server says about it', async () 
   };
   await synced(vault);
   expect(paths(isPut)).toEqual([files[0].id]);
-  expect(await syncRepository.getSent('file')).toEqual(new Set()); // The next sync sends it again
+  expect(await getSent('file')).toEqual(new Set()); // The next sync sends it again
 });
 
 describe('files that come down', () => {

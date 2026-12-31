@@ -178,8 +178,12 @@ export async function prepareChange(
 /** A change that isn't compared with what was there, such as a deletion */
 async function prepareAnyway(kind: 'note' | 'search', read: Note | SavedSearch | undefined, joined: boolean): Promise<PreparedChange> {
   const ownToken = joined && read ? await ownTokenOf(kind, read) : undefined;
-  return { joined, isChange: true, isBinning: false, token: newToken(), ownToken };
+  return { ...changeAnyway(ownToken), joined };
 }
+
+/** The same in a joined device, by the token that the item is known to have */
+export const changeAnyway = (ownToken: string | null | undefined): PreparedChange =>
+  ({ joined: true, isChange: true, isBinning: false, token: newToken(), ownToken: ownToken ?? undefined });
 
 /** A note as it goes into its history: with the token that a joined device knows it by */
 export function forHistory(note: Note, { ownToken }: Pick<PreparedChange, 'ownToken'>): Note {
