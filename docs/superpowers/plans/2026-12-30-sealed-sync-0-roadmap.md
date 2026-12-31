@@ -8,7 +8,7 @@ The spec covers a file format, a server and three clients, so it is built from f
 |---|---|---|---|
 | 1. Format and rules (`…-1-format.md`) | Two shared fixtures, and the code that passes them in web, iOS and the TUI. Unused | – | Built |
 | 2. Server (`…-2-server.md`) | `/api/v2`, moves, housekeeping. Old routes still work | – | Built |
-| 3. Client sync (`…-3-clients.md`) | Tokens at every change, and v2 push, pull and files in each client, behind a build-time switch that is off | 1, 2 | Web and iOS merged. TUI: <!-- TUI: fill in once merged --> |
+| 3. Client sync (`…-3-clients.md`) | Tokens at every change, and v2 push, pull and files in each client, for a device that has joined. Nothing but tests joins one yet | 1, 2 | Web and iOS merged. TUI: <!-- TUI: fill in once merged --> |
 | 4. Moving and joining | Upgrade, join, replace key, deleted server notes, vault health, all wording in every locale, in each client | 3 | Written when 3 is merged |
 | 5. Switch on | Switches on, old routes refused, dead code removed, documents rewritten, 2.0.0 | 4 | Written when 4 is merged |
 
