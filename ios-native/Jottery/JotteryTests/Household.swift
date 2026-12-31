@@ -402,7 +402,8 @@ final class Household: @unchecked Sendable {
         let text = text(member, isImported: true)
         number += 1
         let file = ExportService.ExportAttachment(filename: "\(number).txt", mimeType: "text/plain", data: Data("file \(number)".utf8).base64EncodedString())
-        let at = pick(["2026-01-05T10:00:00.000Z", Date().iso8601])
+        // Before and after everything else
+        let at = pick(["2026-01-05T10:00:00.000Z", "2099-01-05T10:00:00.000Z"])
         let note = ExportService.ExportNote(
             id: over ?? UUID().uuidString.lowercased(), createdAt: at, modifiedAt: at, content: typed[text].mark, tags: [tag()],
             attachments: chance(0.5) ? [file] : [], pinned: false, archived: false, locked: false, wordWrap: nil, syntaxLanguage: nil,
