@@ -270,6 +270,14 @@ final class Household: @unchecked Sendable {
         case .bin: try to("bins", { !$0.deleted && !$0.locked }) { try repo.softDelete(id: $0, key: key) }
         case .restore: try to("restores", { $0.deleted }) { try repo.restore(id: $0, key: key) }
         case .purge:
+            // Often one that waits in a conflict, as its other side has files that nothing else may name
+            if chance(0.5), let id = try conflicts(member).first, try leave(member), let note = try device.stored(id), !note.locked {
+                if !note.deleted { try repo.softDelete(id: id, key: key) }
+                say("deletes \(short(id)) for good, conflict and all", member)
+                Self.count("deleted for good in a conflict")
+                try purge([id], member) { try repo.permanentlyDelete(id: id, key: key) }
+                return
+            }
             try to("deletes for good", { $0.deleted }) { id in
                 try purge([id], member) { try repo.permanentlyDelete(id: id, key: key) }
             }
@@ -621,7 +629,12 @@ final class Household: @unchecked Sendable {
             let chosen = pick(Act.bag)
             Self.count("during a sync")
             do {
-                try act(chosen, member)
+                if member.editor != nil, chance(0.1) {
+                    // More than a chain holds, on top of what may be on its way
+                    try type(member, saves: Chain.maxLength + 5)
+                } else {
+                    try act(chosen, member)
+                }
                 try look(member)
             } catch {
                 failures.append("\(chosen): \(error)")

@@ -496,6 +496,11 @@ struct SealedSyncHostileTests {
             answer["accepted"] = answer["accepted"]!.without(Name.edited.id)
             answer["skipped"] = .array([refusal()])
         }),
+        Case("a version refused like a note", changing(.push) { answer, request in
+            guard let version = request.pushed.first(where: { $0.kind == "version" }) else { return }
+            answer["accepted"] = answer["accepted"]!.without(version.id)
+            answer["rejected"] = .array([.object(["kind": "version", "id": .string(version.id)])])
+        }),
         Case("files missing without end", ofNotes { _, answer, _ in
             answer["missingBlobs"] = .array((0..<1001).map { _ in .string(UUID().uuidString) })
         }),
