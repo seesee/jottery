@@ -138,6 +138,42 @@ fn syncs_of_today_run_beside_each_other_and_not_while_a_device_joins() {
     perform_sync(&mut app, false).unwrap();
 }
 
+/// It would write this vault's key over what the account being joined has there.
+#[test]
+fn the_wrapped_key_is_not_looked_at_while_a_device_joins() {
+    // Nobody answers there, which fails a check that asks
+    let app = app_syncing_in_background("http://127.0.0.1:9");
+    let mut metadata = sync_metadata(&app);
+    metadata.user_id = Some(note_id(7));
+    metadata.last_sync_at = Some(Utc::now());
+    SyncRepository::new(conn(&app)).update_metadata(&metadata).unwrap();
+    let password = app.unlock_password.clone().unwrap();
+    let check = || super::super::super::envelope::check_server_key(
+        conn(&app), &CryptoService::new(), key(), &password, &SyncLink::default(), &|_| {},
+    );
+    let joining = crate::sealed_sync::lock::alone(conn(&app)).unwrap();
+    assert_eq!(check().unwrap(), None);
+    drop(joining);
+    check().unwrap_err();
+}
+
+/// Joining keeps the address and the API key, and yet what the account of before answered isn't
+/// this one's.
+#[test]
+fn a_sealed_account_is_another_each_time_it_is_joined() {
+    let app = app_syncing_in_background("http://127.0.0.1:9");
+    let now = || SyncRepository::new(conn(&app)).connection().unwrap();
+    let before = now();
+    join(&app).unwrap();
+    let joined = now();
+    SealedSyncRepository::new(conn(&app)).leave().unwrap();
+    let left = now();
+    join(&app).unwrap();
+    let again = now();
+    assert!(before != joined && joined != left && left != again && joined != again);
+    assert!(before == left);
+}
+
 /// The same from another copy of the program, which can't stop this one's sync.
 fn move_to_another_account(app: &App) -> SyncMetadata {
     let db = Database::open_another(&app.db_path, app.unlock_password.as_ref().unwrap()).unwrap();
