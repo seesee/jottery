@@ -670,15 +670,18 @@ enum EnvelopeService {
     /// this device by now, so a failure here doesn't undo it, but until the key
     /// is up a new device still needs the old password. `syncClient` is nil when
     /// sync is configured but hasn't started. If `isCurrent` says no once the key is wrapped, the
-    /// password has been changed again, and that change uploads its own.
+    /// password has been changed again, and that change uploads its own. Nothing is kept or sent either once
+    /// `connection`, or the one of now, is over: this key would replace the one of the next account.
     @discardableResult
     static func changePasswordServer(
         syncRepo: SyncRepository,
         syncClient: SyncClient?,
         newPassword: String,
         masterKeyData: Data,
+        over connection: Int? = nil,
         isCurrent: @MainActor () -> Bool = { true }
     ) async -> Bool {
+        let connection = connection ?? syncRepo.db.syncTurns.connection
         do {
             guard let syncMeta = try syncRepo.getMetadata(),
                   let userId = syncMeta.userId, !userId.isEmpty else {
@@ -692,10 +695,10 @@ enum EnvelopeService {
             // being killed leaves the server on the old password with nothing
             // on this device knowing.
             let blob = try wrappedKeyBlob(password: newPassword, userId: userId, masterKeyData: masterKeyData)
-            guard await isCurrent() else { return true }
-            try syncRepo.savePendingWrappedKey(blob)
+            guard await isCurrent(), syncRepo.isStill(connection) else { return true }
+            try syncRepo.savePendingWrappedKey(blob, ifStill: connection)
             guard let syncClient else { return false }
-            try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo)
+            try await flushPendingWrappedKey(syncClient: syncClient, syncRepo: syncRepo, over: connection)
             Log.debug("[Envelope] Server re-wrap complete")
             return true
         } catch {
@@ -706,11 +709,14 @@ enum EnvelopeService {
 
     /// Upload a wrapped key left waiting by a password change, if there is one.
     /// Needs no password, so a Face ID unlock can finish the job. Throws if it
-    /// couldn't be uploaded, and the key stays queued.
-    static func flushPendingWrappedKey(syncClient: SyncClient, syncRepo: SyncRepository) async throws {
+    /// couldn't be uploaded, and the key stays queued. `connection` is the one that `syncClient` is for, or
+    /// the one of now.
+    static func flushPendingWrappedKey(
+        syncClient: SyncClient, syncRepo: SyncRepository, over connection: Int? = nil
+    ) async throws {
+        let connection = connection ?? syncRepo.db.syncTurns.connection
         _ = try await syncRepo.unlessJoined {
-            let connection = syncRepo.db.syncTurns.connection
-            guard let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
+            guard syncRepo.isStill(connection), let blob = try syncRepo.getMetadata()?.pendingWrappedKey else { return }
             try await upload(blob: blob, syncClient: syncClient, as: .passwordChange)
             try syncRepo.markServerKeyOpened(ifStill: connection)
             try syncRepo.forgetPendingWrappedKey(blob, ifStill: connection)

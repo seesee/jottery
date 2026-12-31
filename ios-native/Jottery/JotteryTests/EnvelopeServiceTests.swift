@@ -1573,6 +1573,7 @@ struct EnvelopeServiceTests {
         let pending = try #require(state.pendingAccountKeyMerge)
         await state.mergeOntoAccountKey(pending)
         #expect(TestVaults.keyData(state) == pending.accountKey)
+        await state.keySending?.value
         state.lock()
         try await state.unlock(password: nextPassword)
         #expect(state.notes.map(\.content) == ["legacy note"])
@@ -1592,6 +1593,7 @@ struct EnvelopeServiceTests {
         FakeKeyServerProtocol.failPuts = !isReached
         let pending = try #require(state.pendingAccountKeyMerge)
         await state.mergeOntoAccountKey(pending)
+        await state.keySending?.value
         #expect(FakeKeyServerProtocol.putCount == 1)
         #expect(state.userErrorMessage == (isReached ? nil : L.changePasswordServerKeyPending))
         let kept = try sync.getMetadata()?.pendingWrappedKey
@@ -1653,6 +1655,37 @@ struct EnvelopeServiceTests {
         // Nothing to tell the user: the other change sees to it
         #expect(isUploaded && FakeKeyServerProtocol.putCount == 0)
         #expect(try state.syncRepo?.getMetadata()?.pendingWrappedKey == nil)
+    }
+
+    enum AccountLeft: CaseIterable, Sendable { case onceChanged, whileWrapped, duringMerge }
+
+    /// A key that waits would be sent to the account of then, over the one that its devices have.
+    @Test(arguments: AccountLeft.allCases) func aKeyWrappedForOneAccountIsNotKeptForTheNext(left: AccountLeft) async throws {
+        let isMerge = left == .duringMerge
+        FakeKeyServerProtocol.reset(blob: isMerge ? try wrap(CryptoService.generateMasterKey(), with: notesPassword) : nil)
+        let state = try await isMerge ? makeSyncedLegacyVault() : makeSyncedState()
+        let sync = try #require(state.syncRepo)
+        let next = "5d0f8f0e-3c1b-4c55-9d52-2f6a1c0e7a99"
+        switch left {
+        case .onceChanged:
+            try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+            try sync.beginAccount(userId: next)
+        case .whileWrapped:
+            #expect(await EnvelopeService.changePasswordServer(
+                syncRepo: sync, syncClient: makeClient(), newPassword: nextPassword,
+                masterKeyData: try #require(TestVaults.keyData(state)),
+                isCurrent: { (try? sync.beginAccount(userId: next)) != nil }
+            ))
+        case .duringMerge:
+            #expect(try await runEnvelopeSetup(on: state, password: notesPassword))
+            try await state.changePassword(currentPassword: notesPassword, newPassword: nextPassword)
+            state.willReKey = { try? sync.beginAccount(userId: next) }
+            await state.mergeOntoAccountKey(try #require(state.pendingAccountKeyMerge))
+        }
+        await state.keySending?.value
+        #expect(FakeKeyServerProtocol.putCount == 0)
+        let meta = try #require(try sync.getMetadata())
+        #expect(meta.pendingWrappedKey == nil && !meta.serverKeyOpened && state.userErrorMessage == nil)
     }
 
     /// Unlocked with the old password, and it's only now that the server is asked.

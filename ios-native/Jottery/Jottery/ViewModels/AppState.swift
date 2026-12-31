@@ -1181,6 +1181,7 @@ final class AppState {
     /// The user agreed to move this vault onto the account's key.
     func mergeOntoAccountKey(_ pending: PendingAccountKeyMerge) async {
         pendingAccountKeyMerge = nil
+        let connection = db?.syncTurns.connection
         do {
             try await switchVaultToMasterKey(pending.accountKey, notesPassword: pending.notesPassword)
         } catch {
@@ -1190,26 +1191,30 @@ final class AppState {
         }
         // The server has it wrapped with the password that opened it
         if pending.hasNewPassword {
-            await sendKey(
-                pending.accountKey, wrappedWith: pending.notesPassword, vault: try? encryptionRepo?.get()
-            )?.value
+            sendKey(
+                pending.accountKey, wrappedWith: pending.notesPassword, vault: try? encryptionRepo?.get(),
+                over: connection
+            )
         }
     }
 
+    /// The last of these, for tests to wait for.
+    @ObservationIgnored private(set) var keySending: Task<Void, Never>?
+
     /// After a password change. A failure is kept and retried at the next unlock or sync, so the user only
     /// needs telling. `vault` is the vault with that password: if it has another by the time the key is
-    /// wrapped, that change sends its own.
-    @discardableResult
+    /// wrapped, that change sends its own. `connection` is the one to the account whose key it is.
     private func sendKey(
-        _ masterKey: Data, wrappedWith newPassword: String, vault: EncryptionMetadata?
-    ) -> Task<Void, Never>? {
-        guard settings.syncEnabled, let syncRepo, let encryptionRepo else { return nil }
-        return Task { [syncClient] in
+        _ masterKey: Data, wrappedWith newPassword: String, vault: EncryptionMetadata?, over connection: Int?
+    ) {
+        guard settings.syncEnabled, let syncRepo, let encryptionRepo else { return }
+        keySending = Task { [syncClient] in
             let uploaded = await EnvelopeService.changePasswordServer(
                 syncRepo: syncRepo,
                 syncClient: syncClient,
                 newPassword: newPassword,
                 masterKeyData: masterKey,
+                over: connection,
                 isCurrent: { vault.flatMap { (try? encryptionRepo.get())?.hasSameLock(as: $0) } != false }
             )
             if !uploaded { reportError(L.changePasswordServerKeyPending, duration: .seconds(8)) }
@@ -2776,7 +2781,10 @@ final class AppState {
             }
 
             // Background: server re-wrap
-            sendKey(masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get())
+            sendKey(
+                masterKeyData, wrappedWith: newPassword, vault: try encryptionRepo.get(),
+                over: db?.syncTurns.connection
+            )
         } else {
             // LEGACY PATH: full re-encryption
             guard let saltData = metadata.saltData else {

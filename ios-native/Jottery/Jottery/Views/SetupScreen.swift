@@ -356,7 +356,8 @@ private struct ConnectToServerView: View {
                             _ = try EnvelopeService.adoptServerKey(
                                 serverKeyData,
                                 encryptionRepo: encryptionRepo,
-                                localPassword: encryptionPassword
+                                localPassword: encryptionPassword,
+                                replacing: try encryptionRepo.get()
                             )
                             appState.keyManager.unlockWithKeyData(serverKeyData)
                             try appState.syncRepo?.markServerKeyOpened()
