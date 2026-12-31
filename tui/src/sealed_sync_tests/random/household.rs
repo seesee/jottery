@@ -35,6 +35,8 @@ pub struct Home {
     pub device: Device,
     /// The texts on the screen that aren't saved
     pub on_screen: RefCell<BTreeSet<u32>>,
+    /// It's in the middle of a sync, so that what it does comes in between
+    pub is_syncing: Cell<bool>,
     /// Its versions' texts, which don't change
     read: RefCell<HashMap<String, BTreeSet<u32>>>,
 }
@@ -76,7 +78,7 @@ impl Home {
         device.link.gate = device.vault.borrow().app.sync_gate.clone();
         // A backup wants one, and with a real one each device would take longer than its run
         EncryptionRepository::new(device.conn()).save_envelope(1, "AAAA", "{}", 1).unwrap();
-        Rc::new(Self { name, device, on_screen: RefCell::default(), read: RefCell::default() })
+        Rc::new(Self { name, device, on_screen: RefCell::default(), is_syncing: Cell::default(), read: RefCell::default() })
     }
 
     /// The texts in each note: in the note itself, its history, and the other side of a conflict
@@ -361,7 +363,9 @@ impl Household {
                 household.act_during(&at_home);
             }
         });
+        let was_syncing = home.is_syncing.replace(true);
         let outcome = home.device.try_sync();
+        home.is_syncing.set(was_syncing);
         Device::at_no_points();
         let may_stop = kind >= 5 || self.is_offline.get();
         if kind == 7 {
@@ -377,9 +381,10 @@ impl Household {
         self.check_outcome(home, &outcome, may_stop);
 
         let after = home.texts();
-        let (there, in_histories) = (self.texts_there(), self.texts_in_histories());
+        // Another device can have it in a note that waits in a conflict
+        let elsewhere = self.elsewhere(home, self.texts_there(), Home::texts);
         for text in before.difference(&after) {
-            let is_allowed = there.contains(text) || in_histories.contains(text) || self.texts.borrow().is_allowed(*text);
+            let is_allowed = elsewhere.contains(text) || self.texts.borrow().is_allowed(*text);
             assert!(is_allowed, "text {text} went from {}", home.name);
         }
         for (note, texts) in home.histories() {

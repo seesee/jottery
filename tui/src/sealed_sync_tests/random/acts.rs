@@ -217,13 +217,17 @@ impl Household {
             home.device.act(|vault| attach(vault, &note.id, "a file"));
             self.count("files attached");
         } else {
-            self.say(format!("{} takes the file {} out of {}", home.name, note.attachments[0].id, note.id));
+            let file = note.attachments[0].id.clone();
+            self.say(format!("{} takes the file {file} out of {}", home.name, note.id));
             home.device.act(|vault| {
                 vault.select(&note.id);
                 vault.app.selected_attachment = 0;
                 attachments::remove_attachment_from_current_note(&mut vault.app).unwrap();
             });
             self.count("files taken out");
+            if home.is_syncing.get() && !home.files().contains(&file) && !self.files_there().contains(&file) {
+                self.texts.borrow_mut().allow_files([file], FileGone::TakenOutWhileSent);
+            }
         }
     }
 

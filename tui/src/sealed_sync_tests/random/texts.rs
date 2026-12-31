@@ -33,6 +33,9 @@ pub enum FileGone {
     /// Its only copy went with a note that was deleted for good, before it was sent
     DeletedForGood,
     OnlyOnLostDevice,
+    /// Its person took it out of a note again before it was sent, during a sync that had the note
+    /// on its way. Whoever replaces that state has a version that names it: 26(g)
+    TakenOutWhileSent,
 }
 
 /// A text in the history of a note
