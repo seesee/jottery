@@ -423,7 +423,7 @@ fn a_file_whose_note_is_gone_when_it_comes_isn_t_stored() {
 /// Nothing fetches it for a version alone, so what is thrown away then never comes back.
 #[test]
 fn a_file_whose_note_s_state_is_in_the_history_when_it_comes_is_kept() {
-    for has_version in [true, false] {
+    for is_in_history in [true, false] {
         let account = Account::new();
         let device = account.device();
         let file = account.put_file("late");
@@ -432,16 +432,21 @@ fn a_file_whose_note_s_state_is_in_the_history_when_it_comes_is_kept() {
         account.put_note(body);
         device.once_answered(&account.server, "GET blobs/", move |vault| {
             let mut note = vault.note(&id(1));
-            if has_version {
-                vault.versions().create_version(&note, chrono::Utc::now(), VersionReason::ManualSync, &vault.key).unwrap().unwrap();
+            // Either way there is a history
+            let mut earlier = note.clone();
+            if !is_in_history {
+                earlier.attachments.clear();
+                earlier.content_hash = None;
             }
+            vault.versions().create_version(&earlier, chrono::Utc::now(), VersionReason::ManualSync, &vault.key).unwrap().unwrap();
             note.attachments.clear();
             vault.notes().update(&note, &vault.key).unwrap();
         });
         device.sync();
         device.sync();
         assert!(device.note(&id(1)).attachments.is_empty());
-        assert_eq!(device.file_text(&file.id).as_deref(), has_version.then_some("late"));
+        assert_eq!(device.file_text(&file.id).as_deref(), is_in_history.then_some("late"));
+        assert_eq!(device.history(&id(1)).len(), 1);
     }
 }
 
