@@ -295,6 +295,26 @@ struct ImportFormatTests {
         #expect(try repo.versionRepo.getVersions(noteId: original.id).map(\.reason) == ["pre-overwrite"])
     }
 
+    @Test func aReplacementKeepsTheUnsentTextThatItReplaces() throws {
+        let (_, repo, attachmentRepo) = try makeRepos()
+        let key = SymmetricKey(data: Data(repeating: 9, count: 32))
+        let original = try repo.create(content: "the original", key: key)
+        try repo.markSynced(id: original.id, syncedAt: "2026-01-01T00:00:00Z")
+        var note = try #require(try repo.get(id: original.id, key: key))
+        note.content = "unsent"
+        try repo.update(note, key: key)
+
+        _ = try ImportService.importNotes(
+            exportData(replacing: original.id, content: "the replacement"),
+            strategy: .replace, noteRepo: repo, attachmentRepo: attachmentRepo, key: key
+        )
+
+        let texts = try repo.versionRepo.getVersions(noteId: original.id).map {
+            try CryptoService.decryptText(CryptoService.parseEncryptedJSON($0.content), key: key)
+        }
+        #expect(texts == ["the original", "unsent"])
+    }
+
     // MARK: - Inline attachment references
 
     private func exportedNoteWithPicture(
