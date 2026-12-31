@@ -282,6 +282,32 @@ fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() 
     }
 }
 
+/// What is stored of the note can't be read any more, so a sync has taken it off the list.
+#[test]
+fn a_text_whose_note_can_t_be_read_any_more_goes_into_a_new_one() {
+    const DAMAGE: &str = "UPDATE notes SET content = 'damaged'";
+    type End = fn(&mut App) -> Option<String>;
+    let ends: [End; 3] = [
+        |app| { press(app, KeyCode::Char('q')); app.error.clone() },
+        |app| { stay_away(app); app.error.clone() },
+        App::save_before_ending,
+    ];
+    for end in ends {
+        let mut vault = with_a_note_open();
+        vault.conn().execute_batch(DAMAGE).unwrap();
+        crate::ui::operations::notes::load_notes(&mut vault.app).unwrap();
+        assert_eq!(end(&mut vault.app), Some(t!("note.deleted_saved_as_new").to_string()));
+        assert_stored(&vault, "in a new note");
+    }
+
+    let mut vault = with_a_kept_text();
+    another(&vault).connection().execute_batch(&format!("{DISK_FREED} {DAMAGE}")).unwrap();
+    unlock(&mut vault.app, PASSWORD);
+    assert!(matches!(vault.app.state, AppState::NoteList) && vault.app.kept_text.is_none());
+    assert_eq!(vault.app.error, Some(t!("note.deleted_saved_as_new").to_string()));
+    assert_stored(&vault, "after the unlock");
+}
+
 /// Another process has stored something for the note between the lock and the unlock
 fn change_elsewhere(vault: &Vault, change: impl FnOnce(&mut Note)) -> String {
     let db = another(vault);

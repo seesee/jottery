@@ -206,7 +206,8 @@ fn write_open_note(app: &mut App, is_user_absent: bool) -> Result<()> {
             let files = AttachmentRepository::new(db.connection());
             let written = atomically(db.connection(), || {
                 let has_gone = !is_listed || repo.has_gone_since(&note)?;
-                let stored = if is_user_absent || is_kept { repo.get(&note.id, key)? } else { None };
+                // One that a sync took off the list as it can't be read would fail here each time
+                let stored = if !has_gone && (is_user_absent || is_kept) { repo.get(&note.id, key)? } else { None };
                 let is_locked = || is_user_absent && stored.as_ref().is_some_and(|stored| stored.locked);
                 let is_newer = || is_kept && text.is_some()
                     && stored.as_ref().is_some_and(|stored| stored.content != note.content || stored.tags != note.tags);
