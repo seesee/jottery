@@ -214,6 +214,31 @@ struct JoinedRestoreTests {
         #expect(try fresh.text(id) == "imported" && fresh.conflict(id)?.serverContent == "theirs")
     }
 
+    /// A backup gives each version of a note a number that no other has. The account's own for it comes
+    /// back with it, or the two would differ for good.
+    @Test func aRestoredVersionGetsTheAccountsNumber() async throws {
+        let device = try SealedDevice()
+        let id = try device.note("text")
+        try await device.synced()
+        let keys = [UUID().uuidString.lowercased(), UUID().uuidString.lowercased()]
+        for key in keys { try device.plant(version: key, key: key, of: id) }
+        try await device.synced()
+        func numbers(_ device: SealedDevice) throws -> [String: Int] {
+            Dictionary(uniqueKeysWithValues: try device.history(id).map { ($0.versionKey, $0.version) })
+        }
+        let fresh = try device.another()
+        #expect(try fresh.notes.restore([#require(try device.stored(id))], key: key).restored == 1)
+        for (index, version) in try device.history(id).enumerated() {
+            var renumbered = version
+            (renumbered.version, renumbered.sent) = (40 + index, false)
+            try fresh.versions.restore(renumbered, key: key)
+        }
+        #expect(try numbers(fresh) != numbers(device))
+        try await fresh.synced()
+        #expect(try numbers(fresh) == numbers(device) && fresh.history(id).allSatisfy(\.sent))
+        #expect(try await fresh.pushed { try await fresh.synced() } == [])
+    }
+
     @Test func aVersionWhoseIdIsTakenIsStoredUnderAnother() async throws {
         let device = try SealedDevice()
         let id = try device.note("text")

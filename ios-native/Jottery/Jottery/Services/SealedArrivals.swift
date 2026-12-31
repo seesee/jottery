@@ -58,8 +58,14 @@ struct SealedArrivals {
         let own = try held.map { (id: $0.versionKey, contentHash: try items.token(of: $0) as String?) }
         switch Chain.resolveVersion(held: own, pulled: (body.versionKey, body.contentHash)) {
         case .ignore:
-            guard let held, !held.sent else { return }
-            try Self.markSent(held.versionKey, in: db)
+            guard let held else { return }
+            // One from a backup can have got another number there
+            if held.version != body.version {
+                try db.execute(
+                    sql: "UPDATE note_versions SET version = ? WHERE version_key = ?", arguments: [body.version, held.versionKey]
+                )
+            }
+            if !held.sent { try Self.markSent(held.versionKey, in: db) }
         case .storeAndRename:
             if let held { try rename(held) }
             fallthrough
