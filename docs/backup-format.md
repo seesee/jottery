@@ -123,6 +123,14 @@ the master key, with no additional data.
 
 Lists are JSON arrays, not strings holding JSON.
 
+**`extra`** can be on a note, a version, a saved search, or an entry of `attachments`. It is
+encrypted text like any other, and decrypts to a JSON object: the fields that a later
+client added to the item and that the writer of the backup doesn't know. It can hold what
+someone wrote, so it is never stored or written in the clear. It is left out when there are none, which is
+always so on a device that hasn't joined a sealed account. A client that restores into a
+vault with another key encrypts it again, as it does the content. Released clients up to
+1.6.2 don't know it: iOS and the TUI leave it out, and web keeps it as it is.
+
 ### `notes`
 
 ```json
@@ -147,7 +155,15 @@ Lists are JSON arrays, not strings holding JSON.
 ```
 
 Optional: `archivedAt`, `lockedAt`, `deletedAt`, `syncedAt`, `wordWrap`, `syntaxLanguage`,
-`showPreview`, `color`, `needsSync`.
+`showPreview`, `color`, `needsSync`, `extra`, and these, which web writes and any reader
+can ignore:
+
+| Field | Meaning |
+|---|---|
+| `serverHash` | While something is unsent, the last hash or token that the server accepted |
+| `onlyBinned` | Putting the note in the bin is its only unsent change |
+| `deletionHeld` | The note is in the bin only because another device deleted it. The sync design calls this `deletedElsewhere` |
+| `binnedAt` | When this device found the note in the bin |
 
 A backup doesn't hold conflicts that wait for a choice. A note in one is written with
 `needsSync: true`, so that a sync after a restore can't replace its text.
@@ -183,7 +199,35 @@ still counts towards `summary.attachments`.
 }
 ```
 
-Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `parentHash`.
+Optional: `syntaxLanguage`, `wordWrap`, `showPreview`, `color`, `contentHash`, `parentHash`,
+`extra`.
+
+**`versionKey` is always `<noteId>:<version>` in a backup, and no two versions of a note have
+the same `version`.** In a vault made for sealed sync neither need be so: a version can have
+a UUID for its key, and two devices can give one number. But released clients up to 1.6.2
+look a version up by that key when it is to be restored, and can't hold two with one number:
+web gives up the whole restore, and the TUI leaves one out. So a writer changes them in the
+backup, and leaves the vault as it is:
+
+- **`versionId`** (optional) is the key that the version has in the vault, if that isn't its
+  `versionKey` in the backup.
+- Where versions of a note share a number, one keeps it and the others get the next free
+  one, which can list them out of order. No other version changes its number. The one that
+  is already keyed by the number keeps it.
+- A version is never given the note's own `version`, which would show it as the current one.
+  One that has that number already keeps it.
+
+A reader that knows `versionId` makes it the version's key again, and doesn't store the
+field. The number stays as it is in the backup. **It keeps the version under its
+`versionKey` instead**, and never drops it, if the `versionId`:
+
+- can't be a version's id on a sealed server: it must be a UUID, or start with the version's
+  own `<noteId>:`, whatever follows (iOS has `<noteId>:local:<UUID>`), and be at most 200
+  bytes long, with no control characters;
+- belongs to another note, as `<another noteId>:<number>` does;
+- appears on more than one version in the backup, whichever notes they are of. None of them
+  gets it;
+- is the key under which another version is kept.
 
 `reason` says why the version was kept:
 
@@ -218,7 +262,8 @@ never synced stays on the device that made it and is not in the backup.
 }
 ```
 
-Optional: `syncedAt`, `deletedAt`, `needsSync`. A backup from an older web client can
+Optional: `syncedAt`, `deletedAt`, `needsSync`, `extra`, and, from a device that has joined a
+sealed account, `contentHash`, `parentHash`, `hashChain` and `serverHash` as for a note. A backup from an older web client can
 hold `name` and `query` as plaintext. Web encrypts those once, after restoring.
 
 ### `settings`
@@ -254,6 +299,10 @@ One item, in a batch of its own, and optional. It holds the sync connection, inc
 own, so web marks the key with a `RESTORE:` prefix when restoring, and gets a new one at
 the next unlock. A client that can't do this should leave the batch out, and the user
 connects again.
+
+**The sync key of a sealed account is never in a backup**, in this batch or anywhere else,
+and neither is what a device knows about that account: its generation, key id and cursor, and
+what was sent, held back or couldn't be verified. A restored vault hasn't joined.
 
 ## The summary
 

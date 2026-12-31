@@ -1,6 +1,7 @@
 <script lang="ts">
   import { get } from 'svelte/store';
   import { _ } from 'svelte-i18n';
+  import { ConflictChangedError } from '../errors';
   import { conflictService, cryptoService, keyManager, decryptJSON } from '../services';
   import type { ConflictInfo } from '../services/conflictService';
   import { formatDate } from '../utils/dateFormat';
@@ -63,17 +64,29 @@
     }
   }
 
+  /** If the server's side is another one by now, nothing was settled: show that one instead */
+  async function showFailure(error: unknown) {
+    console.error('Failed to resolve conflict:', error);
+    toast.error($_('conflict.resolveFailed'));
+    if (!(error instanceof ConflictChangedError)) return;
+    await loadConflict();
+    if (!loading && !conflictInfo) {
+      // It is over
+      onResolved();
+      onClose();
+    }
+  }
+
   async function handleKeepMine() {
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepMine(noteId);
+      await conflictService.resolveKeepMine(noteId, conflictInfo?.side);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
@@ -83,13 +96,12 @@
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepServer(noteId);
+      await conflictService.resolveKeepServer(noteId, conflictInfo?.side);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
@@ -99,13 +111,12 @@
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepBothDrawings(noteId);
+      await conflictService.resolveKeepBothDrawings(noteId, conflictInfo?.side);
       toast.success($_('conflict.resolved'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
@@ -115,20 +126,19 @@
     if (!noteId) return;
     resolving = true;
     try {
-      await conflictService.resolveKeepBoth(noteId);
-      toast.success($_('conflict.resolvedBoth'));
+      const copyId = await conflictService.resolveKeepBoth(noteId, conflictInfo?.side);
+      toast.success($_(copyId === noteId ? 'conflict.resolved' : 'conflict.resolvedBoth'));
       onResolved();
       onClose();
     } catch (error) {
-      console.error('Failed to resolve conflict:', error);
-      toast.error($_('conflict.resolveFailed'));
+      await showFailure(error);
     } finally {
       resolving = false;
     }
   }
 
-  // A server copy that won't decrypt can't be trusted, so only Keep Mine is offered
-  $: serverReadable = conflictInfo?.serverContent !== null;
+  // A server copy that won't decrypt can't be trusted, so only Keep Mine is offered. A deletion has none
+  $: serverReadable = conflictInfo?.serverContent !== null || conflictInfo.isServerDeletion;
 
   $: if (show && noteId) {
     loadConflict();
@@ -300,14 +310,14 @@
           <div class="flex flex-wrap gap-2">
             <button
               on:click={handleKeepMine}
-              disabled={resolving || !conflictInfo}
+              disabled={resolving || loading || !conflictInfo}
               class="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepMine')}
             </button>
             <button
               on:click={handleKeepServer}
-              disabled={resolving || !conflictInfo || !serverReadable}
+              disabled={resolving || loading || !conflictInfo || !serverReadable}
               class="px-4 py-2 bg-purple-600 text-white rounded-md hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepServer')}
@@ -315,7 +325,7 @@
             {#if conflictInfo?.offersBothDrawings}
               <button
                 on:click={handleKeepBothDrawings}
-                disabled={resolving}
+                disabled={resolving || loading}
                 aria-describedby="keep-both-drawings-description"
                 data-testid="btn-keep-both-drawings"
                 class="px-4 py-2 bg-green-700 text-white rounded-md hover:bg-green-800 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
@@ -325,7 +335,7 @@
             {/if}
             <button
               on:click={handleKeepBoth}
-              disabled={resolving || !conflictInfo || !serverReadable}
+              disabled={resolving || loading || !conflictInfo || !serverReadable}
               class="px-4 py-2 bg-gray-600 text-white rounded-md hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm font-medium"
             >
               {$_('conflict.keepBoth')}

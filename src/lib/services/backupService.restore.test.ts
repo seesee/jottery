@@ -14,6 +14,7 @@ import {
   type BackupDataV3,
 } from './backupService';
 import { initialize, restoreFromBackup } from './initService';
+import { backupSchedulerService } from './backupSchedulerService';
 import { noteService } from './noteService';
 import { noteRepository } from './noteRepository';
 import { syncRepository } from './syncRepository';
@@ -114,6 +115,8 @@ describe('checking a backup before restoring', () => {
     await deleteDB();
     await initDB();
     await initialize(PASSWORD);
+    // It counts saves in the background, and can put back the settings that a test changes (jottery-7ej3)
+    vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
     await noteService.createNote('first note', ['tag']);
     await noteService.createNote('second note');
     keyBytes = keyManager.getMasterKey()!.keyBytes;

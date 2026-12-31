@@ -13,6 +13,7 @@ import type {
   SyncStatusResponse,
   AuthRegisterRequest,
   AuthRegisterResponse,
+  InboxItem,
 } from '../types';
 import { toast } from '../utils/toast.svelte';
 
@@ -58,7 +59,7 @@ export class SyncApiError extends Error {
 /** Bounded, because a server shouldn't be able to stop a client syncing for a year */
 const MAX_RETRY_AFTER_SECONDS = 3600;
 
-function retryAfterSeconds(response: Response): number | undefined {
+export function retryAfterSeconds(response: Response): number | undefined {
   const seconds = Number(response.headers.get('Retry-After'));
   return Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds, MAX_RETRY_AFTER_SECONDS) : undefined;
 }
@@ -96,6 +97,22 @@ export async function deleteInboxItem(endpoint: string, apiKey: string, itemId: 
   if (!response.ok && response.status !== 404) {
     throw new Error(`Failed to delete inbox item: ${response.statusText}`);
   }
+}
+
+/** What waits in the inbox. As the server sent it: each item is still to be checked */
+export async function fetchInbox(endpoint: string, apiKey: string): Promise<InboxItem[]> {
+  const response = await fetchWithTimeout(`${normalizeEndpoint(endpoint)}/api/${API_VERSION}/inbox`, {
+    method: 'GET',
+    headers: { 'Authorization': `Bearer ${apiKey}` },
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to fetch the inbox: ${response.statusText}`);
+  }
+  const items: unknown = await response.json();
+  if (!Array.isArray(items)) {
+    throw new Error('The inbox is not a list');
+  }
+  return items;
 }
 
 /**

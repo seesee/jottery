@@ -57,10 +57,10 @@ describe('importing notes', () => {
       await importNotes(file([exported({ content: 'the original' })]), 'skip');
       const original = await imported();
       // As when storage fills up, or the vault auto-locks part-way through a long import
-      const create = vi.spyOn(noteService, 'createNote').mockRejectedValueOnce(new Error('storage is full'));
+      const put = vi.spyOn(IDBObjectStore.prototype, 'add').mockImplementationOnce(() => { throw new Error('storage is full'); });
 
       const result = await importNotes(file([exported({ content: 'the replacement' })]), 'replace');
-      create.mockRestore();
+      put.mockRestore();
 
       expect(result.imported).toBe(0);
       expect(result.errors).toHaveLength(1);

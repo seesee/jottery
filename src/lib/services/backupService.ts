@@ -51,9 +51,10 @@ import { attachmentRepository } from './attachmentRepository';
 import { settingsRepository } from './settingsRepository';
 import { encryptionRepository } from './encryptionRepository';
 import { syncRepository } from './syncRepository';
-import { versionRepository } from './versionRepository';
+import { byNewest, versionRepository } from './versionRepository';
+import { isVersionKeyOf } from './sealedBody';
 import { savedSearchRepository } from './savedSearchRepository';
-import { getDB, STORES } from './db';
+import { getDB, STORES, writeTogether } from './db';
 import { cryptoService } from './crypto';
 import { keyManager } from './keyManager';
 import { base64ToUint8Array } from '../utils/base64';
@@ -64,6 +65,8 @@ const BACKUP_VERSION_LEGACY = '2.1';
 const BACKUP_VERSION = '3.0';
 const BACKUP_TYPE = 'jottery-encrypted-backup';
 const BACKUP_FILE_EXTENSION = '.jottery-backup';
+/** The longest id that a sealed server takes: MAX_ID_LENGTH in server/src/api/v2/mod.rs */
+const MAX_ITEM_ID_BYTES = 200;
 
 // Batch sizes for different record types
 const NOTE_BATCH_SIZE = 250;
@@ -315,7 +318,7 @@ export async function createBackup(onProgress?: BackupProgressCallback): Promise
   // Count total items first
   const notes = await noteRepository.getAllForBackup();
   const attachmentIds = await attachmentRepository.listAllIds();
-  const versions = await versionRepository.getAll();
+  const versions = versionsForBackup(notes, await versionRepository.getAll());
   let savedSearches: unknown[] = [];
   try {
     savedSearches = await savedSearchRepository.getAllStored();
@@ -405,6 +408,108 @@ export async function createBackup(onProgress?: BackupProgressCallback): Promise
   return backup;
 }
 
+/** A version as a backup holds it. Its `versionKey` is always made from its number */
+export interface BackupVersion extends NoteVersion {
+  /** The key it has in the vault, if that is another one */
+  versionId?: string;
+}
+
+function numberedKey(noteId: string, number: number): string {
+  return `${noteId}:${number}`;
+}
+
+/**
+ * A vault's versions for a backup, each with a number that no other version of its note has.
+ * Two can share one here, but released clients keep them apart by number, and look one up
+ * by a key made from it: the web would give up the whole restore, and the TUI would leave
+ * one out.
+ *
+ * One version keeps a number that several share: the one keyed by it, else, if it is the
+ * note's own number, the one that history shows first, else the oldest. The others get the
+ * next free one, which can list them out of order. That is never the note's own number,
+ * which would show them as the current version. No other version changes its number.
+ */
+function versionsForBackup(notes: Note[], versions: NoteVersion[]): BackupVersion[] {
+  const current = new Map(notes.map(note => [note.id, note.version]));
+  const taken = new Set([...notes, ...versions].map(item =>
+    'noteId' in item ? numberedKey(item.noteId, item.version) : numberedKey(item.id, item.version)));
+
+  const oldestFirst = [...versions].sort(byNewest).reverse();
+  const keepers = new Map<string, NoteVersion>();
+  for (const version of oldestFirst) {
+    const key = numberedKey(version.noteId, version.version);
+    const keeper = keepers.get(key);
+    const isShownAsCurrent = version.version === current.get(version.noteId);
+    if (!keeper || version.versionKey === key || (isShownAsCurrent && keeper.versionKey !== key)) keepers.set(key, version);
+  }
+
+  const numbers = new Map<NoteVersion, number>();
+  for (const version of oldestFirst) {
+    if (keepers.get(numberedKey(version.noteId, version.version)) === version) continue;
+
+    let number = version.version;
+    while (taken.has(numberedKey(version.noteId, number))) number++;
+    taken.add(numberedKey(version.noteId, number));
+    numbers.set(version, number);
+  }
+
+  return versions.map(version => {
+    const number = numbers.get(version) ?? version.version;
+    const versionKey = numberedKey(version.noteId, number);
+    return {
+      ...version, version: number, versionKey,
+      versionId: version.versionKey === versionKey ? undefined : version.versionKey,
+    };
+  });
+}
+
+/** Whether a version's `versionId` could be its id on a sealed server, and so its key here */
+function isOwnVersionId({ noteId, versionId }: BackupVersion): boolean {
+  return typeof versionId === 'string' && isVersionKeyOf(noteId, versionId)
+    && new TextEncoder().encode(versionId).length <= MAX_ITEM_ID_BYTES && !/\p{Cc}/u.test(versionId);
+}
+
+/**
+ * Give restored versions back the keys they had. One whose `versionId` isn't fit to be its
+ * key, or isn't its alone, stays under its `versionKey`, so that none replaces another.
+ */
+async function restoreVersionIds(): Promise<void> {
+  await writeTogether([STORES.NOTE_VERSIONS], async tx => {
+    const store = tx.objectStore(STORES.NOTE_VERSIONS);
+    const marked: BackupVersion[] = [];
+    const taken = new Set<string>();
+    for (let cursor = await store.openCursor(); cursor; cursor = await cursor.continue()) {
+      const version: BackupVersion = cursor.value;
+      if ('versionId' in version) marked.push(version);
+      else taken.add(version.versionKey);
+    }
+
+    const claims = new Map<string, number>();
+    for (const { versionId } of marked) {
+      if (versionId) claims.set(versionId, (claims.get(versionId) ?? 0) + 1);
+    }
+    const moves = new Set(marked.filter(version => isOwnVersionId(version) && claims.get(version.versionId!) === 1));
+    for (const version of marked) {
+      if (!moves.has(version)) taken.add(version.versionKey);
+    }
+    // One that stays can hold the key that another was to have, which then stays as well
+    for (let before = -1; before !== moves.size;) {
+      before = moves.size;
+      for (const version of moves) {
+        if (!taken.has(version.versionId!)) continue;
+        moves.delete(version);
+        taken.add(version.versionKey);
+      }
+    }
+
+    for (const { versionKey } of marked) await store.delete(versionKey);
+    for (const version of marked) {
+      const { versionId, ...kept } = version;
+      await store.put(moves.has(version) ? { ...kept, versionKey: versionId! } : kept);
+    }
+  });
+}
+
 /** The key and metadata a backup needs, which also means the app is unlocked */
 async function backupKeyAndMetadata(): Promise<{ keyBytes: Uint8Array; encryption: EncryptionMetadata }> {
   // Get master key (required - must be unlocked)
@@ -439,7 +544,7 @@ async function writeBatches(
   // Gather all data
   const notes = await noteRepository.getAllForBackup();
   const attachmentIds = await attachmentRepository.listAllIds();
-  const versions = await versionRepository.getAll();
+  const versions = versionsForBackup(notes, await versionRepository.getAll());
   let savedSearches: SavedSearch[] = [];
   try {
     savedSearches = await savedSearchRepository.getAllStored();
@@ -1297,7 +1402,8 @@ export async function restoreBackup(
 
   onProgress?.({ phase: 'validating' });
 
-  // 1. Restore encryption metadata first
+  // 1. Restore encryption metadata first. A sync key is under the key this replaces
+  await syncRepository.leave();
   await encryptionRepository.setMetadata(backup.encryption);
 
   onProgress?.({ phase: 'decrypting', current: 0, total });
@@ -1365,6 +1471,12 @@ export async function restoreBackup(
     }
   }
 
+  try {
+    await restoreVersionIds();
+  } catch (error) {
+    throw restoreFailure(error, 'the version history');
+  }
+
   onProgress?.({ phase: 'complete' });
 }
 
@@ -1417,6 +1529,8 @@ export async function restoreBatchedBackup(
   // 1. Restore encryption metadata first
   console.log('[backupService] Restoring encryption metadata...');
   try {
+    // A sync key is under the key this replaces
+    await syncRepository.leave();
     await encryptionRepository.setMetadata(backup.encryption);
     console.log('[backupService] Encryption metadata restored');
   } catch (error) {
@@ -1536,6 +1650,12 @@ export async function restoreBatchedBackup(
 
   if (orphanedAttachments > 0) {
     console.log(`[backupService] Left out ${orphanedAttachments} orphaned attachments (not referenced by any note)`);
+  }
+
+  try {
+    await restoreVersionIds();
+  } catch (error) {
+    throw restoreFailure(error, 'the version history');
   }
 
   onProgress?.({ phase: 'complete' });

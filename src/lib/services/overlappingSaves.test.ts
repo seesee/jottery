@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanupTestDB, initTestDB } from '../../test/db-utils';
 import type { Attachment, Note } from '../types';
 import { attachmentRepository } from './attachmentRepository';
+import { backupSchedulerService } from './backupSchedulerService';
 import { resolveKeepMine, resolveKeepServer, resolveMerge, storeConflict } from './conflictService';
 import { cryptoService } from './crypto';
 import { keyManager } from './keyManager';
@@ -21,6 +22,8 @@ let key: CryptoKey;
 beforeEach(async () => {
   ({ masterKey: key } = await initTestDB());
   vi.spyOn(keyManager, 'getMasterKey').mockReturnValue({ key, keyBytes: new Uint8Array(32), derivedAt: 0 });
+  // It counts saves in the background, and would take what is meant for the next decryption (jottery-7ej3)
+  vi.spyOn(backupSchedulerService, 'onNoteUpdated').mockResolvedValue();
 });
 
 afterEach(async () => {
@@ -82,7 +85,7 @@ describe('a save that lands while a note is being', () => {
     await noteService.updateNote(id, { content: 'second' });
     duringNextHash(() => noteService.updateNote(id, { content: 'typed meanwhile' }));
 
-    await noteService.restoreNoteVersion(id, 0);
+    await noteService.restoreNoteVersion(id, `${id}:0`);
 
     expect(await textOf(id)).toBe('first');
     expect(await historyOf(id)).toContain('typed meanwhile');

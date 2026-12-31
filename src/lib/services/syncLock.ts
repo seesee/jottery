@@ -1,0 +1,53 @@
+/**
+ * Who may sync this vault at a time, in this tab and in others. The syncs of a sealed account and
+ * joining one run alone. Version 1's run beside each other, as they always could in two tabs, but
+ * none beside those: what an old server answers mustn't be stored once an account is joined.
+ *
+ * Nobody queues for a turn. One waiting to be alone would hold up every sync that comes after it,
+ * for as long as another tab's hangs. So whoever can't go now is told, and may ask again.
+ */
+
+const LOCK_NAME = 'jottery-sealed-sync';
+
+let isAlone = false;
+/** Calls of version 1 under way in this tab, those included that were given up as stuck */
+let beside = 0;
+
+/** The browser lets go of the lock if the tab closes or crashes */
+async function inTurn<Result>(mode: LockMode, run: () => Promise<Result>): Promise<Result | 'taken'> {
+  // Every browser that the app supports has it, but not outside a secure context
+  if (typeof navigator === 'undefined' || !navigator.locks) return await run();
+  return await navigator.locks.request(LOCK_NAME, { mode, ifAvailable: true }, async lock => lock ? run() : 'taken' as const);
+}
+
+/**
+ * Run something that no other sync of this vault may run beside, for as long as it takes. A
+ * device joins a sealed account only within this.
+ */
+export async function alone<Result>(run: () => Promise<Result>): Promise<Result | 'taken'> {
+  return inTurn('exclusive', async () => {
+    if (isAlone || beside > 0) return 'taken';
+    isAlone = true;
+    try {
+      return await run();
+    } finally {
+      isAlone = false;
+    }
+  });
+}
+
+/**
+ * Run something that stores what version 1 of the protocol answers, for as long as it really
+ * takes. Only here is it certain whether this device has joined an account.
+ */
+export async function besideOthers<Result>(run: () => Promise<Result>): Promise<Result | 'taken'> {
+  return inTurn('shared', async () => {
+    if (isAlone) return 'taken';
+    beside++;
+    try {
+      return await run();
+    } finally {
+      beside--;
+    }
+  });
+}

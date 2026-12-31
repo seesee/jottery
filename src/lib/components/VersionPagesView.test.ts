@@ -38,7 +38,7 @@ describe('the pages of a version', () => {
 
   beforeEach(async () => {
     addMessages('en-GB', enGB);
-    locale.set('en-GB');
+    await locale.set('en-GB');
     const { masterKey } = await initTestDB();
     keyManager.setMasterKey({ key: masterKey, keyBytes: new Uint8Array(32), derivedAt: Date.now() });
     // Thumbnails can't be made here, so each page is shown by its own file
