@@ -101,7 +101,7 @@ fn rekey_saved_searches(
     Ok(changed)
 }
 
-/// Re-encrypt what sealed sync keeps: the sync key, and the fields this version doesn't
+/// Re-encrypt what sealed sync keeps: the sync key, a pending one, and the fields this version doesn't
 /// know. Those read as none if they won't open, so they're no reason to stop.
 fn rekey_sealed_state(
     conn: &Connection,
@@ -109,12 +109,14 @@ fn rekey_sealed_state(
     old_key: &[u8; 32],
     new_key: &[u8; 32],
 ) -> Result<()> {
-    let stored: Option<String> = conn.query_row("SELECT sync_key FROM sealed_sync", [], |row| row.get(0)).optional()?;
-    if let Some(stored) = stored {
-        let wrapped: EncryptedData = serde_json::from_str(&stored).context("sync key")?;
-        let sync_key = Zeroizing::new(crypto.unwrap_master_key(old_key, &wrapped).context("sync key")?);
-        let stored = serde_json::to_string(&crypto.wrap_master_key(new_key, sync_key.as_slice())?)?;
-        conn.execute("UPDATE sealed_sync SET sync_key = ?1", params![stored])?;
+    for table in ["sealed_sync", "pending_key"] {
+        let stored: Option<String> = conn.query_row(&format!("SELECT sync_key FROM {table}"), [], |row| row.get(0)).optional()?;
+        if let Some(stored) = stored {
+            let wrapped: EncryptedData = serde_json::from_str(&stored).context("sync key")?;
+            let sync_key = Zeroizing::new(crypto.unwrap_master_key(old_key, &wrapped).context("sync key")?);
+            let stored = serde_json::to_string(&crypto.wrap_master_key(new_key, sync_key.as_slice())?)?;
+            conn.execute(&format!("UPDATE {table} SET sync_key = ?1"), params![stored])?;
+        }
     }
 
     for (table, id_column) in [("notes", "id"), ("note_versions", "version_key"), ("saved_searches", "id")] {

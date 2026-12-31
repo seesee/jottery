@@ -156,6 +156,23 @@ impl TestDevice {
         items
     }
 
+    fn vault(&self) -> Value {
+        serde_json::from_slice(&self.ask("GET", "/api/v2/vault", None).1).unwrap()
+    }
+
+    fn put_key(&self, wrapped_key: &str, replace: Option<bool>, if_match: Option<&String>) -> (u16, Vec<u8>) {
+        let mut body = json!({ "generation": self.account.generation, "keyId": self.account.key_id, "wrappedKey": wrapped_key });
+        if let Some(replace) = replace {
+            body["replace"] = json!(replace);
+        }
+        let mut request = self.client.put(format!("{}/api/v2/vault/key", self.account.endpoint)).bearer_auth(&self.account.api_key).json(&body);
+        if let Some(at) = if_match {
+            request = request.header("If-Match", at);
+        }
+        let response = request.send().unwrap();
+        (response.status().as_u16(), response.bytes().unwrap().to_vec())
+    }
+
     fn query(&self) -> String {
         format!("?generation={}&keyId={}", self.account.generation, self.account.key_id)
     }
@@ -389,6 +406,33 @@ const CASES: &[Case] = &[
             assert_eq!(code(server.ask("PUT", &format!("/api/v2/blobs/x{query}"), Some(vec![0; 29]))), changed);
         }
     }),
+    ("wraps the key anew only over what was asked for", |server| {
+        let refused = |status, code: &str| (status, code.to_string());
+        let time = server.vault()["keyUpdatedAt"].as_str().unwrap().to_string();
+        assert_eq!(code(server.put_key("new", None, Some(&"another time".to_string()))), refused(409, "key_changed"));
+        assert_eq!(code(server.put_key("new", Some(false), None)), refused(409, "key_changed"));
+        assert_eq!(server.put_key("new", None, None).0, 400);
+        assert_eq!(server.put_key("", Some(true), None).0, 400);
+        assert_eq!(server.put_key(&"x".repeat(8193), Some(true), None).0, 413);
+        assert_eq!(server.vault()["keyUpdatedAt"], time);
+
+        let (status, body) = server.put_key("new", None, Some(&time));
+        let reply: Value = serde_json::from_slice(&body).unwrap();
+        let vault = server.vault();
+        assert_eq!((status, &reply["generation"], &vault["wrappedKey"]), (200, &json!(1), &json!("new")));
+        assert_eq!(reply["keyUpdatedAt"], vault["keyUpdatedAt"]);
+        assert_ne!(vault["keyUpdatedAt"], time);
+        // If-Match goes before replace
+        assert_eq!(code(server.put_key("newer", Some(true), Some(&time))), refused(409, "key_changed"));
+        assert_eq!(server.put_key(&"x".repeat(8192), Some(true), None).0, 200);
+
+        for (generation, key_id) in [(2, server.account.key_id.clone()), (1, "A".repeat(22))] {
+            for replace in [true, false] {
+                let body = json!({ "generation": generation, "keyId": key_id, "wrappedKey": "new", "replace": replace });
+                assert_eq!(code(server.ask("PUT", "/api/v2/vault/key", Some(body.to_string().into_bytes()))), refused(409, "vault_changed"));
+            }
+        }
+    }),
 ];
 
 #[test]
@@ -420,7 +464,6 @@ fn the_real_server_answers_the_same() {
 #[ignore = "needs a real server"]
 fn two_real_clients_agree_through_the_real_server() {
     use super::device::{id, Account};
-    use super::server::FakeServer;
     use crate::change_tests::vault::Choice;
     use crate::crypto::sealed::{generate_sync_key, SyncKeys};
 
@@ -499,4 +542,24 @@ fn two_real_clients_agree_through_the_real_server() {
     for note in one.notes().list(false, &one.key).unwrap() {
         assert_eq!((new.text(&note.id), new.note(&note.id).content_hash), (note.content, note.content_hash));
     }
+}
+
+/// `SEALED_SERVER_KEYS` names a file with two devices of each of four accounts that have nothing
+/// yet, one after the other, with the accounts' `userId`.
+#[test]
+#[ignore = "needs a real server"]
+fn the_first_key_an_owed_key_and_the_situation_go_by_the_real_server() {
+    let file = std::env::var("SEALED_SERVER_KEYS").unwrap();
+    let devices: Vec<TestAccount> = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    assert!(super::keys::through_a_server(devices.try_into().unwrap()));
+}
+
+#[test]
+fn the_first_key_an_owed_key_and_the_situation_go_by_the_server_of_these_tests() {
+    let server = FakeServer::new();
+    let devices = (0..4).flat_map(|_| {
+        let account = server.empty_account();
+        [account.clone(), server.another(&account)]
+    });
+    super::keys::through_a_server(devices.collect::<Vec<_>>().try_into().unwrap());
 }

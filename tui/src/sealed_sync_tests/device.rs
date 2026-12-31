@@ -10,7 +10,7 @@ use chrono::{DateTime, Duration, Utc};
 use rusqlite::{types::Value, Connection};
 
 use super::server::{FakeServer, Seen, TestAccount, WireItem};
-use crate::change_tests::vault::{Choice, Vault, PASSWORD};
+use crate::change_tests::vault::{Choice, Vault};
 use crate::crypto::sealed::{generate_sync_key, SyncKeys};
 use crate::crypto::{CryptoService, EncryptedData};
 use crate::db::Database;
@@ -26,6 +26,7 @@ use crate::sealed_sync::run::{Point, SealedOutcome, Start, StopReason, AT_POINT}
 use crate::sealed_sync::sync_sealed;
 use crate::ui::operations::sync::{servers_side, SyncLink};
 use crate::ui::operations::notes;
+use crate::test_support::database_password;
 
 pub const LONG_AGO: &str = "2020-01-01T00:00:00Z";
 
@@ -76,12 +77,7 @@ impl Account {
     }
 
     pub fn device_as(&self, account: TestAccount) -> Device {
-        let vault = Vault::empty();
-        let db = Database::open_another(&vault.path(), PASSWORD).unwrap();
-        db.connection().pragma_update(None, "synchronous", "OFF").unwrap();
-        let device = Device {
-            key: vault.key, vault: Rc::new(RefCell::new(vault)), db, account, link: SyncLink::default(), clock: Rc::new(Cell::new(Utc::now())),
-        };
+        let device = Device::apart(account);
         device.join(self);
         device
     }
@@ -267,6 +263,16 @@ pub struct Device {
 }
 
 impl Device {
+    /// One that hasn't joined its account
+    pub fn apart(account: TestAccount) -> Self {
+        let vault = Vault::empty();
+        let db = Database::open_another(&vault.path(), database_password()).unwrap();
+        db.connection().pragma_update(None, "synchronous", "OFF").unwrap();
+        Self {
+            key: vault.key, vault: Rc::new(RefCell::new(vault)), db, account, link: SyncLink::default(), clock: Rc::new(Cell::new(Utc::now())),
+        }
+    }
+
     pub fn join(&self, account: &Account) {
         crate::sealed_sync::join_account(self.conn(), &account.sync_key, self.account.generation, account.keys.key_id(), &self.key).unwrap();
     }

@@ -8,6 +8,7 @@ use super::server::Answer;
 use crate::change_tests::vault::token;
 use crate::crypto::CryptoService;
 use crate::repository::sync::SyncRepository;
+use crate::test_support::made_up;
 use crate::ui::operations::{envelope, sync};
 
 /// Set the app up for the server of its account, as connecting it does.
@@ -18,7 +19,7 @@ pub fn connect(device: &Device) {
     metadata.api_key = Some(serde_json::to_string(&api_key).unwrap());
     metadata.sync_endpoint = device.account.endpoint.clone();
     metadata.sync_enabled = true;
-    metadata.user_id = Some(id(99));
+    metadata.user_id = Some(device.account.user_id.clone());
     repo.update_metadata(&metadata).unwrap();
     let mut vault = device.vault.borrow_mut();
     vault.app.settings.sync_enabled = true;
@@ -215,7 +216,7 @@ fn a_sync_on_its_own_thread_is_the_same_one_and_waits_for_another_copy_of_the_pr
     let (account, device) = new();
     device.write(&id(1), "One");
     device.act(|vault| {
-        vault.app.unlock_password = Some(zeroize::Zeroizing::new(crate::change_tests::vault::PASSWORD.to_string()));
+        vault.app.unlock_password = Some(zeroize::Zeroizing::new(crate::test_support::database_password().to_string()));
         vault.app.enable_background_sync();
         vault.app.server_key_check_owed = true;
         sync::trigger_sync(&mut vault.app);
@@ -267,12 +268,12 @@ fn the_wrapped_key_of_version_1_is_left_alone() {
     device.sync();
     let lines = asks(&account, &device, |app| {
         SyncRepository::new(app.db.as_ref().unwrap().connection()).record_sealed_pull(chrono::Utc::now()).unwrap();
-        envelope::repair_server_key(app, "password").unwrap();
+        envelope::repair_server_key(app, &made_up()).unwrap();
         let key = app.key.unwrap();
-        envelope::change_password(app, "password", "another password", &key).unwrap();
-        assert_eq!(app.error.as_deref(), Some(rust_i18n::t!("envelope.server_update_pending").as_ref()));
+        envelope::change_password(app, &made_up(), &made_up(), &key).unwrap();
+        assert_eq!(app.error, None);
     });
-    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(lines, ["/api/v2/vault/key"]);
 }
 
 #[test]
@@ -286,7 +287,7 @@ fn a_restored_search_is_no_edit_either() {
     let Some(crate::sealed_body::Body::Search(last)) = last else { panic!() };
     // As it is while a change waits for its first sync
     device.conn().execute("UPDATE saved_searches SET needs_sync = 1, sync_hash = NULL WHERE id = ?1", [&searches[3]]).unwrap();
-    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &made_up(), &device.key).unwrap();
     let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
     account.put_deletion(ItemKind::Search, &searches[1], &[&token("gone"), &last.content_hash]);
     for lost in &searches[2..] {
@@ -296,7 +297,7 @@ fn a_restored_search_is_no_edit_either() {
     // A new device that hasn't heard of any of it
     let other = account.device();
     connect(&other);
-    crate::vault::store_local_envelope(other.conn(), &CryptoService::new(), "the notes password", &other.key).unwrap();
+    crate::vault::store_local_envelope(other.conn(), &CryptoService::new(), &made_up(), &other.key).unwrap();
     let mut keys = RestoreKeys::within(device.key);
     keys.vault_key = other.key;
     restore_backup(other.vault.borrow().app.db.as_ref().unwrap(), &backup, &keys, None).unwrap();
@@ -318,7 +319,7 @@ fn a_restored_note_leaves_what_was_unsent_in_the_history() {
         device.write(&id(number), "As backed up");
     }
     device.sync();
-    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &made_up(), &device.key).unwrap();
     let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
     device.retype(&id(1), "Typed since");
     account.change_there(&id(2), |note| note.content = "Theirs".to_string());
@@ -346,7 +347,7 @@ fn whatever_differs_in_a_note_that_a_restore_replaces_goes_into_its_history() {
         device.write(&id(number), "As backed up");
     }
     device.sync();
-    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &made_up(), &device.key).unwrap();
     let backup = create_backup(device.vault.borrow().app.db.as_ref().unwrap(), &device.key, None).unwrap();
     let file = device.attach(&id(1), "only here");
     device.act(|vault| {

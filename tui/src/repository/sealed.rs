@@ -211,7 +211,8 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Hold an account's sync key, encrypted under the vault's own. Whatever was known about
     /// another key or generation goes, the cursor included, so the next pull is a full one.
-    /// No version or file counts as sent any more, as none has been sent under this key.
+    /// No version or file counts as sent any more, as none has been sent under this key. A pending
+    /// key has either become this one or lost its purpose.
     ///
     /// Only for `sealed_sync::join_account`, which makes sure that no sync runs.
     pub fn join(&self, sync_key: &[u8; 32], generation: u64, key_id: &str, local_key: &[u8; 32]) -> Result<()> {
@@ -225,6 +226,10 @@ impl<'a> SealedSyncRepository<'a> {
                 "INSERT OR REPLACE INTO sealed_sync (id, sync_key, generation, key_id) VALUES (1, ?1, ?2, ?3)",
                 params![stored, i64::try_from(generation)?, key_id],
             )?;
+            self.forget_keys()?;
+            if let Some(user_id) = self.user_id()? {
+                self.see_joined(&user_id, generation)?;
+            }
             self.forget_what_was_sent()?;
             self.forget_problems()
         })
@@ -232,11 +237,13 @@ impl<'a> SealedSyncRepository<'a> {
 
     /// Forget the sync key and everything about its account, in the caller's transaction if
     /// there is one. Notes, versions and searches keep all they have, their tokens and
-    /// chains included, so that joining again builds on them.
+    /// chains included, so that joining again builds on them. The highest generation seen stays.
     ///
-    /// A device that hasn't joined has nothing to forget, and keeps what it always kept.
+    /// A device that hasn't joined has nothing to forget but a key it was going to give the
+    /// account, and keeps what it always kept.
     pub fn leave(&self) -> Result<()> {
         atomically(self.conn, || {
+            self.forget_keys()?;
             if self.conn.execute("DELETE FROM sealed_sync", [])? == 0 {
                 return Ok(());
             }

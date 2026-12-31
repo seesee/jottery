@@ -583,7 +583,7 @@ fn read_api_key(crypto: &CryptoService, key: &[u8; 32], metadata: &SyncMetadata)
 }
 
 /// The server this vault is set up for, and this device's key there
-pub(super) fn credentials(conn: &Connection, crypto: &CryptoService, key: &[u8; 32]) -> Result<(String, String)> {
+pub(crate) fn credentials(conn: &Connection, crypto: &CryptoService, key: &[u8; 32]) -> Result<(String, String)> {
     let metadata = SyncRepository::new(conn).get_metadata()?.unwrap_or_default();
     let api_key = read_api_key(crypto, key, &metadata)?;
     Ok((metadata.sync_endpoint, api_key))
@@ -2835,13 +2835,12 @@ mod tests {
     use crate::db::Database;
     use crate::models::sync::SyncMetadata;
     use chrono::{DateTime, TimeZone, Utc};
-    use crate::test_support::{read_request, Request};
+    use crate::test_support::{local_server, no_server, read_request, Request};
 
     /// Joining a sealed account, or leaving this one, while one of these syncs runs
     mod another_account;
     use serde_json::{json, Value};
     use std::io::Write;
-    use std::net::TcpListener;
     use std::sync::{Arc, Mutex, OnceLock};
 
     /// Generated at runtime, as a key should be, and shared by the helpers below.
@@ -2945,8 +2944,7 @@ mod tests {
         }
 
         fn serve(notes: Vec<Value>, versions: Vec<Value>, attachments: Vec<Value>) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (listener, endpoint) = local_server();
             let pulls = Arc::new(Mutex::new(Vec::new()));
             let recorded = pulls.clone();
             let pushes = Arc::new(Mutex::new(Vec::new()));
@@ -4382,7 +4380,7 @@ mod tests {
 
     #[test]
     fn a_note_with_unsent_changes_refused_as_deleted_is_sent_again_and_comes_back() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = outranked_note(&app);
         let deleted_at = note.modified_at + chrono::Duration::hours(1);
         let server = server_that_outranks(&note);
@@ -4430,7 +4428,7 @@ mod tests {
 
     #[test]
     fn a_note_with_nothing_unsent_that_the_server_reports_deleted_is_removed() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "In agreement");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
@@ -4523,7 +4521,7 @@ mod tests {
 
     #[test]
     fn a_note_no_server_ever_took_counts_as_unsent_on_the_first_sync() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = pending_note(&app, "Only here");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
@@ -4711,7 +4709,7 @@ mod tests {
 
     #[test]
     fn a_binned_note_with_an_unsent_edit_stays_in_the_bin_and_goes_again() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "In agreement");
         edit_note(&app, &note.id, |note| {
             note.content = "Edited, then binned".to_string();
@@ -4784,7 +4782,7 @@ mod tests {
     /// The bin is where a deletion would put it, so it stays there and stops being sent.
     #[test]
     fn a_binned_note_deleted_for_good_elsewhere_stays_in_the_bin_and_stops_being_sent() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "Binned here");
         NoteRepository::new(app.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let server = server_that_outranks(&note);
@@ -4800,7 +4798,7 @@ mod tests {
     /// The local side of a conflict is only here, whether or not it's marked.
     #[test]
     fn a_permanent_deletion_elsewhere_keeps_a_note_waiting_in_conflict() {
-        let mut app = app_connected_to("http://127.0.0.1:1");
+        let mut app = app_connected_to(no_server());
         let note = synced_note(&app, "My side");
         let server = server_that_outranks(&note);
         connect_to(&app, &server);
@@ -4882,7 +4880,7 @@ mod tests {
             let (source, note) = if synced_before {
                 app_that_synced("In the backup")
             } else {
-                let app = app_connected_to("http://127.0.0.1:1");
+                let app = app_connected_to(no_server());
                 let note = pending_note(&app, "In the backup");
                 (app, note)
             };
@@ -4900,7 +4898,7 @@ mod tests {
 
     #[test]
     fn restored_notes_the_server_never_had_are_uploaded_with_the_bin() {
-        let source = app_connected_to("http://127.0.0.1:1");
+        let source = app_connected_to(no_server());
         let live = pending_note(&source, "Live");
         let binned = pending_note(&source, "Binned");
         NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&binned.id, key()).unwrap();
@@ -4921,7 +4919,7 @@ mod tests {
 
     #[test]
     fn a_restored_binned_note_deleted_for_good_since_stays_in_the_bin() {
-        let source = app_connected_to("http://127.0.0.1:1");
+        let source = app_connected_to(no_server());
         let note = pending_note(&source, "Binned");
         NoteRepository::new(source.db.as_ref().unwrap().connection()).delete(&note.id, key()).unwrap();
         let note = stored_note(&source, &note.id);

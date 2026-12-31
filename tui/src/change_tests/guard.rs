@@ -74,7 +74,8 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/note.rs", "set_first_hash", 1),
     ("repository/rekey.rs", "rekey_text_columns", 1),
     ("repository/rekey.rs", "rekey_saved_searches", 1),
-    ("repository/rekey.rs", "rekey_sealed_state", 1),
+    // One of these is of sync keys, by a name that is only known when it runs
+    ("repository/rekey.rs", "rekey_sealed_state", 2),
     // Only tests have these
     ("repository/note.rs", "hard_delete", 2),
     ("repository/note_version.rs", "delete_versions_for_note", 1),

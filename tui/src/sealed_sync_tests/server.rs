@@ -4,14 +4,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::test_support::read_request;
+use crate::test_support::{local_server, made_up, read_request};
 
 const MB: usize = 1024 * 1024;
 const PAGE_BYTES: usize = 16 * MB;
@@ -40,6 +40,8 @@ pub struct TestAccount {
     pub api_key: String,
     pub generation: u64,
     pub key_id: String,
+    #[serde(default)]
+    pub user_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +52,7 @@ pub struct Seen {
     pub query: HashMap<String, String>,
     pub body: Vec<u8>,
     pub api_key: String,
+    pub if_match: Option<String>,
 }
 
 impl Seen {
@@ -146,6 +149,9 @@ pub struct Vault {
     pub state: State,
     pub generation: u64,
     pub key_id: String,
+    pub wrapped_key: String,
+    /// How often that was written, which its time goes by
+    pub key_writes: u32,
     items: BTreeMap<(String, String), Held>,
     pub blobs: BTreeMap<String, Vec<u8>>,
     pub inbox: Vec<Value>,
@@ -158,11 +164,30 @@ impl Vault {
             state: State::Ready,
             generation,
             key_id: key_id.to_string(),
+            wrapped_key: "opaque".to_string(),
+            key_writes: 1,
             items: BTreeMap::new(),
             blobs: BTreeMap::new(),
             inbox: Vec::new(),
             seq: 0,
         }
+    }
+
+    /// Opaque to a client, so it needn't be a time
+    pub fn key_updated_at(&self) -> String {
+        format!("write {}", self.key_writes)
+    }
+
+    /// Have another device wrap the key anew.
+    pub fn wrap(&mut self, wrapped_key: &str) {
+        self.wrapped_key = wrapped_key.to_string();
+        self.key_writes += 1;
+    }
+
+    /// Delete everything, as a user can.
+    pub fn empty(&mut self, at_least: u64) {
+        let writes = self.key_writes;
+        *self = Self { state: State::Empty, key_writes: writes, ..Self::new((self.generation + 1).max(at_least + 1), "") };
     }
 
     pub fn held(&self, kind: &str, id: &str) -> Option<&WireItem> {
@@ -223,6 +248,8 @@ pub struct Store {
     devices: HashMap<String, usize>,
     /// Over its quota: takes deletions, and what it holds already
     pub is_full: bool,
+    /// Its administrator lets no account have a first key
+    pub is_switched_off: bool,
     pub upload_limit: usize,
     /// Items that it refuses with a 400, by themselves or with others
     pub is_bad: IsBad,
@@ -250,11 +277,10 @@ pub struct FakeServer {
 
 impl FakeServer {
     pub fn new() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = local_server();
         let shared = Arc::new(Shared {
             store: Mutex::new(Store {
-                vaults: Vec::new(), devices: HashMap::new(), is_full: false, upload_limit: 5 * MB, is_bad: Box::new(|_| false),
+                vaults: Vec::new(), devices: HashMap::new(), is_full: false, is_switched_off: false, upload_limit: 5 * MB, is_bad: Box::new(|_| false),
             }),
             before: Mutex::default(),
             after: Mutex::default(),
@@ -282,6 +308,13 @@ impl FakeServer {
         self.device(&mut store, index)
     }
 
+    /// A new account that has nothing yet
+    pub fn empty_account(&self) -> TestAccount {
+        let account = self.account_of(0, "");
+        self.vault(&account, |vault| vault.state = State::Empty);
+        account
+    }
+
     /// Another device of an account
     pub fn another(&self, account: &TestAccount) -> TestAccount {
         let mut store = self.store();
@@ -290,10 +323,13 @@ impl FakeServer {
     }
 
     fn device(&self, store: &mut Store, index: usize) -> TestAccount {
-        let api_key = format!("key-{}", store.devices.len() + 1);
+        let api_key = format!("{}-{}", store.devices.len() + 1, made_up());
         store.devices.insert(api_key.clone(), index);
         let vault = &store.vaults[index];
-        TestAccount { endpoint: self.endpoint.clone(), api_key, generation: vault.generation, key_id: vault.key_id.clone() }
+        TestAccount {
+            endpoint: self.endpoint.clone(), api_key, generation: vault.generation, key_id: vault.key_id.clone(),
+            user_id: format!("50000000-0000-4000-8000-{index:012}"),
+        }
     }
 
     pub fn store(&self) -> MutexGuard<'_, Store> {
@@ -342,6 +378,7 @@ fn serve(shared: &Shared, mut stream: TcpStream) {
             path: path.to_string(),
             query: reqwest::Url::parse(&format!("http://host/?{query}")).unwrap().query_pairs().into_owned().collect(),
             api_key: request.header("Authorization").unwrap_or_default().replace("Bearer ", ""),
+            if_match: request.header("If-Match").map(str::to_string),
             body: request.body,
         };
         locked(&shared.seen).push(request.clone());
@@ -388,10 +425,11 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
             let ready = |value: &str| if vault.state == State::Ready { json!(value) } else { Value::Null };
             return Answer::json(json!({
                 "state": match vault.state { State::Ready => "ready", State::Empty => "empty", State::Legacy => "legacy" },
-                "generation": vault.generation, "keyId": ready(&vault.key_id), "wrappedKey": ready("opaque"),
-                "keyUpdatedAt": ready("2026-01-01T00:00:00Z"), "move": null, "sealedSync": true,
+                "generation": vault.generation, "keyId": ready(&vault.key_id), "wrappedKey": ready(&vault.wrapped_key),
+                "keyUpdatedAt": ready(&vault.key_updated_at()), "move": null, "sealedSync": !store.is_switched_off,
             }));
         }
+        "/api/v2/vault/key" => return put_key(store, index, request),
         _ => {}
     }
 
@@ -414,6 +452,41 @@ fn answer(store: &mut Store, request: &Seen) -> Answer {
         ("POST", ["sync", "pull"]) => pull(vault, body["cursor"].as_str().unwrap_or(""), body["limit"].as_u64().unwrap_or(100) as usize),
         _ => Answer::refused(404),
     }
+}
+
+fn put_key(store: &mut Store, index: usize, request: &Seen) -> Answer {
+    let (body, is_switched_off) = (request.json(), store.is_switched_off);
+    let vault = &mut store.vaults[index];
+    let (Some(generation), Some(key_id), Some(wrapped_key)) = (body["generation"].as_u64(), body["keyId"].as_str(), body["wrappedKey"].as_str()) else {
+        return Answer::refused(400);
+    };
+    if generation == 0 || generation >= 1 << 53 || !is_rev(key_id) || wrapped_key.is_empty() {
+        return Answer::refused(400);
+    }
+    if wrapped_key.len() > 8192 {
+        return Answer::refused(413);
+    }
+    let replace = body["replace"].as_bool();
+    if replace.is_none() && request.if_match.is_none() {
+        return Answer::refused(400);
+    }
+    let is_first = request.if_match.is_none() && replace == Some(false);
+    if is_first && vault.state == State::Empty && generation >= vault.generation {
+        if is_switched_off {
+            return Answer::coded(403, "sealed_sync_off");
+        }
+        (vault.state, vault.generation, vault.key_id) = (State::Ready, generation, key_id.to_string());
+    } else {
+        if vault.state != State::Ready || (generation, key_id) != (vault.generation, vault.key_id.as_str()) {
+            return Answer::coded(409, "vault_changed");
+        }
+        let is_over_another = request.if_match.as_ref().is_some_and(|at| at.trim_matches('"') != vault.key_updated_at());
+        if is_first || is_over_another {
+            return Answer::coded(409, "key_changed");
+        }
+    }
+    vault.wrap(wrapped_key);
+    Answer::json(json!({ "generation": generation, "keyUpdatedAt": vault.key_updated_at() }))
 }
 
 fn percent_decoded(text: &str) -> String {

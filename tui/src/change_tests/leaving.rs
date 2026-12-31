@@ -7,11 +7,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rust_i18n::t;
 use zeroize::Zeroizing;
 
-use super::vault::{Vault, PASSWORD};
+use super::vault::Vault;
 use crate::crypto::CryptoService;
 use crate::db::Database;
 use crate::models::{Note, SyntaxLanguage};
 use crate::repository::{NoteRepository, SettingsRepository};
+use crate::test_support::{database_password, made_up};
 use crate::ui::app::App;
 use crate::ui::state::AppState;
 
@@ -58,7 +59,7 @@ fn with_a_note_open_that_was(before: fn(&mut Note)) -> Vault {
 
 /// The notes as another connection sees them, since a lock closes the app's own
 fn stored(vault: &Vault) -> Vec<Note> {
-    let db = Database::open_another(&vault.path(), PASSWORD).unwrap();
+    let db = Database::open_another(&vault.path(), database_password()).unwrap();
     NoteRepository::new(db.connection()).list(false, &vault.key).unwrap()
 }
 
@@ -402,7 +403,7 @@ fn with_a_kept_text() -> Vault {
 }
 
 fn keep(mut vault: Vault) -> Vault {
-    crate::vault::store_local_envelope(vault.conn(), &CryptoService::new(), PASSWORD, &vault.key).unwrap();
+    crate::vault::store_local_envelope(vault.conn(), &CryptoService::new(), database_password(), &vault.key).unwrap();
     vault.app.is_new_database = false;
     vault.conn().execute_batch(DISK_FULL).unwrap();
     stay_away(&mut vault.app);
@@ -412,7 +413,7 @@ fn keep(mut vault: Vault) -> Vault {
 }
 
 fn another(vault: &Vault) -> Database {
-    Database::open_another(&vault.path(), PASSWORD).unwrap()
+    Database::open_another(&vault.path(), database_password()).unwrap()
 }
 
 fn unlock(app: &mut App, password: &str) {
@@ -432,10 +433,10 @@ fn a_text_that_a_lock_can_t_save_is_saved_by_the_next_unlock() {
     assert!(!kept.contains("Typed for"), "it's encrypted");
     another(&vault).connection().execute_batch(DISK_FREED).unwrap();
 
-    unlock(&mut vault.app, "not the password");
+    unlock(&mut vault.app, &made_up());
     assert!(matches!(vault.app.state, AppState::Locked) && vault.app.kept_text.is_some());
 
-    unlock(&mut vault.app, PASSWORD);
+    unlock(&mut vault.app, database_password());
     let app = &vault.app;
     assert!(matches!(app.state, AppState::NoteList) && app.kept_text.is_none());
     assert_eq!(app.error, None);
@@ -461,7 +462,7 @@ fn a_kept_text_whose_note_was_locked_or_deleted_meanwhile_goes_into_a_new_one() 
                 notes.empty_trash(&vault.key).unwrap();
             }
         }
-        unlock(&mut vault.app, PASSWORD);
+        unlock(&mut vault.app, database_password());
         assert_eq!(vault.app.error, Some(t!(told).to_string()));
         if told.contains("closed") {
             new_note_has_it(&vault, &id);
@@ -496,7 +497,7 @@ fn a_text_whose_note_can_t_be_read_any_more_goes_into_a_new_one() {
 
     let mut vault = with_a_kept_text();
     another(&vault).connection().execute_batch(&format!("{DISK_FREED} {DAMAGE}")).unwrap();
-    unlock(&mut vault.app, PASSWORD);
+    unlock(&mut vault.app, database_password());
     assert!(matches!(vault.app.state, AppState::NoteList) && vault.app.kept_text.is_none());
     assert_eq!(vault.app.error, Some(t!("note.deleted_saved_as_new").to_string()));
     assert_stored(&vault, "after the unlock");
@@ -533,7 +534,7 @@ fn a_kept_text_doesn_t_replace_a_newer_state_of_its_note() {
             if !is_saved_at_once {
                 another(&vault).connection().execute_batch(DISK_FULL).unwrap();
             }
-            unlock(&mut vault.app, PASSWORD);
+            unlock(&mut vault.app, database_password());
             if !is_saved_at_once {
                 assert!(matches!(vault.app.state, AppState::NoteView));
                 vault.conn().execute_batch(DISK_FREED).unwrap();
@@ -557,7 +558,7 @@ fn a_kept_tag_leaves_a_newer_state_of_its_note_as_it_is() {
         note.content = "Newer, from elsewhere".to_string();
         note.tags = vec!["elsewhere".to_string()];
     });
-    unlock(&mut vault.app, PASSWORD);
+    unlock(&mut vault.app, database_password());
     assert_eq!(vault.app.error, None);
     assert_eq!(text_and_tags(&vault, &id), [("Newer, from elsewhere".to_string(), "elsewhere new".to_string())]);
 }
@@ -577,7 +578,7 @@ fn the_sync_that_a_kept_text_starts_checks_the_key_on_the_server() {
         settings.update(&synced).unwrap();
     }
     vault.app.enable_background_sync();
-    unlock(&mut vault.app, PASSWORD);
+    unlock(&mut vault.app, database_password());
     assert_eq!(vault.app.all_notes()[0].content, "Typed for an hour");
     let job = vault.app.sync_job.as_mut().unwrap();
     assert!(job.is_server_key_checked);
@@ -588,7 +589,7 @@ fn the_sync_that_a_kept_text_starts_checks_the_key_on_the_server() {
 #[test]
 fn a_kept_text_that_still_can_t_be_saved_is_open_after_the_unlock() {
     let mut vault = with_a_kept_text();
-    unlock(&mut vault.app, PASSWORD);
+    unlock(&mut vault.app, database_password());
     assert!(matches!(vault.app.state, AppState::NoteView) && vault.app.save_failed && vault.app.error.is_some());
     assert_eq!(vault.app.note_input, "Typed for an hour");
 
@@ -596,7 +597,7 @@ fn a_kept_text_that_still_can_t_be_saved_is_open_after_the_unlock() {
     vault.app.settings.auto_lock_timeout = 5;
     vault.app.apply_auto_lock_setting();
     stay_away(&mut vault.app);
-    unlock(&mut vault.app, PASSWORD);
+    unlock(&mut vault.app, database_password());
 
     vault.conn().execute_batch(DISK_FREED).unwrap();
     press(&mut vault.app, KeyCode::Char('q'));

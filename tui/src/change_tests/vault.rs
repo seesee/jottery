@@ -27,6 +27,7 @@ use crate::ui::app::App;
 use crate::ui::input::note_list::handle_note_list_key;
 use crate::ui::operations::{attachments, bulk, inbox, notes, saved_searches, sync};
 use crate::ui::state::{AppState, ViewMode};
+use crate::test_support::database_password;
 
 pub const PLAIN: &str = "10000000-0000-4000-8000-000000000001";
 pub const EDITED: &str = "10000000-0000-4000-8000-000000000002";
@@ -79,9 +80,6 @@ fn tokens(names: &[&str]) -> Option<Vec<String>> {
     Some(names.iter().map(|name| token(name)).collect())
 }
 
-/// Of the database of `Vault::empty`
-pub const PASSWORD: &str = "the database's password";
-
 pub struct Vault {
     pub app: App,
     pub key: [u8; 32],
@@ -106,12 +104,12 @@ impl Vault {
         let made = MADE.get_or_init(|| {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("vault.db");
-            drop(Database::open(&path, PASSWORD).unwrap());
+            drop(Database::open(&path, database_password()).unwrap());
             std::fs::read(path).unwrap()
         });
         Self::holding(|path| {
             std::fs::write(path, made).unwrap();
-            let db = Database::open_another(path, PASSWORD).unwrap();
+            let db = Database::open_another(path, database_password()).unwrap();
             db.connection().pragma_update(None, "synchronous", "OFF").unwrap();
             db
         })

@@ -382,6 +382,13 @@ pub fn read_vault(value: &RawValue) -> Option<Vault> {
     Some(Vault { state, generation, in_progress, sealed_sync })
 }
 
+/// When a wrapped key was written, for the generation that it was sent for
+pub fn read_key_reply(value: &RawValue, generation: u64) -> Option<String> {
+    let fields = object(value)?;
+    count(fields.get("generation")?).filter(|named| *named == generation)?;
+    text(fields.get("keyUpdatedAt")?).filter(|date| is_plain(date, 200))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

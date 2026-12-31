@@ -413,7 +413,7 @@ mod tests {
     }
 
     /// Fill a database with what the release before sealed sync could leave in one, at its
-    /// most awkward. The schema has to be that release's, which was 26.
+    /// most awkward. The schema has to be that release's, which was 26, as it is from 1.5.0 to 1.6.2.
     fn fill_before_sealed_sync(conn: &Connection) {
         conn.execute_batch(
             r#"INSERT INTO sync_metadata (id, last_sync_at, last_pull_at, api_key, client_id, sync_enabled, sync_endpoint, user_id, pull_cursor, server_key_seen)
@@ -478,6 +478,92 @@ mod tests {
         let columns = tables(&db.conn);
         let before = contents(&db.conn, &columns);
         assert!(before.len() > 15, "the vault should hold something of everything");
+
+        db.run_migrations().unwrap();
+
+        assert_eq!(db.schema_version().unwrap(), 28);
+        assert_eq!(contents(&db.conn, &columns), before);
+    }
+
+    /// Fill what the last migration but one added, as a device that has joined an account and has
+    /// something of everything to sort out.
+    fn fill_what_a_joined_device_has(conn: &Connection) {
+        conn.execute_batch(
+            r#"UPDATE notes SET only_binned = 1, extra = 'e', accepted_token = 'h4' WHERE id = 'binned';
+             UPDATE note_versions SET extra = 'e';
+             UPDATE saved_searches SET content_hash = 'h', parent_hash = 'g', hash_chain = '["h","g"]', sync_hash = 'g', extra = 'e';
+             UPDATE note_deletions SET token = 't', hash_chain = '["t"]', accepted_token = 'a';
+             UPDATE held_deletions SET token = 't', hash_chain = '["t"]';
+             INSERT INTO sealed_sync (id, sync_key, generation, key_id, cursor, last_full_pull, pulling_all, full_pulls)
+                 VALUES (1, 'ciphertext', 4, 'key', 'v2.4.7', '2026-12-30T00:00:00+00:00', 1, 3);
+             INSERT INTO unverified_items (kind, id, rev, reason, replaced, note_id) VALUES ('version', 'v', 'r', 'unreadable', 1, 'live');
+             INSERT INTO held_back_items (kind, id, token, reason, refused_at) VALUES ('note', 'live', 't', 'tooLarge', '2026-12-30T00:00:00+00:00');
+             INSERT INTO lost_uploads (id, lost) VALUES ('file', 2);
+             INSERT INTO waiting_versions (id, note_id, rev, data) VALUES ('w', 'later', 'r', x'0102');
+             INSERT INTO freed_files (id) VALUES ('freed');"#,
+        ).unwrap();
+    }
+
+    #[test]
+    fn a_joined_vault_keeps_every_row_as_it_was() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        Database::enforce_foreign_keys(&db.conn).unwrap();
+        db.migrate_to(26).unwrap();
+        fill_before_sealed_sync(&db.conn);
+        db.conn.execute_batch(
+            "INSERT OR REPLACE INTO settings (id, color_palette) VALUES (1, '[]');
+             INSERT INTO encryption_metadata (id, salt, iterations, created_at) VALUES (1, 's', 1, '2026-01-01T00:00:00+00:00');",
+        ).unwrap();
+        db.migrate_to(27).unwrap();
+        fill_what_a_joined_device_has(&db.conn);
+        let columns = tables(&db.conn);
+        let before = contents(&db.conn, &columns);
+        for (table, _) in &columns {
+            assert!(before.iter().any(|row| row.starts_with(&format!("{table}: "))), "nothing in {table}");
+        }
+
+        db.run_migrations().unwrap();
+
+        assert_eq!(db.schema_version().unwrap(), 28);
+        assert_eq!(contents(&db.conn, &columns), before);
+        let count = |sql: &str| -> i64 { db.conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM sealed_sync WHERE unrecorded = 0 AND key_updated_at IS NULL AND joining IS NULL AND password_elsewhere = 0"), 1);
+        assert_eq!(count("SELECT COUNT(*) FROM notes WHERE brought = 0 AND sent_date IS NULL"), 7);
+        assert_eq!(count("SELECT COUNT(*) FROM saved_searches WHERE brought = 0 AND sent_date IS NULL"), 2);
+        for table in ["sealed_accounts", "owed_key", "pending_key", "move_items"] {
+            assert_eq!(count(&format!("SELECT COUNT(*) FROM {table}")), 0, "{table}");
+        }
+    }
+
+    /// The oldest release that people still update from is 1.3.1, whose schema was 17.
+    #[test]
+    fn a_vault_of_an_older_release_keeps_what_it_holds() {
+        let mut db = Database { conn: Connection::open_in_memory().unwrap() };
+        Database::enforce_foreign_keys(&db.conn).unwrap();
+        db.migrate_to(17).unwrap();
+        db.conn.execute_batch(
+            r#"INSERT INTO notes (id, created_at, modified_at, synced_at, content, tags, attachments, deleted, deleted_at, content_hash, hash_chain)
+                 VALUES ('live', '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', '2026-01-02T00:00:00+00:00', 'c1', 't1', '[]', 0, NULL, 'h1', '["h1"]'),
+                        ('binned', '2026-01-01T00:00:00+00:00', '2026-01-02T00:00:00+00:00', NULL, 'c2', 't2', '[]', 1, '2026-01-02T00:00:00+00:00', NULL, NULL);
+             INSERT INTO attachments (id, filename, mime_type, size, data) VALUES ('file', 'f', 'image/png', 3, 'blob');
+             INSERT OR REPLACE INTO settings (id, theme, color_palette) VALUES (1, 'dark', '[]');
+             INSERT INTO encryption_metadata (id, salt, iterations, created_at, envelope_version, local_wrapped_master)
+                 VALUES (1, 's', 1, '2026-01-01T00:00:00+00:00', 1, 'wrapped');
+             INSERT INTO sync_metadata (id, last_sync_at, api_key, client_id, sync_enabled, sync_endpoint, user_id)
+                 VALUES (1, '2026-11-04T00:00:00+00:00', 'api', 'client', 1, 'https://example.com', 'user');
+             INSERT INTO note_versions (version_key, note_id, version, created_at, synced_at, content, tags, attachments, reason)
+                 VALUES ('live:1', 'live', 1, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00', 'v1', 't', '[]', 'sync');
+             INSERT INTO note_deletions (id, deleted_at, synced) VALUES ('gone', '2026-01-01T00:00:00+00:00', 0);
+             INSERT INTO note_sync_metadata (note_id, synced_at, sync_hash, server_version, last_sync_status, conflict_data)
+                 VALUES ('live', '2026-01-02T00:00:00+00:00', '', 0, 'conflict', '{"noteId":"live"}');"#,
+        ).unwrap();
+        // Later releases show the app in the system's language, and that is all they change here
+        let columns: Vec<_> = tables(&db.conn).into_iter()
+            .map(|(table, names)| (table, names.into_iter().filter(|name| name != "language").collect::<Vec<_>>())).collect();
+        let before = contents(&db.conn, &columns);
+        for (table, _) in &columns {
+            assert!(before.iter().any(|row| row.starts_with(&format!("{table}: "))), "nothing in {table}");
+        }
 
         db.run_migrations().unwrap();
 

@@ -13,7 +13,7 @@ use super::sync::{credentials, SyncCancelled, SyncLink, SyncOutcome, SyncRefused
 use crate::crypto::CryptoService;
 use crate::models::sync::InboxItem;
 use crate::repository::attachment::AttachmentRepository;
-use crate::repository::sealed::ItemKind;
+use crate::repository::sealed::{ItemKind, SealedSyncRepository};
 use crate::sealed_sync::run::{SealedOutcome, Start, StopReason, SyncStopped};
 use crate::sealed_sync::{fetch_missing_files, sync_sealed, STORAGE_QUOTA};
 
@@ -58,7 +58,12 @@ pub(super) fn sync_sealed_vault(
                 _ => error,
             })
         }
-        _ => Ok(SyncReport { outcome, inbox_items, server_key_stale: false, server_key_notice: None }),
+        _ => {
+            let sealed = SealedSyncRepository::new(conn);
+            let is_elsewhere = sealed.is_password_elsewhere()? && link.write(|| sealed.take_password_elsewhere())?;
+            let server_key_notice = is_elsewhere.then(|| t!("envelope.password_changed_elsewhere").to_string());
+            Ok(SyncReport { outcome, inbox_items, server_key_stale: false, server_key_notice })
+        }
     }
 }
 

@@ -110,6 +110,7 @@ fn rounds(run: &mut Run<'_>, on_page: &mut dyn FnMut(usize, u64)) -> Result<()> 
     if run.is_full {
         run.link.refused_uploads().sealed_files.forget();
     }
+    got(run, |run| run.send_owed_key())?;
     for _ in 0..MAX_ROUNDS {
         run.has_more_to_push = false;
         let is_pushed = got(run, push::push)?;

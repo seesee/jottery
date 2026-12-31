@@ -17,7 +17,7 @@ struct Saved {
 }
 
 fn back_up(device: &Device) -> Saved {
-    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), "the notes password", &device.key).unwrap();
+    crate::vault::store_local_envelope(device.conn(), &CryptoService::new(), &crate::test_support::made_up(), &device.key).unwrap();
     let vault = device.vault.borrow();
     Saved { data: create_backup(vault.app.db.as_ref().unwrap(), &device.key, None).unwrap(), key: device.key }
 }

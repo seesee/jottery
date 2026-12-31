@@ -299,7 +299,7 @@ fn two_syncs_of_one_vault_at_once_are_impossible_and_one_that_ended_leaves_nothi
     let found = std::rc::Rc::new(std::cell::Cell::new(None));
     let of_second = found.clone();
     device.once_answered(&account.server, "POST sync/push", move |_| {
-        let db = Database::open_another(&path, crate::change_tests::vault::PASSWORD).unwrap();
+        let db = Database::open_another(&path, crate::test_support::database_password()).unwrap();
         let link = crate::ui::operations::sync::SyncLink::default();
         let outcome = crate::sealed_sync::sync_sealed(
             crate::sealed_sync::run::Start {

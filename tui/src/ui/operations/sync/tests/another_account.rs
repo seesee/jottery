@@ -142,7 +142,7 @@ fn syncs_of_today_run_beside_each_other_and_not_while_a_device_joins() {
 #[test]
 fn the_wrapped_key_is_not_looked_at_while_a_device_joins() {
     // Nobody answers there, which fails a check that asks
-    let app = app_syncing_in_background("http://127.0.0.1:9");
+    let app = app_syncing_in_background(no_server());
     let mut metadata = sync_metadata(&app);
     metadata.user_id = Some(note_id(7));
     metadata.last_sync_at = Some(Utc::now());
@@ -161,7 +161,7 @@ fn the_wrapped_key_is_not_looked_at_while_a_device_joins() {
 /// this one's.
 #[test]
 fn a_sealed_account_is_another_each_time_it_is_joined() {
-    let app = app_syncing_in_background("http://127.0.0.1:9");
+    let app = app_syncing_in_background(no_server());
     let now = || SyncRepository::new(conn(&app)).connection().unwrap();
     let before = now();
     join(&app).unwrap();

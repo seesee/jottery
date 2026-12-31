@@ -17,9 +17,10 @@ use crate::crypto::sealed::SyncKeys;
 use crate::crypto::CryptoService;
 use crate::repository::sealed::{HeldBackItem, ItemKind, SealedSyncRepository, UnverifiedItem};
 use crate::repository::attachment::AttachmentRepository;
+use crate::repository::sync::{AccountConnection, SyncRepository};
 use crate::repository::{atomically, NoteRepository, NoteVersionRepository, SavedSearchRepository};
 use crate::sealed_client::{SealedClient, SealedSyncError, VaultRef};
-use crate::sealed_replies::VaultState;
+use crate::sealed_vault::{reason_to_stop, AccountVault, KeySent};
 use crate::ui::operations::sync::{SyncCancelled, SyncLink};
 
 // ---------------------------------------------------------------- Why a sync stops
@@ -202,6 +203,7 @@ pub struct Run<'a> {
     pub keys: Rc<SyncKeys>,
     /// Tells this joining from another
     pub joining: String,
+    connection: AccountConnection,
     pub outcome: SealedOutcome,
     /// The next pull is to be from the beginning
     pub is_full: bool,
@@ -298,6 +300,7 @@ impl<'a> Run<'a> {
     pub fn start(start: Start<'a>) -> Result<Self> {
         let repo = SealedSyncRepository::new(start.conn);
         let transaction = Transaction::new_unchecked(start.conn, TransactionBehavior::Deferred)?;
+        let connection = SyncRepository::new(start.conn).connection()?;
         let (device, joining, sync_key) = match (repo.device()?, repo.joining()?, repo.sync_key(start.key)?) {
             (Some(device), Some(joining), Some(sync_key)) => (device, joining, sync_key),
             _ => return Err(SyncStopped::from(StopReason::Left).into()),
@@ -314,6 +317,7 @@ impl<'a> Run<'a> {
             vault: VaultRef { generation: device.generation, key_id: device.key_id },
             keys: Rc::new(SyncKeys::derive(&sync_key)),
             joining,
+            connection,
             outcome: SealedOutcome::default(),
             is_full: start.is_full,
             given_up: HashSet::new(),
@@ -360,15 +364,27 @@ impl<'a> Run<'a> {
     /// Ask for the vault, and go on only if it's the one this device has joined. A server that is
     /// behind this device comes first: whatever else it says is from before what's known here.
     pub fn check_vault(&self) -> Result<()> {
-        let now = self.client.vault()?;
-        let reason = match now.state {
-            _ if now.generation < self.vault.generation => StopReason::LowerGeneration,
-            VaultState::Legacy => StopReason::NeedsUpgrade,
-            VaultState::Empty => StopReason::ServerEmpty,
-            VaultState::Ready(key) if now.generation == self.vault.generation && key.key_id == self.vault.key_id => return Ok(()),
-            VaultState::Ready(_) => StopReason::NeedsKey,
-        };
-        Err(SyncStopped::from(reason).into())
+        match reason_to_stop(self.account().read_situation()?.situation) {
+            Some(reason) => Err(SyncStopped::from(reason).into()),
+            None => Ok(()),
+        }
+    }
+
+    fn account(&self) -> AccountVault<'a> {
+        AccountVault {
+            conn: self.conn, local_key: self.key, link: self.link, client: self.client.clone(), connection: self.connection.clone(),
+        }
+    }
+
+    /// Send what a change of password still owes the server. That another device was quicker is
+    /// recorded, for the user to be told.
+    pub fn send_owed_key(&self) -> Result<()> {
+        match self.account().send_owed_key()? {
+            KeySent::VaultChanged(situation) => {
+                Err(SyncStopped::from(reason_to_stop(situation).unwrap_or(StopReason::Moving)).into())
+            }
+            KeySent::Nothing | KeySent::Stored | KeySent::PasswordElsewhere => Ok(()),
+        }
     }
 
     /// Go on without something, and name why in the outcome. Of several reasons, a full account

@@ -8,7 +8,7 @@ use zeroize::Zeroizing;
 
 use super::device::{id, Account, Device};
 use super::entries::connect;
-use crate::change_tests::vault::PASSWORD;
+use crate::test_support::database_password;
 use crate::db::Database;
 use crate::sealed_body::NoteBody;
 use crate::sealed_sync::lock;
@@ -34,7 +34,7 @@ fn open_while(typed: Option<&str>, change_there: impl FnOnce(&Account)) -> (Acco
     device.act(|vault| {
         vault.select(&id(1));
         let app = &mut vault.app;
-        app.unlock_password = Some(Zeroizing::new(PASSWORD.to_string()));
+        app.unlock_password = Some(Zeroizing::new(database_password().to_string()));
         app.enable_background_sync();
         press(app, KeyCode::Char('t'));
         press(app, KeyCode::Esc);
@@ -292,7 +292,7 @@ fn a_sync_goes_on_while_the_editor_is_open() {
     device.act(|vault| {
         let path = vault.path();
         let app = &mut vault.app;
-        app.unlock_password = Some(Zeroizing::new(PASSWORD.to_string()));
+        app.unlock_password = Some(Zeroizing::new(database_password().to_string()));
         app.enable_background_sync();
         let held = app.sync_gate.clone();
         let held = held.hold();
@@ -304,7 +304,7 @@ fn a_sync_goes_on_while_the_editor_is_open() {
             let (ended, end) = std::sync::mpsc::channel();
             std::thread::spawn(move || ended.send(thread.join().is_ok()));
             assert_eq!(end.recv_timeout(std::time::Duration::from_secs(20)), Ok(true), "the sync waits for the editor");
-            let another = Database::open_another(&path, PASSWORD).unwrap();
+            let another = Database::open_another(&path, database_password()).unwrap();
             assert!(lock::alone(another.connection()).is_some());
         });
         assert!(app.notes.iter().any(|note| note.content == "Two, there"), "the list has what came meanwhile");

@@ -8,6 +8,7 @@ mod device;
 mod entries;
 mod files;
 mod hostile;
+mod keys;
 mod open_note;
 mod pull;
 mod push;

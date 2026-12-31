@@ -5,10 +5,6 @@
 //! Everything here is pure: no storage, network or clock. Much of what it reads
 //! is chosen by the server, so every failure is a `SealedDataError`, never a panic.
 
-// The sync key is made, wrapped and unwrapped when a device joins, which nothing does yet
-// (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
-#![allow(dead_code)]
-
 use aes_gcm::{
     aead::{Aead, Generate, KeyInit, Payload},
     Aes256Gcm,

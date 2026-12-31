@@ -2105,9 +2105,8 @@ mod tests {
         let (db, key, password) = envelope_vault();
         add_full_note(&db, &key);
         let sync_key = generate_sync_key();
-        SealedSyncRepository::new(db.connection())
-            .join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), &key)
-            .unwrap();
+        let sealed = SealedSyncRepository::new(db.connection());
+        sealed.join(&sync_key, 1, SyncKeys::derive(&sync_key).key_id(), &key).unwrap();
         (db, key, password, sync_key)
     }
 
@@ -2140,6 +2139,45 @@ mod tests {
                 assert!(!text.contains(&form));
             }
         }
+    }
+
+    /// Nor what the server is owed, a key that is still to be the account's with the record of its
+    /// move, or what was seen of an account.
+    #[test]
+    fn nothing_about_an_account_s_keys_is_in_a_backup_or_an_export() {
+        use crate::crypto::sealed::generate_sync_key;
+        use crate::repository::sealed::SealedSyncRepository;
+        use crate::repository::sealed_key::{KeyPurpose, PendingKey};
+        use crate::sealed_client::VaultRef;
+
+        let (db, key, password, _) = joined_vault();
+        let (sealed, made_up) = (SealedSyncRepository::new(db.connection()), crate::test_support::made_up);
+        let (user, wrapped, time, key_id, move_id, item) = (made_up(), made_up(), made_up(), made_up(), made_up(), made_up());
+        sealed.see_generation(&user, 4_711).unwrap();
+        sealed.owe_key(&VaultRef { generation: 1, key_id: key_id.clone() }, &wrapped, Some(&time)).unwrap();
+        let pending = PendingKey {
+            user_id: user.clone(), purpose: KeyPurpose::Replace, sync_key: generate_sync_key(), generation: 2, move_id: Some(move_id.clone()),
+        };
+        sealed.save_pending_key(&pending, &key).unwrap();
+        db.connection().execute("INSERT INTO move_items (kind, id, state) VALUES ('note', ?1, 'taken')", [&item]).unwrap();
+        let stored: String = db.connection().query_row("SELECT sync_key FROM pending_key", [], |row| row.get(0)).unwrap();
+        let stored: EncryptedData = serde_json::from_str(&stored).unwrap();
+
+        let backup = create_backup(&db, &key, None).unwrap();
+        let export = NamedTempFile::new().unwrap();
+        crate::export::export_notes(&db, &key, export.path(), true).unwrap();
+        let secret = STANDARD.encode(*pending.sync_key);
+        for text in [all_text_of(&backup, &key), std::fs::read_to_string(export.path()).unwrap()] {
+            for form in [&user, &wrapped, &time, &key_id, &move_id, &item, &stored.ciphertext, &secret, &pending.key_id()] {
+                assert!(!text.contains(form.as_str()));
+            }
+        }
+
+        // Nor does a restore change what is known
+        let restored = empty_database();
+        SealedSyncRepository::new(restored.connection()).see_generation(&user, 7).unwrap();
+        restore_with(&restored, &backup, &password);
+        assert_eq!(SealedSyncRepository::new(restored.connection()).seen_generation(&user).unwrap(), 7);
     }
 
     #[test]

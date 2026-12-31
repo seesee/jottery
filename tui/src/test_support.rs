@@ -3,6 +3,36 @@
 use std::io::Read;
 use std::net::TcpStream;
 
+/// A password, key or name for one test run. Nothing that looks like a secret is written into a test,
+/// and none that is made up means anything anywhere else.
+pub fn made_up() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// The database password of the vaults that tests copy from one another, so it's the same for a run
+pub fn database_password() -> &'static str {
+    static PASSWORD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PASSWORD.get_or_init(made_up)
+}
+
+/// A device's API key, the same for a run
+pub fn api_key() -> &'static str {
+    static KEY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    KEY.get_or_init(made_up)
+}
+
+/// An address of this machine at which no server answers
+pub fn no_server() -> &'static str {
+    "http://127.0.0.1:1"
+}
+
+/// A port of this machine for a test's own server, and its address
+pub fn local_server() -> (std::net::TcpListener, String) {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    (listener, endpoint)
+}
+
 /// An HTTP request as a stub server received it.
 pub struct Request {
     pub method: String,

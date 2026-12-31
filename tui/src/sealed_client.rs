@@ -1,5 +1,5 @@
 //! The routes of version 2 of the sync protocol that syncing needs (docs/sync-protocol.md):
-//! the vault, push, pull, one item, and files.
+//! the vault and its key, push, pull, one item, and files.
 //!
 //! Every reply is read up to a limit and checked before any of it is given on
 //! (`sealed_replies`). Whether an item is genuine shows only when it is opened
@@ -17,14 +17,14 @@ use std::time::{Duration, Instant};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use reqwest::blocking::{Client, Request, Response};
-use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE, IF_MATCH, RETRY_AFTER};
 use reqwest::Method;
 use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::sealed_items::{is_item_id, OutgoingItem, SealedItem};
 use crate::sealed_replies::{
-    is_kind, object, parse, read_item, read_page, read_push_reply, read_vault, text, PushOutcome, RefusedAs, SealedPage, Vault,
+    is_kind, object, parse, read_item, read_key_reply, read_page, read_push_reply, read_vault, text, PushOutcome, RefusedAs, SealedPage, Vault,
     MIN_SEALED_BYTES,
 };
 
@@ -174,7 +174,6 @@ pub enum SealedSyncError {
 impl SealedSyncError {
     /// Whether the server may have done what was asked all the same. Every request here can be
     /// sent again safely.
-    #[allow(dead_code)] // For moving an account, where a step isn't simply made again
     pub fn may_have_taken_effect(self) -> bool {
         matches!(
             self,
@@ -331,10 +330,23 @@ pub struct VaultRef {
 struct Call {
     method: Method,
     path: String,
+    /// Besides the API key and the content type
+    headers: Vec<(HeaderName, HeaderValue)>,
     /// With its content type
     body: Option<(Vec<u8>, &'static str)>,
     most: usize,
     answer: Duration,
+}
+
+/// Which wrapped key a new one may take the place of
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyCondition<'a> {
+    /// None: it's an empty account's first
+    First,
+    /// Only the one that was written at this time
+    Unchanged(&'a str),
+    /// Whichever is there, of the same key
+    Replace,
 }
 
 /// Whether a file was new to the server
@@ -387,6 +399,9 @@ impl SealedClient {
         let client = self.client_for(call.body.as_ref().map_or(0, |(body, _)| body.len())).clone();
         let mut request = self.client.request(call.method, format!("{}{}", self.endpoint, call.path))
             .header(AUTHORIZATION, self.authorization.clone());
+        for (name, value) in call.headers {
+            request = request.header(name, value);
+        }
         if let Some((body, content_type)) = call.body {
             // Whole, not from a reader: with that, an answer that comes before all is sent is lost
             request = request.header(CONTENT_TYPE, content_type).body(body);
@@ -445,6 +460,7 @@ impl SealedClient {
         let status = self.send(Call {
             method: Method::GET,
             path: "/api/v1/sync/status".to_string(),
+            headers: Vec::new(),
             body: None,
             most: MAX_SMALL_REPLY,
             answer: self.limits.small_answer,
@@ -482,14 +498,15 @@ impl SealedClient {
     }
 
     fn get(&self, path: String, most: usize) -> Call {
-        Call { method: Method::GET, path, body: None, most, answer: self.limits.answer(0) }
+        Call { method: Method::GET, path, headers: Vec::new(), body: None, most, answer: self.limits.answer(0) }
     }
 
     fn post<T: Serialize>(&self, path: &str, body: &T) -> Answered<Reply> {
         let body = serde_json::to_vec(body).map_err(|_| SealedSyncError::CannotAsk)?;
         let answer = self.limits.answer(body.len());
         let path = path.to_string();
-        self.ask(Call { method: Method::POST, path, body: Some((body, "application/json")), most: MAX_ITEMS_REPLY, answer }, &[200])
+        let body = Some((body, "application/json"));
+        self.ask(Call { method: Method::POST, path, headers: Vec::new(), body, most: MAX_ITEMS_REPLY, answer }, &[200])
     }
 
     // ------------------------------------------------------------ The vault
@@ -498,6 +515,30 @@ impl SealedClient {
     pub fn vault(&self) -> Answered<Vault> {
         let call = Call { answer: self.limits.small_answer, ..self.get("/api/v2/vault".to_string(), MAX_SMALL_REPLY) };
         read(self.ask(call, &[200])?, read_vault)
+    }
+
+    /// Have the server hold this wrapped key for the vault, if the condition allows it. Gives the
+    /// time that it goes by from then on.
+    pub fn put_key(&self, vault: &VaultRef, wrapped_key: &str, condition: KeyCondition<'_>) -> Answered<String> {
+        let (mut headers, mut replace) = (Vec::new(), None);
+        match condition {
+            KeyCondition::First => replace = Some(false),
+            KeyCondition::Replace => replace = Some(true),
+            KeyCondition::Unchanged(at) => {
+                headers.push((IF_MATCH, HeaderValue::from_bytes(at.as_bytes()).map_err(|_| SealedSyncError::CannotAsk)?));
+            }
+        }
+        let request = KeyRequest { generation: vault.generation, key_id: &vault.key_id, wrapped_key, replace };
+        let body = serde_json::to_vec(&request).map_err(|_| SealedSyncError::CannotAsk)?;
+        let call = Call {
+            method: Method::PUT,
+            path: "/api/v2/vault/key".to_string(),
+            headers,
+            answer: self.limits.answer(body.len()),
+            body: Some((body, "application/json")),
+            most: MAX_SMALL_REPLY,
+        };
+        read(self.ask(call, &[200])?, |reply| read_key_reply(reply, vault.generation))
     }
 
     // ------------------------------------------------------------ Items
@@ -576,6 +617,7 @@ impl SealedClient {
         let call = Call {
             method: Method::PUT,
             path: path_of("blobs", id, vault)?,
+            headers: Vec::new(),
             answer: self.limits.answer(sealed.len()),
             body: Some((sealed, "application/octet-stream")),
             most: MAX_SMALL_REPLY,
@@ -616,6 +658,16 @@ fn path_of(route: &str, id: &str, vault: &VaultRef) -> Answered<String> {
 }
 
 // ---------------------------------------------------------------- What is sent
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyRequest<'a> {
+    generation: u64,
+    key_id: &'a str,
+    wrapped_key: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replace: Option<bool>,
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -838,14 +890,13 @@ mod tests {
     use crate::crypto::sealed::{ItemName, SyncKeys};
     use crate::sealed_items::SealedItems;
     use crate::sealed_replies::ServersCopy;
-    use crate::test_support::{read_request, Request};
+    use crate::test_support::{api_key, local_server, read_request, Request};
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::io::Write;
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpStream;
 
     const KEY_ID: &str = "RWexNqVI_FLKfqPW3pXGwg";
-    const API_KEY: &str = "the-api-key";
     const REV: &str = "Dian730uAlXHiPm3N41_0w";
     const OTHER_REV: &str = "hF0dsWjU67giwf5BqLnexQ";
     const FILE: &str = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d";
@@ -862,8 +913,7 @@ mod tests {
     impl Server {
         /// `answer` writes to the connection, which is closed after it.
         fn raw(mut answer: impl FnMut(&Request, &mut TcpStream) + Send + 'static) -> Self {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let (listener, endpoint) = local_server();
             let (seen, requests) = channel();
             std::thread::spawn(move || {
                 while let Ok((mut stream, _)) = listener.accept() {
@@ -891,7 +941,7 @@ mod tests {
         }
 
         fn client_with(&self, limits: TimeLimits) -> SealedClient {
-            SealedClient::with_limits(&self.endpoint, API_KEY, self.is_cancelled.clone(), limits).unwrap()
+            SealedClient::with_limits(&self.endpoint, api_key(), self.is_cancelled.clone(), limits).unwrap()
         }
 
         /// What came in so far. The reply to the last request may be read before it is here
@@ -1077,7 +1127,7 @@ mod tests {
             ("PUT", _) => answer(201, "", ""),
             _ => answer(404, "", ""),
         });
-        let client = SealedClient::new(&format!("{}/", server.endpoint), API_KEY, Arc::default()).unwrap();
+        let client = SealedClient::new(&format!("{}/", server.endpoint), api_key(), Arc::default()).unwrap();
 
         let mut note = fixture_item(0);
         note.item.ancestors = vec![OTHER_REV.to_string()];
@@ -1120,11 +1170,35 @@ mod tests {
         ]) {
             assert_eq!(request.line(), format!("{line} HTTP/1.1"));
             assert_eq!(String::from_utf8_lossy(&request.body), String::from_utf8_lossy(&body), "{line}");
-            assert_eq!(request.header("authorization"), Some("Bearer the-api-key"));
+            assert_eq!(request.header("authorization"), Some(format!("Bearer {}", api_key()).as_str()));
             assert_eq!(request.header("content-type"), content_type, "{line}");
             assert_eq!(request.header("user-agent"), Some(concat!("jottery-tui/", env!("CARGO_PKG_VERSION"))));
         }
         judge(&requests[1]).unwrap();
+    }
+
+    #[test]
+    fn a_wrapped_key_goes_with_its_condition_and_its_reply_is_checked() {
+        let server = Server::always(answer(200, "", r#"{"generation":3,"keyUpdatedAt":"later"}"#));
+        let client = server.client();
+        for (condition, if_match, replace) in [
+            (KeyCondition::First, None, r#","replace":false"#), (KeyCondition::Replace, None, r#","replace":true"#),
+            (KeyCondition::Unchanged("before"), Some("before"), ""),
+        ] {
+            assert_eq!(client.put_key(&vault(), "wrapped", condition).as_deref(), Ok("later"));
+            let [request] = &server.seen(1)[..] else { unreachable!() };
+            assert_eq!(request.line(), "PUT /api/v2/vault/key HTTP/1.1");
+            assert_eq!(request.header("if-match"), if_match);
+            let body = format!(r#"{{"generation":3,"keyId":"{KEY_ID}","wrappedKey":"wrapped"{replace}}}"#);
+            assert_eq!(String::from_utf8_lossy(&request.body), body);
+        }
+        // Whatever time a server gave can be sent back to it
+        assert!(client.put_key(&vault(), "wrapped", KeyCondition::Unchanged("sp\u{e4}ter")).is_ok());
+
+        for reply in [r#"{"generation":4,"keyUpdatedAt":"later"}"#, r#"{"generation":3}"#, r#"{"generation":3,"keyUpdatedAt":""}"#, "[]", ""] {
+            let server = Server::always(answer(200, "", reply));
+            assert_eq!(server.client().put_key(&vault(), "wrapped", KeyCondition::Replace), Err(SealedSyncError::UnreadableReply), "{reply}");
+        }
     }
 
     #[test]
@@ -1156,7 +1230,7 @@ mod tests {
     #[test]
     fn an_address_or_a_key_that_cannot_be_used_is_this_devices_fault() {
         for endpoint in ["", "notes.example.com", "/sync"] {
-            let client = SealedClient::new(endpoint, API_KEY, Arc::default()).unwrap();
+            let client = SealedClient::new(endpoint, api_key(), Arc::default()).unwrap();
             assert_eq!(client.vault(), Err(SealedSyncError::CannotAsk), "{endpoint}");
             // Nor is that a verdict on any item
             let outcomes: Vec<_> = client.push_items(&vault(), vec![note("a", 100), note("b", 100)].into_iter()).collect();
@@ -1283,7 +1357,7 @@ mod tests {
                 assert_eq!(client.put_blob(&vault(), FILE, vec![]), Err(error));
                 let seen = server.seen(8);
                 assert!(seen.iter().skip(1).step_by(2).all(|request| request.path == STATUS
-                    && request.method == "GET" && request.header("authorization") == Some("Bearer the-api-key")));
+                    && request.method == "GET" && request.header("authorization") == Some(format!("Bearer {}", api_key()).as_str())));
             }
         }
     }
@@ -1345,7 +1419,7 @@ mod tests {
     }
 
     fn get(most: usize) -> Call {
-        Call { method: Method::GET, path: "/".to_string(), body: None, most, answer: TIME_LIMITS.small_answer }
+        Call { method: Method::GET, path: "/".to_string(), headers: Vec::new(), body: None, most, answer: TIME_LIMITS.small_answer }
     }
 
     #[test]
@@ -1399,10 +1473,9 @@ mod tests {
 
     #[test]
     fn a_server_that_is_not_there_is_offline() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (listener, endpoint) = local_server();
         drop(listener);
-        let client = SealedClient::new(&endpoint, API_KEY, Arc::default()).unwrap();
+        let client = SealedClient::new(&endpoint, api_key(), Arc::default()).unwrap();
         assert_eq!(client.vault(), Err(SealedSyncError::Offline));
         assert!(!SealedSyncError::Offline.may_have_taken_effect());
     }
@@ -1728,7 +1801,7 @@ mod tests {
 
     #[test]
     fn only_a_large_request_has_a_patient_client() {
-        let client = SealedClient::new("http://localhost", API_KEY, Arc::default()).unwrap();
+        let client = SealedClient::new("http://localhost", api_key(), Arc::default()).unwrap();
         assert!(std::ptr::eq(client.client_for(SMALL_REQUEST), &client.client));
         assert!(std::ptr::eq(client.client_for(SMALL_REQUEST + 1), &client.patient_client));
     }
@@ -1767,7 +1840,7 @@ mod tests {
         assert_eq!(client.put_blob(&vault(), FILE, vec![]), Err(SealedSyncError::Cancelled));
         assert_eq!(client.push_items(&vault(), vec![note("a", 100)].into_iter()).collect::<Vec<_>>(), [Err(SealedSyncError::Cancelled)]);
         // One that was sent all the same would come in before this
-        SealedClient::new(&server.endpoint, API_KEY, Arc::default()).unwrap().vault().unwrap();
+        SealedClient::new(&server.endpoint, api_key(), Arc::default()).unwrap().vault().unwrap();
         server.seen(1);
     }
 
@@ -1836,12 +1909,12 @@ mod tests {
             let server = Server::always(answer(status, "Location: /SECRET\r\nRetry-After: SECRET\r\n", &secret));
             let error = server.client().pull(&VaultRef { generation: 1, key_id: "SECRET".to_string() }, "SECRET", 1).unwrap_err();
             let shown = format!("{error} {error:?} {:?}", anyhow::Error::from(error));
-            for hidden in ["SECRET", API_KEY, "127.0.0.1"] {
+            for hidden in ["SECRET", api_key(), "127.0.0.1"] {
                 assert!(!shown.contains(hidden), "{shown}");
             }
         }
         let client = Server::always(Vec::new()).client();
-        assert!(!format!("{:?}", client.authorization).contains(API_KEY));
+        assert!(!format!("{:?}", client.authorization).contains(api_key()));
         assert_eq!(client.vault().unwrap_err().to_string(), "the connection was lost");
     }
 }

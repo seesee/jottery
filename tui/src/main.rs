@@ -28,6 +28,7 @@ mod sealed_replies;
 mod sealed_sync;
 #[cfg(test)]
 mod sealed_sync_tests;
+mod sealed_vault;
 mod search;
 mod secure_temp;
 mod sse;
