@@ -277,6 +277,19 @@ fn a_sync_that_ends_with_work_left_says_so() {
     }
 }
 
+/// That has a reason, which is told, and another sync at once would only meet it again.
+#[test]
+fn what_is_left_because_a_push_failed_is_no_work_for_a_sync_right_after() {
+    let (account, device) = new();
+    device.sync();
+    account.delete_there(&id(1));
+    device.edit(&id(1), "Mine");
+    account.server.before(|seen| seen.is("POST sync/push").then(|| Answer::refused(503)));
+    let outcome = device.try_sync();
+    assert!(outcome.has_pulled && device.is_unsent(&id(1)));
+    assert!(outcome.stopped.is_some() && !outcome.has_work_left);
+}
+
 #[test]
 fn two_syncs_of_one_vault_at_once_are_impossible_and_one_that_ended_leaves_nothing_behind() {
     let (account, device) = new();

@@ -121,6 +121,7 @@ fn a_restored_note_that_was_deleted_for_good_here_comes_back_everywhere() {
 
         restore(&device, &saved);
         assert!(device.is_unsent(&id(1)) && !device.is_deleted_for_good(&id(1)));
+        assert_eq!(device.count("note_deletions"), 0, "it isn't deleted any more");
         device.sync();
         assert_eq!(account.note(&id(1)).unwrap().content, "As backed up", "told of the deletion: {is_told}");
         other.sync();
@@ -197,6 +198,26 @@ fn a_restored_later_state_of_a_note_keeps_its_token() {
     let outcome = other.sync();
     assert!(sent(&account).is_empty() && outcome.conflicts.is_empty());
     assert_eq!(other.count("notes WHERE needs_sync = 1"), 0);
+}
+
+/// The server has gone on to the very state that the backup holds, so putting that over an edit
+/// made here is no conflict with it.
+#[test]
+fn a_restored_change_has_seen_what_the_backup_s_state_had() {
+    let (account, device) = with_notes(1);
+    let other = account.device();
+    other.sync();
+    device.edit(&id(1), "Later");
+    device.sync();
+    let saved = back_up(&device);
+    other.retype(&id(1), "Mine");
+
+    restore(&other, &saved);
+    assert!(other.is_unsent(&id(1)) && other.token(&id(1)) != device.token(&id(1)));
+    let outcome = other.sync();
+    assert!(outcome.conflicts.is_empty() && other.conflict(&id(1)).is_none());
+    assert_eq!(account.note(&id(1)).unwrap().content, "Later");
+    assert!(other.history_texts(&id(1)).contains("Mine"));
 }
 
 #[test]
