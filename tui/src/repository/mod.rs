@@ -36,5 +36,18 @@ pub fn atomically<T>(conn: &Connection, work: impl FnOnce() -> Result<T>) -> Res
     let transaction = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     let done = work()?;
     transaction.commit()?;
+    #[cfg(test)]
+    if let Some(act) = AFTER_COMMIT.with(|after| after.borrow_mut().take()) {
+        act(conn);
+    }
     Ok(done)
+}
+
+#[cfg(test)]
+type AfterCommit = Box<dyn FnOnce(&Connection)>;
+
+#[cfg(test)]
+thread_local! {
+    /// What a test does once, right after the next transaction, as another copy of the program could
+    pub static AFTER_COMMIT: std::cell::RefCell<Option<AfterCommit>> = const { std::cell::RefCell::new(None) };
 }

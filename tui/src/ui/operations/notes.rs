@@ -77,6 +77,15 @@ pub fn save_note(app: &mut App) -> Result<()> {
     result
 }
 
+/// Where the text of an open note went
+enum Written {
+    There(Note),
+    /// Another device, or another copy of the program, has deleted the note meanwhile
+    InNewNote(String),
+    /// The same, and nothing was left of it here as well
+    Nowhere,
+}
+
 fn write_open_note(app: &mut App) -> Result<()> {
     if let (Some(db), Some(key)) = (&app.db, &app.key) {
         let repo = NoteRepository::new(db.connection());
@@ -97,15 +106,28 @@ fn write_open_note(app: &mut App) -> Result<()> {
                 return Ok(());
             }
 
-            // Another device may have deleted it while the text was being typed
+            // Whether it's still there is asked in the transaction that stores the text
             let (note, typed) = (note.clone(), app.note_input.clone());
             let files = AttachmentRepository::new(db.connection());
-            let moved = atomically(db.connection(), || {
+            let written = atomically(db.connection(), || {
                 if is_listed && !repo.has_gone_since(&note)? {
-                    return Ok(None);
+                    // The state before it goes into the history, so that it can be got back
+                    return repo.change(&note, key, History::KeepAsSynced, |note| {
+                        if note.locked {
+                            anyhow::bail!("{}", t!("note.locked_cannot_edit"));
+                        }
+                        if let Some(text) = text {
+                            note.content = text;
+                        }
+                        if let Some(tags) = tags {
+                            note.tags = tags;
+                        }
+                        note.touch();
+                        Ok(())
+                    }).map(Written::There);
                 }
                 if typed.trim().is_empty() {
-                    return Ok(Some(None));
+                    return Ok(Written::Nowhere);
                 }
                 let mut new = Note::new(typed);
                 new.tags = app.current_tags.clone();
@@ -117,34 +139,25 @@ fn write_open_note(app: &mut App) -> Result<()> {
                     }
                 }
                 repo.create(&new, key)?;
-                Ok(Some(Some(new.id)))
+                Ok(Written::InNewNote(new.id))
             })?;
-            if let Some(id) = moved {
-                // Nothing was left of the note, here as well as there
-                let Some(id) = id else { return Ok(()) };
-                let new = repo.get(&id, key)?.context("Note not found")?;
-                app.notes.insert(0, new);
-                app.editing_note_id = Some(id);
-                note_saved(app);
-                // Where a failure is told, as that stays: the sync that starts now has the other line
-                app.error = Some(t!("note.deleted_saved_as_new").to_string());
-                return Ok(());
+            match written {
+                Written::There(stored) => {
+                    if let Some(listed) = app.notes.iter_mut().find(|n| n.id == stored.id) {
+                        *listed = stored;
+                    }
+                }
+                Written::InNewNote(id) => {
+                    let new = repo.get(&id, key)?.context("Note not found")?;
+                    app.notes.insert(0, new);
+                    app.editing_note_id = Some(id);
+                    note_saved(app);
+                    // Where a failure is told, as that stays: the sync that starts now has the other line
+                    app.error = Some(t!("note.deleted_saved_as_new").to_string());
+                    return Ok(());
+                }
+                Written::Nowhere => return Ok(()),
             }
-
-            // The state before it goes into the history, so that it can be got back
-            change_listed(app, &note_id.clone(), History::KeepAsSynced, |note| {
-                if note.locked {
-                    anyhow::bail!("{}", t!("note.locked_cannot_edit"));
-                }
-                if let Some(text) = text {
-                    note.content = text;
-                }
-                if let Some(tags) = tags {
-                    note.tags = tags;
-                }
-                note.touch();
-                Ok(())
-            })?;
         } else if !app.note_input.is_empty() {
             // Create new note
             let mut note = Note::new(app.note_input.clone());

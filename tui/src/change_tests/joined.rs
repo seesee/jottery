@@ -1358,6 +1358,27 @@ fn a_change_to_a_note_that_is_gone_is_an_error() {
     assert_eq!(vault.rows(), before);
 }
 
+/// Between a look at the note and the save, another copy of the program could put it in the bin,
+/// and the text would go there after it.
+#[test]
+fn a_save_looks_whether_the_note_is_still_there_in_the_transaction_that_stores_it() {
+    let (mut vault, _) = Vault::joined();
+    vault.select(PLAIN);
+    vault.app.editing_note_id = Some(PLAIN.to_string());
+    vault.app.note_input = "Typed".to_string();
+    vault.app.current_tags = vault.note(PLAIN).tags;
+    let key = vault.key;
+    crate::repository::AFTER_COMMIT.with(|after| {
+        *after.borrow_mut() = Some(Box::new(move |conn| crate::repository::NoteRepository::new(conn).delete(PLAIN, &key).unwrap()));
+    });
+    crate::ui::operations::notes::save_note(&mut vault.app).unwrap();
+    let binned = vault.note(PLAIN);
+    assert!(binned.deleted);
+    assert_eq!(binned.content, "Typed");
+    let chain = binned.hash_chain.unwrap();
+    assert_eq!(vault.app.notes.iter().find(|note| note.id == PLAIN).unwrap().content_hash.as_ref(), Some(&chain[1]), "saved, then binned");
+}
+
 #[test]
 fn a_text_typed_in_a_note_that_goes_meanwhile_is_saved_in_a_new_note() {
     type Goes = fn(&Vault);
