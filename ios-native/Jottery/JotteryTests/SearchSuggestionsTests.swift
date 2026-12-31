@@ -232,8 +232,10 @@ struct RecentSearchPrivacyTests {
         _ = try state.createNote(content: "a note")
         state.lock()
 
-        let files = try #require(FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil))
-        for case let file as URL in files {
+        let files = try #require(FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
+        // The vault among them, or this looks at nothing
+        #expect(files.contains { $0.pathExtension == "db" && (try? Data(contentsOf: $0).isEmpty) == false }, "\(files)")
+        for file in files {
             let data = try Data(contentsOf: file)
             #expect(data.range(of: Data(marker.utf8)) == nil, "\(file.lastPathComponent) holds the search")
         }
