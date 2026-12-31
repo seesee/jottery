@@ -153,7 +153,7 @@ These hold for a device that has joined a sealed account, which none can yet. Wh
 - **One token with two contents**: the server's copy is taken if nothing is unsent here. If that changes a note's text, the old text goes into its history under a new token.
 - **A note that waits in a conflict**, or is only held for another device's deletion, isn't pushed.
 - **Saved searches** conflict without a question: the later `modifiedAt` wins.
-- **A full pull** is made every 30 days, whatever the cursor says, to find what a server left out. A note that the server has in an older state is then sent again. One that it had said it took, and now lacks altogether, isn't.
+- **A full pull** is made every 30 days, whatever the cursor says, to find what a server left out. A note that the server has in an older state is then sent again, if that state is among the note's last 50 changes. A device can't tell that anything older is old, and [takes it](../SECURITY.md#what-a-server-can-do-that-no-client-can-see). One that it had said it took, and now lacks altogether, isn't.
 - **An item or file that the server refuses** for itself, for its size say, is held back while everything else syncs, and tried again when it changes or after a day.
 - **A device can't join while today's sync runs**, and a sync that ends after its account was left stores nothing about it, neither its time nor its cursor. So it is on web and iOS.
   <!-- TUI: fill in once merged -->
