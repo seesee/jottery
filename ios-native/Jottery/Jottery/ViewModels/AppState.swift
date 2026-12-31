@@ -995,7 +995,7 @@ final class AppState {
         // On failure the pending note is retained in memory and retried on
         // the next successful unlock (see flushPendingEditorNote).
         flushPendingEditorNote()
-        if let unsaved = pendingEditorNote { holdForUnlock(unsaved) }
+        if let unsaved = pendingEditorNote { holdForUnlock(unsaved, loaded: pendingBase(ofNote: unsaved.id)) }
 
         teardownSync()
 
@@ -1480,7 +1480,7 @@ final class AppState {
             // Once it has locked, nothing is on show
             let held = isLocked ? waitingEdits.last { $0.note.id == fields.noteId }?.note : nil
             let edited = fields.applied(to: displayedNote(id: fields.noteId) ?? staged ?? held ?? unlistedNote(fields))
-            if isLocked { holdForUnlock(edited) } else { (pendingEditorNote, pendingEditorBase) = (edited, base) }
+            if isLocked { holdForUnlock(edited, loaded: base) } else { (pendingEditorNote, pendingEditorBase) = (edited, base) }
             reportError(L.errorCouldntSaveNote)
             return false
         }
@@ -1503,7 +1503,7 @@ final class AppState {
 
     /// Have an edit that a lock couldn't save wait for the unlock, apart from what is
     /// typed after that. The editor hands over the same text more than once.
-    private func holdForUnlock(_ edit: DecryptedNote) {
+    private func holdForUnlock(_ edit: DecryptedNote, loaded: NoteEditorFields?) {
         if pendingEditorNote?.id == edit.id { pendingEditorNote = nil }
         // From after the lock, it was typed after the last one, to the same note
         let earlier = isLocked ? waitingEdits.last { $0.note.id == edit.id } : nil
@@ -1511,7 +1511,8 @@ final class AppState {
            NoteEditorFields(note: earlier.note) == NoteEditorFields(note: edit) { return }
         let base = earlier == nil ? try? noteRepo?.getRaw(id: edit.id) : earlier?.base
         waitingEdits.append(WaitingEdit(
-            note: edit, baseHash: earlier == nil ? base?.contentHash : earlier?.baseHash, base: base, heldAt: Date().iso8601
+            note: edit, baseHash: earlier == nil ? base?.contentHash : earlier?.baseHash, base: base,
+            loaded: earlier == nil ? loaded : earlier?.loaded, heldAt: Date().iso8601
         ))
     }
 
@@ -1524,6 +1525,8 @@ final class AppState {
         let baseHash: String?
         /// The note at that time, as stored: one without a hash is known by its fields.
         var base: NoteRecord?
+        /// What the editor had loaded when it was typed, if that's known. The stored note can be ahead of it.
+        var loaded: NoteEditorFields?
         let heldAt: String
         /// A conflict on the note has been resolved since, or a newer edit to it saved, so
         /// it goes into history whatever the note's hash says.
@@ -1572,7 +1575,11 @@ final class AppState {
             refreshNoteFromStore(id: edit.id)
             return
         }
-        guard waiting.historyOnly else { return try saveEditInNewNote(NoteEditorFields(note: edit)) }
+        guard waiting.historyOnly else {
+            let base = waiting.loaded
+                ?? waiting.base.flatMap { try? noteRepo.decrypt($0, key: key) }.map { NoteEditorFields(note: $0) }
+            return try saveEditInNewNote(NoteEditorFields(note: edit), over: base)
+        }
         // There's no history to go into any more, and the newer edit has a new note already
         let note = try noteRepo.create(
             content: edit.content, tags: edit.tags, syntaxLanguage: edit.syntaxLanguage, key: key
@@ -1844,6 +1851,7 @@ final class AppState {
         // Not left staged meanwhile, or a lock before this returns would save it
         // over the outcome. It's saved after all if it wasn't kept.
         let handedOver = unsavedEdit == nil ? nil : pendingEditorNote
+        let loaded = pendingBase(ofNote: noteId)
         let baseHash = handedOver == nil ? nil : (try? noteRepo?.getRaw(id: noteId))?.contentHash
         if handedOver != nil { pendingEditorNote = nil }
         let vault = db
@@ -1851,7 +1859,9 @@ final class AppState {
         defer {
             // Unless the vault has been wiped.
             if !resolved, let handedOver, db === vault {
-                waitingEdits.append(WaitingEdit(note: handedOver, baseHash: baseHash, heldAt: Date().iso8601))
+                waitingEdits.append(WaitingEdit(
+                    note: handedOver, baseHash: baseHash, loaded: loaded, heldAt: Date().iso8601
+                ))
                 try? saveWaitingEdits(toNote: noteId)
             }
         }

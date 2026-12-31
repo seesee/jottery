@@ -203,6 +203,36 @@ struct NoteLockedWhileTypingTests {
         }
     }
 
+    private enum Waits: CaseIterable { case afterItCame, beforeItCame, unknownBase }
+
+    /// The same if the app locked before it could be saved.
+    @Test(arguments: [true, false], Waits.allCases)
+    private func aSettingThatHadToWaitIsSavedInTheOldNote(joined: Bool, waits: Waits) async throws {
+        for theirs in waits == .unknownBase ? [nil] : [nil, "theirs"] {
+            let (state, id) = try await TypingApp.app(joined: joined)
+            let base = NoteEditorFields(note: try #require(state.displayedNote(id: id)))
+            var typed = base
+            (typed.color, typed.wordWrap) = ("red", !base.wordWrap)
+            state.pendingEditorNote = typed.applied(to: try #require(state.displayedNote(id: id)))
+            if waits != .unknownBase { state.pendingEditorBase = base }
+            if waits != .beforeItCame { try arrives(.locked, id, with: theirs, state) }
+            try TestVaults.execute(state, "CREATE TRIGGER no_edits BEFORE UPDATE ON notes BEGIN SELECT RAISE(ABORT, 'disk full'); END", [])
+            state.lock()
+            #expect(state.waitingEdits.count == 1)
+            try TestVaults.execute(state, "DROP TRIGGER no_edits", [])
+            if waits == .beforeItCame { try arrives(.locked, id, with: theirs, state) }
+
+            state.keyManager.unlockWithKeyData(key.withUnsafeBytes { Data($0) })
+            state.isLocked = false
+            #expect(state.flushPendingEditorNote() && state.waitingEdits.isEmpty)
+            try await state.loadNotes()
+            #expect(state.notes.map(\.id) == [id] && state.userErrorMessage == nil)
+            let note = try stored(id, state)
+            #expect(note.content == theirs ?? "start" && note.tags == ["one"] && note.locked && note.needsSync)
+            #expect(note.color == "red" && note.wordWrap == typed.wordWrap)
+        }
+    }
+
     @Test func filesComeAlong() async throws {
         let (state, id) = try await TypingApp.app(joined: true)
         _ = await state.addAttachments([IncomingAttachment(filename: "a.txt", mimeType: "text/plain", contents: .data(Data("file".utf8)))], to: id)
