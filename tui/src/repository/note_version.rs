@@ -294,6 +294,21 @@ impl<'a> NoteVersionRepository<'a> {
         self.keep_replaced(&version_key, note, by, now, VersionReason::ManualSync, key)
     }
 
+    /// Before joining: the same for the server's side of a conflict that `mine` is about to replace.
+    /// As its number is the server's, the version is sent unless another has that number here, and
+    /// one that only this device has is no reason not to send it.
+    pub fn keep_servers_side(&self, theirs: &Note, mine: &Note, now: DateTime<Utc>, key: &[u8; 32]) -> Result<()> {
+        // Today's sync brings nothing that this client doesn't know
+        let mine = Note { extra: UnknownFields::default(), ..mine.clone() };
+        if self.is_number_taken(theirs)? {
+            return self.keep_replaced(&NoteVersion::device_only_key(&theirs.id), theirs, &mine, now, VersionReason::Sync, key);
+        }
+        if has_same_contents(theirs, &mine) || self.has_state(theirs, None, key)? {
+            return Ok(());
+        }
+        self.insert_snapshot(&NoteVersion::key_for(&theirs.id, theirs.version), theirs, &Standing::default(), now, VersionReason::Sync, key)
+    }
+
     fn keep_replaced(
         &self,
         version_key: &str,

@@ -2529,7 +2529,7 @@ pub fn resolve_keep_local(app: &mut App) -> Result<Settled> {
                 // As above, with what was shown
                 let (attachments, _) = server_attachments(&app.crypto, key, &conflict_data);
                 let theirs = state_of_servers_side(&conflict_data, shown_servers_side(app, attachments));
-                NoteVersionRepository::new(db.connection()).create_version(&theirs, Utc::now(), VersionReason::Sync, key)?;
+                NoteVersionRepository::new(db.connection()).keep_servers_side(&theirs, &note, Utc::now(), key)?;
             }
             build_on_server_version(&app.crypto, key, &mut note, &conflict_data);
             note_repo.store_as_given(&note, key)?;
@@ -6882,6 +6882,90 @@ mod tests {
             perform_sync(&mut app, false).unwrap();
             assert!(sent_versions(&server.last_push(), &note.id).contains(&theirs.version_key));
         }
+    }
+
+    /// The text that both sides started from is in the history, as this device's edit put it there.
+    /// If that is still the server's, its side can differ in all else that a history shows.
+    #[test]
+    fn keeping_mine_keeps_a_servers_side_that_has_the_text_that_the_history_has() {
+        type Change = fn(&mut ConflictData);
+        let changes: [(&str, Change); 6] = [
+            ("nothing", |_| {}),
+            ("a file", |conflict| conflict.server_attachments = vec![AttachmentRef {
+                id: ATTACHMENT_ID.to_string(),
+                filename: encrypted("server.txt"),
+                mime_type: "text/plain".to_string(),
+                size: 3,
+                data: ATTACHMENT_ID.to_string(),
+            }]),
+            ("the tags", |conflict| {
+                conflict.server_tags = encrypt_tags(&CryptoService::new(), key(), &["theirs".to_string()]).unwrap();
+            }),
+            ("the colour", |conflict| conflict.server_color = Some("green".to_string())),
+            ("the type", |conflict| conflict.server_syntax_language = Some("python".to_string())),
+            ("the word wrap", |conflict| conflict.server_word_wrap = Some(false)),
+        ];
+        for (what, change) in changes {
+            use base64::Engine as _;
+            let file = serde_json::to_vec(&CryptoService::new().encrypt_binary(b"abc", key()).unwrap()).unwrap();
+            let server = StubServer::with_attachments(vec![], vec![json!({
+                "id": ATTACHMENT_ID,
+                "data": base64::engine::general_purpose::STANDARD.encode(file),
+            })]);
+            let note = Note::new("My edit".to_string());
+            let mut app = app_resolving_a_conflict(&server, &note);
+            let mut conflict = app.conflict_data.clone().unwrap();
+            let common = state_of_servers_side(&conflict, shown_servers_side(&app, vec![]));
+            let versions = |app: &App| {
+                NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap()
+            };
+            {
+                let connection = app.db.as_ref().unwrap().connection();
+                NoteVersionRepository::new(connection)
+                    .create_version(&common, Utc::now(), VersionReason::ManualSync, key()).unwrap().unwrap();
+                conflict.server_version += 1;
+                change(&mut conflict);
+                SyncRepository::new(connection).set_conflict(&note.id, &conflict).unwrap();
+            }
+            let before: Vec<String> = versions(&app).into_iter().map(|version| version.version_key).collect();
+
+            open_conflict_resolution(&mut app, &note.id).unwrap();
+            resolve_keep_local(&mut app).unwrap();
+
+            let kept: Vec<_> = versions(&app).into_iter().filter(|version| !before.contains(&version.version_key)).collect();
+            assert_eq!(kept.len(), usize::from(what != "nothing"), "{what}");
+            assert_eq!(stored_note(&app, &note.id).content, "My edit");
+            let Some(theirs) = kept.first() else { continue };
+            assert_eq!((theirs.content.as_str(), theirs.version, theirs.reason.to_string()), ("The server's text", conflict.server_version, "sync".to_string()), "{what}");
+            assert_eq!(theirs.tags, if what == "the tags" { vec!["theirs"] } else { vec![] }, "{what}");
+            assert_eq!(theirs.color, conflict.server_color, "{what}");
+            assert_eq!(theirs.syntax_language == Some(crate::models::SyntaxLanguage::Python), what == "the type", "{what}");
+            assert_eq!(theirs.word_wrap, Some(what != "the word wrap"), "{what}");
+            assert_eq!(theirs.attachments.len(), usize::from(what == "a file"), "{what}");
+            perform_sync(&mut app, false).unwrap();
+            assert!(sent_versions(&server.last_push(), &note.id).contains(&theirs.version_key), "{what}");
+
+            // Whoever restores it gets its file, as with any version
+            if what == "a file" {
+                app.versions_note_id = Some(note.id.clone());
+                crate::ui::operations::notes::load_notes(&mut app).unwrap();
+                crate::ui::operations::notes::restore_version(&mut app, &theirs.version_key).unwrap();
+                perform_sync(&mut app, false).unwrap();
+                let files = AttachmentRepository::new(app.db.as_ref().unwrap().connection());
+                assert_eq!(files.get(ATTACHMENT_ID, key()).unwrap().unwrap().3, b"abc");
+            }
+        }
+    }
+
+    /// As both sides have the same, there is nothing to lose, whatever is in the history.
+    #[test]
+    fn keeping_mine_against_the_same_state_makes_no_version() {
+        let note = Note::new("The server's text".to_string());
+        let server = StubServer::start(vec![], vec![]);
+        let mut app = app_resolving_a_conflict(&server, &note);
+        resolve_keep_local(&mut app).unwrap();
+        let versions = NoteVersionRepository::new(app.db.as_ref().unwrap().connection()).get_versions_for_note(&note.id, key()).unwrap();
+        assert_eq!(versions.len(), 0);
     }
 
     #[test]
