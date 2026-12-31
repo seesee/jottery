@@ -29,9 +29,9 @@ const MAX_REDIRECTS: usize = 5;
 
 /// A client for requests to `endpoint`.
 ///
-/// A redirect is followed only to the same host, and never from HTTPS to plain HTTP:
-/// a 307 or 308 sends the request again as it was, with a password or notes in it, and
-/// the host the user chose is the only one they are for.
+/// A redirect is followed only to the same host, and never from HTTPS to plain HTTP: the host
+/// the user chose is the only one a request is for. A POST is sent again, with a password or
+/// notes in it, only after a 307 or 308. After a 301 or 302 it becomes a GET without its body.
 ///
 /// A reverse proxy that moves `http://` to `https://` on the same host still works for the
 /// routes that take a password. Those that take an API key don't: HTTPS is on another port, so

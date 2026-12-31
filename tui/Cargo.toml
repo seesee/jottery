@@ -51,6 +51,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
+# `raw_value` also changes how `serde_json::Value` reads any object whose first key is
+# `$serde_json::private::RawValue`: it becomes the JSON in that key's text. So `decode` in
+# src/sealed_body.rs refuses a body with such a key.
 serde_json = { version = "1.0", features = ["raw_value"] }
 
 # Date/Time

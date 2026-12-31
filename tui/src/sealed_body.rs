@@ -12,10 +12,12 @@
 // Nothing calls this until sealed sync is switched on (docs/superpowers/plans/2026-12-30-sealed-sync-0-roadmap.md)
 #![allow(dead_code)]
 
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, SecondsFormat, Timelike, Utc};
 use regex::Regex;
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 use crate::crypto::sealed::{RevisionKind, SyncKeys};
@@ -439,9 +441,51 @@ fn deletion(mut fields: Fields) -> Read<DeletionBody> {
     Ok(DeletionBody { deleted_at, content_hash, hash_chain, extra: fields.0 })
 }
 
+/// Any JSON without the key by which `serde_json` marks a value as the JSON in a text. With
+/// that key first, `Value` reads an object as what its text holds, which no other client does.
+struct OrdinaryKeys;
+
+impl<'de> Deserialize<'de> for OrdinaryKeys {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(OrdinaryKeys)
+    }
+}
+
+impl<'de> Visitor<'de> for OrdinaryKeys {
+    type Value = Self;
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("JSON")
+    }
+
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> { Ok(self) }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> { Ok(self) }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> { Ok(self) }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> { Ok(self) }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> { Ok(self) }
+    fn visit_unit<E>(self) -> Result<Self, E> { Ok(self) }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut entries: A) -> Result<Self, A::Error> {
+        while entries.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self, A::Error> {
+        // Its name in the source of serde_json, which doesn't export it
+        while let Some(name) = fields.next_key::<Cow<'_, str>>()? {
+            if name == "$serde_json::private::RawValue" {
+                return Err(serde::de::Error::custom("not an ordinary key"));
+            }
+            fields.next_value::<Self>()?;
+        }
+        Ok(self)
+    }
+}
+
 /// The body, by itself: whether it is that of the item it came from is for `read_body` to
 /// say.
 fn decode(kind: BodyKind, bytes: &[u8]) -> Read<Body> {
+    serde_json::from_slice::<OrdinaryKeys>(bytes).map_err(|_| BodyRefusal::Unreadable)?;
     // This refuses a byte order mark, half a surrogate pair, a number no double can hold,
     // and more than 127 levels, which the other clients have to look for
     let Ok(Value::Object(object)) = serde_json::from_slice(bytes) else {
@@ -586,4 +630,39 @@ pub fn write_body(body: &Body) -> Result<Vec<u8>, BodyRefusal> {
     // With the reader itself, so that the two can't come to differ
     decode(kind, &bytes)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAA";
+
+    /// A deletion's body with `field` in it
+    fn deletion_with(field: &str) -> String {
+        format!(r#"{{{field}"gone":true,"deletedAt":"2026-01-01T00:00:00Z","contentHash":"{TOKEN}","hashChain":["{TOKEN}"]}}"#)
+    }
+
+    #[test]
+    fn refuses_the_key_serde_json_takes_for_a_body_in_a_text() {
+        let whole = deletion_with("");
+        assert!(decode(BodyKind::Note, whole.as_bytes()).is_ok());
+
+        // First in its object, it would stand for the body in its text. Further on it would be
+        // kept as an unknown field, and written back first, as they are sorted
+        let inside = Value::String(whole);
+        for key in ["$serde_json::private::RawValue", r"\u0024serde_json::private::RawValue"] {
+            let bodies = [
+                format!(r#"{{"{key}":{inside}}}"#),
+                deletion_with(&format!(r#""{key}":"1","#)),
+                deletion_with(&format!(r#""new":[{{"a":1,"{key}":"1"}}],"#)),
+            ];
+            for body in bodies {
+                assert_eq!(decode(BodyKind::Note, body.as_bytes()), Err(BodyRefusal::Unreadable), "{body}");
+            }
+        }
+
+        // As a value it's only text
+        assert!(decode(BodyKind::Note, deletion_with(r#""new":"$serde_json::private::RawValue","#).as_bytes()).is_ok());
+    }
 }
