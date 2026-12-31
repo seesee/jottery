@@ -23,7 +23,7 @@ use crate::chain::{extend_chain, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::new_token;
 use crate::models::sync::{ConflictData, SyncStatus};
 use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
-use crate::sealed_body::AttachmentBody;
+use crate::sealed_body::{date_for_token, AttachmentBody};
 use crate::sealed_items::join_files;
 
 use super::note::date_to_outlast;
@@ -255,8 +255,8 @@ impl NoteRepository<'_> {
 
     /// Where a note stands, by its row alone, which needn't open.
     pub(super) fn standing(&self, id: &str, key: &[u8; 32]) -> Result<Standing> {
-        let (standing, modified_at) = self.conn.query_row(
-            "SELECT content_hash, parent_hash, hash_chain, accepted_token, modified_at FROM notes WHERE id = ?1",
+        let (standing, modified_at, sent_date) = self.conn.query_row(
+            "SELECT content_hash, parent_hash, hash_chain, accepted_token, modified_at, sent_date FROM notes WHERE id = ?1",
             params![id],
             |row| {
                 let standing = Standing {
@@ -265,10 +265,11 @@ impl NoteRepository<'_> {
                     hash_chain: row.get::<_, Option<String>>(2)?.and_then(|json| serde_json::from_str(&json).ok()),
                     accepted_token: row.get(3)?,
                 };
-                Ok((standing, row.get::<_, String>(4)?))
+                Ok((standing, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?))
             },
         )?;
-        standing.completed(self.is_unsent(id)?, || self.sealed().legacy_token(ItemKind::Note, id, &modified_at, key))
+        let date = date_for_token(&modified_at, sent_date.as_deref());
+        standing.completed(self.is_unsent(id)?, || self.sealed().legacy_token(ItemKind::Note, id, date, key))
     }
 
     /// The server dropped a note's versions when the note was deleted, so if it comes back,

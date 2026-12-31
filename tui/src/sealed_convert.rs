@@ -223,6 +223,7 @@ pub fn convert_note(note: &OpenedNote, items: &SealedItems<'_>) -> Converted<Not
         deleted_elsewhere: false,
         accepted_token: None,
         extra: None,
+        sent_date: None,
     })?;
     // A row always says whether it wraps, and the note may not
     Ok(NoteBody { word_wrap: note.word_wrap, ..body })
@@ -278,6 +279,7 @@ pub fn convert_search(search: &OpenedSearch, items: &SealedItems<'_>) -> Convert
         hash_chain: None,
         sync_hash: None,
         extra: None,
+        sent_date: None,
     })?)
 }
 

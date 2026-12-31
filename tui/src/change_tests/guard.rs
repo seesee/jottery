@@ -34,6 +34,7 @@ const STATEMENTS: &[(&str, &str, usize)] = &[
     ("repository/sealed.rs", "take_deletion", 1),
     // What a server said about them, or has or hasn't got
     ("repository/note.rs", "mark_pushed", 2),
+    ("repository/note.rs", "keep_sent_date", 1),
     ("repository/note.rs", "hold_skipped_note", 1),
     ("repository/note.rs", "mark_undelivered_pending", 1),
     ("repository/note.rs", "mark_changed_since_last_sync", 1),

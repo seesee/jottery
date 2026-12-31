@@ -17,7 +17,7 @@ use crate::models::sync::ConflictData;
 use crate::models::Note;
 use crate::pull_rules::LocalItem;
 use crate::crypto::sealed::new_token;
-use crate::sealed_body::NoteBody;
+use crate::sealed_body::{date_for_token, NoteBody};
 
 /// For whom a state goes into a note's history before the server's copy replaces it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -519,7 +519,7 @@ impl SavedSearchRepository<'_> {
             accepted_token: row.sync_hash.clone(),
         };
         let standing = standing.completed(is_unsent, || {
-            SealedSyncRepository::new(self.conn).legacy_token(ItemKind::Search, id, &row.modified_at, key)
+            SealedSyncRepository::new(self.conn).legacy_token(ItemKind::Search, id, date_for_token(&row.modified_at, row.sent_date.as_deref()), key)
         })?;
         Ok(Some(HeldSearch {
             chain: repair_chain(&standing.item()),

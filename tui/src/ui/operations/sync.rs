@@ -620,7 +620,7 @@ fn note_for_sync(run: &Run<'_>, note: &Note) -> Result<SyncNote> {
     Ok(SyncNote {
         id: note.id.clone(),
         created_at: note.created_at,
-        modified_at: note.modified_at,
+        modified_at: note.modified_at.into(),
         content: serde_json::to_string(&encrypted_content)?,
         tags: encrypt_tags(run.crypto, run.key, &note.tags)?,
         attachments: attachment_refs(run.crypto, &note.attachments, run.key)?,
@@ -800,7 +800,7 @@ fn conflict_from_pull(local: &Note, remote: &SyncNote) -> ConflictData {
         note_id: remote.id.clone(),
         server_content: remote.content.clone(),
         server_tags: remote.tags.clone(),
-        server_modified_at: remote.modified_at,
+        server_modified_at: *remote.modified_at,
         server_version: remote.version,
         server_attachments: remote.attachments.clone(),
         server_pinned: remote.pinned,
@@ -1285,7 +1285,7 @@ fn legacy_decide_pull(local: &Note, remote: &SyncNote, force: bool) -> LegacyPul
     }
 
     // Without hashes on both sides, the times are all there is to go on
-    let remote_is_newer = remote.modified_at > local.modified_at;
+    let remote_is_newer = *remote.modified_at > local.modified_at;
 
     if pending {
         return if remote_is_newer { LegacyPullAction::Conflict } else { LegacyPullAction::KeepLocal };
@@ -1349,7 +1349,7 @@ fn take_remote_note(
     local_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
     local_note.attachments = attachments;
     local_note.attachments_complete = complete;
-    local_note.modified_at = remote_note.modified_at;
+    local_note.modified_at = *remote_note.modified_at;
     local_note.synced_at = Some(page.synced_at); // Mark as synced
     local_note.pinned = remote_note.pinned;
     local_note.archived = remote_note.archived;
@@ -1374,6 +1374,7 @@ fn take_remote_note(
     local_note.accepted_token = remote_note.content_hash.clone();
 
     run.note_repo().store_as_given(&local_note, run.key)?;
+    run.note_repo().keep_sent_date(&remote_note.id, &remote_note.modified_at)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1390,7 +1391,7 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
     let mut new_note = Note::new(decrypted_content);
     new_note.id = remote_note.id.clone();
     new_note.created_at = remote_note.created_at;
-    new_note.modified_at = remote_note.modified_at;
+    new_note.modified_at = *remote_note.modified_at;
     new_note.synced_at = Some(page.synced_at); // Mark as synced
     new_note.tags = decrypt_tags(run.crypto, run.key, &remote_note.tags);
     new_note.attachments_complete = attachments.len() == remote_note.attachments.len();
@@ -1416,6 +1417,7 @@ fn create_remote_note(page: &PullPage<'_>, remote_note: &SyncNote, attachments: 
     new_note.accepted_token = remote_note.content_hash.clone();
 
     run.note_repo().create_as_given(&new_note, run.key)?;
+    run.note_repo().keep_sent_date(&remote_note.id, &remote_note.modified_at)?;
     if remote_note.deleted {
         run.note_repo().mark_arrived_in_bin(&remote_note.id)?;
     }
@@ -1442,7 +1444,7 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
     // If the server has moved on, the conflict screen should show where it is now.
     let sync_repo = run.sync_repo();
     if let Some(conflict) = sync_repo.get_note_sync(&remote_note.id)?.and_then(|sync| sync.conflict_data) {
-        if conflict.server_modified_at < remote_note.modified_at {
+        if conflict.server_modified_at < *remote_note.modified_at {
             let mut newer = conflict_from_pull(&local_note, &remote_note);
 
             // A pull has no ancestor's text to offer, and the one a refused push brought
@@ -1463,6 +1465,7 @@ fn apply_remote_note(page: &PullPage<'_>, remote_note: SyncNote) -> Result<Appli
 
     match legacy_decide_pull(&local_note, &remote_note, page.force) {
         LegacyPullAction::Ignore => {
+            run.note_repo().keep_sent_date(&remote_note.id, &remote_note.modified_at)?;
             // A full pull that agrees with this device proves its list
             let same_list = !differs_despite_equal_hash(&local_note, &remote_note);
             if same_list && !local_note.attachments_complete && !local_note.needs_sync && unreadable == 0 {
@@ -1666,7 +1669,7 @@ fn push_saved_searches(run: &Run<'_>, server_now: Option<DateTime<Utc>>, outcome
     // The server skips these without saying so, and they'd look pushed
     let (ahead, searches): (Vec<_>, Vec<_>) = run.saved_search_repo().pending()?
         .into_iter()
-        .partition(|search| server_now.is_some_and(|now| beyond_server_clock(search.modified_at, now)));
+        .partition(|search| server_now.is_some_and(|now| beyond_server_clock(*search.modified_at, now)));
     outcome.clock_ahead |= !ahead.is_empty();
 
     if searches.is_empty() {
@@ -4121,6 +4124,43 @@ mod tests {
         assert_eq!(saved_search_names(&app), ["Work"]);
     }
 
+    /// This device writes a date back in its own form, and the token that another one makes from what
+    /// the server has goes by the server's.
+    #[test]
+    fn an_item_without_a_hash_gets_the_token_that_the_server_s_date_gives() {
+        use crate::repository::sealed::ItemKind;
+        let dates = ["2026-01-02T09:15:00+0000", "2026-01-02 09:15:00Z", "2026-01-02T09:15:00.123456Z", "2026-01-02T10:15:00+01:00"];
+        for date in dates {
+            let mut page = cursor_page(remote_notes(1), "c1", false);
+            page["notes"][0]["modifiedAt"] = json!(date);
+            page["savedSearches"] = json!([wire_saved_search(1, "Work", "#work")]);
+            page["savedSearches"][0]["modifiedAt"] = json!(date);
+            let server = StubServer::start(vec![], vec![]);
+            server.script(vec![page]);
+            let mut app = app_connected_to(&server.endpoint);
+            perform_sync(&mut app, false).unwrap();
+
+            let conn = app.db.as_ref().unwrap().connection();
+            let sync_key = crate::crypto::sealed::generate_sync_key();
+            let keys = crate::crypto::sealed::SyncKeys::derive(&sync_key);
+            crate::sealed_sync::join_account(conn, &sync_key, 1, keys.key_id(), key()).unwrap();
+            let of_date = |kind, id: &str| keys.legacy_token(kind, id, &crate::sealed_body::token_date(date)).unwrap();
+            let (notes, searches) = (NoteRepository::new(conn), SavedSearchRepository::new(conn));
+            let items = crate::sealed_items::SealedItems::new(key(), &keys);
+            assert_eq!(notes.held(&note_id(0), key()).unwrap().token, of_date("note", &note_id(0)), "{date}");
+            assert_eq!(searches.held(&note_id(1), key()).unwrap().unwrap().token, of_date("search", &note_id(1)), "{date}");
+            let (note, search) = (notes.stored(&note_id(0)).unwrap().unwrap(), searches.stored(&note_id(1)).unwrap().unwrap());
+            assert_eq!(items.body_of_note(&note).unwrap().content_hash, of_date("note", &note_id(0)), "{date}");
+            assert_eq!(items.body_of_search(&search).unwrap().content_hash, of_date("search", &note_id(1)), "{date}");
+
+            // One that it has given another date since goes by that
+            conn.execute("UPDATE notes SET modified_at = '2026-01-03T00:00:00+00:00'", []).unwrap();
+            let own = crate::repository::sealed::SealedSyncRepository::new(conn)
+                .legacy_token(ItemKind::Note, &note_id(0), "2026-01-03T00:00:00+00:00", key()).unwrap();
+            assert_eq!(notes.held(&note_id(0), key()).unwrap().token, own, "{date}");
+        }
+    }
+
     #[test]
     fn a_saved_search_this_vault_cannot_open_is_left_out_and_counted() {
         let crypto = CryptoService::new();
@@ -5029,7 +5069,7 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         let repo = SavedSearchRepository::new(db.connection());
         let mut row: SyncSavedSearch = serde_json::from_value(wire_saved_search(1, "Ahead", "x")).unwrap();
-        row.modified_at = server_time(0) + chrono::Duration::hours(25);
+        row.modified_at = (server_time(0) + chrono::Duration::hours(25)).into();
         repo.apply_stored(&row, true, None).unwrap();
 
         let outcome = perform_sync(&mut app, false).unwrap();
@@ -5415,10 +5455,10 @@ mod tests {
         let (mut local, mut remote) = pair(("a", None, &[], true), ("b", &[]));
         local.content_hash = None;
         remote.content_hash = None;
-        remote.modified_at = local.modified_at - chrono::Duration::days(1);
+        remote.modified_at = (local.modified_at - chrono::Duration::days(1)).into();
         assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::KeepLocal);
 
-        remote.modified_at = local.modified_at + chrono::Duration::days(1);
+        remote.modified_at = (local.modified_at + chrono::Duration::days(1)).into();
         assert_eq!(legacy_decide_pull(&local, &remote, false), LegacyPullAction::Conflict);
 
         local.needs_sync = false;

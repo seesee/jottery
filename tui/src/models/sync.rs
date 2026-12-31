@@ -2,6 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::validation::{self, Lenient};
+use crate::sealed_body::token_date;
 
 /// Sync metadata stored in the database
 /// Contains global sync configuration
@@ -115,6 +116,49 @@ pub struct SyncPushRequest {
     pub saved_searches: Vec<SyncSavedSearch>,
 }
 
+/// A date of an item from the server, with the text that said it. Writing the date again can say it
+/// in another way, and an item without a hash gets its token from the text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentDate {
+    at: DateTime<Utc>,
+    text: Option<String>,
+}
+
+impl SentDate {
+    /// The text, if the token that it makes isn't the one of the date as this device writes it.
+    pub fn text_to_keep(&self) -> Option<&str> {
+        self.text.as_deref().filter(|text| token_date(text) != token_date(&self.at.to_rfc3339()))
+    }
+}
+
+impl From<DateTime<Utc>> for SentDate {
+    fn from(at: DateTime<Utc>) -> Self {
+        Self { at, text: None }
+    }
+}
+
+impl std::ops::Deref for SentDate {
+    type Target = DateTime<Utc>;
+
+    fn deref(&self) -> &DateTime<Utc> {
+        &self.at
+    }
+}
+
+impl Serialize for SentDate {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.at.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for SentDate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let at = text.parse().map_err(serde::de::Error::custom)?;
+        Ok(Self { at, text: Some(text) })
+    }
+}
+
 /// A saved search as it goes over the wire. `name` and `query` are ciphertext.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,7 +168,7 @@ pub struct SyncSavedSearch {
     pub query: String,
     pub order: i64,
     pub created_at: DateTime<Utc>,
-    pub modified_at: DateTime<Utc>,
+    pub modified_at: SentDate,
     pub deleted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<DateTime<Utc>>,
@@ -137,7 +181,7 @@ pub struct SyncSavedSearch {
 pub struct SyncNote {
     pub id: String,
     pub created_at: DateTime<Utc>,
-    pub modified_at: DateTime<Utc>,
+    pub modified_at: SentDate,
     pub content: String,              // Encrypted JSON string
     pub tags: Vec<String>,            // Array of encrypted JSON strings
     pub attachments: Vec<AttachmentRef>,
@@ -571,7 +615,7 @@ mod tests {
         let sync_note = SyncNote {
             id: "test-id".to_string(),
             created_at: Utc::now(),
-            modified_at: Utc::now(),
+            modified_at: Utc::now().into(),
             content: "encrypted-content".to_string(),
             tags: vec!["tag1".to_string()],
             attachments: vec![],
@@ -606,7 +650,7 @@ mod tests {
         let sync_note = SyncNote {
             id: "test-id".to_string(),
             created_at: Utc::now(),
-            modified_at: Utc::now(),
+            modified_at: Utc::now().into(),
             content: "encrypted-content".to_string(),
             tags: vec![],
             attachments: vec![],
@@ -744,7 +788,7 @@ mod tests {
         let original = SyncNote {
             id: "test-id".to_string(),
             created_at: Utc::now(),
-            modified_at: Utc::now(),
+            modified_at: Utc::now().into(),
             content: "content".to_string(),
             tags: vec![],
             attachments: vec![],

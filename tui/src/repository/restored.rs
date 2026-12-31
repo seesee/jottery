@@ -127,7 +127,7 @@ impl SavedSearchRepository<'_> {
         let held = self.held(&backed_up.id, key)?;
         let is_settled = state.sync_hash.is_some() && state.sync_hash == state.content_hash;
         let mut state = SearchSyncState { sync_hash: None, needs_sync: !is_settled, ..state.clone() };
-        let mut synced_at = is_settled.then_some(backed_up.modified_at);
+        let mut synced_at = is_settled.then_some(*backed_up.modified_at);
         if let Some(held) = &held {
             let backups = repair_chain(&ChainItem {
                 content_hash: state.content_hash.as_deref(),
