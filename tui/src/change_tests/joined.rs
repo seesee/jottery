@@ -16,6 +16,8 @@ use crate::models::{Note, SyntaxLanguage, UnknownFields};
 use crate::repository::sealed::{ItemKind, SealedSyncRepository, StoredDeletion};
 use crate::repository::sync::SyncRepository;
 use crate::repository::{History, NoteVersion, SavedSearch, SavedSearchRepository, VersionReason};
+use crate::sealed_body::AttachmentBody;
+use crate::sealed_items::SealedItems;
 use crate::ui::app::App;
 use crate::ui::operations::sync;
 use crate::ui::state::ViewMode;
@@ -349,6 +351,105 @@ fn a_state_with_a_type_named_elsewhere_goes_into_the_history_once() {
         // Another name is another state, also of what is the same type here
         vault.conn().execute("UPDATE notes SET syntax_language = 'jsx-ish', content_hash = ?1 WHERE id = ?2", params![token("another"), PLAIN]).unwrap();
         assert!(keep().is_some(), "{name}");
+    }
+}
+
+// ------------------------------------------------------------ Files that a list may lack
+
+fn servers_file(id: &str, name: &str) -> AttachmentBody {
+    let extra = json!({ "alt": "a cat" }).as_object().unwrap().clone();
+    AttachmentBody { id: id.to_string(), filename: name.to_string(), mime_type: "image/png".to_string(), size: 7, extra }
+}
+
+fn with_an_unproven_list(id: &str) -> (Vault, SyncKeys, Note) {
+    let (vault, keys) = Vault::joined();
+    vault.conn().execute("UPDATE notes SET attachments_complete = 0 WHERE id = ?1", params![id]).unwrap();
+    let note = vault.note(id);
+    (vault, keys, note)
+}
+
+#[test]
+fn files_that_a_list_lacked_are_added_as_a_change() {
+    for id in [PLAIN, EDITED, UNHASHED, BINNED] {
+        let about = name_of(id);
+        let (vault, keys, before) = with_an_unproven_list(id);
+        let servers = [servers_file(SERVERS_PICTURE, "cat.png")];
+
+        let returned = vault.notes().complete_files(&before, &servers, &vault.key).unwrap().unwrap();
+
+        let after = vault.note(id);
+        assert_is_revision(&before, &after, accepted_before(&before, &keys).as_deref(), &keys, about);
+        assert!(after.attachments_complete, "{about}");
+        assert_eq!(after.attachments.len(), before.attachments.len() + 1, "{about}");
+        assert_eq!(after.attachments.last().unwrap().id, SERVERS_PICTURE);
+        assert_eq!(after.extra.attachments[SERVERS_PICTURE], servers[0].extra);
+        assert_eq!((&after.content, &after.tags, after.deleted, &after.extra.fields), (&before.content, &before.tags, before.deleted, &before.extra.fields));
+        assert!(after.modified_at > before.modified_at && after.version == before.version + 1, "{about}");
+        assert_eq!((returned.content_hash, returned.attachments_complete), (after.content_hash, true), "{about}");
+        // And now it can be sent
+        let items = SealedItems::new(&vault.key, &keys);
+        assert_eq!(items.seal_note(&vault.notes().stored(id).unwrap().unwrap()).unwrap().item.blobs.last().unwrap(), SERVERS_PICTURE);
+    }
+}
+
+#[test]
+fn a_list_that_lacked_nothing_is_vouched_for_and_nothing_else_is_stored() {
+    let (_, _, note) = with_an_unproven_list(PLAIN);
+    let own: Vec<_> = note.attachments.iter().map(|file| servers_file(&file.id, "renamed.png")).collect();
+    assert!(!own.is_empty());
+    for servers in [&own[..], &[]] {
+        let (vault, _, note) = with_an_unproven_list(PLAIN);
+        let before = vault.rows();
+        let returned = vault.notes().complete_files(&note, servers, &vault.key).unwrap().unwrap();
+        assert!(returned.attachments_complete);
+        assert_eq!(returned.content_hash, note.content_hash);
+
+        let changed: Vec<_> = vault.rows().into_iter().filter(|(place, value)| before.get(place) != Some(value)).collect();
+        assert_eq!(changed.len(), 1, "{changed:?}");
+        assert_eq!(changed[0].0.2, "attachments_complete");
+    }
+    let (vault, _, note) = with_an_unproven_list(PLAIN);
+    assert!(vault.notes().vouch_for_files(&note, &vault.key).unwrap().unwrap().attachments_complete);
+    assert!(vault.note(PLAIN).attachments_complete);
+
+    // One that is complete stays as it is
+    let before = vault.rows();
+    assert!(vault.notes().vouch_for_files(&vault.note(PLAIN), &vault.key).unwrap().unwrap().attachments_complete);
+    assert_eq!(vault.rows(), before);
+}
+
+/// The answer was about the note as it was.
+#[test]
+fn a_note_that_changed_while_the_server_was_asked_is_not_vouched_for() {
+    for servers in [vec![servers_file(SERVERS_PICTURE, "cat.png")], vec![]] {
+        for id in [PLAIN, UNHASHED] {
+            let (vault, _, read) = with_an_unproven_list(id);
+            vault.notes().change(&read, &vault.key, History::Unchanged, |note| {
+                note.content = "Typed meanwhile".to_string();
+                note.touch();
+                Ok(())
+            }).unwrap();
+            let before = vault.rows();
+            assert!(vault.notes().complete_files(&read, &servers, &vault.key).unwrap().is_none());
+            assert_eq!(vault.rows(), before);
+
+            vault.conn().execute("DELETE FROM notes WHERE id = ?1", params![id]).unwrap();
+            assert!(vault.notes().complete_files(&read, &servers, &vault.key).unwrap().is_none());
+        }
+        // Ones that can't be read would be lost to every device with the change
+        let (vault, _, read) = with_an_unproven_list(PLAIN);
+        vault.conn().execute("UPDATE notes SET extra = 'damaged' WHERE id = ?1", params![PLAIN]).unwrap();
+        let before = vault.rows();
+        assert_eq!(vault.notes().complete_files(&read, &servers, &vault.key).is_err(), !servers.is_empty());
+        if !servers.is_empty() {
+            assert_eq!(vault.rows(), before);
+        }
+
+        // Today's sync tells the server that the list may lack files, and needs none of this
+        let vault = Vault::new();
+        let before = vault.rows();
+        assert!(vault.notes().complete_files(&vault.note(PLAIN), &servers, &vault.key).is_err());
+        assert_eq!(vault.rows(), before);
     }
 }
 

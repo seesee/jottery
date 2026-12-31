@@ -21,6 +21,8 @@ use crate::chain::{extend_chain, place_on, repair_chain, ChainItem, Revision};
 use crate::crypto::sealed::new_token;
 use crate::models::sync::{ConflictData, SyncStatus};
 use crate::models::{Attachment, Note, SyntaxLanguage, UnknownFields};
+use crate::sealed_body::AttachmentBody;
+use crate::sealed_items::join_files;
 
 use super::note::date_to_outlast;
 
@@ -195,6 +197,45 @@ impl NoteRepository<'_> {
             self.store_as_given(&after, key)?;
             Ok(after)
         })
+    }
+
+    /// Vouch for a note's list of files, once a server's copy of it has said what the list
+    /// lacks. What it lacks is added, as a change like any other. If that is nothing, there is
+    /// no change to send, and only the list counts as complete.
+    ///
+    /// `read` is the note as it was before the server was asked. None if the stored one is
+    /// another by now, or gone: nothing is stored then, and the server has to be asked again.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn complete_files(&self, read: &Note, servers: &[AttachmentBody], key: &[u8; 32]) -> Result<Option<Note>> {
+        atomically(self.conn, || {
+            anyhow::ensure!(self.is_joined()?, "Only a sealed account needs a complete list");
+            let Some(mut stored) = self.get(&read.id, key)? else {
+                return Ok(None);
+            };
+            // Every change makes a token, also of a note that had none yet
+            if stored.content_hash != read.content_hash {
+                return Ok(None);
+            }
+            if join_files(&mut stored.clone(), servers) {
+                self.require_unknown_fields(&read.id, key)?;
+                return self.change(&stored, key, History::Unchanged, |note| {
+                    join_files(note, servers);
+                    note.attachments_complete = true;
+                    note.touch();
+                    Ok(())
+                }).map(Some);
+            }
+            self.conn.execute("UPDATE notes SET attachments_complete = 1 WHERE id = ?1", params![read.id])?;
+            stored.attachments_complete = true;
+            Ok(Some(stored))
+        })
+    }
+
+    /// Vouch for a note's list of files as it is, as the server has no such note, or only its
+    /// deletion.
+    #[allow(dead_code)] // Nothing calls this until sealed sync is switched on
+    pub fn vouch_for_files(&self, read: &Note, key: &[u8; 32]) -> Result<Option<Note>> {
+        self.complete_files(read, &[], key)
     }
 
     /// Where a note stands, by its row alone, which needn't open.

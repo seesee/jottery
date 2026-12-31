@@ -11,6 +11,7 @@ use regex::Regex;
 const STATEMENTS: &[(&str, &str, usize)] = &[
     // Changes made here
     ("repository/change.rs", "send_history_again_if_dropped", 1),
+    ("repository/change.rs", "complete_files", 1),
     ("repository/change.rs", "delete", 2),
     ("repository/change.rs", "revise", 1),
     ("repository/change.rs", "record_deletions", 1),

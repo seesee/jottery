@@ -77,6 +77,20 @@ pub struct UnsendableItem {
     pub field: &'static str,
 }
 
+/// Why a note isn't sealed. It isn't an `UnsendableItem`, as something has to be done about the
+/// first, and then the note can go.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoteRefusal {
+    /// This device can't vouch for the note's list of files (`Note::attachments_complete`). A
+    /// sealed body replaces the whole list, so a file that is missing from it would leave the
+    /// note on every device, and then be deleted. Before this note can go, the server's copy has
+    /// to say what is missing: see `NoteRepository::complete_files`.
+    #[error("the list of files of a note may lack some")]
+    FilesIncomplete { id: String },
+    #[error(transparent)]
+    Unsendable(#[from] UnsendableItem),
+}
+
 /// Why nothing in an item from a server is used
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum OpeningRefusal {
@@ -171,6 +185,25 @@ fn stored_attachments(attachments: &[AttachmentBody], held: &[Attachment]) -> Ve
             }
         })
         .collect()
+}
+
+/// Add to a note the files that the server's copy of it has and its own list lacks, after its
+/// own, and with what a later version says of them. Of a file in both, the note's own entry
+/// stays. Says whether there were any.
+pub fn join_files(note: &mut Note, servers: &[AttachmentBody]) -> bool {
+    let before = note.attachments.len();
+    for file in servers {
+        if note.attachments.iter().any(|own| own.id == file.id) {
+            continue;
+        }
+        note.attachments.extend(stored_attachments(std::slice::from_ref(file), &[]));
+        // Any that are there are left from a file that the note once had
+        note.extra.attachments.remove(&file.id);
+        if !file.extra.is_empty() {
+            note.extra.attachments.insert(file.id.clone(), file.extra.clone());
+        }
+    }
+    note.attachments.len() > before
 }
 
 /// A server's note as this device stores it when it takes it at `now`, with nothing unsent.
@@ -300,7 +333,10 @@ impl<'a> SealedItems<'a> {
         reading.field(date_field, self.keys.legacy_token(reading.kind.as_str(), reading.id, &token_date(date)))
     }
 
-    pub fn body_of_note(&self, note: &StoredNote) -> Sendable<NoteBody> {
+    pub fn body_of_note(&self, note: &StoredNote) -> Result<NoteBody, NoteRefusal> {
+        if !note.attachments_complete {
+            return Err(NoteRefusal::FilesIncomplete { id: note.id.clone() });
+        }
         let reading = Reading { kind: ItemKind::Note, id: &note.id };
         let content_hash = self.token(&reading, &note.content_hash, "modifiedAt", &note.modified_at)?;
         let modified_at = reading.date("modifiedAt", &note.modified_at)?;
@@ -460,8 +496,8 @@ impl<'a> SealedItems<'a> {
 
     // ------------------------------------------------------------ Sealing and opening
 
-    pub fn seal_note(&self, note: &StoredNote) -> Sendable<OutgoingItem> {
-        self.seal(ItemKind::Note, &note.id, Body::Note(self.body_of_note(note)?))
+    pub fn seal_note(&self, note: &StoredNote) -> Result<OutgoingItem, NoteRefusal> {
+        Ok(self.seal(ItemKind::Note, &note.id, Body::Note(self.body_of_note(note)?))?)
     }
 
     pub fn seal_version(&self, version: &StoredVersion) -> Sendable<OutgoingItem> {
@@ -829,6 +865,8 @@ mod tests {
             let held = NoteRepository::new(fixture.conn()).get(&one.id, &fixture.key).unwrap().unwrap();
             let before = fixture.items().body_of_note(&stored).unwrap();
 
+            // Whether this device's own list was, says nothing of the server's
+            let held = Note { attachments_complete: false, ..held };
             let taken = note_from(&before, Some(&held), at("2025-06-01T00:00:00Z"));
             let again = fixture.store(&taken);
 
@@ -1165,7 +1203,8 @@ mod tests {
             ("locked_at", secret.clone(), "lockedAt"), ("deleted_at", secret.clone(), "deletedAt"),
             ("content_hash", secret.clone(), "contentHash"),
         ] {
-            refused.push((items.seal_note(&fixture.note_with(column, value)).unwrap_err(), ItemKind::Note, ID, field));
+            let NoteRefusal::Unsendable(refusal) = items.seal_note(&fixture.note_with(column, value)).unwrap_err() else { panic!("{field}") };
+            refused.push((refusal, ItemKind::Note, ID, field));
         }
         let own_key = format!("{ID}:5");
         type Alter<'a> = Box<dyn Fn(&mut StoredVersion) + 'a>;
@@ -1216,7 +1255,7 @@ mod tests {
                     assert_eq!(items.seal_deletion(&deletion).unwrap_err(), UnsendableItem { kind, id: id.to_string(), field: "id" });
                 }
                 let note = StoredNote { id: id.to_string(), content_hash: token.clone(), ..fixture.store(&note()) };
-                assert_eq!(items.seal_note(&note).unwrap_err().field, "id");
+                assert!(matches!(items.seal_note(&note).unwrap_err(), NoteRefusal::Unsendable(UnsendableItem { field: "id", .. })));
                 let search = StoredSearch { id: id.to_string(), content_hash: token.clone(), ..fixture.search() };
                 assert_eq!(items.seal_search(&search).unwrap_err().field, "id");
             }
@@ -1316,6 +1355,59 @@ mod tests {
         let Body::Note(again) = fixture.sent(&items.seal_note(&fixture.store(&taken)).unwrap()) else { panic!() };
         assert_eq!((again.content.as_str(), &again.extra), ("Edited", &body.extra));
         assert_eq!(again.attachments, body.attachments[..1]);
+    }
+
+    /// The body would take the missing files off the note everywhere.
+    #[test]
+    fn a_note_whose_files_may_be_incomplete_is_not_sealed() {
+        let fixture = Fixture::new();
+        let items = fixture.items();
+        let refusal = NoteRefusal::FilesIncomplete { id: ID.to_string() };
+        // Whatever else is the matter with it, and whether or not it lists any
+        for attachments in [note().attachments, vec![]] {
+            let mut stored = fixture.store(&Note { attachments, ..note() });
+            assert!(items.seal_note(&stored).is_ok());
+            stored.attachments_complete = false;
+            assert_eq!(items.seal_note(&stored).unwrap_err(), refusal);
+            assert_eq!(items.body_of_note(&stored).unwrap_err(), refusal);
+            stored.modified_at = SECRET.to_string();
+            assert_eq!(items.seal_note(&stored).unwrap_err(), refusal);
+        }
+        assert!(!format!("{refusal} {refusal:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn a_joined_list_has_the_notes_own_files_and_then_the_servers() {
+        const NEW: &str = "0b0b1a7e-1f0e-4c55-9b0e-5a7d5d3f2c11";
+        const LAST: &str = "0a0b1a7e-1f0e-4c55-9b0e-5a7d5d3f2c11";
+        let server = |id: &str, name: &str, extra: Value| AttachmentBody {
+            id: id.to_string(), filename: name.to_string(), mime_type: "image/png".to_string(), size: 9, extra: fields(extra),
+        };
+        let servers = [
+            server(OTHER_FILE, "renamed.txt", json!({ "alt": "theirs" })), server(NEW, "new.png", json!({ "alt": "new" })),
+            server(FILE, "renamed.txt", json!({})), server(LAST, "last.png", json!({})), server(NEW, "twice.png", json!({ "alt": "twice" })),
+        ];
+        let mut joined = note();
+        // Left from a file that isn't in the list
+        joined.extra.attachments.insert(LAST.to_string(), fields(json!({ "old": 1 })));
+        assert!(join_files(&mut joined, &servers));
+
+        let added = |id: &str, name: &str| Attachment {
+            id: id.to_string(), filename: name.to_string(), mime_type: "image/png".to_string(), size: 9, data: id.to_string(), thumbnail_data: None,
+        };
+        let expected = [note().attachments, vec![added(NEW, "new.png"), added(LAST, "last.png")]].concat();
+        assert_eq!(serde_json::to_value(&joined.attachments).unwrap(), serde_json::to_value(&expected).unwrap());
+        assert_eq!(joined.extra.fields, note().extra.fields);
+        assert_eq!(joined.extra.attachments, [
+            (FILE.to_string(), fields(json!({ "alt": "text" }))), (NEW.to_string(), fields(json!({ "alt": "new" }))),
+        ].into());
+
+        // Nothing that it lacks: nothing changes
+        let mut again = joined.clone();
+        assert!(!join_files(&mut again, &servers));
+        assert!(!join_files(&mut again, &[]));
+        assert_eq!(serde_json::to_value(&again).unwrap(), serde_json::to_value(&joined).unwrap());
+        assert_eq!(again.extra, joined.extra);
     }
 
     #[test]
