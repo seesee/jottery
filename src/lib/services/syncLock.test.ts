@@ -150,7 +150,7 @@ describe.each(['with Web Locks', 'without them'])('%s, joining an account', brow
 
 describe('with a second tab,', () => {
   let locks: FakeLocks;
-  const NAME = 'jottery-sealed-sync';
+  const NAME = 'jottery-sealed-sync:jottery';
   beforeEach(() => {
     locks = new FakeLocks();
     vi.stubGlobal('navigator', { onLine: true, locks });
@@ -173,6 +173,17 @@ describe('with a second tab,', () => {
     expect(get(isSyncing)).toBe(false);
     expect(await repairAttachment(ID(50))).toBe('failed');
     expect(paths()).toEqual([]);
+  });
+
+  it('another notebook of the same site, which is a vault of its own, holds up nothing', async () => {
+    locks.held = [{ name: 'jottery-sealed-sync:jottery-recipes', mode: 'exclusive' }];
+    serveToday();
+    expect(await syncService.syncNow()).toEqual({ success: true });
+    await alone(join);
+    expect(await syncRepository.isJoined()).toBe(true);
+
+    vi.stubGlobal('location', { pathname: '/recipes' });
+    expect(await alone(async () => 'ran')).toBe('taken');
   });
 
   it('a sync goes the new way if an account was joined just before its turn', async () => {

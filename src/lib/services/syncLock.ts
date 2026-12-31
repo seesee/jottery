@@ -7,7 +7,10 @@
  * for as long as another tab's hangs. So whoever can't go now is told, and may ask again.
  */
 
-const LOCK_NAME = 'jottery-sealed-sync';
+import { getCurrentNotebook } from '../utils/notebookPath';
+
+/** Notebooks of one site are vaults of their own, and one's sync is nothing to another */
+const lockName = () => `jottery-sealed-sync:${getCurrentNotebook().dbName}`;
 
 let isAlone = false;
 /** Calls of version 1 under way in this tab, those included that were given up as stuck */
@@ -17,7 +20,7 @@ let beside = 0;
 async function inTurn<Result>(mode: LockMode, run: () => Promise<Result>): Promise<Result | 'taken'> {
   // Every browser that the app supports has it, but not outside a secure context
   if (typeof navigator === 'undefined' || !navigator.locks) return await run();
-  return await navigator.locks.request(LOCK_NAME, { mode, ifAvailable: true }, async lock => lock ? run() : 'taken' as const);
+  return await navigator.locks.request(lockName(), { mode, ifAvailable: true }, async lock => lock ? run() : 'taken' as const);
 }
 
 /**
