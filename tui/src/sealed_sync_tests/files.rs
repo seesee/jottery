@@ -420,6 +420,31 @@ fn a_file_whose_note_is_gone_when_it_comes_isn_t_stored() {
     assert_eq!(device.count("attachments"), 0);
 }
 
+/// Nothing fetches it for a version alone, so what is thrown away then never comes back.
+#[test]
+fn a_file_whose_note_s_state_is_in_the_history_when_it_comes_is_kept() {
+    for has_version in [true, false] {
+        let account = Account::new();
+        let device = account.device();
+        let file = account.put_file("late");
+        let mut body = note_body(&id(1), "One", &[&token("a")]);
+        body.attachments.push(file.clone());
+        account.put_note(body);
+        device.once_answered(&account.server, "GET blobs/", move |vault| {
+            let mut note = vault.note(&id(1));
+            if has_version {
+                vault.versions().create_version(&note, chrono::Utc::now(), VersionReason::ManualSync, &vault.key).unwrap().unwrap();
+            }
+            note.attachments.clear();
+            vault.notes().update(&note, &vault.key).unwrap();
+        });
+        device.sync();
+        device.sync();
+        assert!(device.note(&id(1)).attachments.is_empty());
+        assert_eq!(device.file_text(&file.id).as_deref(), has_version.then_some("late"));
+    }
+}
+
 #[test]
 fn a_version_s_files_are_not_fetched_until_the_note_needs_them() {
     let account = Account::new();

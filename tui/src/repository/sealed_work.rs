@@ -228,10 +228,12 @@ impl SealedSyncRepository<'_> {
         Ok(())
     }
 
-    /// Whether one of these notes, or the other side of a conflict of theirs, names a file
+    /// Whether one of these notes, their history or the other side of a conflict of theirs names
+    /// a file. No file is fetched for the history, so one that isn't kept for it is lost.
     pub fn do_name_file(&self, note_ids: &[String], id: &str) -> Result<bool> {
         let mut stmt = self.conn.prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM notes WHERE id = ?1 AND instr(attachments, ?2) > 0)
+                 OR EXISTS (SELECT 1 FROM note_versions WHERE note_id = ?1 AND instr(attachments, ?2) > 0)
                  OR EXISTS (
                     SELECT 1 FROM note_sync_metadata
                     WHERE note_id = ?1 AND last_sync_status = 'conflict' AND instr(conflict_data, ?2) > 0
